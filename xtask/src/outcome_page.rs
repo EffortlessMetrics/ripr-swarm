@@ -10,6 +10,15 @@
 //! repair after `ripr check`, not whether the
 //! repair is correct. Agent fix success and the false-actionable rate are read
 //! from an optional dx-scoreboard report and stay `not_measured` without one.
+//!
+//! Denominator honesty: the 80% bar applies only to gaps `check` reports
+//! (`next_action == inspect_details`). Every case is also classified as
+//! `reported_gap_started`, `true_failure`, `already_gripped`,
+//! `terminal_no_action`, `honest_abstention`, `instrument_failure` or
+//! `other_*`, and both the raw cohort rate (`started / all cases`) and the
+//! gaps-only rate (`actionable_started / actionable_cases`) are reported
+//! with the excluded classes shown. The per-language `floor_starts` gate
+//! remains a raw-cohort regression floor, not an 80%-of-gaps floor.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -247,10 +256,72 @@ fn classes_and_action(report: &Value) -> (Vec<String>, Option<String>) {
     (classes, action)
 }
 
+const CASE_CLASSES: [&str; 8] = [
+    "reported_gap_started",
+    "true_failure",
+    "already_gripped",
+    "terminal_no_action",
+    "honest_abstention",
+    "instrument_failure",
+    "other_started",
+    "other_no_action",
+];
+
+/// Explicit per-case class. Only `inspect_details` is a gap `check` reports,
+/// so only those cases enter the 80% denominator: started ones are
+/// `reported_gap_started`, unstarted ones are `true_failure`. A
+/// `terminal_no_action` case whose findings are all `exposed` is
+/// `already_gripped`; other terminal cases stay `terminal_no_action`.
+/// `unsupported_or_limited` is an honest abstention, not a reported gap.
+/// Anything else is kept visible as `other_*`, never silently dropped.
+fn case_class(row: &Value) -> &'static str {
+    if row["instrument_failure"].is_string() {
+        return "instrument_failure";
+    }
+    let started = row["started"] == json!(true);
+    let classes = row["classes"].as_array();
+    let all_exposed = classes
+        .is_some_and(|list| !list.is_empty() && list.iter().all(|c| c.as_str() == Some("exposed")));
+    match row["next_action"].as_str() {
+        Some("inspect_details") => {
+            if started {
+                "reported_gap_started"
+            } else {
+                "true_failure"
+            }
+        }
+        Some("unsupported_or_limited") => "honest_abstention",
+        Some("terminal_no_action") => {
+            if all_exposed {
+                "already_gripped"
+            } else {
+                "terminal_no_action"
+            }
+        }
+        _ if all_exposed => "already_gripped",
+        _ if started => "other_started",
+        _ => "other_no_action",
+    }
+}
+
+fn class_counts(rows: &[&Value]) -> Value {
+    let mut map = serde_json::Map::new();
+    for name in CASE_CLASSES {
+        map.insert(name.to_string(), json!(0));
+    }
+    for row in rows {
+        let name = case_class(row);
+        if let Some(value) = map.get_mut(name) {
+            *value = json!(value.as_u64().unwrap_or(0) + 1);
+        }
+    }
+    Value::Object(map)
+}
+
 fn measure_case(ripr: &Path, dir: &Path, id: &str, language: &str) -> Value {
     let scratch = dir.join(".outcome-scratch");
     if let Err(error) = fs::create_dir_all(&scratch) {
-        return json!({"id": id, "language": language, "instrument_failure": format!("scratch: {error}")});
+        return json!({"id": id, "language": language, "instrument_failure": format!("scratch: {error}"), "case_class": "instrument_failure"});
     }
     let check = run_bounded(
         ripr,
@@ -268,7 +339,7 @@ fn measure_case(ripr: &Path, dir: &Path, id: &str, language: &str) -> Value {
     let (check, repair) = match (check, repair) {
         (Ok(check), Ok(repair)) => (check, repair),
         (Err(error), _) | (_, Err(error)) => {
-            return json!({"id": id, "language": language, "instrument_failure": error});
+            return json!({"id": id, "language": language, "instrument_failure": error, "case_class": "instrument_failure"});
         }
     };
     let parsed = serde_json::from_str::<Value>(&check.stdout);
@@ -292,7 +363,13 @@ fn measure_case(ripr: &Path, dir: &Path, id: &str, language: &str) -> Value {
     } else {
         first_line(&format!("{}\n{}", repair.stdout, repair.stderr), 160)
     };
-    json!({
+    let started = repair.code == 0 && !timed_out;
+    let instrument_failure = if timed_out {
+        Some("command timed out".to_string())
+    } else {
+        failure
+    };
+    let mut row = json!({
         "id": id,
         "language": language,
         "classes": classes,
@@ -300,10 +377,12 @@ fn measure_case(ripr: &Path, dir: &Path, id: &str, language: &str) -> Value {
         "check_rc": check.code,
         "check_ms": (check.ms * 10.0).round() / 10.0,
         "repair_rc": repair.code,
-        "started": repair.code == 0 && !timed_out,
+        "started": started,
         "reason": reason,
-        "instrument_failure": if timed_out { Some("command timed out".to_string()) } else { failure },
-    })
+        "instrument_failure": instrument_failure,
+    });
+    row["case_class"] = json!(case_class(&row));
+    row
 }
 
 /// Try `ripr agent repair --phase before` once per distinct gap id the check
@@ -400,14 +479,13 @@ fn summarize(date: &str, version: &str, rows: &[Value]) -> Value {
         })
         .collect();
     let mut check_ms: Vec<f64> = rows.iter().filter_map(|r| r["check_ms"].as_f64()).collect();
-    let actionable: Vec<&Value> = rows
-        .iter()
-        .filter(|r| r["next_action"] == json!("inspect_details"))
-        .collect();
-    let actionable_started = actionable
-        .iter()
-        .filter(|r| r["started"] == json!(true))
-        .count();
+    let all_rows: Vec<&Value> = rows.iter().collect();
+    let counts = class_counts(&all_rows);
+    // The gaps-only denominator excludes instrument failures even when a
+    // timed-out check happened to name `inspect_details`.
+    let actionable_cases = counts["reported_gap_started"].as_u64().unwrap_or(0)
+        + counts["true_failure"].as_u64().unwrap_or(0);
+    let actionable_started = counts["reported_gap_started"].as_u64().unwrap_or(0);
     let mut by_language = serde_json::Map::new();
     for language in LANGUAGES {
         let of_language: Vec<&Value> = rows
@@ -421,9 +499,17 @@ fn summarize(date: &str, version: &str, rows: &[Value]) -> Value {
             .iter()
             .filter(|r| r["started"] == json!(true))
             .count();
+        let lang_counts = class_counts(&of_language);
+        let lang_actionable = lang_counts["reported_gap_started"].as_u64().unwrap_or(0)
+            + lang_counts["true_failure"].as_u64().unwrap_or(0);
+        let lang_actionable_started = lang_counts["reported_gap_started"].as_u64().unwrap_or(0);
         by_language.insert(
             language.to_string(),
-            json!({"cases": of_language.len(), "started": language_started}),
+            json!({
+                "cases": of_language.len(), "started": language_started,
+                "actionable_cases": lang_actionable, "actionable_started": lang_actionable_started,
+                "class_counts": lang_counts,
+            }),
         );
     }
     json!({
@@ -436,8 +522,12 @@ fn summarize(date: &str, version: &str, rows: &[Value]) -> Value {
         "cases": rows.len(),
         "started": started,
         "not_ready": rows.len() - started,
-        "actionable_cases": actionable.len(),
+        "raw_rate": if rows.is_empty() { Value::Null } else { json!(started as f64 / rows.len() as f64) },
+        "actionable_cases": actionable_cases,
         "actionable_started": actionable_started,
+        "gaps_rate": if actionable_cases == 0 { Value::Null } else { json!(actionable_started as f64 / actionable_cases as f64) },
+        "excluded_from_gaps": rows.len() as u64 - actionable_cases,
+        "class_counts": counts,
         "check_ms_p50": median(&mut check_ms),
         "instrument_failures": failures,
         "rows": rows,
@@ -562,6 +652,77 @@ fn language_counts(receipt: &Value, language: &str) -> Option<(u64, u64)> {
     None
 }
 
+/// (actionable_cases, actionable_started) for one language, or `None` when
+/// the receipt predates the gaps denominator and carries no rows to derive
+/// it from. `None` is honest not-measured, never zero.
+fn language_actionable_counts(receipt: &Value, language: &str) -> Option<(u64, u64)> {
+    if let Some(entry) = receipt["by_language"].get(language)
+        && let (Some(cases), Some(started)) = (
+            entry["actionable_cases"].as_u64(),
+            entry["actionable_started"].as_u64(),
+        )
+    {
+        return Some((cases, started));
+    }
+    let rows: Vec<&Value> = receipt["rows"]
+        .as_array()?
+        .iter()
+        .filter(|r| r["language"].as_str().unwrap_or("rust") == language)
+        .collect();
+    if rows.is_empty() && receipt["rows"].as_array().is_some_and(|r| !r.is_empty()) {
+        return None;
+    }
+    let counts = class_counts(&rows);
+    Some((
+        counts["reported_gap_started"].as_u64().unwrap_or(0)
+            + counts["true_failure"].as_u64().unwrap_or(0),
+        counts["reported_gap_started"].as_u64().unwrap_or(0),
+    ))
+}
+
+fn language_class_counts(receipt: &Value, language: &str) -> Option<Value> {
+    if let Some(counts) = receipt["by_language"]
+        .get(language)
+        .map(|e| &e["class_counts"])
+        && counts.is_object()
+    {
+        return Some(counts.clone());
+    }
+    let rows: Vec<&Value> = receipt["rows"]
+        .as_array()?
+        .iter()
+        .filter(|r| r["language"].as_str().unwrap_or("rust") == language)
+        .collect();
+    (!rows.is_empty()).then(|| class_counts(&rows))
+}
+
+fn overall_class_counts(receipt: &Value) -> Option<Value> {
+    if receipt["class_counts"].is_object() {
+        return Some(receipt["class_counts"].clone());
+    }
+    let rows: Vec<&Value> = receipt["rows"].as_array()?.iter().collect();
+    (!rows.is_empty()).then(|| class_counts(&rows))
+}
+
+fn overall_actionable_counts(receipt: &Value) -> Option<(u64, u64)> {
+    if let (Some(cases), Some(started)) = (
+        receipt["actionable_cases"].as_u64(),
+        receipt["actionable_started"].as_u64(),
+    ) {
+        return Some((cases, started));
+    }
+    let rows: Vec<&Value> = receipt["rows"].as_array()?.iter().collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let counts = class_counts(&rows);
+    Some((
+        counts["reported_gap_started"].as_u64().unwrap_or(0)
+            + counts["true_failure"].as_u64().unwrap_or(0),
+        counts["reported_gap_started"].as_u64().unwrap_or(0),
+    ))
+}
+
 struct Evaluation {
     page: Value,
     failures: Vec<String>,
@@ -664,11 +825,18 @@ fn evaluate(
                 "{language} repair-start regression on {latest_date}: {lang_started}/{lang_cases} start a repair, floor is {floor} with a tolerance of {tolerance} case(s)"
             ));
         }
-        let rate = counts.and_then(|(c, st)| (c > 0).then(|| st as f64 / c as f64));
+        let raw_rate = counts.and_then(|(c, st)| (c > 0).then(|| st as f64 / c as f64));
+        let actionable = language_actionable_counts(latest, language);
+        let gaps_rate = actionable.and_then(|(c, st)| (c > 0).then(|| st as f64 / c as f64));
         start_rows.push(json!({
             "language": language,
             "started": counts.map(|c| c.1), "cases": counts.map(|c| c.0),
-            "value": rate, "met": rate.map(|r| r >= bar_rate),
+            "raw_value": raw_rate,
+            "actionable_started": actionable.map(|c| c.1),
+            "actionable_cases": actionable.map(|c| c.0),
+            "excluded_from_gaps": counts.zip(actionable).map(|((c, _), (a, _))| c - a),
+            "class_counts": language_class_counts(latest, language),
+            "value": gaps_rate, "met": gaps_rate.map(|r| r >= bar_rate),
             "floor_starts": floor, "tolerance_cases": tolerance,
             "raise_floor_to": counts.and_then(|c| (c.1 > floor).then_some(c.1)),
         }));
@@ -693,7 +861,18 @@ fn evaluate(
         "as_of": latest_date,
         "latest_receipt_source": latest["source"],
         "numbers": {
-            "repair_start_rate": {"bar": bar_rate, "by_language": start_rows},
+            "repair_start_rate": {
+                "bar": bar_rate, "denominator": "gaps check reports (next_action == inspect_details), per case",
+                "by_language": start_rows,
+                "overall": {
+                    "cases": cases, "started": latest["started"],
+                    "raw_value": if cases > 0 { json!(latest["started"].as_f64().unwrap_or(0.0) / cases as f64) } else { Value::Null },
+                    "actionable_cases": overall_actionable_counts(latest).map(|c| c.0),
+                    "actionable_started": overall_actionable_counts(latest).map(|c| c.1),
+                    "value": overall_actionable_counts(latest).and_then(|(c, st)| (c > 0).then(|| st as f64 / c as f64)),
+                    "class_counts": overall_class_counts(latest),
+                },
+            },
             "first_useful_result_p50_ms": {"value": p50, "bar": p50_bar, "met": p50.map(|v| v < p50_bar), "gated": false},
             "agent_fix_success_rate": {"value": agent, "source_status": agent_status, "bar": agent_bar, "met": agent.map(|v| v >= agent_bar), "source": "dx-scoreboard agent.fix_success_rate"},
             "false_actionable_rate": {
@@ -706,6 +885,7 @@ fn evaluate(
         "gate": {"status": if failures.is_empty() { "pass" } else { "fail" }, "failures": failures},
         "non_claims": [
             "Repair start means bare `ripr repair --root .` exited 0 on a feature branch off `main` (Rust) or `ripr agent repair --gap-id <gap> --phase before` exited 0 for some gap the check named (Python, TypeScript, which `ripr repair` refuses by design) on a small rebuilt diff; it does not say the repair is correct.",
+            "The repair-start bar applies to the gaps-only rate (cases whose top next action is `inspect_details`); the raw cohort rate over all cases is shown beside it with every excluded case class counted, and the per-language floor gate remains a raw-cohort regression floor. A receipt without rows or actionable counts shows the gaps-only rate as not measured, never as the raw rate.",
             "Static movement only; no runtime mutation outcome is claimed.",
             "First-useful-result time is the wall time of `ripr check --base HEAD~1 --format json` on a tiny crate and is runner-dependent, so it is shown against its bar but never gates.",
         ],
@@ -724,17 +904,57 @@ fn render_markdown(page: &Value) -> String {
     ));
     out.push_str("| Outcome | Now | Bar | State |\n|---|---|---|---|\n");
     for row in rs["by_language"].as_array().into_iter().flatten() {
-        let count = if row["cases"].is_null() {
+        let gaps = if row["actionable_cases"].is_null() {
+            "not measured".to_string()
+        } else {
+            format!(
+                "{} ({}/{} reported gaps)",
+                row["value"]
+                    .as_f64()
+                    .map_or("not measured".to_string(), pct),
+                row["actionable_started"],
+                row["actionable_cases"]
+            )
+        };
+        let raw = if row["cases"].is_null() {
             String::new()
         } else {
-            format!(" ({}/{})", row["started"], row["cases"])
+            format!(
+                "; raw cohort {} ({}/{})",
+                row["raw_value"]
+                    .as_f64()
+                    .map_or("not measured".to_string(), pct),
+                row["started"],
+                row["cases"]
+            )
         };
         out.push_str(&format!(
-            "| Repair-start rate, {} (a repair starts after `ripr check` on a small diff) | {}{count} | at least {} | {} |\n",
+            "| Repair-start rate, {} (gaps `check` reports; raw cohort beside it) | {gaps}{raw} | at least {} | {} |\n",
             row["language"].as_str().unwrap_or("?"),
-            row["value"].as_f64().map_or("not measured".to_string(), pct),
             pct(rs["bar"].as_f64().unwrap_or(0.0)),
             state(row["met"].as_bool()),
+        ));
+    }
+    out.push_str("\n## Repair-start denominator (latest receipt)\n\nExcluded cases are counted, never dropped. `already_gripped` and `terminal_no_action` need no repair, `honest_abstention` is an honest unknown, `true_failure` is a reported gap that did not start, and `instrument_failure` did not run.\n\n");
+    for row in rs["by_language"].as_array().into_iter().flatten() {
+        let language = row["language"].as_str().unwrap_or("?");
+        if row["class_counts"].is_null() {
+            out.push_str(&format!(
+                "- {language}: case classes not measured in this receipt (raw {}/{}); gaps-only rate not measured.\n",
+                row["started"], row["cases"]
+            ));
+            continue;
+        }
+        let counts = &row["class_counts"];
+        let parts: Vec<String> = CASE_CLASSES
+            .iter()
+            .map(|name| format!("{name} {}", counts[name]))
+            .collect();
+        out.push_str(&format!(
+            "- {language}: {} of {} case(s) excluded from the gaps denominator; {}\n",
+            row["excluded_from_gaps"],
+            row["cases"],
+            parts.join(", ")
         ));
     }
     let p = &n["first_useful_result_p50_ms"];
@@ -764,7 +984,7 @@ fn render_markdown(page: &Value) -> String {
         ));
     }
     out.push_str(
-        "\n## Trend (newest first)\n\n| Date | Rust | Python | TypeScript | p50 check | Source |\n|---|---|---|---|---|---|\n",
+        "\n## Trend (newest first, raw cohort starts/cases)\n\n| Date | Rust | Python | TypeScript | p50 check | Source |\n|---|---|---|---|---|---|\n",
     );
     for row in page["trend"].as_array().into_iter().flatten() {
         let cell = |language: &str| {
@@ -789,7 +1009,7 @@ fn render_markdown(page: &Value) -> String {
     }
     let gate = &page["gate"];
     out.push_str(&format!(
-        "\n## Gate\n\nStatus: **{}**. Floors (starts, tolerance in cases):",
+        "\n## Gate\n\nStatus: **{}**. Floors are raw-cohort regression floors (starts over all cases, tolerance in cases), not 80%-of-gaps floors:",
         gate["status"].as_str().unwrap_or("?"),
     ));
     for row in rs["by_language"].as_array().into_iter().flatten() {
@@ -1196,6 +1416,101 @@ mod tests {
         assert_eq!(r["instrument_failures"], json!(["c: boom", "d: boom"]));
         assert_eq!(r["by_language"]["python"]["cases"], json!(1));
         assert_eq!(r["by_language"]["python"]["started"], json!(0));
+    }
+
+    #[test]
+    fn summarize_classifies_each_class_and_reports_both_denominators() {
+        let rows = vec![
+            json!({"id": "gap-ok", "language": "rust", "started": true, "classes": ["weakly_exposed"], "next_action": "inspect_details"}),
+            json!({"id": "gap-missed", "language": "rust", "started": false, "classes": ["reachable_unrevealed"], "next_action": "inspect_details"}),
+            json!({"id": "gripped", "language": "rust", "started": false, "classes": ["exposed"], "next_action": "terminal_no_action"}),
+            json!({"id": "no-finding", "language": "rust", "started": false, "classes": [], "next_action": "terminal_no_action"}),
+            json!({"id": "limited", "language": "python", "started": false, "classes": ["static_unknown"], "next_action": "unsupported_or_limited"}),
+            json!({"id": "broken", "language": "python", "started": false, "next_action": "inspect_details", "instrument_failure": "boom"}),
+            json!({"id": "gap-ok-ts", "language": "typescript", "started": true, "classes": ["weakly_exposed"], "next_action": "inspect_details"}),
+            json!({"id": "needs-scope", "language": "typescript", "started": false, "classes": [], "next_action": "satisfy_prerequisite"}),
+        ];
+        let r = summarize("2026-11-04", "ripr 0.0.0", &rows);
+        assert_eq!(r["cases"], json!(8));
+        assert_eq!(r["started"], json!(2));
+        assert_eq!(r["raw_rate"], json!(0.25));
+        // Only inspect_details without an instrument failure is a reported gap.
+        assert_eq!(r["actionable_cases"], json!(3));
+        assert_eq!(r["actionable_started"], json!(2));
+        assert_eq!(r["gaps_rate"], json!(2.0 / 3.0));
+        assert_eq!(r["excluded_from_gaps"], json!(5));
+        let counts = &r["class_counts"];
+        assert_eq!(counts["reported_gap_started"], json!(2));
+        assert_eq!(counts["true_failure"], json!(1));
+        assert_eq!(counts["already_gripped"], json!(1));
+        assert_eq!(counts["terminal_no_action"], json!(1));
+        assert_eq!(counts["honest_abstention"], json!(1));
+        assert_eq!(counts["instrument_failure"], json!(1));
+        assert_eq!(counts["other_no_action"], json!(1));
+        let total: u64 = CASE_CLASSES
+            .iter()
+            .map(|name| counts[name].as_u64().unwrap_or(0))
+            .sum();
+        assert_eq!(total, 8, "every case is classified exactly once");
+        assert_eq!(r["by_language"]["rust"]["actionable_cases"], json!(2));
+        assert_eq!(r["by_language"]["rust"]["actionable_started"], json!(1));
+        assert_eq!(r["by_language"]["python"]["actionable_cases"], json!(0));
+        assert_eq!(
+            r["by_language"]["python"]["class_counts"]["honest_abstention"],
+            json!(1)
+        );
+        assert_eq!(r["rows"][0]["case_class"], Value::Null);
+        assert_eq!(case_class(&rows[2]), "already_gripped");
+        assert_eq!(case_class(&rows[5]), "instrument_failure");
+    }
+
+    #[test]
+    fn evaluate_bars_the_gaps_rate_and_keeps_the_raw_floor_gate() -> Result<(), String> {
+        let mut r = receipt("2026-11-04", "xtask_measure", 7, vec![]);
+        // Raw 7/24 is far below 80%, but 9/10 reported gaps start: bar met.
+        r["by_language"]["rust"]["actionable_cases"] = json!(10);
+        r["by_language"]["rust"]["actionable_started"] = json!(9);
+        r["by_language"]["rust"]["class_counts"] = json!({
+            "reported_gap_started": 9, "true_failure": 1, "already_gripped": 5,
+            "terminal_no_action": 4, "honest_abstention": 5, "instrument_failure": 0,
+            "other_started": 0, "other_no_action": 0,
+        });
+        let e = evaluate(&by_date(vec![r.clone()]), &bars(), None)?;
+        let rust = &e.page["numbers"]["repair_start_rate"]["by_language"][0];
+        assert_eq!(rust["value"], json!(0.9));
+        assert_eq!(rust["met"], json!(true));
+        assert_eq!(rust["raw_value"], json!(7.0 / 24.0));
+        assert_eq!(rust["excluded_from_gaps"], json!(14));
+        let page = render_markdown(&e.page);
+        assert!(page.contains("90.0% (9/10 reported gaps); raw cohort 29.2% (7/24)"));
+        assert!(page.contains("already_gripped 5"));
+        assert!(page.contains("true_failure 1"));
+        // Inverse: raw starts can beat the floor while gaps miss the bar.
+        r["by_language"]["rust"]["actionable_started"] = json!(1);
+        let e = evaluate(&by_date(vec![r]), &bars(), None)?;
+        let rust = &e.page["numbers"]["repair_start_rate"]["by_language"][0];
+        assert_eq!(rust["met"], json!(false));
+        assert!(
+            e.failures.is_empty(),
+            "the 80% bar is displayed, the raw floor is the gate: {:?}",
+            e.failures
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_receipt_without_actionable_counts_is_not_measured_not_raw() -> Result<(), String> {
+        let e = evaluate(
+            &by_date(vec![receipt("2026-11-04", "xtask_measure", 7, vec![])]),
+            &bars(),
+            None,
+        )?;
+        let rust = &e.page["numbers"]["repair_start_rate"]["by_language"][0];
+        assert_eq!(rust["value"], Value::Null);
+        assert_eq!(rust["met"], Value::Null);
+        assert_eq!(rust["raw_value"], json!(7.0 / 24.0));
+        assert!(render_markdown(&e.page).contains("not measured; raw cohort 29.2% (7/24)"));
+        Ok(())
     }
 
     #[test]
