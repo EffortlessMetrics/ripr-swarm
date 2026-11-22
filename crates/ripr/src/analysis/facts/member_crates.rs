@@ -124,6 +124,9 @@ pub(crate) struct MemberCrates {
     /// Per source directory: the custom `[lib] path` root of its nearest
     /// package, read once per analysis (#14495).
     custom_lib_roots: Arc<Mutex<BTreeMap<PathBuf, Option<CustomLibRoot>>>>,
+    /// Per source directory: the crate names its nearest package binds to a
+    /// registry or git dependency (#16078).
+    foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<BTreeSet<String>>>>>,
 }
 
 impl MemberCrates {
@@ -138,7 +141,41 @@ impl MemberCrates {
             imported_macro_exports: Arc::default(),
             declared_test_only_entries: Arc::default(),
             custom_lib_roots: Arc::default(),
+            foreign_dependencies: Arc::default(),
         }
+    }
+
+    /// The crate names the package holding `file` binds to a dependency
+    /// that is certainly not a workspace file: a registry or git entry in
+    /// any dependency table, read through `workspace = true` (#16078). A
+    /// path so named reaches no indexed function.
+    ///
+    /// Fail open: a name some entry also binds to a `path` dependency, a
+    /// name a `[patch]`, `[replace]` or Cargo configuration between the
+    /// file and the root mentions, an entry that does not parse and a
+    /// package without readable manifests all contribute nothing.
+    pub(crate) fn foreign_dependency_names(&self, file: &Path) -> Arc<BTreeSet<String>> {
+        let Some(root) = &self.root else {
+            return Arc::default();
+        };
+        let root = lexical(root);
+        let file = lexical(&root.join(file));
+        let Some(directory) = file.parent() else {
+            return Arc::default();
+        };
+        if let Some(names) = self
+            .foreign_dependencies
+            .lock()
+            .ok()
+            .and_then(|names| names.get(directory).cloned())
+        {
+            return names;
+        }
+        let names = Arc::new(foreign_dependency_names_in(&root, directory).unwrap_or_default());
+        if let Ok(mut cache) = self.foreign_dependencies.lock() {
+            cache.insert(directory.to_path_buf(), names.clone());
+        }
+        names
     }
 
     /// Whether manifest authority is available: synthetic indexes built
@@ -1544,6 +1581,60 @@ fn resolve(
     names.sort();
     names.dedup();
     Some(names)
+}
+
+/// [`MemberCrates::foreign_dependency_names`] for a source directory,
+/// uncached.
+fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<BTreeSet<String>> {
+    let (package, chain) = nearest_package(root, directory)?;
+    let manifests = ancestor_manifests_snapshot(root, &chain, false)?;
+    let workspace = manifests.iter().find_map(|(_, manifest)| {
+        manifest
+            .get("workspace")
+            .and_then(toml::Value::as_table)
+            .and_then(|workspace| workspace.get("dependencies"))
+            .and_then(toml::Value::as_table)
+    });
+    // `Some(true)`: a registry or git entry. `Some(false)`: a path entry.
+    let is_foreign = |spec: &toml::Value| match spec {
+        toml::Value::String(_) => Some(true),
+        toml::Value::Table(spec) if spec.contains_key("path") => Some(false),
+        toml::Value::Table(spec) => ["version", "git", "registry"]
+            .iter()
+            .any(|field| spec.contains_key(*field))
+            .then_some(true),
+        _ => None,
+    };
+    let mut foreign = BTreeSet::new();
+    let mut elsewhere = BTreeSet::new();
+    for table in all_dependency_tables(&package.manifest) {
+        for (key, spec) in table {
+            let inherits = spec.as_table().is_some_and(|spec| {
+                spec.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+            });
+            let answer = if inherits {
+                workspace
+                    .and_then(|workspace| workspace.get(key))
+                    .and_then(is_foreign)
+            } else {
+                is_foreign(spec)
+            };
+            match answer {
+                Some(true) => foreign.insert(normalized(key)),
+                _ => elsewhere.insert(normalized(key)),
+            };
+        }
+    }
+    foreign.retain(|name| {
+        !elsewhere.contains(name)
+            && !manifests
+                .iter()
+                .any(|(_, manifest)| patches(manifest, name))
+            && !chain
+                .iter()
+                .any(|directory| config_mentions(directory, name))
+    });
+    Some(foreign)
 }
 
 /// The import name a dependency entry gives the owner's library, when the

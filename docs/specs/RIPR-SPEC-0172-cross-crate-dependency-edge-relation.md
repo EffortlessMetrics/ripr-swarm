@@ -569,14 +569,53 @@ name-only reading, when:
 - the test file is not under `tests/` (a declared `[[test]]` target
   elsewhere keeps the name-only reading).
 
-Non-claim: a unit test inside the owner's crate that calls a same-named
-function of another crate (`std::thread::sleep`) is not settled here.
+A unit test inside the owner's crate that calls a same-named function of
+another crate (`std::thread::sleep`) is settled by the #16078 section below,
+not here.
 
 - `crates/ripr/tests/crate_private_owner.rs::a_function_the_crate_does_not_export_relates_no_integration_test`
 - `crates/ripr/tests/crate_private_owner.rs::a_function_the_test_may_still_run_keeps_its_relation`
 - `crates/ripr/tests/crate_private_owner.rs::the_crate_s_own_test_still_relates`
 - `crates/ripr/tests/crate_private_owner.rs::a_test_named_after_an_unexported_function_is_not_related`
 - `crates/ripr/tests/crate_private_owner.rs::an_unexported_inherent_method_relates_no_integration_test`
+
+## A call spelled through another crate is not a call of the workspace function (#16078)
+
+A call names the crate it runs. `pricing::discount(5)` with `pricing` a
+registry dependency, `std::thread::sleep(..)`, and a bare `discount(5)` under
+`use pricing::discount;` run a function no workspace file defines, whatever a
+workspace function is called. When every call site of the changed free
+function's name in a test is spelled this way, the test has no call of that
+function: the name lends no direct-call relation, does not lift the package
+guard through name uniqueness, and does not make the test a caller on the
+helper chain. Every other route (a public entry in front of the function, an
+equality dispatch, file proximity) relates the test as it would without the
+call.
+
+A first segment names another crate when it is `std`, `core` or `alloc`, or a
+dependency the test's package declares from a registry or git source, read
+through `workspace = true`. It may reach the call through one `use`
+(`use std::thread;` for `thread::sleep(..)`).
+
+The rule answers only when the files settle it. The name-only reading stays
+when:
+
+- a site's qualifier is unreadable, or the test has a call site that does not
+  name another crate (`wscore::discount(6)` beside `pricing::discount(5)`);
+- the segment is bound by a local item, a child module, a pattern, a nested
+  block, a renamed or unreadable import, or may be bound by a glob other than
+  a module's `use super::*;`;
+- the dependency name is also a `path` entry in any table, or a `[patch]`,
+  `[replace]` or Cargo configuration between the test and the root mentions
+  it;
+- a bare call has no `use` that binds the name;
+- the changed function is a method. A spelling inside `stringify!` is not a
+  call site.
+
+- `crates/ripr/tests/foreign_crate_call.rs::a_call_through_another_crate_is_not_a_call_of_the_workspace_function`
+- `crates/ripr/tests/foreign_crate_call.rs::a_call_that_may_be_the_workspace_function_keeps_its_relation`
+- `crates/ripr/tests/foreign_crate_call.rs::a_namesake_call_takes_no_other_relation_away`
+- `crates/ripr/tests/foreign_crate_call.rs::a_unit_test_calling_a_std_namesake_is_not_related`
 
 ## Implementation Mapping
 

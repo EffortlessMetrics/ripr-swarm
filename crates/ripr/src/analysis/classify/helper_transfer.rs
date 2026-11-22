@@ -1408,6 +1408,10 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// callee its crate does not export either. Its call of the name runs
 /// another function (`std::thread::sleep` beside a crate-private `sleep`),
 /// so it neither binds nor makes the callee multi-caller.
+///
+/// #16078: a test whose every call of the name is spelled through another
+/// crate (`pricing::discount(..)` beside the workspace `discount`) is not a
+/// caller either, so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
     let callee = index
         .functions()
@@ -1434,6 +1438,24 @@ fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a Functio
                         super::call_identity::owner_is_private_to_its_crate(index, callee)
                     })
                 }))
+        })
+        .filter(|caller| {
+            !callee.is_some_and(|callee| {
+                callee_is_free
+                    && index
+                        .tests()
+                        .iter()
+                        .find(|test| {
+                            test.file == caller.file
+                                && test.start_line == caller.start_line
+                                && test.name == caller.name
+                        })
+                        .is_some_and(|test| {
+                            super::call_identity::test_calls_only_name_other_crates(
+                                index, callee, test,
+                            )
+                        })
+            })
         })
         .collect()
 }
