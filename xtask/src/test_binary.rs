@@ -9,9 +9,8 @@
 //! `cargo build -p ripr` first.
 //!
 //! Candidate order: the `RIPR_TEST_BINARY` explicit override first, then
-//! a configured `CARGO_LLVM_COV_TARGET_DIR` (the supported coverage
-//! workflow exports this absolute path and binds the instrumented analyzer
-//! through it), then the active `CARGO_TARGET_DIR` (routed CI points it at
+//! a configured `CARGO_LLVM_COV_TARGET_DIR` (public's coverage workflow
+//! exports this absolute path and binds the instrumented analyzer through it), then the active `CARGO_TARGET_DIR` (routed CI points it at
 //! scratch), then the workspace `target/` directory. The profile follows the
 //! test build itself (`cargo test --release` looks under `release/`).
 //!
@@ -22,12 +21,17 @@
 //! its instrumented analyzer must exist or resolution fails closed, never
 //! falling back to an ordinary (uninstrumented) executable. Empty target-dir
 //! values are treated as unset. Relative target dirs resolve from the xtask
-//! package test cwd; the supported workflow avoids that ambiguity with an
-//! absolute explicit override.
+//! package test cwd; an absolute explicit override avoids that ambiguity.
 //!
 //! [`resolve_built_ripr_binary`] is the pure core and is unit-tested below
-//! against staged synthetic target layouts. The environment wrapper is covered
-//! end to end by the adopting harnesses, which execute the resolved binary.
+//! against staged synthetic target layouts.
+//!
+//! Adoption state in this repository: no harness or workflow calls this
+//! resolver yet. Public `ripr` #1800 wired it into the coverage workflow and
+//! four analyzer-spawning harnesses; the swarm coverage workflow pre-builds an
+//! ordinary analyzer (#3764) and the harnesses use `ripr_worktree_binary`.
+//! The candidate order below describes the resolver, not a workflow that
+//! exports these variables. #16128 tracks the adoption.
 
 use std::path::{Path, PathBuf};
 
