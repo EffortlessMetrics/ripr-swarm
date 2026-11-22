@@ -638,3 +638,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — infect_wildcard_discard (39)
+
+Reason:
+RIPR-SPEC-0096: public #1664 two-discard fixture input under the composed parser-shape probe families; both discard lines read static_unknown, never exposed
+
+Command:
+`cargo xtask goldens bless infect_wildcard_discard --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

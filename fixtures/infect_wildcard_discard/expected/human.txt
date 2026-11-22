@@ -2,10 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/infect_wildcard_discard/input
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 1 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 2 unclear. 2 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 3 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
 
 Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
@@ -13,8 +13,8 @@ Start here:
   File: ./src/lib.rs:2
   Static exposure: unknown (severity: note, confidence 0.50)
   Why unknown: the analysis could not determine a static exposure state
-  Gap ID (for scripts): gap:rust:src/lib.rs:process:static_unknown:static_unknown:let__=compute_fee_amount*9
-  Changed behavior: let _ = compute_fee(amount * 9);
+  Gap ID (for scripts): gap:rust:src/lib.rs:process:static_unknown:static_unknown:let___i32=compute_fee_amount*9
+  Changed behavior: let _ : i32 = compute_fee(amount * 9);
   Analyzer limit: No strong assertion was detected
   Related test: tests/process_tests.rs:4 process_returns_amount_unchanged
   Next step: Inspect the changed behavior and its existing tests; ripr has not established a test
@@ -38,10 +38,14 @@ Start here:
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast probe:src_lib.rs:static_unknown:49492955
-  ripr context --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:49492955
-  no repair start offered: ripr found 3 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  ripr explain --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast probe:src_lib.rs:static_unknown:dcb92362
+  ripr context --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:dcb92362
+  no repair start offered: ripr found 4 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 
-More:
+Hidden:
+  1 lower-priority finding(s) omitted from default human output.
+    - ./src/lib.rs:3 (unknown: static analysis limited); kind: unclear; reason: No strong assertion was detected
+  Hidden classes:
+    unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
