@@ -276,6 +276,24 @@ impl MemberCrates {
         names
     }
 
+    /// The selected library roots, root-relative as index paths are. `None`
+    /// when the library inventory is unknown; a root outside the analysis
+    /// root is left out.
+    pub(crate) fn library_root_files(&self) -> Option<Vec<PathBuf>> {
+        let read_root = self.root.as_ref()?;
+        let root = lexical(read_root);
+        let roots = self
+            .library_roots
+            .get_or_init(|| selected_library_roots(read_root))
+            .as_ref()?;
+        Some(
+            roots
+                .iter()
+                .filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf))
+                .collect(),
+        )
+    }
+
     /// The one crate identifier through which the library of the package
     /// holding `caller_file` imports the library whose crate root is
     /// `owner_root` (#11401), or `None` when that edge is not established.

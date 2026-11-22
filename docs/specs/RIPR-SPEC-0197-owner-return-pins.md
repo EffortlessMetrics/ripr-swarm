@@ -4377,6 +4377,21 @@ the owner-alone identity still verifies the test's imports and workspace crate
 names. Qualified paths retain the existing module, crate-alias and verified
 owner re-export reading; type paths and methods retain their separate handling.
 
+A path through another workspace member's re-export names the owner too
+(#15911). The shared call identity reads the library root of each member that
+the test's crate imports and that depends on the owner's library through
+exactly one `[dependencies]` name. Two top-level shapes count: `pub use
+owner_crate::module::owner;`, when `module` is the owner's own module, makes
+`member::owner(..)` and `use member::owner;` the owner; `pub use owner_crate;`
+or `pub use owner_crate as name;` makes `member::name` the owner's crate root
+wherever a crate name is read. The reading is one hop of bounded syntax and
+grants nothing when it cannot be that narrow: a root holding any glob `use`, an
+`extern crate` item, or a module or import that rebinds the dependency's name;
+a `cfg`-gated, `::`-anchored or restricted-visibility `use`; an item leaf that
+is renamed; a name more than one `use` binds; a glob import of the member in
+the test; and a re-export that reaches the owner through a second member. Those
+keep the earlier reading. Tests: `crates/ripr/tests/member_reexport_owner_call.rs`.
+
 Bare calls also consult memoized local pattern-binding facts at the captured
 call's file-absolute line. A local function pointer, closure, uninitialized
 binding later assigned a callable, or a loop/match/closure parameter cannot

@@ -192,6 +192,11 @@ pub(crate) struct CallIdentityMemos {
     /// from a crate outside the workspace. The answer depends on the file's
     /// syntax alone, so the per-(probe, test) receiver check reads it once.
     external_imports: Mutex<BTreeMap<(std::path::PathBuf, String), bool>>,
+    /// Per (owner file, owner module, owner name, test directory): the
+    /// re-exports of the owner through other members' roots (#15911). The
+    /// answer reads manifests and one root file per member, none of which
+    /// depend on the test beyond its package.
+    member_reexports: Mutex<BTreeMap<MemberReexportKey, Arc<MemberReexports>>>,
     /// Per (owner, test, source), the item bindings read from the test body
     /// (#13868). The tree walk depends on the body text, the owner name and
     /// the owner's call identity against that test, never on the seam or
@@ -842,7 +847,67 @@ struct TestScope {
     /// name nothing of the owner's crate.
     file_segments: Option<Vec<String>>,
     scopes: Option<Arc<NameScopes>>,
-    crate_names: BTreeSet<String>,
+    crate_names: CrateNames,
+}
+
+/// How a test's crate names the owner's crate: the crate identifiers
+/// themselves, and the paths another workspace member re-exports the owner
+/// or its crate under (#15911).
+#[derive(Clone, Debug, Default)]
+struct CrateNames {
+    names: BTreeSet<String>,
+    reexports: Arc<MemberReexports>,
+}
+
+impl CrateNames {
+    fn contains(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+}
+
+/// One-hop `pub use` re-exports of the owner through the library root of
+/// another workspace member the test's crate imports (#15911).
+///
+/// Bounded syntax over that member's crate root only: a facade root with any
+/// glob `use`, an `extern crate` item, a module or import that rebinds the
+/// owner's crate name, a `cfg`-gated or renamed item re-export, or a name
+/// more than one `use` binds yields nothing for that name, and a chain
+/// through a second member is never followed.
+#[derive(Debug, Default)]
+pub(crate) struct MemberReexports {
+    /// `[member, name]` paths that name the owner's crate root
+    /// (`pub use owner_crate as name;` in `member`'s root).
+    crates: Vec<Vec<String>>,
+    /// Members whose root re-exports the owner itself under its own name
+    /// (`pub use owner_crate::module::owner;`), with the owner's module.
+    items: Vec<(String, Vec<String>)>,
+}
+
+impl MemberReexports {
+    /// The owner-crate module `path` names through a crate re-export.
+    fn crate_module(&self, path: &[String], scope: &NameScope) -> Option<Vec<String>> {
+        self.crates
+            .iter()
+            .find(|prefix| path.starts_with(prefix))
+            .filter(|prefix| {
+                !prefix
+                    .first()
+                    .is_some_and(|member| crate_name_rebound(scope, member))
+            })
+            .map(|prefix| path[prefix.len()..].to_vec())
+    }
+
+    /// The owner's module when `qualifier` is exactly a member whose root
+    /// re-exports the owner: `member::owner(..)` or `use member::owner;`.
+    fn item_module(&self, qualifier: &[String], scope: &NameScope) -> Option<Vec<String>> {
+        let [member] = qualifier else {
+            return None;
+        };
+        self.items
+            .iter()
+            .find(|(name, _)| name == member && !crate_name_rebound(scope, member))
+            .map(|(_, module)| module.clone())
+    }
 }
 
 impl OwnerCallIdentity {
@@ -898,7 +963,7 @@ impl OwnerCallIdentity {
         let scope = TestScope {
             file_segments,
             scopes: self.name_scopes(caller, index),
-            crate_names: BTreeSet::new(),
+            crate_names: CrateNames::default(),
         };
         self.target_of(&self.resolve_spelled(qualifier, &scope))
     }
@@ -1146,7 +1211,16 @@ impl OwnerCallIdentity {
         TestScope {
             file_segments: file_module_segments_in(index, &test.file).filter(|_| same_crate),
             scopes,
-            crate_names: self.own_crate_names(test, index),
+            crate_names: CrateNames {
+                names: self.own_crate_names(test, index),
+                reexports: member_reexports(
+                    index,
+                    &self.owner_file,
+                    self.definitions.first().and_then(Option::as_deref),
+                    &self.name,
+                    test,
+                ),
+            },
         }
     }
 
@@ -1203,7 +1277,7 @@ impl OwnerCallIdentity {
         &self,
         file_segments: Option<&[String]>,
         scopes: &NameScopes,
-        crate_names: &BTreeSet<String>,
+        crate_names: &CrateNames,
     ) -> Matches {
         let name = self.name.as_str();
         let mut from_globs = Matches::none();
@@ -1226,12 +1300,13 @@ impl OwnerCallIdentity {
                                 import_scope.imports.retain(|import| {
                                     !matches!(&import.binding, UseBinding::Path(bound) if bound == path)
                                 });
-                                self.matches_module(use_target(
-                                    module,
-                                    base,
-                                    &import_scope,
-                                    crate_names,
-                                ))
+                                // `use member::owner;` through the member's own
+                                // re-export of the owner (#15911).
+                                self.matches_module(
+                                    use_target(module, base, &import_scope, crate_names).or_else(
+                                        || crate_names.reexports.item_module(module, &import_scope),
+                                    ),
+                                )
                             }
                             _ => Matches::Any,
                         },
@@ -1304,7 +1379,7 @@ impl OwnerCallIdentity {
         segments: &[String],
         file_segments: Option<&[String]>,
         scopes: &NameScopes,
-        crate_names: &BTreeSet<String>,
+        crate_names: &CrateNames,
     ) -> Matches {
         let Some((first, rest)) = segments.split_first() else {
             return Matches::Any;
@@ -1388,7 +1463,25 @@ impl OwnerCallIdentity {
         let named = if by_crate_name {
             self.matches_module(Some(rest.to_vec()))
         } else {
-            Matches::none()
+            // `member::owner(..)` or `member::name::..::owner(..)` through
+            // that member's re-export of the owner or of its crate (#15911).
+            // No walked scope bound `first`; a scope further out that
+            // rebinds it still fails closed.
+            let unbound = scopes
+                .scopes
+                .iter()
+                .all(|scope| !crate_name_rebound(scope, first));
+            scopes
+                .scopes
+                .first()
+                .filter(|_| unbound)
+                .and_then(|scope| {
+                    crate_names
+                        .reexports
+                        .crate_module(segments, scope)
+                        .or_else(|| crate_names.reexports.item_module(segments, scope))
+                })
+                .map_or_else(Matches::none, |module| self.matches_module(Some(module)))
         };
         match from_globs.union(named) {
             // Nothing placed was named: the segment is bound by nothing
@@ -1443,7 +1536,7 @@ fn use_target(
     path: &[String],
     base: Option<&[String]>,
     scope: &NameScope,
-    crate_names: &BTreeSet<String>,
+    crate_names: &CrateNames,
 ) -> Option<Vec<String>> {
     let first = path.first()?;
     match first.as_str() {
@@ -1453,7 +1546,7 @@ fn use_target(
         _ if crate_names.contains(first) && !crate_name_rebound(scope, first) => {
             Some(path[1..].to_vec())
         }
-        _ => None,
+        _ => crate_names.reexports.crate_module(path, scope),
     }
 }
 
@@ -2384,7 +2477,7 @@ impl OwnerCallIdentity {
                 }
             }
         }
-        if context.crate_names.iter().any(|name| {
+        if context.crate_names.names.iter().any(|name| {
             scopes
                 .scopes
                 .iter()
@@ -3365,6 +3458,177 @@ pub(in crate::analysis) fn production_text_calls_owner(
     text_calls_owner(index, owner, &test, text)
 }
 
+/// Memo key for [`member_reexports`].
+type MemberReexportKey = (PathBuf, Option<Vec<String>>, String, PathBuf);
+
+/// The re-exports of the owner through the library roots of other workspace
+/// members that `test`'s crate imports (#15911). Empty unless the owner's
+/// crate root and the library inventory are established; each member must
+/// depend on the owner's library through exactly one `[dependencies]` name.
+fn member_reexports(
+    index: &RustIndex,
+    owner_file: &Path,
+    owner_module: Option<&[String]>,
+    owner_name: &str,
+    test: &TestSummary,
+) -> Arc<MemberReexports> {
+    let key: MemberReexportKey = (
+        owner_file.to_path_buf(),
+        owner_module.map(<[String]>::to_vec),
+        owner_name.to_string(),
+        test.file.parent().unwrap_or(Path::new("")).to_path_buf(),
+    );
+    let memo = &index.call_identity_memos.member_reexports;
+    if let Some(known) = memo.lock().ok().and_then(|memo| memo.get(&key).cloned()) {
+        return known;
+    }
+    let found = Arc::new(
+        read_member_reexports(index, owner_file, owner_module, owner_name, test)
+            .unwrap_or_default(),
+    );
+    if let Ok(mut memo) = memo.lock() {
+        memo.insert(key, Arc::clone(&found));
+    }
+    found
+}
+
+fn read_member_reexports(
+    index: &RustIndex,
+    owner_file: &Path,
+    owner_module: Option<&[String]>,
+    owner_name: &str,
+    test: &TestSummary,
+) -> Option<MemberReexports> {
+    let owner_root = super::owner_pin::target_root(owner_file, index, &BTreeSet::new())?;
+    let test_package = package_key_in(index, &test.file);
+    let unit_test = !integration_test_root(index, &test.file);
+    let name = owner_name.trim_start_matches("r#");
+    let mut found = MemberReexports::default();
+    for library in index.member_crates.library_root_files()? {
+        if library == owner_root {
+            continue;
+        }
+        // A unit test composed into the member's own library cannot name
+        // that library by its crate name.
+        if unit_test && package_key_in(index, &library) == test_package {
+            continue;
+        }
+        let Some(owner_as) = index
+            .member_crates
+            .library_dependency_name(&library, &owner_root)
+        else {
+            continue;
+        };
+        let members = index.member_crates.import_names(&test.file, &library);
+        if members.is_empty() {
+            continue;
+        }
+        let Some(root) = index.files().get(&library) else {
+            continue;
+        };
+        let Some(exports) = root_reexports(&root.data().source, &owner_as, name) else {
+            continue;
+        };
+        for member in members {
+            for binder in &exports.crate_binders {
+                found.crates.push(vec![member.clone(), binder.clone()]);
+            }
+            if let Some(module) = exports
+                .item_module
+                .as_deref()
+                .filter(|module| Some(*module) == owner_module)
+            {
+                found.items.push((member, module.to_vec()));
+            }
+        }
+    }
+    Some(found)
+}
+
+/// What one library root re-exports of the crate it names `owner_as`.
+struct RootReexports {
+    /// Names the root binds to the crate itself: `pub use owner_as;` or
+    /// `pub use owner_as as name;`.
+    crate_binders: Vec<String>,
+    /// The module of `pub use owner_as::module::name;`, when that is the one
+    /// `use` in the root binding `name`.
+    item_module: Option<Vec<String>>,
+}
+
+/// The top-level `pub use` re-exports in a library root's `source` of the
+/// dependency it spells `owner_as`. `None` when the root cannot be read this
+/// narrowly: it does not parse cleanly, holds a glob `use` (which may bring
+/// a module of the dependency's name into scope) or an `extern crate` item,
+/// or declares a module or imports another item under `owner_as`. A binder
+/// counts only when it is the single `use` leaf of its name, plainly `pub`,
+/// unconditional and not `::`-anchored; an item leaf must also be unrenamed.
+fn root_reexports(source: &str, owner_as: &str, name: &str) -> Option<RootReexports> {
+    use ra_ap_syntax::AstNode;
+    use ra_ap_syntax::ast;
+    use ra_ap_syntax::ast::{HasModuleItem, HasName, HasVisibility};
+    let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+    let tree = parse.tree();
+    // (bound name, path, renamed, exported unconditionally)
+    let mut leaves: Vec<(String, Vec<String>, bool, bool)> = Vec::new();
+    for item in tree.items() {
+        match item {
+            ast::Item::ExternCrate(_) => return None,
+            ast::Item::Module(module)
+                if module
+                    .name()
+                    .is_some_and(|module| module.text() == owner_as) =>
+            {
+                return None;
+            }
+            ast::Item::Use(use_item) => {
+                let public = use_item
+                    .visibility()
+                    .is_some_and(|visibility| visibility.syntax().text() == "pub");
+                let exported = public && !super::owner_pin::has_cfg_attr(&use_item);
+                let mut expanded = Vec::new();
+                expand_use_tree(&use_item.use_tree()?, &[], false, &mut expanded);
+                for (path, alias, external) in expanded {
+                    let last = path.last()?;
+                    if last == "*" {
+                        return None;
+                    }
+                    let bound = alias.clone().unwrap_or_else(|| last.clone());
+                    leaves.push((bound, path, alias.is_some(), exported && !external));
+                }
+            }
+            _ => {}
+        }
+    }
+    let sole = |bound: &str| {
+        let mut binders = leaves.iter().filter(|leaf| leaf.0 == bound);
+        binders.next().filter(|_| binders.next().is_none())
+    };
+    // `owner_as` must still name the dependency inside the root: its only
+    // import there, if any, is the crate itself.
+    if leaves
+        .iter()
+        .any(|(bound, path, ..)| bound == owner_as && path.as_slice() != [owner_as])
+    {
+        return None;
+    }
+    let crate_binders = leaves
+        .iter()
+        .filter(|(bound, path, _, exported)| {
+            *exported && path.as_slice() == [owner_as] && sole(bound).is_some()
+        })
+        .map(|(bound, ..)| bound.clone())
+        .collect();
+    let item_module = sole(name).and_then(|(_, path, renamed, exported)| {
+        let (first, rest) = path.split_first()?;
+        let (last, module) = rest.split_last()?;
+        (*exported && !renamed && first == owner_as && last == name).then(|| module.to_vec())
+    });
+    Some(RootReexports {
+        crate_binders,
+        item_module,
+    })
+}
+
 /// [`OwnerCallIdentity::own_crate_names`] for an owner given by its file,
 /// package and crate class.
 fn own_crate_names_of(
@@ -3858,6 +4122,7 @@ pub(super) fn name_bound_outside_owner_crate(
         return true;
     }
     let in_owner_crate = scope.file_segments.is_some();
+    let reexports = Arc::clone(&scope.crate_names.reexports);
     // Mirror `resolve_bare`: the nearest scope binding the name wins, and
     // only an explicit path it cannot place counts against admission.
     let Some(scope) = scopes.scopes.iter().find(|scope| {
@@ -3872,6 +4137,16 @@ pub(super) fn name_bound_outside_owner_crate(
             UseBinding::Path(path) | UseBinding::Renamed(path) => path,
             UseBinding::Opaque => return false,
         };
+        // Another member's re-export of the owner, or of the owner's crate,
+        // names the owner (#15911).
+        if matches!(binding, UseBinding::Path(_))
+            && path.split_last().is_some_and(|(_, module)| {
+                reexports.crate_module(module, scope).is_some()
+                    || reexports.item_module(module, scope).is_some()
+            })
+        {
+            return false;
+        }
         path.first().is_some_and(|first| {
             // `crate::`/`self::` name the owner's modules only from a file
             // composed into the owner's own crate; from another crate (an
@@ -4008,7 +4283,7 @@ fn renamed_path_places_another_function(
     path: &[String],
     base: Option<&[String]>,
     scope: &NameScope,
-    crate_names: &BTreeSet<String>,
+    crate_names: &CrateNames,
 ) -> bool {
     let Some((last, module)) = path.split_last() else {
         return false;
