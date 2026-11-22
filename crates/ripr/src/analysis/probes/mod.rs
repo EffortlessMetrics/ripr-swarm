@@ -14,6 +14,7 @@ mod path_only_argument;
 mod propagation_boundary;
 mod repo;
 mod self_type_respelling;
+mod subprocess;
 mod unchanged_code_line;
 mod verification_erased;
 
