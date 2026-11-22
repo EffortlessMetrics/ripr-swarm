@@ -187,6 +187,9 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::ReleaseGithubTransactionObserve(args) => {
             super::release_github_transaction::observe_command(&args)
         }
+        XtaskCommand::ReleaseCratesIoTransactionRehearse(args) => {
+            super::release_crates_io_transaction::rehearse_command(&args)
+        }
         XtaskCommand::ReleaseCratesIoTransactionObserve(args) => {
             super::release_crates_io_transaction::observe_command(&args)
         }

@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Add the driver and receipt of the crates.io release transaction and `cargo xtask release-crates-io-transaction-rehearse`, which runs the whole transaction against an in-memory registry with optional fault injection. A package is uploaded at most once, a lost or failed upload is held and never retried, and a dependent waits until its dependency reads back exact. Nothing here uploads to crates.io ([ripr#1649](https://github.com/EffortlessMetrics/ripr/issues/1649)).
