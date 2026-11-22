@@ -2034,3 +2034,11 @@ path = "docs/specs/RIPR-SPEC-0455-dx-scoreboard-generated-recall-rows.md"
 status = "proposed"
 owner = "test-infra"
 standalone_reason = "Pins the generated recall-of-missed and no-seam DX scoreboard rows so the #12900 mutation spot-check measures are produced by the report generator rather than hand-calculated (#12900)."
+
+[[artifact]]
+id = "RIPR-SPEC-0456"
+kind = "spec"
+path = "docs/specs/RIPR-SPEC-0456-bounded-subprocess-adapter-boundary.md"
+status = "accepted"
+owner = "analysis"
+standalone_reason = "Bounded literal allowlisted subprocess adapters with argument, timeout, captured-output, and cleanup evidence use the existing side_effect probe family; dynamic, shell, and unbounded commands retain strict exposure behavior. Public ripr RIPR-SPEC-0178 (#1455), carried under the next free swarm identifier by the history import because swarm had independently allocated 0178."

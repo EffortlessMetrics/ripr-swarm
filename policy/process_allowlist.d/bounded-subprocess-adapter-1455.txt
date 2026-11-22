@@ -1,0 +1,1 @@
+crates/ripr/src/analysis/probes/subprocess.rs|Command::new|9|analysis/probes|RIPR-SPEC-0456 (public ripr #1455): the bounded subprocess adapter recognizer inspects source text and parsed fixture bodies for one literal allowlisted command; it does not execute a subprocess or broaden the runtime command surface.

@@ -25,6 +25,7 @@ use super::lexical::{
     classify_changed_line, classify_changed_line_against, is_accumulator_rewrite_of,
 };
 use super::macro_definition::MacroMap;
+use super::subprocess::bounded_subprocess_family;
 use crate::analysis::diagnostic_origin::ParserByteSpan;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::{attributes_require_test, split_leading_attribute};
@@ -512,6 +513,22 @@ pub(crate) fn probes_for_file_with_relations(
             continue;
         }
         if opens_new_function_with_added_body(index, changed, added_index, &signature_cx) {
+            continue;
+        }
+        // RIPR-SPEC-0456 (public ripr #1455): a bounded literal allowlisted
+        // subprocess adapter is recognized ahead of the parser-shape pipeline so
+        // the adapter family is not reclassified by generic syntax shapes.
+        if let Some(family) =
+            bounded_subprocess_family(index, &changed.path, added.new_side_line, text)
+        {
+            let before = removed_before(added.new_side_line, text, changed, &added_run_starts);
+            probes.push(SeededProbe::from_probe(build_probe(
+                &build_context,
+                added,
+                family,
+                before,
+                Some(text.to_string()),
+            )));
             continue;
         }
         if let Some(carrier) =

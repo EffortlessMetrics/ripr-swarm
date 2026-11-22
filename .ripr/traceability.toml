@@ -10350,6 +10350,32 @@ metrics = [
 ]
 
 [[behavior]]
+id = "RIPR-SPEC-0456"
+name = "bounded subprocess adapter boundary"
+spec = "docs/specs/RIPR-SPEC-0456-bounded-subprocess-adapter-boundary.md"
+tests = [
+  "crates/ripr/src/analysis/probes/subprocess.rs::tests::bounded_literal_curl_adapter_is_an_observable_effect",
+  "crates/ripr/src/analysis/probes/subprocess.rs::tests::dynamic_or_shell_commands_remain_unclassified",
+  "crates/ripr/src/analysis/probes/subprocess.rs::tests::a_line_that_builds_no_subprocess_is_left_to_the_ordinary_path",
+  "crates/ripr/src/analysis/probes/subprocess.rs::tests::probes_for_file_emits_side_effect_for_bounded_adapter_line",
+  "crates/ripr/src/analysis/probes/subprocess.rs::tests::probes_for_file_keeps_the_ordinary_family_for_a_dynamic_command",
+]
+fixtures = [
+  "crates/ripr/src/analysis/probes/subprocess.rs",
+]
+code = [
+  "crates/ripr/src/analysis/probes/subprocess.rs",
+  "crates/ripr/src/analysis/probes/diff.rs",
+]
+outputs = [
+  "docs/STATIC_EXPOSURE_MODEL.md",
+  "docs/specs/RIPR-SPEC-0456-bounded-subprocess-adapter-boundary.md",
+]
+metrics = [
+  "unit_test_pass_rate",
+]
+
+[[behavior]]
 id = "RIPR-SPEC-0453"
 name = "source-promotion exact-head CI contract"
 spec = "docs/specs/RIPR-SPEC-0453-source-promotion-ci-contract.md"
