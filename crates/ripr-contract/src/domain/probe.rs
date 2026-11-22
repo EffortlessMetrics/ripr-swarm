@@ -1093,6 +1093,17 @@ pub struct Finding {
     /// Neither is a candidate edit target.
     #[serde(default)]
     pub source_currentness: SourceCurrentness,
+    /// Old-file (base revision) line number of the source this finding is
+    /// about, for a finding on code the diff removed (#15335). The producer
+    /// sets it from the diff's removed line when it can name exactly one;
+    /// `None` for a candidate-side finding, and for a removed line whose old
+    /// position the producer could not single out. `probe.location` stays the
+    /// current-file position for every finding, because editor and SARIF
+    /// consumers need a line that exists in the candidate.
+    /// Omitted from serialized `Finding` when `None`; a missing field in an
+    /// older artifact deserializes as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_line: Option<usize>,
     /// Typed analysis scope of the run that produced this finding (#5531).
     /// Required in every construction (no `Default` is applied by struct
     /// literals), so a producer must state its scope; repo-mode producers
@@ -1757,6 +1768,7 @@ mod decision_helper_tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 

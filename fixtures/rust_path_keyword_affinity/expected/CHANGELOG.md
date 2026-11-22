@@ -203,3 +203,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_path_keyword_affinity (17)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless rust_path_keyword_affinity --reason "..."`
+
+Updated:
+- `expected/check.json`

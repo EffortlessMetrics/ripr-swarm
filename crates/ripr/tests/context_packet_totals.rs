@@ -163,6 +163,7 @@ fn sample_finding() -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: ripr::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 

@@ -176,3 +176,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — returned_comparison_rival_import (15)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless returned_comparison_rival_import --reason "..."`
+
+Updated:
+- `expected/check.json`

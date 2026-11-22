@@ -219,6 +219,7 @@ pub(crate) fn unsupported_syntax_finding(
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness,
+        base_line: None,
     }
 }
 
@@ -319,6 +320,7 @@ pub(crate) fn enum_member_finding(
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness,
+        base_line: None,
     }
 }
 

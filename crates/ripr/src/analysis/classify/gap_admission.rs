@@ -1514,6 +1514,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 

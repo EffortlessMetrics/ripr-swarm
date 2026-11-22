@@ -3597,6 +3597,8 @@ impl RustAdapter {
                                 changed,
                                 &seeded.probe,
                             );
+                        finding.base_line =
+                            analysis_probes::resolve_probe_base_line(changed, &seeded.probe);
                         panicked_files.insert(changed.path.clone());
                         push_retained_finding(&mut findings, finding);
                         continue;
@@ -3610,6 +3612,8 @@ impl RustAdapter {
                 // evidence that seeded the probe, before any limitation shaping.
                 finding.source_currentness =
                     analysis_probes::resolve_probe_source_currentness(changed, &probe);
+                // #15335: the old-file line of a removed line, read from the diff.
+                finding.base_line = analysis_probes::resolve_probe_base_line(changed, &probe);
                 // `language_status` is omitted for Rust per RIPR-SPEC-0026.
                 // RIPR-SPEC-0114: when the direct-call classifier finds no related
                 // test (no_static_path + empty related_tests), run the bounded
@@ -9689,6 +9693,7 @@ fn absent_delimiter_boundary_returns_head() {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 

@@ -299,3 +299,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_json_effectful_operand (25)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_effectful_operand --reason "..."`
+
+Updated:
+- `expected/check.json`

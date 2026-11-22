@@ -119,6 +119,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 4,
       "source_currentness": "base_deleted"
     },
     {
@@ -232,6 +233,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 4,
       "source_currentness": "base_deleted"
     },
     {
@@ -332,6 +334,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 9,
       "source_currentness": "base_deleted"
     },
     {
@@ -433,6 +436,7 @@
       "recommended_next_step": "",
       "suggested_next_action": "",
       "language": "rust",
+      "base_line": 9,
       "source_currentness": "base_deleted"
     }
   ]

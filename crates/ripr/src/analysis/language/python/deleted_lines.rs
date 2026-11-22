@@ -191,6 +191,8 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
         } else {
             SourceCurrentness::BaseDeleted
         };
+        // #15335: the old-file line; the location keeps the current-file position.
+        finding.base_line = Some(removed.line);
         finding.probe.before = Some(removed.text.clone());
         finding.probe.after = None;
         let key = collision_rank_key(&finding.probe.id.0, &owner.symbol_id().0, &normalized);

@@ -1340,6 +1340,7 @@ pub(crate) fn test_finding() -> Result<Finding, String> {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     })
 }
 

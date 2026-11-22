@@ -45,3 +45,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — match_arm_let_bound_returned_bare_credited (5)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless match_arm_let_bound_returned_bare_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

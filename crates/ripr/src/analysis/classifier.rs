@@ -565,6 +565,7 @@ pub(in crate::analysis) fn classification_incomplete_finding(probe: &Probe) -> F
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: SourceCurrentness::UnresolvedSubject,
+        base_line: None,
     }
 }
 

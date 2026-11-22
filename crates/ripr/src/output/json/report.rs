@@ -1224,6 +1224,12 @@ fn finding_json_with_config_and_counts(
     if let Some(alignment_reason) = &finding.alignment_reason {
         field(out, indent + 1, "alignment_reason", alignment_reason, true);
     }
+    // #15335: the old-file line of a finding on removed code. `probe.line`
+    // stays the current-file position; this optional field is present only
+    // when the producer named exactly one removed line.
+    if let Some(base_line) = finding.base_line {
+        number_field(out, indent + 1, "base_line", base_line, true);
+    }
     // Producer-owned source-currentness disposition (#3280): always
     // emitted, with `unresolved_subject` as the explicit unknown for
     // producers that do not resolve it.
@@ -2275,6 +2281,7 @@ mod evidence_path_separator_tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 

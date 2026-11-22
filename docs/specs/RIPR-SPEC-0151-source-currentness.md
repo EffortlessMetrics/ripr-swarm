@@ -69,6 +69,20 @@ Re-coordinating deleted-side evidence — base-side identity, consumer
 projections, and edit-target suppression — is the #3212 projection
 slice.
 
+A finding on removed code also carries `base_line`, the old-file line of the
+removed source (#15335). The location coordinate above is shared by every
+line of one removed run, so it cannot tell two removed statements apart;
+`base_line` can. Rust reads it from the diff: the removed line at the probe's
+coordinate whose trimmed text is the probe's `before`. When two removed lines
+of one run have the same text the probe cannot be matched to one of them and
+`base_line` is absent, never guessed. Python and TypeScript deleted-line
+records set it from the removed line they were built from. A
+`candidate_current` finding never carries it. Check JSON emits it as an
+optional integer directly before `source_currentness`; the removal-only rows
+of the human check output print it as `(old line N)` (RIPR-SPEC-0122). SARIF,
+GitHub annotations, LSP diagnostics and `--at FILE:LINE` selection keep using
+the location coordinate, which names a line that exists in the candidate.
+
 ## Required Evidence
 
 - The check JSON findings array carries `source_currentness` on every
@@ -105,6 +119,10 @@ slice.
   new-side coordinate.
 - Reject: guessing currentness for a preview-language finding or an
   evidence-less shape; those stay `unresolved_subject`.
+- Accept: two statements removed together report the same `probe.line` and
+  different `base_line` values, each the statement's old-file line.
+- Reject: a `base_line` on a `candidate_current` finding, or on a removed
+  line that shares its text with another line of the same removed run.
 
 ## Test Mapping
 
@@ -121,6 +139,12 @@ source reached through a symlink out of the root is not;
 the changed-file count includes only files the diff adds a line to. The
 re-blessed golden corpus (176 fixtures) carries the field on every
 finding with no other behavioral delta.
+
+`removed_probe_base_line_is_the_old_file_line` and
+`base_line_is_withheld_when_it_cannot_be_singled_out` in the same module pin
+the Rust `base_line` rule. `crates/ripr/tests/cli_smoke/removed_base_line.rs`
+drives the real binary over a two-statement removal in Rust, Python and
+TypeScript and reads `base_line` from check JSON and the human rows.
 
 ## Non-Goals
 

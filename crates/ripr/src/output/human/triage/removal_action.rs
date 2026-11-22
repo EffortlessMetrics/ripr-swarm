@@ -57,10 +57,17 @@ pub(super) fn removal_only_rows(root: &std::path::Path, omitted: &[&Finding]) ->
         } else {
             format!(" `{}`", code.replace('`', "'"))
         };
+        // #15335: the old-file line when the producer named one. A finding
+        // without it keeps the current-file position, labelled as such, so a
+        // reader never takes a projected line for an old one.
+        let line = match finding.base_line {
+            Some(old) => format!(" (old line {old})"),
+            None => format!(" (current line {})", finding.probe.location.line),
+        };
         let row = format!(
-            "    - {}:{}{} (kind: {}): {}\n",
+            "    - {}{}{} (kind: {}): {}\n",
             crate::output::path::human_location_text(root, &finding.probe.location.file),
-            finding.probe.location.line,
+            line,
             subject,
             // The same line can carry two findings; the kind tells them apart.
             super::super::evidence_lines::plain_probe_family(&finding.probe.family),
@@ -70,9 +77,8 @@ pub(super) fn removal_only_rows(root: &std::path::Path, omitted: &[&Finding]) ->
             rows.push(row);
         }
     }
-    let mut out = String::from(
-        "  Removed code (static evidence on the old lines, not a test result; each location is where the code stood in the current file):\n",
-    );
+    let mut out =
+        String::from("  Removed code (static evidence on the old lines, not a test result):\n");
     for row in rows.iter().take(REMOVED_ROW_LIMIT) {
         out.push_str(row);
     }
@@ -199,20 +205,40 @@ mod tests {
 
     #[test]
     fn removed_rows_name_the_code_and_what_tests_show() {
-        let guard = removed_at(2, "if percent < 0:", ExposureClass::WeaklyExposed);
-        let raise = removed_at(
-            3,
+        // Both removed lines project onto current line 2; the old lines differ.
+        let mut guard = removed_at(2, "if percent < 0:", ExposureClass::WeaklyExposed);
+        guard.base_line = Some(14);
+        let mut raise = removed_at(
+            2,
             "raise ValueError(\"negative\")",
             ExposureClass::ReachableUnrevealed,
         );
+        raise.base_line = Some(15);
         let unclear = removed_at(9, "", ExposureClass::StaticUnknown);
         let rows = removal_only_rows(std::path::Path::new("."), &[&guard, &raise, &unclear]);
         assert_eq!(
             rows.as_deref(),
             Some(
-                "  Removed code (static evidence on the old lines, not a test result; each location is where the code stood in the current file):\n    - src/lib.rs:2 `if percent < 0:` (kind: unclear): tests reach it but check it only loosely\n    - src/lib.rs:3 `raise ValueError(\"negative\")` (kind: unclear): tests reach it but none appears to check it\n    - src/lib.rs:9 (kind: unclear): ripr could not tell whether a test checks it (analysis limited, not a verdict)\n"
+                "  Removed code (static evidence on the old lines, not a test result):\n    - src/lib.rs (old line 14) `if percent < 0:` (kind: unclear): tests reach it but check it only loosely\n    - src/lib.rs (old line 15) `raise ValueError(\"negative\")` (kind: unclear): tests reach it but none appears to check it\n    - src/lib.rs (current line 9) (kind: unclear): ripr could not tell whether a test checks it (analysis limited, not a verdict)\n"
             )
         );
+    }
+
+    /// #15335: `base_line` is additive on the serialized finding. It is left
+    /// out when absent, so an artifact written before the field existed and
+    /// one written now for a candidate-side finding read back the same.
+    #[test]
+    fn base_line_is_omitted_when_absent_and_reads_back() -> Result<(), serde_json::Error> {
+        let mut finding = removed(ExposureClass::WeaklyExposed);
+        let absent = serde_json::to_value(&finding)?;
+        assert!(absent.get("base_line").is_none(), "{absent}");
+        assert_eq!(serde_json::from_value::<Finding>(absent)?, finding);
+
+        finding.base_line = Some(15);
+        let present = serde_json::to_value(&finding)?;
+        assert_eq!(present["base_line"], 15, "{present}");
+        assert_eq!(serde_json::from_value::<Finding>(present)?, finding);
+        Ok(())
     }
 
     #[test]

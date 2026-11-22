@@ -2977,6 +2977,27 @@ pub(crate) fn resolve_probe_source_currentness(
     }
 }
 
+/// The old-file line of a removed-only probe's source (#15335).
+///
+/// A removed-only probe keeps the projected current-file coordinate in its
+/// location, and every line of one removed run shares that coordinate. The
+/// old line is read back from the diff: the removed line at the probe's
+/// coordinate whose trimmed text is the probe's `before`. Two removed lines
+/// with the same text in one run cannot be told apart from the probe, so
+/// that case, a candidate-side probe and a probe with no match all return
+/// `None` instead of guessing.
+pub(crate) fn resolve_probe_base_line(changed: &ChangedFile, probe: &Probe) -> Option<usize> {
+    if probe.after.is_some() {
+        return None;
+    }
+    let before = probe.before.as_deref()?.trim();
+    let mut matches = changed.removed_lines.iter().filter(|removed| {
+        removed.new_side_line == probe.location.line && removed.text.trim() == before
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first.line)
+}
+
 // A removed line and an added line are considered a plausible pairing only
 // when their new-file coordinates are adjacent. Compare `new_side_line` (not
 // `line`, the old-side coordinate) on both sides: `new_side_line` is the
@@ -8625,6 +8646,76 @@ mod source_currentness_tests {
             resolve_probe_source_currentness(&changed, probe),
             SourceCurrentness::BaseDeleted
         );
+        Ok(())
+    }
+
+    /// #15335: the old line comes from the diff, not from the projected
+    /// current-file coordinate every line of a removed run shares.
+    #[test]
+    fn removed_probe_base_line_is_the_old_file_line() -> Result<(), String> {
+        let mut changed = removed_only_changed(29, 13, "events.publish(invoice);");
+        changed.removed_lines.push(ChangedLine {
+            line: 30,
+            new_side_line: 13,
+            text: "ledger.persist(invoice);".to_string(),
+        });
+        let index = RustIndex::default();
+        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
+        let line_of = |text: &str| {
+            probes
+                .iter()
+                .find(|probe| probe.after.is_none() && probe.before.as_deref() == Some(text))
+                .map(|probe| {
+                    (
+                        probe.location.line,
+                        resolve_probe_base_line(&changed, probe),
+                    )
+                })
+        };
+        assert_eq!(
+            line_of("events.publish(invoice);"),
+            Some((13, Some(29))),
+            "{probes:?}"
+        );
+        assert_eq!(
+            line_of("ledger.persist(invoice);"),
+            Some((13, Some(30))),
+            "{probes:?}"
+        );
+        Ok(())
+    }
+
+    /// Two removed lines with the same text in one run cannot be told apart
+    /// from the probe, and a candidate-side probe has no old line to name.
+    #[test]
+    fn base_line_is_withheld_when_it_cannot_be_singled_out() -> Result<(), String> {
+        let mut twice = removed_only_changed(29, 13, "events.publish(invoice);");
+        twice.removed_lines.push(ChangedLine {
+            line: 30,
+            new_side_line: 13,
+            text: "events.publish(invoice);".to_string(),
+        });
+        let index = RustIndex::default();
+        let probes = probes_for_file(Path::new("workspace"), &twice, &index);
+        let Some(removed) = probes.iter().find(|probe| probe.after.is_none()) else {
+            return Err("removed-only probe expected".to_string());
+        };
+        assert_eq!(resolve_probe_base_line(&twice, removed), None);
+
+        let added = ChangedFile {
+            path: PathBuf::from("src/lib.rs"),
+            added_lines: vec![ChangedLine {
+                line: 7,
+                new_side_line: 7,
+                text: "events.publish(invoice);".to_string(),
+            }],
+            removed_lines: vec![],
+        };
+        let probes = probes_for_file(Path::new("workspace"), &added, &index);
+        let Some(current) = probes.first() else {
+            return Err("added probe expected".to_string());
+        };
+        assert_eq!(resolve_probe_base_line(&added, current), None);
         Ok(())
     }
 

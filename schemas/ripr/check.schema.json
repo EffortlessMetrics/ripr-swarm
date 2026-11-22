@@ -665,6 +665,11 @@
         "observed_sink": { "type": "string" },
         "oracle_alignment": { "type": "string" },
         "alignment_reason": { "type": "string" },
+        "base_line": {
+          "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position.",
+          "type": "integer",
+          "minimum": 1
+        },
         "source_currentness": { "$ref": "#/$defs/source_currentness" }
       }
     },

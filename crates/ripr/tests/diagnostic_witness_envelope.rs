@@ -84,6 +84,7 @@ fn finding() -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: SourceCurrentness::UnresolvedSubject,
+        base_line: None,
     }
 }
 

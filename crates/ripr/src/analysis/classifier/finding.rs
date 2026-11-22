@@ -397,6 +397,7 @@ pub(in crate::analysis) fn build_finding_with_origins(
         // evidence; this constructor has none, so the disposition stays the
         // explicit unknown (#3280).
         source_currentness: crate::domain::SourceCurrentness::UnresolvedSubject,
+        base_line: None,
     };
     let receipt =
         origins.and_then(|_| crate::value_origins::ValueOrigins::prepare(&finding, files));
