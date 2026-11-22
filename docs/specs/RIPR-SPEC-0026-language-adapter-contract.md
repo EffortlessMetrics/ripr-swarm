@@ -183,7 +183,11 @@ a `package.json` with JavaScript or TypeScript source at the root or under
 `src/`, `test/` or `tests/`, whether or not a Python project marker is also
 present (#11336). A `packages/`, `apps/`, `libs/` or `libraries/` child shaped
 that way selects it too, which is how a JavaScript-only workspace is selected
-(#15914). Beside a `Cargo.toml`, only the root and `src/` count, since
+(#15914). A running language server reloads the detected languages when one
+of these inputs appears or disappears, below the root as well as at it
+(#15988): the path rule beside the detector
+(`nested_typescript_detection_input`) names the nested inputs, and the
+watcher registers globs for them. Beside a `Cargo.toml`, only the root and `src/` count, since
 Rust `tests/` hold integration tests and fixtures (#11418). A binary built without
 `lang-typescript` ignores the detector silently. A
 `--languages rust,typescript` CLI flag overrides config when needed.

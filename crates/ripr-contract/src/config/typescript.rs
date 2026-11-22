@@ -475,6 +475,86 @@ fn detect_nested_typescript_package(root: &Path) -> bool {
     })
 }
 
+/// Which nested detection input a path below the root is.
+#[cfg(any(feature = "lang-typescript", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NestedDetectionInput {
+    /// A package's `tsconfig.json` or `jsconfig.json`.
+    ProjectMarker,
+    /// Detectable TypeScript source below a package's `src`/`tests`.
+    TypescriptSource,
+    /// A container package's `package.json`, or its JavaScript or TypeScript
+    /// source at the package root or below `src`/`test`/`tests`.
+    PackageLedPresence,
+}
+
+/// The path form of [`detect_nested_typescript_package`]: whether a file at
+/// these root-relative components is one of the inputs that function reads,
+/// so a file watcher reloads on exactly the paths that can change its answer
+/// (#15988). Names only; nothing is read, so a deleted file classifies like
+/// a created one. Root-level inputs are not this function's: it answers
+/// `None` for a path the root rules own.
+#[cfg(any(feature = "lang-typescript", test))]
+pub fn nested_typescript_detection_input<S: AsRef<str>>(
+    relative: &[S],
+) -> Option<NestedDetectionInput> {
+    let enters =
+        |name: &str| !name.starts_with('.') && !is_typescript_excluded_dir_everywhere(name);
+    let (child, below) = relative.split_first()?;
+    let child = child.as_ref();
+    if !enters(child) {
+        return None;
+    }
+    // `src`/`tests` are the root's own source markers: the root rules cover
+    // their source, so only their project marker counts here.
+    let source_dirs = typescript_source_dir_marker_name(child).is_none();
+    if let Some(input) = package_detection_input(below, source_dirs, false) {
+        return Some(input);
+    }
+    let (package, inside) = below.split_first()?;
+    if !TYPESCRIPT_WORKSPACE_CONTAINERS.contains(&child) || !enters(package.as_ref()) {
+        return None;
+    }
+    package_detection_input(inside, true, true)
+}
+
+/// The package-root tests of [`detect_nested_typescript_package`] over the
+/// components below one package root.
+#[cfg(any(feature = "lang-typescript", test))]
+fn package_detection_input<S: AsRef<str>>(
+    below: &[S],
+    source_dirs: bool,
+    javascript_led: bool,
+) -> Option<NestedDetectionInput> {
+    let enters = |name: &S| {
+        !name.as_ref().starts_with('.') && !is_typescript_excluded_dir_everywhere(name.as_ref())
+    };
+    let (file, directories) = below.split_last()?;
+    let file = file.as_ref();
+    let Some((marker, deeper)) = directories.split_first() else {
+        if typescript_project_marker_name(file).is_some() {
+            return Some(NestedDetectionInput::ProjectMarker);
+        }
+        return (javascript_led
+            && (javascript_led_manifest_name(file).is_some()
+                || is_detectable_package_source_name(file)))
+        .then_some(NestedDetectionInput::PackageLedPresence);
+    };
+    if !deeper.iter().all(enters) {
+        return None;
+    }
+    if source_dirs
+        && typescript_source_dir_marker_name(marker.as_ref()).is_some()
+        && is_detectable_typescript_source_name(file)
+    {
+        return Some(NestedDetectionInput::TypescriptSource);
+    }
+    (javascript_led
+        && javascript_led_source_dir_marker_name(marker.as_ref()).is_some()
+        && is_detectable_package_source_name(file))
+    .then_some(NestedDetectionInput::PackageLedPresence)
+}
+
 /// Immediate subdirectories of `dir` that a TypeScript walk would enter:
 /// not excluded, not hidden, not a symlink.
 #[cfg(any(feature = "lang-typescript", test))]
@@ -1171,6 +1251,127 @@ mod tests {
     /// A JavaScript-only workspace: the root manifest holds no source, each
     /// package is a package-led root. Only a workspace container's package
     /// counts, and only with source beside its manifest.
+    /// #15988: the path form names the inputs the nested detector reads.
+    #[test]
+    fn nested_detection_inputs_classify_like_the_detector() {
+        let kind = |relative: &str| {
+            nested_typescript_detection_input(&relative.split('/').collect::<Vec<_>>())
+        };
+        for marker in [
+            "library/tsconfig.json",
+            "packages/tsconfig.json",
+            "packages/app/tsconfig.json",
+            "apps/web/jsconfig.json",
+            "src/tsconfig.json",
+        ] {
+            assert_eq!(
+                kind(marker),
+                Some(NestedDetectionInput::ProjectMarker),
+                "{marker}"
+            );
+        }
+        for source in [
+            "library/src/index.ts",
+            "library/tests/deep/a.mts",
+            "packages/src/index.ts",
+            "packages/app/src/index.ts",
+            "libs/core/tests/a.tsx",
+            "libraries/ui/src/deep/view.cts",
+        ] {
+            assert_eq!(
+                kind(source),
+                Some(NestedDetectionInput::TypescriptSource),
+                "{source}"
+            );
+        }
+        for input in [
+            "packages/app/package.json",
+            "apps/web/package.json",
+            "packages/app/index.js",
+            "packages/app/src/index.js",
+            "packages/app/src/deep/view.jsx",
+            "libs/core/test/a.mjs",
+            "libraries/ui/tests/a.cjs",
+        ] {
+            assert_eq!(
+                kind(input),
+                Some(NestedDetectionInput::PackageLedPresence),
+                "{input}"
+            );
+        }
+        for non_input in [
+            // Root-level inputs belong to the root rules.
+            "tsconfig.json",
+            "package.json",
+            "src/index.ts",
+            "tests/deep/a.ts",
+            // Only a workspace container's packages are package-led roots.
+            "tools/gen/package.json",
+            "website/package.json",
+            "website/index.js",
+            "website/src/app.js",
+            "packages/package.json",
+            // One package level only.
+            "packages/app/nested/package.json",
+            "packages/app/nested/src/index.ts",
+            "packages/scope/app/tsconfig.json",
+            "library/deep/src/index.ts",
+            // Hidden and excluded directories are never entered.
+            ".github/src/index.ts",
+            "node_modules/pkg/tsconfig.json",
+            "packages/node_modules/package.json",
+            "packages/.cache/package.json",
+            "packages/app/src/node_modules/p/i.js",
+            "packages/app/src/.hidden/i.ts",
+            "library/src/.hidden/i.ts",
+            // Names the root rules refuse stay refused in a package.
+            "packages/app/eslint.config.js",
+            "packages/app/src/types.d.ts",
+            "packages/app/lib/app.js",
+            "library/src/api.generated.ts",
+        ] {
+            assert_eq!(kind(non_input), None, "{non_input}");
+        }
+    }
+
+    /// The path form and the detector agree on a real tree: each input it
+    /// names, created alone, is enough for the detector to select the adapter.
+    #[test]
+    fn each_nested_detection_input_alone_selects_the_adapter() -> Result<(), String> {
+        for (index, files) in [
+            &["library/tsconfig.json"][..],
+            &["library/src/index.ts"],
+            &["packages/app/src/index.ts"],
+            &["packages/app/package.json", "packages/app/index.js"],
+            &[
+                "packages/app/package.json",
+                "packages/app/src/deep/view.jsx",
+            ],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = std::env::temp_dir()
+                .join(format!("ripr-nested-input-{}-{index}", std::process::id()));
+            for file in files {
+                assert!(
+                    nested_typescript_detection_input(&file.split('/').collect::<Vec<_>>())
+                        .is_some(),
+                    "{file}"
+                );
+                let path = root.join(file);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&path, "{}").map_err(|e| e.to_string())?;
+            }
+            let detected = detect_nested_typescript_package(&root);
+            let _cleanup = std::fs::remove_dir_all(&root);
+            assert!(detected, "{files:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn javascript_workspace_packages_select_the_adapter() -> Result<(), String> {
         let root = detection_root("js-workspace")?;

@@ -66,11 +66,12 @@ use crate::analysis::cancellation::AnalysisAbortKind;
 use crate::config::{
     CONFIG_FILE_NAME, JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, LspDiagnosticProfile,
     PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS, TYPESCRIPT_PROJECT_MARKERS,
-    TYPESCRIPT_SOURCE_DIR_MARKERS, is_detectable_package_source_name,
-    is_detectable_python_source_name, is_detectable_typescript_source_name,
-    is_python_excluded_dir_everywhere, is_typescript_excluded_dir_everywhere,
-    javascript_led_manifest_name, javascript_led_source_dir_marker_name,
-    python_project_marker_name, python_source_dir_marker_name, typescript_project_marker_name,
+    TYPESCRIPT_SOURCE_DIR_MARKERS, TYPESCRIPT_WORKSPACE_CONTAINERS,
+    is_detectable_package_source_name, is_detectable_python_source_name,
+    is_detectable_typescript_source_name, is_python_excluded_dir_everywhere,
+    is_typescript_excluded_dir_everywhere, javascript_led_manifest_name,
+    javascript_led_source_dir_marker_name, python_project_marker_name,
+    python_source_dir_marker_name, typescript_project_marker_name,
     typescript_source_dir_marker_name,
 };
 use crate::domain::{StageEvidence, StageState};
@@ -5157,8 +5158,33 @@ fn workspace_input_kind(root: &Path, path: &Path) -> Option<WorkspaceInputKind> 
     {
         return Some(WorkspaceInputKind::JavascriptPackagePresence);
     }
-    path_is_detectable_package_source(root, path)
-        .then_some(WorkspaceInputKind::JavascriptPackagePresence)
+    if path_is_detectable_package_source(root, path) {
+        return Some(WorkspaceInputKind::JavascriptPackagePresence);
+    }
+    nested_package_input_kind(root, path)
+}
+
+/// The TypeScript/JavaScript detection inputs of a package below the root
+/// (#15988). The detector's own path form decides, so the watcher and
+/// `detect_nested_typescript_package` cannot drift.
+#[cfg(feature = "lang-typescript")]
+fn nested_package_input_kind(root: &Path, path: &Path) -> Option<WorkspaceInputKind> {
+    use crate::config::NestedDetectionInput;
+    let relative = root_relative_components(root, path)?;
+    Some(
+        match crate::config::nested_typescript_detection_input(&relative)? {
+            NestedDetectionInput::ProjectMarker => WorkspaceInputKind::TypescriptProjectMarker,
+            NestedDetectionInput::TypescriptSource => WorkspaceInputKind::TypescriptSourcePresence,
+            NestedDetectionInput::PackageLedPresence => {
+                WorkspaceInputKind::JavascriptPackagePresence
+            }
+        },
+    )
+}
+
+#[cfg(not(feature = "lang-typescript"))]
+fn nested_package_input_kind(_root: &Path, _path: &Path) -> Option<WorkspaceInputKind> {
+    None
 }
 
 /// Package-led JavaScript form of [`path_is_detectable_source_dir_typescript`]:
@@ -5339,7 +5365,44 @@ fn workspace_input_watchers() -> Vec<LSPAny> {
             serde_json::json!({"globPattern": *manifest})
         }))
         .chain(javascript_led_source_globs())
+        .chain(
+            nested_package_globs()
+                .into_iter()
+                .map(|glob| serde_json::json!({"globPattern": glob})),
+        )
         .collect()
+}
+
+/// Globs for the detection inputs of packages below the root (#15988), the
+/// transport for [`nested_package_input_kind`]: TypeScript source in a
+/// directory one level down, and in a workspace container's packages that
+/// plus the package-led JavaScript manifest and source. Project markers are
+/// already watched recursively. Empty when the adapter is compiled out.
+fn nested_package_globs() -> Vec<String> {
+    if TYPESCRIPT_WORKSPACE_CONTAINERS.is_empty() {
+        return Vec::new();
+    }
+    let containers = format!("{{{}}}/*", TYPESCRIPT_WORKSPACE_CONTAINERS.join(","));
+    let typescript = "{ts,tsx,mts,cts}";
+    let package_source = crate::analysis::TYPESCRIPT_SOURCE_EXTENSIONS
+        .iter()
+        .chain(crate::analysis::JAVASCRIPT_SOURCE_EXTENSIONS)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut globs = Vec::new();
+    for dir in TYPESCRIPT_SOURCE_DIR_MARKERS {
+        globs.push(format!("*/{dir}/**/*.{typescript}"));
+        globs.push(format!("{containers}/{dir}/**/*.{typescript}"));
+    }
+    for manifest in JAVASCRIPT_LED_MANIFESTS {
+        globs.push(format!("{containers}/{manifest}"));
+    }
+    globs.push(format!("{containers}/*.{{{package_source}}}"));
+    for dir in JAVASCRIPT_LED_SOURCE_DIRS {
+        globs.push(format!("{containers}/{dir}/**/*.{{{package_source}}}"));
+    }
+    globs
 }
 
 /// Root-scoped globs for the package-led JavaScript source files: direct
@@ -5495,8 +5558,14 @@ mod workspace_input_tests {
                 Some(WorkspaceInputKind::TypescriptProjectMarker),
                 "root marker {marker}"
             );
+            // One level down is a package root the detector reads (#15988);
+            // two levels down outside a workspace container is not.
             assert_eq!(
                 workspace_input_kind(&root, &root.join("pkg").join(marker)),
+                Some(WorkspaceInputKind::TypescriptProjectMarker)
+            );
+            assert_eq!(
+                workspace_input_kind(&root, &root.join("pkg/deep").join(marker)),
                 None
             );
             assert_eq!(workspace_input_kind(&root, &outside.join(marker)), None);
@@ -5605,6 +5674,84 @@ mod workspace_input_tests {
                     "{source}"
                 );
             }
+        }
+    }
+
+    /// #15988: the inputs `detect_nested_typescript_package` reads below the
+    /// root. A directory one level down is a TypeScript package root; a
+    /// workspace container's child is that and a package-led JavaScript root.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn nested_package_inputs_classify_like_the_detector() {
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let kind = |relative: &str| workspace_input_kind(&root, &root.join(relative));
+
+        for marker in [
+            "library/tsconfig.json",
+            "packages/tsconfig.json",
+            "packages/app/tsconfig.json",
+            "apps/web/jsconfig.json",
+            "src/tsconfig.json",
+        ] {
+            assert_eq!(
+                kind(marker),
+                Some(WorkspaceInputKind::TypescriptProjectMarker),
+                "{marker}"
+            );
+        }
+        for source in [
+            "library/src/index.ts",
+            "library/tests/deep/a.mts",
+            "packages/app/src/index.ts",
+            "libs/core/tests/a.tsx",
+            "libraries/ui/src/deep/view.cts",
+        ] {
+            assert_eq!(
+                kind(source),
+                Some(WorkspaceInputKind::TypescriptSourcePresence),
+                "{source}"
+            );
+        }
+        for input in [
+            "packages/app/package.json",
+            "apps/web/package.json",
+            "packages/app/index.js",
+            "packages/app/src/index.js",
+            "packages/app/src/deep/view.jsx",
+            "libs/core/test/a.mjs",
+            "libraries/ui/tests/a.cjs",
+        ] {
+            assert_eq!(
+                kind(input),
+                Some(WorkspaceInputKind::JavascriptPackagePresence),
+                "{input}"
+            );
+        }
+        for non_input in [
+            // Only a workspace container's packages are package-led roots.
+            "tools/gen/package.json",
+            "website/package.json",
+            "website/index.js",
+            "website/src/app.js",
+            "packages/package.json",
+            // One package level only.
+            "packages/app/nested/package.json",
+            "packages/app/nested/src/index.ts",
+            "packages/scope/app/tsconfig.json",
+            "library/deep/src/index.ts",
+            // Hidden and excluded directories are never package roots.
+            ".github/src/index.ts",
+            "node_modules/pkg/tsconfig.json",
+            "packages/node_modules/package.json",
+            "packages/.cache/package.json",
+            "packages/app/src/node_modules/p/i.js",
+            // The names the root rules refuse stay refused in a package.
+            "packages/app/eslint.config.js",
+            "packages/app/src/types.d.ts",
+            "packages/app/lib/app.js",
+            "library/src/api.generated.ts",
+        ] {
+            assert_eq!(kind(non_input), None, "{non_input}");
         }
     }
 
@@ -5775,6 +5922,7 @@ mod workspace_input_tests {
                     .iter()
                     .map(|dir| format!("{dir}/**/*.{{ts,tsx,mts,cts,js,jsx,mjs,cjs}}")),
             )
+            .chain(nested_package_globs())
             .collect::<BTreeSet<_>>();
 
         // Diagnostics and flat Python presence follow root transitions, so they
