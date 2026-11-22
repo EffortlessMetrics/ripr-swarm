@@ -1,7 +1,7 @@
 # GitHub release transaction
 
 Owner: [ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644).
-Status: decision core and read-only observer. Nothing here writes to GitHub.
+Status: decision core, read-only observer, driver and offline rehearsal. Nothing here writes to GitHub.
 
 The transaction publishes one tag, one release and one exact set of assets for
 one release candidate. It never replaces, moves or deletes a public object, and
@@ -9,7 +9,7 @@ it resumes only when everything already present is exact.
 
 ## What exists
 
-`xtask/src/release_github_transaction/` holds four parts:
+`xtask/src/release_github_transaction/` holds these parts:
 
 | Part | Role |
 | --- | --- |
@@ -17,6 +17,8 @@ it resumes only when everything already present is exact.
 | `inventory.rs` | Classification of observed tag, release, asset and provenance state |
 | `plan.rs` | `decide`: the single next step, completion, or a terminal stop |
 | `observe.rs` | The read-only GitHub observer that produces an inventory |
+| `driver.rs` | The loop that drives steps through a transport to a receipt |
+| `simulate.rs` | An in-memory remote for rehearsal |
 
 `cargo xtask release-github-transaction-observe --request <request.json>`
 reads GitHub and prints the inventory. `cargo xtask
@@ -26,10 +28,18 @@ and prints the decision as JSON with
 `schema: ripr.release.github_transaction.decision.v1`. It exits nonzero for a
 stop.
 
-Not built yet: the transport that performs a step,
-the loop that drives steps to completion with a receipt, and the retirement of
-`release-upload-assets`, which still creates a release on any failed view and
-uploads with `--clobber`. Do not use that command for a release.
+`cargo xtask release-github-transaction-rehearse --request <request.json>
+--authorization <authorization.json> [--fault <fault> | --resume-after
+<uploads>]` drives the whole transaction against an in-memory remote and
+prints the receipt. It touches nothing outside the process.
+
+Not built yet: the transport that performs a step on GitHub, and the
+retirement of `release-upload-assets`, which still creates a release on any
+failed view and uploads with `--clobber`. Do not use that command for a
+release. The real transport waits for the release authorization verifier
+([ripr#1651](https://github.com/EffortlessMetrics/ripr/issues/1651)): until an
+authorization is a verified receipt rather than a supplied file, nothing here
+is allowed to write.
 
 ## Observation
 
@@ -180,9 +190,50 @@ An asset is exact only when its downloaded bytes hash to the expected SHA-256.
 Name, size and API metadata are not enough. `partial_public` is an incident:
 nothing is uploaded to a finalized release.
 
+## Driving and the receipt
+
+`driver.rs` runs the loop: read, decide, perform one step, read again.
+
+- Every step is decided from a fresh read made after the previous write.
+- A step is performed at most once per run. If a fresh read still proposes a
+  step that was already performed, the write was not observed and the run
+  ends `step_not_observed`. It is not written again.
+- A write that reports failure ends the run `write_outcome_unknown`. The
+  receipt's last decision comes from a read made after the failure, so it
+  shows what the write left behind. Nothing is retried.
+- `complete` is only ever the decision on a read made after the last write.
+
+A later run resumes from whatever the remote then shows, under the same rules.
+
+The receipt (`ripr.release.github_transaction.receipt.v1`) carries the
+outcome, the detail, every step the run attempted in order, and the last
+decision with its classification, request ID and authorization ID.
+
+## Rehearsal
+
+The in-memory remote in `simulate.rs` holds a tag, one release and its
+assets, and refuses any write that would replace or duplicate an object.
+
+| `--fault` | What misbehaves | Expected outcome |
+| --- | --- | --- |
+| `none` (default) | Nothing | `complete`, five writes |
+| `upload_corrupts` | An upload stores other bytes | `stopped`, `remote_conflict` |
+| `write_error_after_apply` | The draft is created but the write reports failure | `write_outcome_unknown` |
+| `write_lost` | The tag write reports success and writes nothing | `step_not_observed` |
+| `no_provenance` | No subject has provenance | `stopped`, `attestation_not_verified` |
+| `reads_fail_after_write` | Every read after the first write fails | `stopped`, `remote_unavailable` |
+
+`--resume-after <uploads>` starts from a transaction interrupted after the
+tag, the draft and that many uploads. The command exits zero only for
+`complete` with the simulated release public. No fault ends with a public
+release.
+
+A rehearsal shows the loop and the decision core agree with each other. It
+does not show that GitHub behaves like the simulated remote.
+
 ## Proof
 
-`cargo test -p xtask release_github_transaction` runs 25 tests. One sweeps all
+`cargo test -p xtask release_github_transaction` runs 30 tests. One sweeps all
 1,000 combinations of tag, release, asset and provenance state the model can
 observe and checks, against the classification alone, that a mutation is
 proposed only when the object it writes is absent and everything present is

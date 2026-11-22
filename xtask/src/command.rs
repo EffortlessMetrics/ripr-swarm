@@ -111,6 +111,7 @@ pub(crate) enum XtaskCommand {
     ReleaseUploadAssets(Vec<String>),
     ReleaseGithubTransactionPlan(Vec<String>),
     ReleaseGithubTransactionObserve(Vec<String>),
+    ReleaseGithubTransactionRehearse(Vec<String>),
     ReleaseCratesIoTransactionPlan(Vec<String>),
     ReleaseCratesIoTransactionObserve(Vec<String>),
     TargetedTestOutcome(Vec<String>),
@@ -359,6 +360,7 @@ impl XtaskCommand {
             "release-upload-assets" => Self::ReleaseUploadAssets(rest),
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
+            "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
             "release-crates-io-transaction-plan" => Self::ReleaseCratesIoTransactionPlan(rest),
             "release-crates-io-transaction-observe" => {
                 Self::ReleaseCratesIoTransactionObserve(rest)
@@ -747,6 +749,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-upload-assets --version <version>",
         "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-github-transaction-observe --request <request.json>",
+        "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
         "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-crates-io-transaction-observe --request <request.json>",
         "targeted-test-outcome --before <path> --after <path>",
@@ -2066,6 +2069,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Reads the request's GitHub tag, releases and expected asset bytes with GET requests only and prints the remote inventory, verifying provenance of downloaded subjects with gh attestation verify; it writes nothing remote (ripr#1644).",
+        ),
+        command_entry(
+            "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Drives the GitHub tag/release transaction to a receipt against an in-memory remote, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1644).",
         ),
         command_entry(
             "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",

@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Add the driver and receipt of the GitHub release transaction and `cargo xtask release-github-transaction-rehearse`, which runs the whole transaction against an in-memory remote with optional fault injection. A step is written at most once per run, a failed write is never retried, and completion is only declared on a read made after the last write. Nothing here writes to GitHub ([ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644)).

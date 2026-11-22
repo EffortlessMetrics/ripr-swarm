@@ -181,6 +181,9 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::ReleaseGithubTransactionPlan(args) => {
             super::release_github_transaction::plan_command(&args)
         }
+        XtaskCommand::ReleaseGithubTransactionRehearse(args) => {
+            super::release_github_transaction::rehearse_command(&args)
+        }
         XtaskCommand::ReleaseGithubTransactionObserve(args) => {
             super::release_github_transaction::observe_command(&args)
         }

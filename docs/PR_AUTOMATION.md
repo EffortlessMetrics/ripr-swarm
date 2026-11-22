@@ -380,6 +380,7 @@ cargo xtask release-crates-io-transaction-observe --request <request.json>
 cargo xtask release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
 cargo xtask release-github-transaction-observe --request <request.json>
 cargo xtask release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
+cargo xtask release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> \| --resume-after <uploads>]
 cargo xtask repo-badge-artifacts [--gap-ledger <path>]
 cargo xtask repo-contract-report
 cargo xtask repo-exposure-latency-report
