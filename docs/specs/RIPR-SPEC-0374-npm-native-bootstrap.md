@@ -135,7 +135,7 @@ cargo xtask check-spec-numbering
 - `.github/scripts/test_npm_package.py`: malformed wheel/tar and identity controls.
 - `.github/scripts/npm_consumer.py`: measured installs, use, disablement and cleanup.
 - `xtask/src/policy/file_policy.rs`: exact non-Rust runtime exception boundary.
-- `xtask/src/policy/workflow_npm_tags.rs`: in-tree workflow npm publish/dist-tag
+- `xtask/src/policy/distribution/npm_launcher.rs` (`validate_workflow_npm_tags`): in-tree workflow npm publish/dist-tag
   dist-tag guard; every negative and positive control in its test corpus,
   including the checked-in `publish-npm.yml` good path and its `latest`
   mutations.
