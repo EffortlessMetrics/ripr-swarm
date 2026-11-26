@@ -96,7 +96,8 @@ marker it can analyze: `Cargo.toml`, `ripr.toml`, a Python marker
 (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`,
 `tox.ini`, `noxfile.py`), or a TypeScript marker (`tsconfig.json`,
 `jsconfig.json`, `deno.json`, `deno.jsonc`). The activation list and the
-markers the extension checks before starting analysis are the same set.
+markers the extension checks at a folder root before starting analysis are the
+same set.
 
 A project below the root also starts analysis when one of its files opens:
 `Cargo.toml`, `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini`,
@@ -105,6 +106,9 @@ folders down (for example `backend/Cargo.toml` or `packages/app/tsconfig.json`).
 Hidden folders and `target`, `node_modules`, `vendor`, `dist`, `build`, `venv`,
 `env`, `site-packages` and `__pycache__` are not searched, and the search stops
 after 512 folders read. With no marker at either level the extension stays idle.
+The server enables TypeScript by default for such a project only one folder
+down, or two folders down under a workspace container such as `packages/`; for a
+deeper one, set `languages.enabled` in `ripr.toml` (#16340).
 
 When `ripr.server.version` is empty, the expected server version is the
 extension's own version from its manifest.

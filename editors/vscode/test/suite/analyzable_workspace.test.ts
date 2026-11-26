@@ -128,7 +128,7 @@ suite('Analyzable workspace markers', () => {
     for (const marker of [
       'backend/Cargo.toml',
       'packages/app/tsconfig.json',
-      'services/api/deno.json',
+      'services/deno.json',
       'services/api/v1/pyproject.toml',
     ]) {
       const root = tempWorkspaceDir('ripr-analyzable-nested-');
