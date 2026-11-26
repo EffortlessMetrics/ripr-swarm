@@ -125,7 +125,12 @@ suite('Analyzable workspace markers', () => {
   });
 
   test('a project marker a few folders below the root is analyzable', async () => {
-    for (const marker of ['backend/Cargo.toml', 'packages/app/tsconfig.json', 'services/api/v1/pyproject.toml']) {
+    for (const marker of [
+      'backend/Cargo.toml',
+      'packages/app/tsconfig.json',
+      'services/api/deno.json',
+      'services/api/v1/pyproject.toml',
+    ]) {
       const root = tempWorkspaceDir('ripr-analyzable-nested-');
       try {
         writeNestedFile(root, marker);

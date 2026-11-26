@@ -4819,6 +4819,14 @@ mod tests {
         );
         let message = selected["message"].as_str().ok_or("missing message")?;
         assert!(message.contains("add a `tsconfig.json`"), "{message}");
+        // #15649: the markers the message says the root needs are every one
+        // no-config detection accepts, the Deno ones included.
+        assert!(
+            message.contains(
+                "needs a `tsconfig.json` or `jsconfig.json` or `deno.json` or `deno.jsonc` at the root"
+            ),
+            "{message}"
+        );
         assert!(!message.contains("project marker"), "{message}");
         assert!(!message.contains("Pass the repository root"), "{message}");
         assert!(
