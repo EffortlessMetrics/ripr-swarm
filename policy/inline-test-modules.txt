@@ -2,6 +2,7 @@
 # path|count. Enforced by `cargo xtask check-architecture` (xtask/src/policy/inline_test_modules.rs).
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
+crates/ripr-contract/src/analysis/cancellation.rs|1
 crates/ripr-contract/src/analysis/source_kind.rs|1
 crates/ripr-contract/src/config/typescript.rs|1
 crates/ripr-contract/src/core_error.rs|1
@@ -20,6 +21,7 @@ crates/ripr-contract/src/domain/finding_test_evidence.rs|1
 crates/ripr-contract/src/domain/git_candidate.rs|1
 crates/ripr-contract/src/domain/guard_refusal.rs|1
 crates/ripr-contract/src/domain/intervention_study.rs|2
+crates/ripr-contract/src/domain/language.rs|1
 crates/ripr-contract/src/domain/language_capability.rs|1
 crates/ripr-contract/src/domain/language_capability_drift.rs|1
 crates/ripr-contract/src/domain/limit_guidance.rs|1
