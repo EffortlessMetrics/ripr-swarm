@@ -536,6 +536,38 @@ fn evidence_promotion_semantic_assertions_reject_bare_empty_false_clean() {
     assert!(report.contains("no non-clean signal"), "{report}");
 }
 
+#[test]
+fn evidence_promotion_outcome_limitation_is_not_a_clean_result() {
+    let assertions = vec![
+        super::EvidencePromotionSemanticAssertion::MustNotReportClean,
+        super::EvidencePromotionSemanticAssertion::MustReportClean,
+    ];
+    let partial = serde_json::json!({
+        "summary": {"findings": 0},
+        "findings": [],
+        "analysis_outcome": {
+            "analysis_complete": false,
+            "outcome": {
+                "kind": "partial_with_limitations",
+                "limitations": [{"kind": "language_scope_unsupported", "path": "src/inner.rs"}]
+            }
+        }
+    });
+
+    let report = super::evidence_promotion_semantic_violations(
+        "partial_outcome",
+        Some("fixtures/module_reach_cfg_comment_hidden"),
+        &assertions,
+        &partial,
+        None,
+        false,
+    )
+    .join("\n");
+
+    assert!(!report.contains("no non-clean signal"), "{report}");
+    assert!(report.contains("`must_report_clean` requires"), "{report}");
+}
+
 fn semver_external_case_for_test() -> super::EvidencePromotionExternalCase {
     super::EvidencePromotionExternalCase {
             id: "rust_semver_matches_greater_external_limitation".to_string(),
@@ -19895,8 +19927,8 @@ fn dogfood_generated_ci_cockpit_receipts_are_checked() {
         "receipt must name the workflow producer: {GENERATED_CI_COCKPIT_COMMAND}"
     );
     assert!(
-        GENERATED_CI_COCKPIT_COMMAND.contains("reports ci-summary"),
-        "receipt must name the summary producer: {GENERATED_CI_COCKPIT_COMMAND}"
+        GENERATED_CI_COCKPIT_COMMAND.contains("reports ci-summary --full"),
+        "receipt must name the detailed summary preview: {GENERATED_CI_COCKPIT_COMMAND}"
     );
     assert!(
         GENERATED_CI_COCKPIT_COMMAND.contains("--base-ref main"),
@@ -20689,8 +20721,7 @@ fn dogfood_blocking_gate_report_is_self_contained() -> Result<(), String> {
         // alternative beside a carried repair start (which its after phase
         // follows), or as steps after the test edit without one.
         let (verify, receipt) = if markdown.contains("  - Start repair: `ripr agent repair ") {
-            if !markdown.contains("  - After the test edit: run the `--attempt ... --phase after`")
-            {
+            if !markdown.contains("  - After the test edit: run the after-phase command") {
                 return Err("blocking gate Markdown lacks the repair after phase".to_string());
             }
             (
