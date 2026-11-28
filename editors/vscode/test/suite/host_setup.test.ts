@@ -94,7 +94,22 @@ suite('VS Code test host setup', () => {
     // briefly after `main` returns (EPERM in Windows packaged run 45006905751
     // and Windows Editor Hang Hunt run 45013537301 at 10x100ms); retry the
     // removal instead of failing the hook.
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
+    try {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
+    } catch (error) {
+      // The retries did not clear it in Windows packaged run 46189426720, so
+      // the lock is not momentary. Name what is still there: the entries that
+      // survive the removal are the ones something holds or protects.
+      let remaining: string[];
+      try {
+        remaining = (fs.readdirSync(root, { recursive: true }) as string[]).slice(0, 40);
+      } catch (listError) {
+        remaining = [`<unreadable: ${listError instanceof Error ? listError.message : String(listError)}>`];
+      }
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; remaining under root: ${JSON.stringify(remaining)}`
+      );
+    }
   });
 
   function assertFailure(message: string) {
