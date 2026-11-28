@@ -6273,10 +6273,10 @@ mod tests {
         // 0.225 -> 0.226: same expect-test fallback classification as full 1.224 (#7878).
         // 0.226 -> 0.227: same producer-owned reach limit as full 1.225 (#5492).
         // 0.227 -> 0.228: same binary-root macro visibility as full 1.226 (#10298).
-// 0.228 -> 0.229: same as full 1.227; a path-qualified pin is read as
-        // unpinned and a peeled bool payload is compared (#16400).
-        // 0.230 -> 0.232: same as full 1.230; both the #16400 reading and the
-        // whole-value repo field rule hold on one base (#16400, #7894).
+        // 0.228 -> 0.230: same whole-value repo field rule as full 1.228 (#7894).
+        // 0.230 -> 0.232: same as full 1.230; the #16400 path-qualified pin
+        // reading and the whole-value repo field rule hold on one base
+        // (#16400, #7894).
         assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
         assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
         // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
