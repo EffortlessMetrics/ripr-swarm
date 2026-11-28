@@ -477,3 +477,52 @@ fn repo_field_seam_withholds_a_pinned_value_the_owner_does_not_compute() -> Resu
     }
     Ok(())
 }
+
+/// The `source` owner returning `Result<Config, String>`, so a test binds
+/// its payload through `.expect("..")` or `.unwrap()`.
+fn result_source(body: &str) -> Result<String, String> {
+    let plain = source(body)?;
+    let owner = "pub fn build(n: u32) -> Config {\n    Config {\n        retries: 1 + n,\n        name: \"x\".into(),\n    }\n}";
+    let wrapped = "pub fn build(n: u32) -> Result<Config, String> {\n    Ok(Config {\n        retries: 1 + n,\n        name: \"x\".into(),\n    })\n}";
+    if !plain.contains(owner) {
+        return Err("premise: the retained owner is the plain `Config` builder".into());
+    }
+    Ok(plain.replacen(owner, wrapped, 1))
+}
+
+#[test]
+fn repo_field_seam_withholds_an_unwrapped_pinned_value_the_owner_does_not_compute()
+-> Result<(), String> {
+    // #7894 review: the bound initializer keeps its unwrap wrapper; the
+    // field check reads the owner call the binding resolved through it.
+    for (wrapper, tag) in [(".expect(\"config\")", "expect"), (".unwrap()", "unwrap")] {
+        let pinned = |value: u32| {
+            result_source(&format!(
+                "let c = build(3){wrapper};\nlet e = Config {{ retries: {value}, name: \"x\".into() }};\nassert_eq!(c, e);"
+            ))
+        };
+        let label = format!("repo_{tag}_correct");
+        let correct = pinned(4)?;
+        assert!(correct.contains("-> Result<Config, String>"), "{label}");
+        runtime(&correct, false, &label)?;
+        for value in ["n + 2", "n"] {
+            let mutant = correct.replacen("retries: 1 + n,", &format!("retries: {value},"), 1);
+            assert_ne!(mutant, correct);
+            runtime(&mutant, true, &label)?;
+        }
+        assert_eq!(
+            repo_field_grip(&correct, &label)?,
+            "strongly_gripped",
+            "{label}"
+        );
+        let label = format!("repo_{tag}_wrong_99");
+        let wrong = pinned(99)?;
+        runtime(&wrong, true, &label)?;
+        assert_ne!(
+            repo_field_grip(&wrong, &label)?,
+            "strongly_gripped",
+            "{label}"
+        );
+    }
+    Ok(())
+}
