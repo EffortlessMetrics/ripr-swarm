@@ -822,13 +822,26 @@ pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
 /// from HEAD, with what a path-limited commit of it would do (#16409).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UncommittedInlineTarget {
-    /// `git commit -- <path>` records the worktree copy, so it would replace
-    /// a staged copy that differs from both the worktree and HEAD (the staged
-    /// work is lost from the index), and it fails when the worktree already
-    /// matches HEAD or the path is untracked. Set when the index copy differs
-    /// from the worktree copy and from HEAD, or is missing for a file HEAD
-    /// does not carry; no printed path commit is then safe for this target.
-    pub(crate) path_commit_unsafe: bool,
+    /// Why `git commit -- <path>` cannot record this target as it is, or
+    /// `None` when that commit records it correctly.
+    pub(crate) commit_hazard: Option<PathCommitHazard>,
+}
+
+/// Why `git commit -- <path>` would not record `path` as the user has it
+/// (#16409). The commit records each listed path's worktree copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathCommitHazard {
+    /// The staged copy differs from the worktree copy and from HEAD (`MM`,
+    /// `AM`, or an index-only change whose worktree copy matches HEAD): the
+    /// commit would replace the staged work with the worktree copy, or
+    /// commit nothing for the path.
+    StagedDiffers,
+    /// Neither HEAD nor the index carries the path: the commit fails
+    /// ("pathspec did not match any file(s) known to git").
+    Untracked,
+    /// The path's copies could not be read, so no commit naming it is
+    /// offered as safe.
+    Unverified,
 }
 
 /// [`inline_target_is_uncommitted`]'s answer with the
@@ -850,6 +863,73 @@ pub(crate) fn external_test_target_is_uncommitted(root: &Path, path: &str) -> bo
     target_uncommitted(root, path, false).is_some()
 }
 
+/// The HEAD, worktree and index copies of one path, as object ids.
+struct PathCopies {
+    committed: Option<String>,
+    worktree: Option<String>,
+    /// `None` for a path the index does not carry; `Err` when `ls-files`
+    /// failed.
+    index: Result<Option<String>, ()>,
+}
+
+/// Read `path`'s copies at the exact top-level `root` and `head`. `None` when
+/// the answer is not comparable: a git failure (other than the index read),
+/// or a HEAD entry that is not a regular-file blob (a symlink, directory or
+/// submodule defers to the attempt).
+fn path_copies(root: &Path, head: &str, path: &str) -> Option<PathCopies> {
+    // `ls-tree` succeeds with empty output for a path HEAD does not carry,
+    // so that case stays distinct from a git failure.
+    let listing = git_text(root, &["--literal-pathspecs", "ls-tree", head, "--", path]).ok()?;
+    let committed = if listing.is_empty() {
+        None
+    } else {
+        let mut fields = listing.split_ascii_whitespace();
+        let (Some(mode), Some("blob"), Some(committed)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return None;
+        };
+        if mode == "120000" {
+            return None;
+        }
+        Some(committed.to_string())
+    };
+    let worktree = match fs::symlink_metadata(root.join(path)) {
+        // Deleted from the worktree.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+        Ok(_) => Some(git_text(root, &["hash-object", "--", path]).ok()?),
+    };
+    // Empty output means the path is not in the index (a staged deletion or
+    // an untracked file).
+    let index = git_text(
+        root,
+        &["--literal-pathspecs", "ls-files", "--stage", "--", path],
+    )
+    .map(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string))
+    .map_err(|_unreadable| ());
+    Some(PathCopies {
+        committed,
+        worktree,
+        index,
+    })
+}
+
+impl PathCopies {
+    /// Why `git commit -- <path>` would not record these copies, if any.
+    fn commit_hazard(&self) -> Option<PathCommitHazard> {
+        let Ok(index) = self.index.as_ref().map(Option::as_deref) else {
+            return Some(PathCommitHazard::Unverified);
+        };
+        let worktree = self.worktree.as_deref();
+        let committed = self.committed.as_deref();
+        if index.is_none() && committed.is_none() {
+            return worktree.map(|_| PathCommitHazard::Untracked);
+        }
+        path_commit_unsafe(committed, worktree, index).then_some(PathCommitHazard::StagedDiffers)
+    }
+}
+
 fn target_uncommitted(
     root: &Path,
     path: &str,
@@ -859,63 +939,60 @@ fn target_uncommitted(
     let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
         .ok()
         .filter(|head| !head.is_empty())?;
-    // `ls-tree` succeeds with empty output for a path HEAD does not carry,
-    // so that case stays distinct from a git failure.
-    let listing = git_text(
-        &root,
-        &["--literal-pathspecs", "ls-tree", &head, "--", path],
-    )
-    .ok()?;
-    if listing.is_empty() {
+    let copies = path_copies(&root, &head, path)?;
+    let Some(committed) = copies.committed.as_deref() else {
         // HEAD exists but does not carry the file: the attempt refuses an
         // inline target too, and judges a new external test file itself.
-        // Whether a path commit could record it is not probed here, so it
-        // is not offered as safe (#16409).
-        return absent_at_head.then_some(UncommittedInlineTarget {
-            path_commit_unsafe: true,
+        return absent_at_head.then(|| UncommittedInlineTarget {
+            commit_hazard: copies.commit_hazard(),
         });
-    }
-    // Only a regular-file blob is comparable with `hash-object`; a symlink,
-    // directory or submodule entry defers to the attempt.
-    let mut fields = listing.split_ascii_whitespace();
-    let (Some(mode), Some("blob"), Some(committed)) = (fields.next(), fields.next(), fields.next())
-    else {
-        return None;
     };
-    if mode == "120000" {
-        return None;
+    match copies.index.as_ref() {
+        // A worktree deletion differs from HEAD whatever the index says.
+        Err(()) if copies.worktree.is_none() => Some(UncommittedInlineTarget {
+            commit_hazard: Some(PathCommitHazard::Unverified),
+        }),
+        // A git failure is not an answer: defer.
+        Err(()) => None,
+        Ok(index) => (!inline_target_copies_at_head(
+            Some(committed),
+            copies.worktree.as_deref(),
+            index.as_deref(),
+        ))
+        .then(|| UncommittedInlineTarget {
+            commit_hazard: copies.commit_hazard(),
+        }),
     }
-    let committed = committed.to_string();
-    let worktree = match fs::symlink_metadata(root.join(path)) {
-        // Deleted from the worktree: differs from HEAD, and the attempt
-        // refuses it as well.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return None,
-        Ok(_) => Some(git_text(&root, &["hash-object", "--", path]).ok()?),
-    };
-    // Empty output means the path is not in the index (a staged deletion):
-    // that differs from HEAD. A git failure is not an answer: defer.
-    let entry = match git_text(
-        &root,
-        &["--literal-pathspecs", "ls-files", "--stage", "--", path],
-    ) {
-        Ok(entry) => entry,
-        // A worktree deletion differs from HEAD whatever the index says; the
-        // index is unknown, so no path commit is offered as safe.
-        Err(_) if worktree.is_none() => {
-            return Some(UncommittedInlineTarget {
-                path_commit_unsafe: true,
-            });
-        }
-        Err(_) => return None,
-    };
-    let staged = entry.split_ascii_whitespace().nth(1);
-    if inline_target_copies_at_head(Some(&committed), worktree.as_deref(), staged) {
-        return None;
-    }
-    Some(UncommittedInlineTarget {
-        path_commit_unsafe: path_commit_unsafe(Some(&committed), worktree.as_deref(), staged),
-    })
+}
+
+/// Every `paths` entry (relative to the exact Git top-level `root`) that
+/// `git commit -- <paths>` would not record as the user has it, with why
+/// (#16409): the same copies and law the inline-target probe reads, for a
+/// surface that prints a path commit over dirty files. A root or HEAD that
+/// cannot be read marks every path [`PathCommitHazard::Unverified`].
+pub(crate) fn path_commit_hazards(
+    root: &Path,
+    paths: &[String],
+) -> Vec<(String, PathCommitHazard)> {
+    let head = canonical_repository_root(root).ok().and_then(|root| {
+        git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .ok()
+            .filter(|head| !head.is_empty())
+            .map(|head| (root, head))
+    });
+    paths
+        .iter()
+        .filter_map(|path| {
+            let hazard = match head.as_ref() {
+                Some((root, head)) => match path_copies(root, head, path) {
+                    Some(copies) => copies.commit_hazard()?,
+                    None => PathCommitHazard::Unverified,
+                },
+                None => PathCommitHazard::Unverified,
+            };
+            Some((path.clone(), hazard))
+        })
+        .collect()
 }
 
 /// Whether `git commit -- <path>` would lose or fail to record the staged
@@ -4613,6 +4690,35 @@ mod tests {
             "worktree deletion only"
         );
         assert!(path_commit_unsafe(None, edit, None), "untracked file");
+    }
+
+    /// #16409 (checked with git): `git commit -- <new>` records an added
+    /// file whose index equals its worktree, fails for an untracked file,
+    /// and replaces an `AM` file's staged copy with its worktree copy.
+    #[test]
+    fn a_new_file_path_commit_hazard_names_what_git_does() {
+        let copies = |worktree: Option<&str>, index: Option<&str>| PathCopies {
+            committed: None,
+            worktree: worktree.map(str::to_string),
+            index: Ok(index.map(str::to_string)),
+        };
+        assert_eq!(copies(Some("w"), Some("w")).commit_hazard(), None, "A");
+        assert_eq!(
+            copies(Some("w"), None).commit_hazard(),
+            Some(PathCommitHazard::Untracked),
+            "untracked"
+        );
+        assert_eq!(
+            copies(Some("w"), Some("s")).commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "AM"
+        );
+        let unread = PathCopies {
+            committed: Some("h".to_string()),
+            worktree: Some("w".to_string()),
+            index: Err(()),
+        };
+        assert_eq!(unread.commit_hazard(), Some(PathCommitHazard::Unverified));
     }
 
     #[test]

@@ -2873,12 +2873,13 @@ fn pilot_json_never_calls_an_unreadable_premise_clean() -> Result<(), String> {
     Ok(())
 }
 
-/// #16409 review: `git commit -- <target>` records the worktree copy. When
-/// the selected inline target's staged copy differs from its worktree copy
-/// and from HEAD, a path commit naming it would replace the staged work with
-/// the worktree copy, or (index-only, worktree at HEAD) commit nothing. Pilot
-/// then prints no commit and no runnable start on any surface, names a
-/// read-only staged diff instead, and leaves the staged blob untouched.
+/// #16409 review: `git commit -- <paths>` records each worktree copy. When a
+/// file the commit would name (the selected inline target, or another dirty
+/// production file) has a staged copy that differs from its worktree copy and
+/// from HEAD, a path commit would replace the staged work with the worktree
+/// copy, or (index-only, worktree at HEAD) commit nothing. Pilot then prints
+/// no commit and no runnable start on any surface, names a read-only staged
+/// diff instead, and leaves the staged blob untouched.
 #[test]
 fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), String> {
     const INLINE_OLD: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty > limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
@@ -2907,18 +2908,54 @@ fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), Strin
         }
         Ok(repo)
     };
-    for (case, committed, other) in [
-        ("staged apart, target alone", false, false),
-        ("staged apart, another dirty file", false, true),
-        ("index only, target alone", true, false),
-        ("index only, another dirty file", true, true),
+    // (case, HEAD carries the change, another file dirty, the target is
+    // staged apart; the unsafe path the output must name).
+    for (case, committed, other, target_staged, unsafe_path) in [
+        (
+            "staged apart, target alone",
+            false,
+            false,
+            true,
+            "src/lib.rs",
+        ),
+        (
+            "staged apart, another dirty file",
+            false,
+            true,
+            true,
+            "src/lib.rs",
+        ),
+        ("index only, target alone", true, false, true, "src/lib.rs"),
+        (
+            "index only, another dirty file",
+            true,
+            true,
+            true,
+            "src/lib.rs",
+        ),
+        // The review's `o1`: the target only unstaged (safe), and another
+        // production file staged apart (`MM`).
+        (
+            "unstaged target, another file staged apart",
+            false,
+            false,
+            false,
+            "src/extra.rs",
+        ),
     ] {
         let repo = build(committed, other)?;
-        let staged_blob = repo.git_stdout(&["rev-parse", ":src/lib.rs"])?;
-        let status = repo.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+        if !target_staged {
+            repo.git(&["reset", "-q", "--", "src/lib.rs"])?;
+            repo.write("src/extra.rs", "pub fn extra() -> u8 {\n    3\n}\n")?;
+            repo.git(&["add", "src/extra.rs"])?;
+            repo.write("src/extra.rs", "pub fn extra() -> u8 {\n    2\n}\n")?;
+        }
+        let blob_ref = format!(":{unsafe_path}");
+        let staged_blob = repo.git_stdout(&["rev-parse", &blob_ref])?;
+        let status = repo.git_stdout(&["status", "--porcelain", "--", unsafe_path])?;
         assert!(
             status.starts_with("MM "),
-            "{case}: precondition, the target is staged apart: {status:?}"
+            "{case}: precondition, {unsafe_path} is staged apart: {status:?}"
         );
         let human = human_pilot(&repo)?;
         let json = pilot_json(&repo)?;
@@ -2928,11 +2965,11 @@ fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), Strin
         );
         let next = &json["next"];
         let premise = &next["repair_start_premise"];
-        assert_eq!(premise["state"], "staged_target_differs", "{case}: {json}");
+        assert_eq!(premise["state"], "path_commit_unsafe", "{case}: {json}");
         assert!(
             next["repair_command"].is_null()
                 && premise["commit_prerequisite_command"].is_null()
-                && premise["files"] == serde_json::json!([]),
+                && premise["files"] == serde_json::json!([unsafe_path]),
             "{case}: no runnable start and no commit: {json}"
         );
         let inspect = premise["inspect_command"]
@@ -2941,7 +2978,7 @@ fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), Strin
         assert_eq!(
             inspect,
             format!(
-                "git -C {} --literal-pathspecs diff --cached -- src/lib.rs",
+                "git -C {} --literal-pathspecs diff --cached -- {unsafe_path}",
                 repo.canonical_root()?
             ),
             "{case}: {json}"
@@ -2949,6 +2986,12 @@ fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), Strin
         let advisory = premise["advisory"]
             .as_str()
             .ok_or_else(|| format!("{case}: an advisory: {json}"))?;
+        assert!(
+            advisory.contains(&format!(
+                "`{unsafe_path}` has staged changes that differ from its working copy"
+            )),
+            "{case}: {advisory}"
+        );
         for (surface, text) in [("terminal", &human.terminal), ("markdown", &human.markdown)] {
             assert!(
                 !text.contains("--literal-pathspecs commit"),
@@ -2974,7 +3017,7 @@ fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), Strin
             human.markdown
         );
         assert_eq!(
-            repo.git_stdout(&["rev-parse", ":src/lib.rs"])?,
+            repo.git_stdout(&["rev-parse", &blob_ref])?,
             staged_blob,
             "{case}: producing the output leaves the staged blob untouched"
         );

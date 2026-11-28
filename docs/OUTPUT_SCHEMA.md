@@ -4808,7 +4808,7 @@ when the selected finding is withheld by `#[mutants::skip]`. It is not a
 
 - `no_known_block`
 - `commit_required`
-- `staged_target_differs`
+- `path_commit_unsafe`
 - `start_withheld`
 - `premise_unknown`
 - `not_observed`
@@ -19730,14 +19730,17 @@ Field contract:
   (`seam_start_premise`), observed once per run and shared with the terminal
   and Markdown summaries (RIPR-SPEC-0318, #16409); JSON stdout under
   `--format json` is the same document as the saved `pilot-summary.json`.
-  Fields: `state`, `files` (the paths to commit, `commit_required` only,
-  otherwise `[]`), `commit_prerequisite_command` (the shared `git -C <root>
+  Fields: `state`, `files` (the paths to commit for `commit_required`, the
+  paths no path commit records safely for `path_commit_unsafe`, otherwise
+  `[]`), `commit_prerequisite_command` (the shared `git -C <root>
   --literal-pathspecs commit -m "<message>" -- <files>` spelling `ripr check`
   prints for the same state, or `null`), `advisory` (the one-line "no repair
   start offered" text the terminal and Markdown print for `start_withheld`,
-  `premise_unknown` and `staged_target_differs`, otherwise `null`),
-  `inspect_command` (`staged_target_differs` only: the read-only `git -C
-  <root> --literal-pathspecs diff --cached -- <target>`, otherwise `null`),
+  `premise_unknown` and `path_commit_unsafe`, otherwise `null`),
+  `inspect_command` (`path_commit_unsafe` only: the read-only `git -C <root>
+  --literal-pathspecs diff --cached -- <files>` over the files with staged
+  work, or `git -C <root> --literal-pathspecs status --short -- <files>`
+  when every listed file is untracked; otherwise `null`),
   and `withheld_repair_command` (the start withheld from `repair_command`, or
   `null` when `repair_command` carries it). States:
   - `no_known_block` — the preflight names no file and no held inline target
@@ -19749,17 +19752,25 @@ Field contract:
   - `commit_required` — the start refuses until `files` are committed: every
     file the preflight names (staged or unstaged tracked production files,
     deleted files, dirty files carrying another inline `#[cfg(test)]`
-    module), then a held inline target that differs from HEAD in the index or
-    the worktree, each once. A held target alone is enough. `repair_command` is
-    `null`; run `commit_prerequisite_command`, then `withheld_repair_command`.
-  - `staged_target_differs` — the held inline target's staged copy differs
-    from its worktree copy and from HEAD (`git status` `MM`, including an
-    index-only change whose worktree copy matches HEAD). `git commit --
-    <target>` records the worktree copy, so it would replace the staged
-    work, or commit nothing; no commit and no start are offered (`files` is
-    `[]`, `commit_prerequisite_command` and `repair_command` are `null`), and
-    `inspect_command` shows the staged change. Pilot writes nothing to the
-    index.
+    module), then a held inline target that differs from HEAD, each once. A
+    held target alone is enough. Every listed file is one `git commit --
+    <files>` records as the user has it: its staged copy equals its worktree
+    copy or still equals HEAD (otherwise the state is `path_commit_unsafe`).
+    `repair_command` is `null`; run `commit_prerequisite_command`, then
+    `withheld_repair_command`.
+  - `path_commit_unsafe` — `git commit -- <files>` records each listed
+    path's worktree copy, and at least one file it would name (the held
+    inline target or a premise file) would not be recorded as the user has
+    it: a staged copy that differs from the worktree copy and from HEAD
+    (`git status` `MM` or `AM`, including an index-only change whose
+    worktree copy matches HEAD), where the commit would replace the staged
+    work or commit nothing; an untracked new target, where the commit fails;
+    or copies that could not be read. No commit and no start are offered
+    (`commit_prerequisite_command` and `repair_command` are `null`), `files`
+    names those files, `advisory` gives each file's reason, and
+    `inspect_command` shows them read-only. Pilot writes nothing to the
+    index. An added file whose staged copy equals its worktree copy (`A`)
+    commits correctly and stays `commit_required`.
   - `start_withheld` — the start refuses whatever is committed here (a root
     that is not the exact Git top-level, #15488), or its prerequisite cannot
     be printed as one command; `repair_command` is `null`.

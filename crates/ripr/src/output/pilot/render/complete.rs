@@ -335,10 +335,12 @@ pub enum PilotRepairStartState {
     /// The preflight could not be read; whether the start begins is not
     /// established, so it is not offered.
     PremiseUnknown,
-    /// Observed: the held inline target's staged copy differs from its
-    /// worktree copy and from HEAD, so no path commit naming it is safe;
-    /// neither a commit nor the start is offered, only a read-only diff.
-    StagedTargetDiffers,
+    /// Observed: `git commit -- <files>` would not record a file it must
+    /// name (the held inline target or a premise file) as the user has it:
+    /// staged work its worktree copy lacks, an untracked file, or copies that
+    /// could not be read. Neither a commit nor the start is offered; `files`
+    /// names those files, with a read-only inspect command.
+    PathCommitUnsafe,
     /// This render did not observe the premise; `repair_command` is kept and
     /// is not a clean premise claim.
     NotObserved,
@@ -351,7 +353,7 @@ impl PilotRepairStartState {
             Self::CommitRequired => "commit_required",
             Self::StartWithheld => "start_withheld",
             Self::PremiseUnknown => "premise_unknown",
-            Self::StagedTargetDiffers => "staged_target_differs",
+            Self::PathCommitUnsafe => "path_commit_unsafe",
             Self::NotObserved => "not_observed",
         }
     }
@@ -361,16 +363,17 @@ impl PilotRepairStartState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RepairStartGate {
     state: PilotRepairStartState,
-    /// The files to commit, `commit_required` only: the preflight's files
-    /// then a held inline target, each once.
+    /// The files to commit for `commit_required` (the preflight's files then
+    /// a held inline target, each once), or the files no path commit records
+    /// safely for `path_commit_unsafe`; otherwise empty.
     files: Vec<String>,
     /// The shared `commit_prerequisite_command` over `files`, or `None` when
     /// it cannot be spelled.
     commit: Option<String>,
     /// `ripr check`'s advisory for `start_withheld` and `premise_unknown`,
-    /// or pilot's own for `staged_target_differs`.
+    /// or pilot's own for `path_commit_unsafe`.
     advisory: Option<String>,
-    /// The read-only staged-diff command, `staged_target_differs` only.
+    /// The read-only inspect command, `path_commit_unsafe` only.
     inspect: Option<String>,
 }
 
@@ -403,16 +406,20 @@ impl RepairStartGate {
                     Some(advisory.clone()),
                 );
             }
-            crate::app::SeamStartPremise::Dirty(files) => files,
+            crate::app::SeamStartPremise::Dirty { files, .. } => files,
         };
         let target = observation
             .target
             .as_ref()
             .map(|target| target.path.as_str());
         match observation.step.as_ref() {
-            Some(StartStep::StagedTarget { advisory, inspect }) => Self {
-                state: PilotRepairStartState::StagedTargetDiffers,
-                files: Vec::new(),
+            Some(StartStep::UnsafeCommit {
+                files,
+                advisory,
+                inspect,
+            }) => Self {
+                state: PilotRepairStartState::PathCommitUnsafe,
+                files: files.clone(),
                 commit: None,
                 advisory: Some(advisory.clone()),
                 inspect: Some(inspect.clone()),
@@ -595,7 +602,7 @@ impl RepairPrerequisite<'_> {
     fn withheld(&self) -> Option<&str> {
         match self.start_step {
             Some(StartStep::Withheld(advisory))
-            | Some(StartStep::StagedTarget { advisory, .. }) => Some(advisory),
+            | Some(StartStep::UnsafeCommit { advisory, .. }) => Some(advisory),
             _ => None,
         }
     }
@@ -609,12 +616,16 @@ enum StartStep {
     Commit(String),
     /// No start is printed; `ripr check`'s advisory for the same state.
     Withheld(String),
-    /// No start and no commit are printed (#16409): the held inline target's
-    /// staged copy differs from its worktree copy and from HEAD, so a path
-    /// commit naming it would replace the staged work with the worktree
-    /// copy (or fail when the worktree matches HEAD). `advisory` names the
-    /// read-only `inspect` command that shows the staged change.
-    StagedTarget { advisory: String, inspect: String },
+    /// No start and no commit are printed (#16409): `git commit -- <files>`
+    /// would not record `files` (the held inline target or premise files) as
+    /// the user has them: staged work the worktree copy lacks would be
+    /// replaced, or an untracked file would fail the commit. `advisory`
+    /// names each file's reason and the read-only `inspect` command.
+    UnsafeCommit {
+        files: Vec<String>,
+        advisory: String,
+        inspect: String,
+    },
 }
 
 /// The step that must precede the top seam's repair start (#16381): `ripr
@@ -643,8 +654,12 @@ fn repair_start_prerequisite(
         | crate::app::SeamStartPremise::Unreadable(advisory) => {
             return Some(StartStep::Withheld(advisory.clone()));
         }
-        crate::app::SeamStartPremise::Dirty(files) => files,
+        crate::app::SeamStartPremise::Dirty {
+            files,
+            commit_hazards,
+        } => (files, commit_hazards),
     };
+    let (premise, commit_hazards) = premise;
     // #16381: a held target whose name breaks a line can be named in no
     // printed commit or prose, and the start refuses until it is committed,
     // so the start is withheld as `ripr check` withholds it.
@@ -656,12 +671,22 @@ fn repair_start_prerequisite(
             .advisory(""),
         ));
     }
-    // #16409: `git commit -- <target>` records the worktree copy, so a
-    // staged copy that differs from it (and from HEAD) would be lost, and an
-    // index-only change would not commit at all. No commit naming the target
-    // and no start are printed; the staged change is shown read-only.
-    if let Some(target) = held.filter(|target| target.path_commit_unsafe) {
-        return Some(staged_target_step(root, &target.path));
+    // #16409: `git commit -- <files>` records each worktree copy, so staged
+    // work a worktree copy lacks would be lost, an index-only change would
+    // not commit, and an untracked file fails the commit. When any file the
+    // commit would name (the held target or a premise file) is like that, no
+    // commit and no start are printed; the staged state is shown read-only.
+    let hazards: Vec<(String, crate::edit_cage::PathCommitHazard)> = held
+        .and_then(|target| {
+            target
+                .commit_hazard
+                .map(|hazard| (target.path.clone(), hazard))
+        })
+        .into_iter()
+        .chain(commit_hazards.iter().cloned())
+        .collect();
+    if !hazards.is_empty() {
+        return Some(unsafe_commit_step(root, &hazards));
     }
     if premise.is_empty() {
         return None;
@@ -669,29 +694,77 @@ fn repair_start_prerequisite(
     commit_step_command(root, &merged_commit_files(premise, inline_target)).map(StartStep::Commit)
 }
 
-/// The held inline target that differs from HEAD (#9553), with whether a
-/// path commit of it is unsafe (#16409), observed once.
+/// The held inline target that differs from HEAD (#9553), with why a path
+/// commit of it would not record it (#16409), observed once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HeldInlineTarget {
     path: String,
-    path_commit_unsafe: bool,
+    commit_hazard: Option<crate::edit_cage::PathCommitHazard>,
 }
 
-/// [`StartStep::StagedTarget`] for `target` at `root`: the read-only
-/// `git -C <root> --literal-pathspecs diff --cached -- <target>`.
-fn staged_target_step(root: &std::path::Path, target: &str) -> StartStep {
+/// [`StartStep::UnsafeCommit`] for `hazards` at `root` (#16409). The
+/// inspect command is read-only: `git -C <root> --literal-pathspecs diff
+/// --cached -- <files>` over the files with staged work, or `git -C <root>
+/// --literal-pathspecs status --short -- <files>` when every file is
+/// untracked.
+fn unsafe_commit_step(
+    root: &std::path::Path,
+    hazards: &[(String, crate::edit_cage::PathCommitHazard)],
+) -> StartStep {
+    use crate::agent::loop_commands::shell_arg;
+    use crate::edit_cage::PathCommitHazard;
     let root_display = crate::agent::loop_commands::bound_root(
         &crate::agent::loop_commands::root_path_display(root),
     );
-    let inspect = format!(
-        "git -C {} --literal-pathspecs diff --cached -- {}",
-        crate::agent::loop_commands::shell_arg(&root_display),
-        crate::agent::loop_commands::shell_arg(target)
-    );
+    let quoted = |files: &[&str]| {
+        files
+            .iter()
+            .map(|file| shell_arg(file))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let staged: Vec<&str> = hazards
+        .iter()
+        .filter(|(_, hazard)| *hazard != PathCommitHazard::Untracked)
+        .map(|(file, _)| file.as_str())
+        .collect();
+    let all: Vec<&str> = hazards.iter().map(|(file, _)| file.as_str()).collect();
+    let inspect = if staged.is_empty() {
+        format!(
+            "git -C {} --literal-pathspecs status --short -- {}",
+            shell_arg(&root_display),
+            quoted(&all)
+        )
+    } else {
+        format!(
+            "git -C {} --literal-pathspecs diff --cached -- {}",
+            shell_arg(&root_display),
+            quoted(&staged)
+        )
+    };
+    let reasons = hazards
+        .iter()
+        .map(|(file, hazard)| match hazard {
+            PathCommitHazard::StagedDiffers => format!(
+                "`{file}` has staged changes that differ from its working copy (a commit naming it would replace them with the working copy)"
+            ),
+            PathCommitHazard::Untracked => {
+                format!("`{file}` is untracked (a commit naming it would fail)")
+            }
+            PathCommitHazard::Unverified => format!(
+                "`{file}`'s staged and working copies could not be read (a commit naming it is not known to be safe)"
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     let advisory = format!(
-        "no repair start offered: `{target}` has staged changes that differ from its working copy, and a commit naming it would replace them with the working copy; inspect them with `{inspect}`, then commit or unstage them yourself and rerun `ripr pilot`"
+        "no repair start offered: no commit ripr can print records your files as they are: {reasons}; inspect them with `{inspect}`, then commit, add or unstage them yourself and rerun `ripr pilot`"
     );
-    StartStep::StagedTarget { advisory, inspect }
+    StartStep::UnsafeCommit {
+        files: all.into_iter().map(str::to_string).collect(),
+        advisory,
+        inspect,
+    }
 }
 
 /// The shared `commit_prerequisite_command` over `files` at the bound root,
@@ -1391,7 +1464,7 @@ fn render_pilot_terminal_unescaped(
                         out.push_str(&format!("  (PowerShell) {form}\n"));
                     }
                 }
-                Some(StartStep::Withheld(_) | StartStep::StagedTarget { .. }) | None => {}
+                Some(StartStep::Withheld(_) | StartStep::UnsafeCommit { .. }) | None => {}
             }
             out.push_str(&format!("  repair this gap: {command}\n"));
             if let Some(form) = crate::output::markdown::powershell_text_variant(command) {
@@ -1678,7 +1751,7 @@ fn uncommitted_inline_target(
     let held = crate::edit_cage::inline_target_uncommitted(root, &path)?;
     Some(HeldInlineTarget {
         path,
-        path_commit_unsafe: held.path_commit_unsafe,
+        commit_hazard: held.commit_hazard,
     })
 }
 
@@ -3164,12 +3237,16 @@ mod start_step_tests {
                 &RepairStartObservation {
                     target: target.map(|path| super::HeldInlineTarget {
                         path: path.to_string(),
-                        path_commit_unsafe: false,
+                        commit_hazard: None,
                     }),
                     premise,
                     step,
                 },
             )
+        };
+        let dirty = |files: &[&str]| Premise::Dirty {
+            files: files.iter().map(|file| file.to_string()).collect(),
+            commit_hazards: Vec::new(),
         };
         let commit = "git -C . --literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
 
@@ -3183,21 +3260,21 @@ mod start_step_tests {
             State::NotObserved
         );
 
-        let clean = gate(None, Some(Premise::Dirty(Vec::new())), None);
+        let clean = gate(None, Some(dirty(&[])), None);
         assert_eq!(clean.state, State::NoKnownBlock);
         assert!(!clean.withholds_start() && clean.files.is_empty() && clean.commit.is_none());
 
-        let dirty = gate(
+        let required = gate(
             None,
-            Some(Premise::Dirty(vec!["src/lib.rs".to_string()])),
+            Some(dirty(&["src/lib.rs"])),
             Some(StartStep::Commit(commit.to_string())),
         );
-        assert_eq!(dirty.state, State::CommitRequired);
-        assert!(dirty.withholds_start());
-        assert_eq!(dirty.files, ["src/lib.rs"]);
-        assert_eq!(dirty.commit.as_deref(), Some(commit));
+        assert_eq!(required.state, State::CommitRequired);
+        assert!(required.withholds_start());
+        assert_eq!(required.files, ["src/lib.rs"]);
+        assert_eq!(required.commit.as_deref(), Some(commit));
 
-        let target_only = gate(Some("src/lib.rs"), Some(Premise::Dirty(Vec::new())), None);
+        let target_only = gate(Some("src/lib.rs"), Some(dirty(&[])), None);
         assert_eq!(target_only.state, State::CommitRequired);
         assert!(target_only.withholds_start());
         assert_eq!(target_only.files, ["src/lib.rs"]);
@@ -3220,26 +3297,44 @@ mod start_step_tests {
 
         let line_break = gate(
             Some("src/a\nb.rs"),
-            Some(Premise::Dirty(Vec::new())),
+            Some(dirty(&[])),
             Some(StartStep::Withheld("could not".to_string())),
         );
         assert_eq!(line_break.state, State::StartWithheld);
         assert!(line_break.withholds_start() && line_break.commit.is_none());
 
-        // #16409: a staged target a path commit would clobber offers neither
-        // a commit nor the start, only the read-only staged diff.
+        // #16409: a file a path commit would not record as it is offers
+        // neither a commit nor the start, only a read-only inspect command.
+        use crate::edit_cage::PathCommitHazard as Hazard;
+        let hazards = [
+            ("src/lib.rs".to_string(), Hazard::StagedDiffers),
+            ("src/other.rs".to_string(), Hazard::StagedDiffers),
+        ];
         let staged = gate(
             Some("src/lib.rs"),
-            Some(Premise::Dirty(vec!["src/other.rs".to_string()])),
-            Some(super::staged_target_step(root, "src/lib.rs")),
+            Some(dirty(&["src/other.rs"])),
+            Some(super::unsafe_commit_step(root, &hazards)),
         );
-        assert_eq!(staged.state, State::StagedTargetDiffers);
-        assert!(staged.withholds_start() && staged.commit.is_none() && staged.files.is_empty());
+        assert_eq!(staged.state, State::PathCommitUnsafe);
+        assert!(staged.withholds_start() && staged.commit.is_none());
+        assert_eq!(staged.files, ["src/lib.rs", "src/other.rs"]);
         assert!(
-            staged.inspect.as_deref().is_some_and(
-                |inspect| inspect.ends_with(" --literal-pathspecs diff --cached -- src/lib.rs")
-            ),
+            staged.inspect.as_deref().is_some_and(|inspect| inspect
+                .ends_with(" --literal-pathspecs diff --cached -- src/lib.rs src/other.rs")),
             "{staged:?}"
         );
+        // An untracked file alone is inspected with `status`, and its reason
+        // says it is untracked, not that it has staged changes.
+        let step =
+            super::unsafe_commit_step(root, &[("src/new.rs".to_string(), Hazard::Untracked)]);
+        let (advisory, inspect) = match &step {
+            StartStep::UnsafeCommit {
+                advisory, inspect, ..
+            } => (advisory.as_str(), inspect.as_str()),
+            _ => ("", ""),
+        };
+        assert!(inspect.ends_with(" --literal-pathspecs status --short -- src/new.rs"));
+        assert!(advisory.contains("`src/new.rs` is untracked"), "{advisory}");
+        assert!(!advisory.contains("staged changes"), "{advisory}");
     }
 }

@@ -190,14 +190,16 @@ ahead of `next.repair_command`:
   selected external test file and others), symlinks, oversized and
   unreadable files to the start's exact check, which can still refuse.
 - `commit_required`: the start refuses until `files` are committed. These
-  are the Rule 3 files, then a held inline target that differs from HEAD
-  (staged or unstaged), each once; a held target alone is enough.
+  are the Rule 3 files, then a held inline target that differs from HEAD,
+  each once; a held target alone is enough. No listed file has a Rule 5
+  hazard (otherwise the state is `path_commit_unsafe`).
   `commit_prerequisite_command` is the shared commit the human surfaces
   print for Rule 3 (spelled the same way for a target alone),
   `withheld_repair_command` is the start, and `repair_command` is `null`.
-- `staged_target_differs`: Rule 5. `files` is `[]`, there is no commit,
-  `repair_command` is `null`, `advisory` is the line the human surfaces
-  print and `inspect_command` is the read-only staged diff.
+- `path_commit_unsafe`: Rule 5. `files` names the files no path commit
+  records safely, there is no commit, `repair_command` is `null`,
+  `advisory` is the line the human surfaces print and `inspect_command` is
+  the read-only inspect command.
 - `start_withheld`: Rule 3 cases 2 and 4 and a line-breaking held target,
   where no printed commit clears the refusal. `advisory` is the line the
   human surfaces print, and `repair_command` is `null`.
@@ -213,27 +215,36 @@ partial (timeout) summary is unchanged. `ripr agent status` repeats a
 withheld start from `withheld_repair_command`, because the premise is
 state-dependent and the start re-checks it (`RepairStartGate`).
 
-### Rule 5: a staged inline target is never committed over
+### Rule 5: a path commit never replaces staged work
 
-`git commit -- <paths>` records each listed path's worktree copy. When the
-held inline target's staged copy differs from its worktree copy and from
-HEAD (`git status` `MM`), a path commit naming it would replace the staged
-work with the worktree copy; when the worktree copy matches HEAD (an
-index-only change) it commits nothing for that path. The edit cage's
-`inline_target_uncommitted` reports that as `path_commit_unsafe`, from the
-same probes as `inline_target_is_uncommitted`; a target HEAD does not
-carry, or a deleted worktree copy whose index cannot be read, is unsafe as
-well. In that state, whatever other file is dirty, no surface prints a
-commit naming the target or a runnable start. The terminal (`repair this
-gap:` and the only `Next:` line) and Markdown print
+`git commit -- <paths>` records each listed path's worktree copy (checked
+with git). For a file whose staged copy differs from its worktree copy and
+from HEAD (`git status` `MM` or `AM`), the commit replaces the staged work
+with the worktree copy. When the worktree copy matches HEAD (an index-only
+change), it commits nothing for that path. For an untracked file it fails
+with "pathspec did not match". An added file whose staged copy equals its
+worktree copy (`A`) commits correctly.
+
+The edit cage reads each path's HEAD, worktree and index copies once
+(`path_copies`) and reports a `PathCommitHazard`: `staged_differs`,
+`untracked`, or `unverified` when the copies cannot be read. The held inline
+target uses `inline_target_uncommitted`, from the same probes as
+`inline_target_is_uncommitted`. Every premise file uses
+`path_commit_hazards`, asked inside `seam_start_premise` so it is part of
+the one observation. When any file the commit would name has a hazard, no
+pilot surface prints that commit or a runnable start. The terminal
+(`repair this gap:` and the only `Next:` line) and the Markdown print
 
 ```text
-no repair start offered: `<target>` has staged changes that differ from its working copy, and a commit naming it would replace them with the working copy; inspect them with `git -C <root> --literal-pathspecs diff --cached -- <target>`, then commit or unstage them yourself and rerun `ripr pilot`
+no repair start offered: no commit ripr can print records your files as they are: `<file>` has staged changes that differ from its working copy (a commit naming it would replace them with the working copy); inspect them with `git -C <root> --literal-pathspecs diff --cached -- <files>`, then commit, add or unstage them yourself and rerun `ripr pilot`
 ```
 
-and the JSON reads `staged_target_differs`. Pilot never writes the index. A
-target whose staged copy equals its worktree copy, or whose index still
-equals HEAD (an unstaged edit), keeps the Rule 1 and Rule 3 behaviour.
+Each file gets its own reason. An untracked file "is untracked (a commit
+naming it would fail)", and when every file is untracked the inspect command
+is `git -C <root> --literal-pathspecs status --short -- <files>`. The JSON
+reads `path_commit_unsafe`. Pilot never writes the index. `ripr check` and
+the editor print the same shared commit without this check; that is tracked
+in #16518.
 
 ## Required Evidence
 
@@ -292,11 +303,16 @@ equals HEAD (an unstaged edit), keeps the Rule 1 and Rule 3 behaviour.
   the files and `-C` root of the commit the human surfaces print. That start
   refuses, and after running the JSON's commit it begins.
 - `pilot_never_prints_a_commit_over_a_staged_inline_target` covers an `MM`
-  inline target alone and beside another dirty file, and an index-only
-  target alone and beside another dirty file. Each reads
-  `staged_target_differs` with no commit and no runnable start on any
-  surface, the terminal and Markdown name the same staged diff and advisory,
-  and `git rev-parse :<target>` is unchanged after both runs.
+  inline target alone and beside another dirty file, an index-only target
+  alone and beside another dirty file, and an unstaged target beside another
+  production file that is `MM`. Each reads `path_commit_unsafe`, naming the
+  unsafe file, with no commit and no runnable start on any surface. The
+  terminal and Markdown name the same staged diff and advisory, and
+  `git rev-parse :<file>` is unchanged after both runs.
+- `path_commit_is_unsafe_only_over_staged_work_the_worktree_lacks` and
+  `a_new_file_path_commit_hazard_names_what_git_does`
+  (`crates/ripr/src/edit_cage/mod.rs`) pin the hazard law, including `A`,
+  `AM` and untracked new files.
 - `pilot_json_never_calls_an_unreadable_premise_clean` (Unix) gives a
   dirty file name that breaks lines: `premise_unknown`, a `null`
   `repair_command`, and the advisory the terminal prints.
@@ -331,8 +347,11 @@ equals HEAD (an unstaged edit), keeps the Rule 1 and Rule 3 behaviour.
 8. `ripr pilot --format json` with an uncommitted production file: `null`
    `next.repair_command`, and `next.repair_start_premise` with state
    `commit_required`, the commit and the withheld start.
-9. A selected inline target with a staged change its worktree copy does not
-   carry: no commit and no start on any surface, only the staged diff.
+9. A selected inline target, or another dirty production file, with a staged
+   change its worktree copy does not carry: no commit and no start on any
+   surface, only the staged diff.
+10. An untracked new inline target: no commit and no start; the advisory
+    says the file is untracked.
 
 ## Test Mapping
 
@@ -359,7 +378,7 @@ equals HEAD (an unstaged edit), keeps the Rule 1 and Rule 3 behaviour.
   `render_pilot_summary_md_with_target`,
   `render_pilot_summaries`, `observe_repair_start`, `RepairStartGate`,
   `PilotRepairStartState`, `push_repair_start_premise_json`,
-  `HeldInlineTarget`, `staged_target_step`,
+  `HeldInlineTarget`, `unsafe_commit_step`,
   `repair_start_prerequisite`, `commit_step_command`,
   `merged_commit_files`, `is_outside_root`,
   `uncommitted_inline_target`, `dirty_target_precondition`.
@@ -370,6 +389,7 @@ equals HEAD (an unstaged edit), keeps the Rule 1 and Rule 3 behaviour.
 - `crates/ripr/src/output/pilot/commands.rs`: `repair_inline_target_file`.
 - `crates/ripr/src/edit_cage/mod.rs`: `inline_target_is_uncommitted`,
   `inline_target_uncommitted`, `UncommittedInlineTarget`,
+  `PathCommitHazard`, `path_copies`, `path_commit_hazards`,
   `path_commit_unsafe`.
 - `crates/ripr/src/app/repair_attempt/mod.rs`: `seam_start_dirty_premise`.
 - `crates/ripr/src/app/agent_status.rs`: `pilot_repair_command` reads a
