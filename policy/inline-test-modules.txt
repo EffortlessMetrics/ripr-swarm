@@ -103,7 +103,10 @@ crates/ripr/src/analysis/classify/mask_pin.rs|1
 crates/ripr/src/analysis/classify/match_transfer.rs|1
 crates/ripr/src/analysis/classify/operand_pin.rs|1
 crates/ripr/src/analysis/classify/owner_pin.rs|1
+crates/ripr/src/analysis/classify/owner_pin/closed_dispatch.rs|1
 crates/ripr/src/analysis/classify/owner_pin/closure_adaptor.rs|1
+crates/ripr/src/analysis/classify/owner_pin/deref_receiver.rs|1
+crates/ripr/src/analysis/classify/owner_pin/dyn_box.rs|1
 crates/ripr/src/analysis/classify/owner_pin/fallible_check.rs|1
 crates/ripr/src/analysis/classify/owner_pin/helper_arguments.rs|1
 crates/ripr/src/analysis/classify/owner_pin/path_value.rs|1
@@ -128,6 +131,7 @@ crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs|1
 crates/ripr/src/analysis/classify/related_tests/fmt_live.rs|1
 crates/ripr/src/analysis/classify/related_tests/generic_sibling.rs|1
 crates/ripr/src/analysis/classify/related_tests/implicit_dispatch.rs|1
+crates/ripr/src/analysis/classify/related_tests/into_dispatch.rs|1
 crates/ripr/src/analysis/classify/related_tests/iterator_dispatch.rs|1
 crates/ripr/src/analysis/classify/related_tests/operator_dispatch.rs|1
 crates/ripr/src/analysis/classify/related_tests/parse_dispatch.rs|1
@@ -171,7 +175,7 @@ crates/ripr/src/analysis/extract/oracles/bool_operands.rs|1
 crates/ripr/src/analysis/extract/oracles/classify.rs|1
 crates/ripr/src/analysis/extract/oracles/mod.rs|1
 crates/ripr/src/analysis/extract/oracles/pattern_admission.rs|1
-crates/ripr/src/analysis/extract/oracles/patterns.rs|4
+crates/ripr/src/analysis/extract/oracles/patterns.rs|5
 crates/ripr/src/analysis/extract/oracles/placeholder_scope.rs|1
 crates/ripr/src/analysis/extract/oracles/scan.rs|9
 crates/ripr/src/analysis/extract/property_macros.rs|1
@@ -354,7 +358,7 @@ crates/ripr/src/analysis/test_grip_evidence.rs|1
 crates/ripr/src/analysis/test_grip_evidence/macro_operand_owner_call.rs|1
 crates/ripr/src/analysis/test_grip_evidence/owner_result_binding.rs|1
 crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs|1
-crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs|2
+crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs|3
 crates/ripr/src/analysis/test_grip_evidence/related_tests/visibility.rs|1
 crates/ripr/src/analysis/test_grip_evidence/snapshot_owner_binding.rs|1
 crates/ripr/src/analysis/test_grip_evidence/summary.rs|1
@@ -633,6 +637,7 @@ crates/ripr/src/output/path.rs|1
 crates/ripr/src/output/perl_gap_record_projection.rs|1
 crates/ripr/src/output/perl_preview_card.rs|1
 crates/ripr/src/output/pilot/language_routes.rs|1
+crates/ripr/src/output/pilot/render/complete.rs|1
 crates/ripr/src/output/pilot/types.rs|1
 crates/ripr/src/output/placeholder_assertion.rs|1
 crates/ripr/src/output/policy_history.rs|1
