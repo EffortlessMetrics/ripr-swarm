@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Add release authorization consumption records, the derived event envelope and `cargo xtask release-authority prepare-tag`, which re-verifies one authorization record and plans, or with `--push exact-tag` pushes, exactly one annotated tag with a no-force refspec. It never moves or deletes a ref, creates no release and requests no credential ([ripr#1652](https://github.com/EffortlessMetrics/ripr/issues/1652)).
