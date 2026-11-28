@@ -2,7 +2,9 @@
 id = "RIPR-SPEC-0117"
 tests = [
   "crates/ripr/tests/macro_imported_tests.rs::a_table_from_a_binary_roots_macro_use_module_reads_like_the_hand_written_test",
+  "crates/ripr/tests/macro_imported_tests.rs::a_table_in_a_manifest_named_root_reads_like_the_hand_written_test",
 ]
 code = [
   "crates/ripr/src/analysis/facts/macro_visibility.rs",
+  "crates/ripr/src/analysis/workspace/cargo_targets.rs",
 ]
