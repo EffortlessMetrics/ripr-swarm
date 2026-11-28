@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::an_exact_assertion_at_an_input_the_edit_changes_witnesses_it",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::inputs_on_which_both_versions_agree_witness_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::a_weak_negated_loose_or_partial_read_witnesses_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::an_owner_the_return_may_not_decide_witnesses_nothing",
+  "fixtures/typescript_vitest_ternary_boundary_whole_call",
+  "fixtures/typescript_vitest_ternary_boundary_off_input",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/returned_value_witness.rs",
+]

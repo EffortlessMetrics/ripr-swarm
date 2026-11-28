@@ -1,0 +1,171 @@
+//! #16325: an exact assertion whose literal call input the old and new
+//! one-line `return` evaluate differently witnesses a changed conditional
+//! that gains a comparison clause.
+
+use super::*;
+
+const OWNER: &str = "export function discount(years: number): number {\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n";
+const OLD_LINE: &str = "  return years >= 5 ? 20 : 0;";
+const NEW_LINE: &str = "  return years > 5 ? 20 : years === 5 ? 15 : 0;";
+
+fn test_source(body: &str) -> String {
+    format!(
+        "import {{ expect, it }} from \"vitest\";\nimport {{ discount }} from \"../src/pricing\";\n\nit(\"discounts\", () => {{\n{body}\n}});\n"
+    )
+}
+
+/// Whether the edit from `old_line` to `new_line` of `owner_source` is
+/// separated by an assertion of `test_source`.
+fn separated_with(
+    label: &str,
+    owner_source: &str,
+    old_line: &str,
+    new_line: &str,
+    test_source: &str,
+    single_line_replacement: bool,
+) -> Result<bool, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/pricing.ts"), owner_source)?;
+    ts_write_file(&root.join("tests/pricing.test.ts"), test_source)?;
+    let owner = extract_owners(Path::new("src/pricing.ts"), owner_source)
+        .into_iter()
+        .find(|owner| owner.name == "discount")
+        .ok_or_else(|| format!("{label}: owner discount not extracted"))?;
+    let line = owner_source
+        .lines()
+        .position(|text| text == new_line)
+        .map(|index| index + 1)
+        .ok_or_else(|| format!("{label}: changed line not found"))?;
+    let tests = extract_tests(Path::new("tests/pricing.test.ts"), test_source);
+    let candidates = related_test_candidates(
+        &owner,
+        &tests,
+        Some(&root),
+        &ReExportIndex::empty(),
+        None,
+        &RelationIndex::empty(),
+    );
+    let separated = ts_changed_return_separated_by_exact_assertion(
+        line,
+        new_line,
+        Some(old_line),
+        single_line_replacement,
+        &owner,
+        &candidates,
+        None,
+        Some(&root),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(separated)
+}
+
+fn separated(label: &str, body: &str) -> Result<bool, String> {
+    separated_with(label, OWNER, OLD_LINE, NEW_LINE, &test_source(body), true)
+}
+
+#[test]
+fn an_exact_assertion_at_an_input_the_edit_changes_witnesses_it() -> Result<(), String> {
+    // 5 gives 20 before and 15 after.
+    for (label, body) in [
+        ("tobe", "  expect(discount(5)).toBe(20);"),
+        ("toequal", "  expect(discount(5)).toEqual(20);"),
+        ("new value", "  expect(discount(5)).toBe(15);"),
+        ("await", "  expect(await discount(5)).toBe(20);"),
+        (
+            "one of several",
+            "  expect(discount(6)).toBe(20);\n  expect(discount(5)).toBe(20);",
+        ),
+    ] {
+        assert!(separated(label, body)?, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn inputs_on_which_both_versions_agree_witness_nothing() -> Result<(), String> {
+    // 6 gives 20 and 4 gives 0 on both sides.
+    for (label, body) in [
+        ("above", "  expect(discount(6)).toBe(20);"),
+        ("below", "  expect(discount(4)).toBe(0);"),
+    ] {
+        assert!(!separated(label, body)?, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_weak_negated_loose_or_partial_read_witnesses_nothing() -> Result<(), String> {
+    for (label, body) in [
+        ("negated", "  expect(discount(5)).not.toBe(7);"),
+        ("relational", "  expect(discount(5)).toBeGreaterThan(10);"),
+        ("truthy", "  expect(discount(5)).toBeTruthy();"),
+        ("wrapped", "  expect(discount(5) > 10).toBe(true);"),
+        ("arithmetic", "  expect(discount(5) + 1).toBe(21);"),
+        (
+            "asymmetric",
+            "  expect(discount(5)).toEqual(expect.any(Number));",
+        ),
+        (
+            "variable expected",
+            "  const want = 20;\n  expect(discount(5)).toBe(want);",
+        ),
+        (
+            "non-literal input",
+            "  const years = 5;\n  expect(discount(years)).toBe(20);",
+        ),
+        ("promise", "  await expect(discount(5)).resolves.toBe(20);"),
+        (
+            "shadowed",
+            "  const discount = (years: number) => years;\n  expect(discount(5)).toBe(20);",
+        ),
+    ] {
+        assert!(!separated(label, body)?, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_owner_the_return_may_not_decide_witnesses_nothing() -> Result<(), String> {
+    let test = test_source("  expect(discount(5)).toBe(20);");
+    for (label, owner) in [
+        (
+            "early return",
+            "export function discount(years: number): number {\n  if (years === 5) return 20;\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n",
+        ),
+        (
+            "rebound parameter",
+            "export function discount(years: number): number {\n  years = years + 1;\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n",
+        ),
+        (
+            "async",
+            "export async function discount(years: number): Promise<number> {\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n",
+        ),
+    ] {
+        assert!(
+            !separated_with(label, owner, OLD_LINE, NEW_LINE, &test, true)?,
+            "{label}"
+        );
+    }
+    // A change that is not a one-for-one line replacement has no reliable
+    // old line to evaluate.
+    assert!(!separated_with(
+        "multi-line",
+        OWNER,
+        OLD_LINE,
+        NEW_LINE,
+        &test,
+        false
+    )?);
+    // An expression the evaluator cannot read on the asserted input keeps
+    // the verdict.
+    let opaque = "export function discount(years: number): number {\n  return years > 5 ? 20 : years === 5 ? rate() : 0;\n}\n";
+    assert!(!separated_with(
+        "opaque",
+        opaque,
+        OLD_LINE,
+        "  return years > 5 ? 20 : years === 5 ? rate() : 0;",
+        &test,
+        true
+    )?);
+    Ok(())
+}

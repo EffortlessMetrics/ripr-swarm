@@ -1,0 +1,138 @@
+//! RIPR-SPEC-0243 rule 18 converse (#16325): an exact assertion on an owner
+//! call whose literal inputs make the changed `return` give a different value
+//! witnesses a predicate the boundary reader cannot name.
+//!
+//! The boundary witness (RIPR-SPEC-0027) refuses a changed conditional that
+//! adds a comparison clause (`years >= 5 ? 20 : 0` to
+//! `years > 5 ? 20 : years === 5 ? 15 : 0`, #11442), because no single
+//! `left == right` boundary describes it. When the changed line is the
+//! owner's whole one-line `return`, the call's arguments are all literals,
+//! and `literal_eval` evaluates both versions, the difference is known
+//! exactly: `discount(5)` is `20` before and `15` after. A strict equality
+//! matcher against one literal can hold for at most one of two different
+//! values, so the assertion fails on one version. That is the fact a mutant
+//! run would observe for this call, computed instead of executed.
+//!
+//! Everything here fails closed: an asynchronous or generator owner, a
+//! statement before the return, a reassigned parameter, a non-literal or
+//! non-scalar argument, a wrapped or partial read of the result, a negated,
+//! loose, partial or asymmetric matcher, a shadowed owner name, a promise
+//! modifier, or any expression the evaluator cannot read grants nothing.
+
+use super::*;
+
+/// Matchers that compare a primitive by `Object.is` semantics, so two
+/// different primitives can never both equal one literal.
+fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
+    matches!(
+        assertion.matcher.as_str(),
+        "toBe" | "toEqual" | "toStrictEqual"
+    ) || assertion.compares_reference_identity
+}
+
+/// Whether some strict exact assertion of an oracle-eligible related test
+/// reads the whole result of an owner call whose literal arguments make the
+/// changed one-line `return` evaluate to a different value before and after
+/// the edit. Callers use it only for a predicate whose boundary did not
+/// parse.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
+pub(crate) fn ts_changed_return_separated_by_exact_assertion(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if !single_line_replacement
+        || !matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction
+        )
+    {
+        return false;
+    }
+    let Some((old_expression, new_expression)) =
+        plain_changed_return(line, line_text, old_line_text, owner, workspace_root)
+    else {
+        return false;
+    };
+    if !changed_return_runs_unconditionally(line, owner, workspace_root) {
+        return false;
+    }
+    let separates = |assertion: &TypeScriptAssertion| {
+        matches!(assertion.oracle_kind, OracleKind::ExactValue)
+            && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+            && strict_primitive_equality(assertion)
+            && assertion.mock_payload.is_none()
+            && assertion.error_payload.is_none()
+            && assertion
+                .expected_value_or_variant
+                .as_deref()
+                .is_some_and(|expected| is_scalar_literal(expected.trim()))
+    };
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        let test = candidate.test;
+        if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
+            continue;
+        }
+        // The extracted assertion keeps no promise modifier, and a
+        // synchronous value cannot satisfy `.resolves` or `.rejects`.
+        let code = ts_mask_literals_and_comments(&test.body_text);
+        if code.contains(".resolves") || code.contains(".rejects") {
+            continue;
+        }
+        let receivers =
+            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        // A bare `f(...)` is the owner only when this file imports `f` by
+        // name from the owner's module.
+        let bare_is_owner = test.imports_in_file.iter().any(|import| {
+            !import.namespace
+                && import.local == owner.name
+                && import.imported.as_deref() == Some(owner.name.as_str())
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        });
+        let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
+        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        for assertion in test.assertions.iter().filter(|a| separates(a)) {
+            let Some(arguments) =
+                ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
+            else {
+                continue;
+            };
+            if !arguments
+                .iter()
+                .all(|argument| is_scalar_literal(argument.trim()))
+                || !observes_imported_owner_result(
+                    test,
+                    assertion,
+                    owner,
+                    &receivers,
+                    bare_is_owner,
+                    &aliases,
+                )
+            {
+                continue;
+            }
+            if literal_eval::return_expressions_agree(
+                &owner.file,
+                old_expression,
+                new_expression,
+                &owner.params,
+                &arguments,
+            ) == Some(false)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}

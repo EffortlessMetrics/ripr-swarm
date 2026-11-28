@@ -1823,6 +1823,27 @@ a field, another call) or a different operator keeps the existing verdict. The
 rule only withdraws credit: a separating input such as `add(5)` pinned to `10`
 stays `exposed`.
 
+The converse grants credit in one narrow case (#16325). A changed
+conditional that gains a comparison clause (`years >= 5 ? 20 : 0` to
+`years > 5 ? 20 : years === 5 ? 15 : 0`) names no single boundary, so the
+RIPR-SPEC-0027 witness cannot read it (#11442). For such a predicate the
+finding is witnessed when a strict exact assertion of an oracle-eligible
+related test reads the whole result of one owner call whose arguments are
+all scalar literals, and the old and new `return` expressions evaluate to
+different values on those arguments. A strict matcher (`toBe`, `toEqual`,
+`toStrictEqual`, or one that compares by identity such as `strictEqual`)
+against one scalar literal holds for at most one of two different values,
+so the assertion fails on one version. The changed line must be a
+one-for-one replacement of the owner's complete one-line `return`, the owner
+a synchronous, non-generator function whose return runs for every call (no
+earlier branch, return or throw) and which never reassigns a parameter.
+A negated, loose (`equal`), relational, partial or asymmetric matcher, a
+non-literal expected value or argument, a wrapped or partial read of the
+result, a promise modifier, a shadowed owner name, a lookup-table change, or
+an expression the evaluator cannot read on the asserted input grants
+nothing. `discount(6)` and `discount(4)`, which give the same value on both
+versions, stay `weakly_exposed`.
+
 **Rule 19. A same-file assertion helper called with literals is its asserts
 (2026-10-22, #9636).** Extends decision 19(b) for literal-argument call-site
 rewrites of helpers that decision 19's pass leaves untouched (multi-statement
