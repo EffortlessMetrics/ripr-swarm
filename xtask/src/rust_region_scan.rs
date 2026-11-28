@@ -27,7 +27,7 @@
 //! one for a policy gate.
 
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile};
+use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind};
 
 /// Production-region result for one Rust source file.
 #[derive(Debug, PartialEq, Eq)]
@@ -223,6 +223,16 @@ pub(crate) fn declared_module_files(file: &str, source: &str) -> DeclaredModuleF
         };
         let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
         let explicit_path = module_path_attribute(&module);
+        // A `cfg_attr(.., path = "..")` may retarget the module under some
+        // configuration; its literal target always feeds the veto (the
+        // predicate is not evaluated, the over-report direction).
+        if module.item_list().is_none() {
+            declared.ordinary.extend(
+                cfg_attr_path_targets(&module)
+                    .into_iter()
+                    .map(|path| normalize_relative(&join(dir, &path))),
+            );
+        }
         if let Some(items) = module.item_list() {
             // Production declarations inside an ungated inline module still
             // reach files, so they feed the veto (never an exemption).
@@ -251,7 +261,78 @@ pub(crate) fn declared_module_files(file: &str, source: &str) -> DeclaredModuleF
                 .extend(candidates.into_iter().map(|(target, _)| target));
         }
     }
+    // `include!("..")` splices a file into this one, so an ungated literal
+    // target is production-reachable whatever module declares it.
+    declared.ordinary.extend(
+        ungated_include_targets(&parse.tree())
+            .into_iter()
+            .map(|path| normalize_relative(&join(dir, &path))),
+    );
     declared
+}
+
+/// Literal `include!("..")` targets outside any `#[cfg(test)]`-gated item.
+fn ungated_include_targets(tree: &SourceFile) -> Vec<String> {
+    let mut targets = Vec::new();
+    for call in tree.syntax().descendants().filter_map(ast::MacroCall::cast) {
+        let is_include = call
+            .path()
+            .is_some_and(|path| path.syntax().text().to_string().trim() == "include");
+        if !is_include {
+            continue;
+        }
+        let gated = call.syntax().ancestors().any(|node| {
+            ast::AnyHasAttrs::cast(node).is_some_and(|item| {
+                item.attrs()
+                    .any(|attr| attribute_text_requires_test(&attr.syntax().text().to_string()))
+            })
+        });
+        if gated {
+            continue;
+        }
+        let literal = call.token_tree().and_then(|tree| {
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find_map(ast::String::cast)
+        });
+        if let Some(value) = literal.and_then(|text| text.value().ok().map(|v| v.to_string())) {
+            targets.push(value);
+        }
+    }
+    targets
+}
+
+/// Literal `path = ".."` targets inside the module's `cfg_attr(..)` attributes.
+fn cfg_attr_path_targets(module: &ast::Module) -> Vec<String> {
+    let mut targets = Vec::new();
+    for attr in module.attrs() {
+        // Token text, not kinds: the parser gives `cfg_attr` (and may give
+        // `path`) contextual-keyword kinds and a dedicated meta node.
+        let tokens: Vec<_> = attr
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        let is_cfg_attr = tokens
+            .iter()
+            .find(|token| !matches!(token.text(), "#" | "!" | "["))
+            .is_some_and(|token| token.text() == "cfg_attr");
+        if !is_cfg_attr {
+            continue;
+        }
+        for window in tokens.windows(3) {
+            if window[0].text() == "path" && window[1].kind() == SyntaxKind::EQ {
+                if let Some(value) = ast::String::cast(window[2].clone())
+                    .and_then(|text| text.value().ok().map(|v| v.to_string()))
+                {
+                    targets.push(value);
+                }
+            }
+        }
+    }
+    targets
 }
 
 fn module_path_attribute(module: &ast::Module) -> Option<String> {
@@ -291,8 +372,16 @@ fn nested_ordinary_targets(items: &ast::ItemList, dirs: &[String], out: &mut Vec
         };
         let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
         let explicit_path = module_path_attribute(&module);
+        let cfg_attr_paths = cfg_attr_path_targets(&module);
         let mut inner_dirs = Vec::new();
         for dir in dirs {
+            if module.item_list().is_none() {
+                out.extend(
+                    cfg_attr_paths
+                        .iter()
+                        .map(|path| normalize_relative(&format!("{dir}/{path}"))),
+                );
+            }
             let children = normalize_relative(&format!("{dir}/{name}"));
             match &explicit_path {
                 Some(path) => {
@@ -778,6 +867,33 @@ mod cfg_test_spelling_tests {
         }
 
         #[test]
+        fn ungated_include_and_cfg_attr_path_targets_feed_the_veto() {
+            let declared = declared_module_files(
+                "crates/ripr/src/a.rs",
+                "include!(\"a/tests.rs\");\n#[cfg(test)]\nmod gated {\n    include!(\"a/gated.rs\");\n}\n#[cfg(test)]\nfn gated_fn() { include!(\"a/gated_fn.rs\"); }\n#[cfg_attr(feature = \"x\", path = \"a/alt.rs\")]\nmod other;\nmod inner {\n    #[cfg_attr(unix, path = \"deep.rs\")]\n    mod leaf;\n}\n",
+            );
+            for target in [
+                "crates/ripr/src/a/tests.rs",
+                "crates/ripr/src/a/alt.rs",
+                "crates/ripr/src/a/inner/deep.rs",
+            ] {
+                assert!(
+                    declared.ordinary.iter().any(|t| t == target),
+                    "{target} missing: {declared:?}"
+                );
+            }
+            for target in [
+                "crates/ripr/src/a/gated.rs",
+                "crates/ripr/src/a/gated_fn.rs",
+            ] {
+                assert!(
+                    !declared.ordinary.iter().any(|t| t == target),
+                    "{target} wrongly vetoed: {declared:?}"
+                );
+            }
+        }
+
+        #[test]
         fn only_the_exact_cfg_test_spelling_gates_and_inline_or_nested_decls_are_ignored() {
             let declared = declared_module_files(
                 "crates/ripr/src/a.rs",
@@ -899,6 +1015,33 @@ mod cfg_test_spelling_tests {
                 ],
             );
             assert!(files.contains("src/a/tests.rs"), "{files:?}");
+
+            // A production `include!` or `cfg_attr` path of the test file
+            // vetoes it; a test-gated `include!` keeps the exemption.
+            for (text, exempt) in [
+                ("include!(\"a/tests.rs\");\n", false),
+                (
+                    "#[cfg_attr(unix, path = \"a/tests.rs\")]\nmod shared;\n",
+                    false,
+                ),
+                (
+                    "#[cfg(test)]\nmod t {\n    include!(\"a/tests.rs\");\n}\n",
+                    true,
+                ),
+            ] {
+                let (files, _) = super::super::out_of_line_test_exemptions(
+                    &tracked,
+                    &[
+                        source("src/a.rs", "#[cfg(test)]\nmod tests;\n"),
+                        source("src/b.rs", text),
+                    ],
+                );
+                assert_eq!(
+                    files.contains("src/a/tests.rs"),
+                    exempt,
+                    "{text}: {files:?}"
+                );
+            }
 
             // A `..` path is normalized before the veto compares it.
             let (files, dirs) = super::super::out_of_line_test_exemptions(
