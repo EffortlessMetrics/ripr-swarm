@@ -1307,8 +1307,9 @@ through `withhold_gap`, as `static_unknown` under
 `rust_unowned_literal_reader_unresolved`, when every link holds:
 
 - the probe has no owner and no indexed function spans its line;
-- the base and head text are both present and differ only inside string
-  literals, read by the shared `string_literal_spans` scan;
+- the diff pairs the changed line with one removed line by position
+  (`ChangedFile::replaced_line_counterpart`), and the two differ only inside
+  string literals, read by the shared `string_literal_spans` scan;
 - every related test is a proximity relation
   (`RelationReason::establishes_reach` is false).
 
@@ -1316,7 +1317,9 @@ Reach, related tests and stages are unchanged. A test whose assertion quotes
 the changed literal whole is related by `assertion_target_affinity`, which
 establishes reach for a probe with no function owner, and keeps its reading.
 A changed identifier, number or call beside the literal, an added line, a
-literal inside a function body, and a line that begins or ends inside a
+row inserted beside an edited row (an unequal run pairs neither line, and the
+probe's display `before` text is not a counterpart), a literal inside a
+function body, and a line that begins or ends inside a
 multi-line string keep today's reading. Nothing is credited: the golden-file
 test is not read as an oracle.
 

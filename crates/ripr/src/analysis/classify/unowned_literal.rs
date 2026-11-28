@@ -13,9 +13,12 @@
 //! The rule needs every link, read from the finding and the index:
 //!
 //! - the probe has no owner and no indexed function spans its line;
-//! - both sides of the change are present and differ only inside string
-//!   literals, as [`string_literal_spans`] reads them (a changed identifier,
-//!   number, operator or added line keeps today's reading);
+//! - the diff pairs the changed line with one removed line by position
+//!   ([`ChangedFile::replaced_line_counterpart`]), and the two differ only
+//!   inside string literals, as [`string_literal_spans`] reads them. A changed
+//!   identifier, number or operator keeps today's reading, and so does an
+//!   added line: a row inserted beside an edited one has no counterpart, and
+//!   the probe's display `before` text (the nearest removed line) is not one;
 //! - reach is `weak` and every related test is a proximity relation
 //!   ([`RelationReason::establishes_reach`] is false for each).
 //!
@@ -26,6 +29,7 @@
 //! actionability flip stays fail-closed.
 
 use super::gap_admission::withhold_gap;
+use crate::analysis::diff::ChangedFile;
 use crate::analysis::extract::string_literal_spans;
 use crate::analysis::rust_index::RustIndex;
 use crate::domain::*;
@@ -35,11 +39,13 @@ const FIRST_UNRESOLVED_EDGE: &str =
     "which code reads the changed string literal, and whether a test compares that text";
 
 /// Withhold a gap on string-literal text that no function owns and no test is
-/// seen reading. Returns `true` when the finding was rewritten to
+/// seen reading. `changed` is the diff of the probe's file; without it nothing
+/// is withheld. Returns `true` when the finding was rewritten to
 /// `static_unknown`.
 pub(in crate::analysis) fn withhold_unowned_literal_gap(
     finding: &mut Finding,
     index: &RustIndex,
+    changed: Option<&ChangedFile>,
 ) -> bool {
     if finding.static_limit_kind.is_some()
         || !matches!(
@@ -51,16 +57,18 @@ pub(in crate::analysis) fn withhold_unowned_literal_gap(
     {
         return false;
     }
+    let line = finding.probe.location.line;
+    // `probe.before` is display text and may be a neighbouring removed line.
+    // Only the diff's positional counterpart says which old line this was.
     let (Some(before), Some(after)) = (
-        finding.probe.before.as_deref(),
+        changed.and_then(|changed| changed.replaced_line_counterpart(line)),
         finding.probe.after.as_deref(),
     ) else {
         return false;
     };
-    if !differs_only_inside_string_literals(before, after) {
+    if !differs_only_inside_string_literals(&before.text, after) {
         return false;
     }
-    let line = finding.probe.location.line;
     let file = &finding.probe.location.file;
     // The probe path may be absolute and the function's root-relative.
     let inside_a_function = index.functions().iter().any(|function| {
@@ -116,38 +124,5 @@ fn outside_string_literals(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_change_confined_to_string_literals_counts() {
-        for (before, after, expected) in [
-            // The help-table row of #13843.
-            (
-                "summary: \"Print a script.\",",
-                "summary: \"Print a shell script.\",",
-                true,
-            ),
-            // Indentation differs between the diff side and the probe side.
-            ("    name: \"a\",", "name: \"b\",", true),
-            // Raw strings and several literals on one line.
-            ("(r#\"a \"x\"\"#, \"b\")", "(r#\"c\"#, \"d\")", true),
-            // A changed field name, number or call is code.
-            ("summary: \"a\",", "title: \"b\",", false),
-            ("row(\"a\", 1),", "row(\"b\", 2),", false),
-            ("row(\"a\"),", "other(\"a\"),", false),
-            // No change, no literal, and an unpaired quote keep the reading.
-            ("summary: \"a\",", "summary: \"a\",", false),
-            ("weight: 1,", "weight: 2,", false),
-            ("continued text\",", "other text\",", false),
-            // A quote inside a comment opens no literal.
-            ("x: 1, // \"a\"", "x: 2, // \"a\"", false),
-        ] {
-            assert_eq!(
-                differs_only_inside_string_literals(before, after),
-                expected,
-                "{before:?} -> {after:?}"
-            );
-        }
-    }
-}
+#[path = "unowned_literal_tests.rs"]
+mod tests;

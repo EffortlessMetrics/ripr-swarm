@@ -9,7 +9,8 @@
 //! Each case writes a small crate, changes one line, reads the findings on
 //! that line through `check_workspace`, and checks class and limit. The
 //! controls change one link at a time: code outside the literal, an added
-//! line, a literal inside a function, and a test that quotes the literal.
+//! line, a row inserted beside an edited one, a literal inside a function, and
+//! a test that quotes the literal.
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
 use serde_json::Value;
@@ -60,21 +61,11 @@ fn source(assertion: &str) -> String {
     )
 }
 
-/// Every finding on the line holding `after`, for a diff that replaces
-/// `before` with it (or only adds it when `before` is `None`).
-fn findings(source: &str, before: Option<&str>, after: &str) -> Result<Vec<Value>, String> {
-    let line = source
-        .lines()
-        .position(|text| text == after)
-        .map(|index| index + 1)
-        .ok_or("changed line not in source")?;
+/// The JSON report for `source` under a diff of `src/lib.rs` made of `hunk`.
+fn report(source: &str, hunk: &str) -> Result<Value, String> {
     let scratch = Scratch::create()?;
     std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
-    let hunk = match before {
-        Some(before) => format!("@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n"),
-        None => format!("@@ -{},0 +{line},1 @@\n+{after}\n", line - 1),
-    };
     let diff =
         format!("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunk}");
     let diff_file = scratch.0.join("change.diff");
@@ -87,19 +78,48 @@ fn findings(source: &str, before: Option<&str>, after: &str) -> Result<Vec<Value
         include_unchanged_tests: true,
         ..CheckInput::default()
     })?;
-    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
-        .map_err(|error| error.to_string())?;
-    let on_line: Vec<Value> = json["findings"]
+    serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())
+}
+
+fn line_of(source: &str, text: &str) -> Result<usize, String> {
+    source
+        .lines()
+        .position(|line| line == text)
+        .map(|index| index + 1)
+        .ok_or_else(|| format!("line not in source: {text}"))
+}
+
+/// Every finding of `json` on `line`.
+fn on_line(json: &Value, line: usize) -> Result<Vec<Value>, String> {
+    let found: Vec<Value> = json["findings"]
         .as_array()
         .ok_or("missing findings")?
         .iter()
         .filter(|finding| finding["probe"]["line"].as_u64() == Some(line as u64))
         .cloned()
         .collect();
-    if on_line.is_empty() {
+    if found.is_empty() {
         return Err(format!("no finding on line {line}: {json}"));
     }
-    Ok(on_line)
+    Ok(found)
+}
+
+/// The report and every finding on the line holding `after`, for a diff that
+/// replaces `before` with it (or only adds it when `before` is `None`).
+fn checked(source: &str, before: Option<&str>, after: &str) -> Result<(Value, Vec<Value>), String> {
+    let line = line_of(source, after)?;
+    let hunk = match before {
+        Some(before) => format!("@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n"),
+        None => format!("@@ -{},0 +{line},1 @@\n+{after}\n", line - 1),
+    };
+    let json = report(source, &hunk)?;
+    let found = on_line(&json, line)?;
+    Ok((json, found))
+}
+
+fn findings(source: &str, before: Option<&str>, after: &str) -> Result<Vec<Value>, String> {
+    Ok(checked(source, before, after)?.1)
 }
 
 fn class(finding: &Value) -> &str {
@@ -124,7 +144,13 @@ fn relations(finding: &Value) -> Vec<&str> {
 
 #[test]
 fn a_help_table_copy_edit_is_withheld_not_a_gap() -> Result<(), String> {
-    let found = findings(&source(UNRELATED_ASSERTION), Some(SUMMARY_BEFORE), SUMMARY)?;
+    let (json, found) = checked(&source(UNRELATED_ASSERTION), Some(SUMMARY_BEFORE), SUMMARY)?;
+    // The summary counts are what the agent header's gap count is built from.
+    let summary = &json["summary"];
+    assert_eq!(summary["weakly_exposed"], 0, "{summary}");
+    assert_eq!(summary["reachable_unrevealed"], 0, "{summary}");
+    assert_eq!(summary["static_unknown"], found.len(), "{summary}");
+    assert_eq!(summary["findings"], found.len(), "{summary}");
     for finding in &found {
         assert_eq!(class(finding), "static_unknown", "{finding}");
         assert_eq!(limit(finding), Some(LIMIT), "{finding}");
@@ -178,5 +204,41 @@ fn each_missing_link_keeps_its_own_reading() -> Result<(), String> {
         quoted.iter().any(|finding| class(finding) == "exposed"),
         "{quoted:?}"
     );
+    Ok(())
+}
+
+/// A row inserted directly under an edited row forms an unequal run: the diff
+/// pairs neither line, so neither is read as a copy edit. The probe's display
+/// `before` for the new row is the edited row's old text, which is not its
+/// counterpart.
+#[test]
+fn a_row_inserted_beside_an_edited_row_keeps_its_gap() -> Result<(), String> {
+    const INSERTED: &str = "        alias: \"Start here.\",";
+    let source = source(UNRELATED_ASSERTION)
+        .replace(
+            "    pub weight: u32,\n",
+            "    pub weight: u32,\n    pub alias: &'static str,\n",
+        )
+        .replacen(
+            &format!("{SUMMARY}\n"),
+            &format!("{SUMMARY}\n{INSERTED}\n"),
+            1,
+        )
+        .replace(
+            "        summary: \"Analyze the diff.\",\n",
+            "        summary: \"Analyze the diff.\",\n        alias: \"Then this.\",\n",
+        );
+    let line = line_of(&source, SUMMARY)?;
+    assert_eq!(line_of(&source, INSERTED)?, line + 1);
+    let hunk = format!("@@ -{line},1 +{line},2 @@\n-{SUMMARY_BEFORE}\n+{SUMMARY}\n+{INSERTED}\n");
+    let json = report(&source, &hunk)?;
+    for finding in on_line(&json, line)?
+        .iter()
+        .chain(&on_line(&json, line + 1)?)
+    {
+        assert_eq!(class(finding), "weakly_exposed", "{finding}");
+        assert_eq!(limit(finding), None, "{finding}");
+    }
+    assert_eq!(json["summary"]["static_unknown"], 0, "{}", json["summary"]);
     Ok(())
 }
