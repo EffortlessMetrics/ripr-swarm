@@ -9,15 +9,18 @@
 //! owner's whole one-line `return`, the call's arguments are all literals,
 //! and `literal_eval` evaluates both versions, the difference is known
 //! exactly: `discount(5)` is `20` before and `15` after. A strict equality
-//! matcher against one literal can hold for at most one of two different
-//! values, so the assertion fails on one version. That is the fact a mutant
-//! run would observe for this call, computed instead of executed.
+//! matcher against `20` passes on the old version and fails on the new one;
+//! an expected value that matches neither (`toBe(99)`) fails on both and
+//! tells nothing apart, and two zeros of opposite sign never count. That is
+//! the fact a mutant run would observe for this call, computed instead of
+//! executed.
 //!
 //! Everything here fails closed: an asynchronous or generator owner, a
 //! statement before the return, a reassigned parameter, a non-literal or
 //! non-scalar argument, a wrapped or partial read of the result, a negated,
 //! loose, partial or asymmetric matcher, a shadowed owner name, a promise
-//! modifier, or any expression the evaluator cannot read grants nothing.
+//! modifier, a fold of the `String`, `JSON` or `Math` globals, or any
+//! expression the evaluator cannot read grants nothing.
 
 use super::*;
 
@@ -33,8 +36,9 @@ fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
 /// Whether some strict exact assertion of an oracle-eligible related test
 /// reads the whole result of an owner call whose literal arguments make the
 /// changed one-line `return` evaluate to a different value before and after
-/// the edit. Callers use it only for a predicate whose boundary did not
-/// parse.
+/// the edit, with the expected literal equal to exactly one of the two, so
+/// the assertion passes on one version and fails on the other. Callers use
+/// it only for a predicate whose boundary did not parse.
 #[allow(
     clippy::too_many_arguments,
     reason = "structurally distinct finding inputs; bundling them would allocate"
@@ -65,6 +69,16 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
     if !changed_return_runs_unconditionally(line, owner, workspace_root) {
         return false;
     }
+    // The evaluator folds `String`, `JSON` and `Math` as the built-in
+    // globals and cannot see a module binding that rebinds one, so a grant
+    // never rests on a fold of them.
+    let mentions_global = |text: &str| {
+        text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .any(|token| matches!(token, "String" | "JSON" | "Math"))
+    };
+    if mentions_global(old_expression) || mentions_global(new_expression) {
+        return false;
+    }
     let separates = |assertion: &TypeScriptAssertion| {
         matches!(assertion.oracle_kind, OracleKind::ExactValue)
             && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
@@ -85,8 +99,13 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
             continue;
         }
         // The extracted assertion keeps no promise modifier, and a
-        // synchronous value cannot satisfy `.resolves` or `.rejects`.
-        let code = ts_mask_literals_and_comments(&test.body_text);
+        // synchronous value cannot satisfy `.resolves` or `.rejects`. Trivia
+        // may sit between the dot and the modifier, so it is read without
+        // whitespace.
+        let code: String = ts_mask_literals_and_comments(&test.body_text)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         if code.contains(".resolves") || code.contains(".rejects") {
             continue;
         }
@@ -103,6 +122,9 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
         let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
         let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
         for assertion in test.assertions.iter().filter(|a| separates(a)) {
+            let Some(expected) = assertion.expected_value_or_variant.as_deref() else {
+                continue;
+            };
             let Some(arguments) =
                 ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
             else {
@@ -122,13 +144,14 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
             {
                 continue;
             }
-            if literal_eval::return_expressions_agree(
+            if literal_eval::expected_literal_splits_versions(
                 &owner.file,
                 old_expression,
                 new_expression,
                 &owner.params,
                 &arguments,
-            ) == Some(false)
+                expected.trim(),
+            ) == Some(true)
             {
                 return true;
             }

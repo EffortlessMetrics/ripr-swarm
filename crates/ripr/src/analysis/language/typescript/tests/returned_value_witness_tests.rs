@@ -115,12 +115,52 @@ fn a_weak_negated_loose_or_partial_read_witnesses_nothing() -> Result<(), String
         ),
         ("promise", "  await expect(discount(5)).resolves.toBe(20);"),
         (
+            "spaced promise",
+            "  await expect(discount(5)). resolves.toBe(20);",
+        ),
+        // 20 before and 15 after: an expected value matching neither fails
+        // on both versions.
+        ("neither value", "  expect(discount(5)).toBe(99);"),
+        (
             "shadowed",
             "  const discount = (years: number) => years;\n  expect(discount(5)).toBe(20);",
         ),
     ] {
         assert!(!separated(label, body)?, "{label}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_sign_only_change_or_a_global_fold_witnesses_nothing() -> Result<(), String> {
+    // `0` and `-0` both pass a `===` comparison against `0`.
+    let zero_old = "  return years >= 5 ? 0 : 1;";
+    let zero_new = "  return years > 5 ? 0 : years === 5 ? -0 : 1;";
+    let zero_owner =
+        format!("export function discount(years: number): number {{\n{zero_new}\n}}\n");
+    assert!(!separated_with(
+        "signed zero",
+        &zero_owner,
+        zero_old,
+        zero_new,
+        &test_source("  expect(discount(5)).toBe(0);"),
+        true
+    )?);
+    // A module binding can rebind `String`, which the evaluator folds as the
+    // built-in.
+    let fold_old = "  return years >= 5 ? String(years) : '';";
+    let fold_new = "  return years > 5 ? String(years) : years === 5 ? 'member' : '';";
+    let fold_owner = format!(
+        "const String = (_: number) => 'member';\nexport function discount(years: number): string {{\n{fold_new}\n}}\n"
+    );
+    assert!(!separated_with(
+        "global fold",
+        &fold_owner,
+        fold_old,
+        fold_new,
+        &test_source("  expect(discount(5)).toBe('member');"),
+        true
+    )?);
     Ok(())
 }
 

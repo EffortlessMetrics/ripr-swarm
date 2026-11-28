@@ -1829,19 +1829,23 @@ conditional that gains a comparison clause (`years >= 5 ? 20 : 0` to
 RIPR-SPEC-0027 witness cannot read it (#11442). For such a predicate the
 finding is witnessed when a strict exact assertion of an oracle-eligible
 related test reads the whole result of one owner call whose arguments are
-all scalar literals, and the old and new `return` expressions evaluate to
-different values on those arguments. A strict matcher (`toBe`, `toEqual`,
+all scalar literals, the old and new `return` expressions evaluate to
+different values on those arguments, and the expected scalar literal equals
+exactly one of the two. A strict matcher (`toBe`, `toEqual`,
 `toStrictEqual`, or one that compares by identity such as `strictEqual`)
-against one scalar literal holds for at most one of two different values,
-so the assertion fails on one version. The changed line must be a
+then passes on one version and fails on the other. An expected value that
+matches neither fails on both versions and grants nothing, and neither do
+two zeros of opposite sign, which a `===` comparison accepts alike. The changed line must be a
 one-for-one replacement of the owner's complete one-line `return`, the owner
 a synchronous, non-generator function whose return runs for every call (no
 earlier branch, return or throw) and which never reassigns a parameter.
 A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
-result, a promise modifier, a shadowed owner name, a lookup-table change, or
-an expression the evaluator cannot read on the asserted input grants
-nothing. `discount(6)` and `discount(4)`, which give the same value on both
+result, a promise modifier anywhere in the test (whitespace after the dot
+included), a shadowed owner name, a lookup-table change, a `return` that
+mentions `String`, `JSON` or `Math` (a module binding can rebind the global
+the evaluator folds), or an expression the evaluator cannot read on the
+asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
 versions, stay `weakly_exposed`.
 
 **Rule 19. A same-file assertion helper called with literals is its asserts
