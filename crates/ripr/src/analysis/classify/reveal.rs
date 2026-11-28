@@ -4006,7 +4006,18 @@ mod kani_proofs;
 /// relative to a probe, so the #6692 clone-field pin can still admit them.
 pub(crate) fn compares_value_with_its_own_copy(assertion: &str) -> bool {
     fn place(operand: &str) -> Option<String> {
-        let mut text = operand.trim();
+        // #16154 review: spacing is not part of a place (`b.0.clone ()`,
+        // `b . 0`), but two words in a row are (`&mut x`), so those refuse.
+        let tokens: Vec<&str> = operand.split_whitespace().collect();
+        let word_edge = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+        if tokens
+            .windows(2)
+            .any(|pair| word_edge(pair[0].chars().last()) && word_edge(pair[1].chars().next()))
+        {
+            return None;
+        }
+        let joined = tokens.concat();
+        let mut text = joined.as_str();
         loop {
             let before = text.len();
             text = text.strip_prefix('&').unwrap_or(text).trim_start();
@@ -4033,9 +4044,34 @@ pub(crate) fn compares_value_with_its_own_copy(assertion: &str) -> bool {
             }))
         .then(|| segments.join("."))
     }
-    equality_operands(assertion).is_some_and(|[left, right]| {
+    equality_operands(&with_parenthesized_equality_macro(assertion)).is_some_and(|[left, right]| {
         place(&left).is_some_and(|left| place(&right).is_some_and(|right| left == right))
     })
+}
+
+/// #16154 review: `assert_eq![a, b]` and `assert_eq!{a, b}` are the same
+/// macro call as `assert_eq!(a, b)`, but the operand reader only reads the
+/// parenthesized form. Rewrites the delimiters of a whole-statement
+/// `assert_eq!`/`debug_assert_eq!` call; any other text is returned unchanged,
+/// which keeps the self-comparison reading as conservative as before.
+fn with_parenthesized_equality_macro(assertion: &str) -> String {
+    let trimmed = assertion.trim();
+    let body = trimmed.strip_suffix(';').unwrap_or(trimmed).trim_end();
+    for name in ["debug_assert_eq!", "assert_eq!"] {
+        let Some(rest) = body.strip_prefix(name) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        for (open, close) in [('[', ']'), ('{', '}')] {
+            if let Some(inner) = rest
+                .strip_prefix(open)
+                .and_then(|rest| rest.strip_suffix(close))
+            {
+                return format!("{name}({inner})");
+            }
+        }
+    }
+    assertion.to_string()
 }
 
 /// A self-computed assertion's probe-relative strength is at most `weak`.
@@ -14840,8 +14876,21 @@ return Err(\"typed pin\".into());
             "assert_eq!(v[0], v[0].clone());",
             "assert_eq!(a + b, (a + b).clone());",
             "assert_eq!(b.0.len(), b.0.clone().len());",
+            "assert_eq!(&mut x, &mut x.clone());",
+            "assert_eq![b.0, c.0.clone()];",
         ] {
             assert!(!compares_value_with_its_own_copy(distinct), "{distinct}");
+        }
+        // Devin review of #16154: other macro delimiters and spaced copy
+        // calls are the same self-comparison.
+        for same in [
+            "assert_eq![b.0, b.0.clone()];",
+            "assert_eq!{b.0, b.0.clone()};",
+            "debug_assert_eq![b.0, b.0.clone()]",
+            "assert_eq!(b.0, b.0.clone ());",
+            "assert_eq!(b.0, b.0 .clone());",
+        ] {
+            assert!(compares_value_with_its_own_copy(same), "{same}");
         }
         // A self-comparison beside an independent pin in the same test does
         // not cost that pin its credit: the discriminator stage reads the

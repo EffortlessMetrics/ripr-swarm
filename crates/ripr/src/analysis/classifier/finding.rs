@@ -349,8 +349,16 @@ pub(in crate::analysis) fn build_finding_with_origins(
         // exact result, so the broad-assertion template names a rewrite that
         // checks the same values; the missing piece is a deciding input.
         Some(step)
-    } else if let Some(step) =
-        self_comparison_next_step(&class, &related_tests, context.owner_fn.is_some())
+    } else if !context.owner_assertion_shaped
+        // Dedicated wrapper-error and exact-variant guidance keeps priority,
+        // as for the exact-oracle step above (RIPR-SPEC-0259).
+        && !wrapper_error_seam_expression(&[context.probe.expression.as_str()])
+        && exact_error_variant(&context.probe.expression).is_none()
+        // Every matched row must be listed: a row the window dropped could
+        // be an equally strong independent check.
+        && related_tests.len() >= evidence.related_tests_matched_total
+        && let Some(step) =
+            self_comparison_next_step(&class, &related_tests, context.owner_fn.is_some())
     {
         // #13037 review: the strongest related assertions compare a value
         // with its own copy; "strengthen the assertion" would misstate why.

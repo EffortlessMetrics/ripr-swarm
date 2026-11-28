@@ -716,7 +716,10 @@ place, a binding with optional field or tuple-index projections (`b.0`,
 `.to_owned()` or `.to_vec()` calls (`assert_eq!(b.0, b.0.clone())`). An
 operand with a call is not one value read twice (`counter.next()` runs twice
 and can observe a state change), and a literal, index, macro or operator is
-not a place, so those keep their reading.
+not a place, so those keep their reading. Spacing inside a place is ignored
+(`b.0.clone ()`), but two adjacent words are not a place (`&mut x`). The
+bracket and brace forms of a whole-statement `assert_eq!` or
+`debug_assert_eq!` (`assert_eq![a, b]`) read like the parenthesized form.
 
 This is a conservative heuristic, not a claim that such an assertion can never
 fail. It passes for any value whose equality is reflexive and whose copy

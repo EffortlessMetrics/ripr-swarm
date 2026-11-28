@@ -79,7 +79,10 @@ alone:
   step instead names the test, says that static analysis did not establish
   that it discriminates the changed behavior, and says to verify the changed
   behavior with the test runner or assert against an independent expected
-  value (RIPR-SPEC-0094); otherwise the family template stands.
+  value (RIPR-SPEC-0094); otherwise the family template stands. That step
+  defers to the dedicated wrapper-error, exact-variant and assertion-shaped
+  owner guidance, and it applies only when every matched row is listed, so a
+  row past the render cap cannot hide an equally strong independent check.
 - Only reach-establishing rows are eligible: the row's relation reason must
   establish reach to the changed owner
   (`RelationReason::establishes_reach`; `direct_owner_call`,
