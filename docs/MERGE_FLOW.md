@@ -396,12 +396,16 @@ only a head that matches it:
   byte-identical to the base with relocated module bodies replaced by `;` (and,
   for a module whose name is neither `tests` nor `*_tests`, a
   `#[path = "<stem>/<name>_tests.rs"]` line relative to the owner's directory);
-- no owner is a file that another file loads through `#[path]` or `include!`
-  (listed in `policy/relocation-indirect-owners.txt`, read from the base and
-  kept current by `indirect-owners --check`, which also fails on any load form
-  it cannot resolve to one plain literal and on any unreviewed published-source
-  `macro_rules!` that shadows a comma-neutral macro), since its children
-  resolve from the loader;
+- an owner that another file loads through `#[path]` or `include!` (listed in
+  `policy/relocation-indirect-owners.txt`, read from the base and kept current
+  by `indirect-owners --check`, which also fails on any load form it cannot
+  resolve to one plain literal and on any unreviewed published-source
+  `macro_rules!` that shadows a comma-neutral macro) resolves plain `mod name;`
+  children from its loader, so each of its modules instead moves beside it
+  under `#[path = "<stem>_tests.rs"]` (`<stem>_<name>.rs` for a `*_tests` name,
+  `<stem>_<name>_tests.rs` otherwise): rustc resolves an out-of-line `#[path]`
+  relative to the directory of the file holding the attribute, however that
+  file was loaded;
 - each added file is the Rust-resolved file of one relocated module and carries
   its body token for token (multi-character operators are single tokens, doc
   comments stay in place as tokens, non-ASCII identifiers are single tokens and
@@ -420,8 +424,9 @@ only a head that matches it:
   base re-keyed by the transform's own rule: references to a moved test, or to
   a function defined only in the moved body, name the test file, a
   `.ripr/test_intent.toml` block's `path` follows its `test` only when that
-  function moved, and an allowlist row moves only when its pattern left the
-  owner;
+  function moved, an allowlist row moves only when its pattern left the
+  owner, and an exact-count row (process and network allowlists) whose pattern
+  stays in both files splits into one row per file with that file's count;
 - a module relocated under its own name (loaded through the transform's
   `#[path]`) adds exactly its target to `policy/relocation-indirect-owners.txt`,
   and no other relocation changes that list;
@@ -437,8 +442,9 @@ macro name, a `macro_rules!` of a comma-neutral name, a non-test cfg, and in
 the owner a location construct after the first relocated module (every later
 line moves up). Residual the verifier cannot see: a macro defined in another
 file (or a glob-imported dependency macro) that expands to `line!()` or shadows
-a comma-neutral name, and a `#[path]` inside a doubly nested inline module of
-another file (the scan resolves one inline level); the required run still
+a comma-neutral name (a `#[path]` inside inline modules resolves under every
+prefix of their names, and one on an inline module itself fails
+`indirect-owners`); the required run still
 builds and runs every test. A
 validated relocation that would exceed the ordinary caps trades them for the
 relocation ceiling of 400 files / 40,000 changed lines, and nothing else (a
