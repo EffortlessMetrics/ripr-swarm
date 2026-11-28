@@ -109,6 +109,9 @@ impl Transport for SimulatedRemote {
         if self.fault == Fault::ReadsFailAfterWrite && self.writes > 0 {
             let reason = "simulated read failure".to_string();
             return RemoteInventory {
+                repository: request.repository.clone(),
+                tag_name: request.tag.clone(),
+                provenance: request.provenance.clone(),
                 tag: TagObservation::Unavailable {
                     reason: reason.clone(),
                 },
@@ -149,6 +152,9 @@ impl Transport for SimulatedRemote {
             _ => AttestationState::Verified,
         };
         RemoteInventory {
+            repository: request.repository.clone(),
+            tag_name: request.tag.clone(),
+            provenance: request.provenance.clone(),
             tag,
             releases: ReleasesObservation::Listed {
                 releases: releases.collect(),

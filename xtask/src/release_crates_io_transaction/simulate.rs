@@ -94,6 +94,7 @@ impl Transport for SimulatedRegistry {
             })
             .collect();
         RegistryInventory {
+            request_id: request.request_id().unwrap_or_default(),
             packages,
             attempted: self.attempted.clone(),
         }

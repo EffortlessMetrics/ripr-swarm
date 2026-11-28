@@ -206,6 +206,7 @@ struct Forgetful {
 impl Transport for Forgetful {
     fn observe(&mut self, request: &CratesIoTransactionRequest) -> RegistryInventory {
         RegistryInventory {
+            request_id: request.request_id().unwrap_or_default(),
             packages: request
                 .packages
                 .iter()
