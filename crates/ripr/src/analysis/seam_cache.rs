@@ -847,7 +847,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// a `src/bin/<name>.rs` file is a crate root for macro visibility (#10298).
 /// `1.228`: repo field discrimination reuses the bounded whole-value field
 /// pin beside legacy token matching (#7894).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.228";
+/// `1.230`: a path-qualified pin is read as unpinned
+/// and a peeled bool payload is compared (#16400).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.230";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1109,7 +1111,9 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.228";
 /// `0.227`: same producer-owned reach `unresolved_reach_limit` as full `1.225` (#5492).
 /// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
 /// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.230";
+/// `0.232`: same reading as full `1.230`: a path-qualified pin is unpinned
+/// and a peeled bool payload is compared (#16400).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.232";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1373,7 +1377,9 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.230";
 /// `0.227`: same producer-owned reach `unresolved_reach_limit` as full `1.225` (#5492).
 /// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
 /// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.230";
+/// `0.232`: same reading as full `1.230`: a path-qualified pin is unpinned
+/// and a peeled bool payload is compared (#16400).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.232";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -6059,7 +6065,9 @@ mod tests {
         // 1.224 -> 1.225: producer-owned reach limit survives cache round trip (#5492).
         // 1.225 -> 1.226: src/bin files are macro-visibility crate roots (#10298).
         // 1.226 -> 1.228: repo field seams credit bounded whole-value pins (#7894).
-        assert_eq!(CACHE_SCHEMA_VERSION, "1.228");
+        // 1.228 -> 1.230 (1.229 is reserved by #10298): a path-qualified pin is
+        // read as unpinned and a peeled bool payload is compared (#16400).
+        assert_eq!(CACHE_SCHEMA_VERSION, "1.230");
         // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
         // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
         // #3731 semantic transition as the outer classified-seam cache,
@@ -6260,8 +6268,11 @@ mod tests {
         // 0.226 -> 0.227: same producer-owned reach limit as full 1.225 (#5492).
         // 0.227 -> 0.228: same binary-root macro visibility as full 1.226 (#10298).
         // 0.228 -> 0.230: same whole-value repo field rule as full 1.228 (#7894).
-        assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.230");
-        assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.230");
+        // 0.230 -> 0.232 (0.231 is reserved by #10298): same as full 1.230; a
+        // path-qualified pin is read as unpinned and a peeled bool payload is
+        // compared (#16400).
+        assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
+        assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
         // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
     }
 
