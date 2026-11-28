@@ -205,6 +205,42 @@ exact reviewed head immediately before issuing it:
    review, so it does not satisfy this condition.
 3. The head is unchanged since that review, the PR has no conflict, and no
    review thread or material finding is open.
+4. When the PR adds or changes a file under `fixtures/*/expected/`, its
+   qualification is still current against the rendered wording on `main`. A
+   clean merge state does not show this. Every human golden carries the shared
+   legend and state lines, so a wording change that lands on `main` after the
+   PR's `Merge-ready request` run leaves the PR's new goldens out of date
+   while the PR still reads green and mergeable. Such a PR is ejected in the
+   queue at `Golden and fixture contracts`, and the ejection rebuilds every
+   entry behind it. Compare the two times:
+
+   ```bash
+   gh api "repos/EffortlessMetrics/ripr-swarm/commits?sha=main&path=crates/ripr/src/output&per_page=1" --jq '.[0].commit.committer.date'
+   gh api "repos/EffortlessMetrics/ripr-swarm/actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=<full reviewed head sha>&per_page=100" --jq '[.workflow_runs[] | select(.display_title | startswith("Merge-ready request "))] | max_by(.created_at) | .created_at'
+   ```
+
+   The second read is scoped to the routed workflow and the head, so other
+   workflows' runs cannot push the request off the page. An empty answer means
+   no qualification was read, which is not a pass.
+
+   The comparison only rejects. A run that is later than the commit is
+   necessary and proves nothing about the tree that run checked: the gates
+   job's `Prepare fresh base merge for goldens` step re-merges onto the current
+   base, but it falls back to the original checkout with a warning when the
+   fetch or the merge preview is unavailable. Read that step in the run before
+   relying on it. The comparison also sees only `main`. A PR that is already
+   in the queue ahead and changes `crates/ripr/src/output` (#16468 on November
+   28, 2026) is not on `main` yet, and the group composes it under yours: when
+   one is queued, wait for it to land and compare again.
+
+   If the commit is later than the run, do not enqueue. Dispatch the hosted
+   formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
+   `pr`), or merge `main` and re-bless locally. When that produces a new head,
+   review and qualify it. When it finds no drift it pushes nothing, and the
+   older run still does not cover the newer wording: remove and reapply
+   `merge-ready` for a fresh run on the unchanged head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
+   about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
+   from before them, and six groups of one wave reported its drift.
 
 With every requirement already met, GitHub places the PR in the queue at once.
 Do not issue the call while a required result is pending so that the PR lands
@@ -396,12 +432,16 @@ only a head that matches it:
   byte-identical to the base with relocated module bodies replaced by `;` (and,
   for a module whose name is neither `tests` nor `*_tests`, a
   `#[path = "<stem>/<name>_tests.rs"]` line relative to the owner's directory);
-- no owner is a file that another file loads through `#[path]` or `include!`
-  (listed in `policy/relocation-indirect-owners.txt`, read from the base and
-  kept current by `indirect-owners --check`, which also fails on any load form
-  it cannot resolve to one plain literal and on any unreviewed published-source
-  `macro_rules!` that shadows a comma-neutral macro), since its children
-  resolve from the loader;
+- an owner that another file loads through `#[path]` or `include!` (listed in
+  `policy/relocation-indirect-owners.txt`, read from the base and kept current
+  by `indirect-owners --check`, which also fails on any load form it cannot
+  resolve to one plain literal and on any unreviewed published-source
+  `macro_rules!` that shadows a comma-neutral macro) resolves plain `mod name;`
+  children from its loader, so each of its modules instead moves beside it
+  under `#[path = "<stem>_tests.rs"]` (`<stem>_<name>.rs` for a `*_tests` name,
+  `<stem>_<name>_tests.rs` otherwise): rustc resolves an out-of-line `#[path]`
+  relative to the directory of the file holding the attribute, however that
+  file was loaded;
 - each added file is the Rust-resolved file of one relocated module and carries
   its body token for token (multi-character operators are single tokens, doc
   comments stay in place as tokens, non-ASCII identifiers are single tokens and
@@ -420,8 +460,9 @@ only a head that matches it:
   base re-keyed by the transform's own rule: references to a moved test, or to
   a function defined only in the moved body, name the test file, a
   `.ripr/test_intent.toml` block's `path` follows its `test` only when that
-  function moved, and an allowlist row moves only when its pattern left the
-  owner;
+  function moved, an allowlist row moves only when its pattern left the
+  owner, and an exact-count row (process and network allowlists) whose pattern
+  stays in both files splits into one row per file with that file's count;
 - a module relocated under its own name (loaded through the transform's
   `#[path]`) adds exactly its target to `policy/relocation-indirect-owners.txt`,
   and no other relocation changes that list;
@@ -437,8 +478,9 @@ macro name, a `macro_rules!` of a comma-neutral name, a non-test cfg, and in
 the owner a location construct after the first relocated module (every later
 line moves up). Residual the verifier cannot see: a macro defined in another
 file (or a glob-imported dependency macro) that expands to `line!()` or shadows
-a comma-neutral name, and a `#[path]` inside a doubly nested inline module of
-another file (the scan resolves one inline level); the required run still
+a comma-neutral name (a `#[path]` inside inline modules resolves under every
+prefix of their names, and one on an inline module itself fails
+`indirect-owners`); the required run still
 builds and runs every test. A
 validated relocation that would exceed the ordinary caps trades them for the
 relocation ceiling of 400 files / 40,000 changed lines, and nothing else (a
