@@ -109,3 +109,47 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_contradiction_mates_only (10)
+
+Reason:
+RIPR-SPEC-0011: an unreferenced new function's no-path gap prints check's repair start (#15926)
+
+Command:
+`cargo xtask goldens bless rust_contradiction_mates_only --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_contradiction_mates_only (11)
+
+Reason:
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
+
+Command:
+`cargo xtask goldens bless rust_contradiction_mates_only --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_contradiction_mates_only (12)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless rust_contradiction_mates_only --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_contradiction_mates_only (13)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_contradiction_mates_only --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
