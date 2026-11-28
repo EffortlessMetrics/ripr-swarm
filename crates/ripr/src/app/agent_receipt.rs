@@ -30,9 +30,22 @@ pub(crate) fn validate_agent_receipt_verify_json(
     let supplied = verify_json.trim_end_matches('\n');
     let canonical_body = canonical.canonical_json.trim_end_matches('\n');
     if supplied != canonical_body {
+        // Same refusal for every non-canonical document. A document that is
+        // canonical once its CRLF line ends are undone gets the route that
+        // keeps ripr's bytes, because rerunning through the same redirect
+        // would be refused again.
+        let crlf_only = verify_json.contains("\r\n")
+            && verify_json.replace("\r\n", "\n").trim_end_matches('\n') == canonical_body;
+        let next_step = if crlf_only {
+            crate::agent::artifact::CRLF_REWRITE_NEXT_STEP
+        } else {
+            "rerun agent verify from the bound artifacts"
+        };
         return Err(receipt_verify_input_error(
             "not_canonical",
-            "agent receipt verify JSON is not canonical output from ripr agent verify; rerun agent verify from the bound artifacts",
+            format!(
+                "agent receipt verify JSON is not canonical output from ripr agent verify; {next_step}"
+            ),
         ));
     }
 

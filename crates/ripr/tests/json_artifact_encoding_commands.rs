@@ -196,6 +196,18 @@ fn powershell_redirect(text: &str) -> Vec<u8> {
     utf16le(&text.replace('\n', "\r\n"))
 }
 
+/// The route the CRLF refusals name (docs/WINDOWS.md).
+const CRLF_NEXT_STEP: &str = "cmd /c \"ripr ... > FILE\"";
+
+/// The same values with one space added after the opening brace: text ripr
+/// did not write, which reaches the same integrity refusal as a CRLF rewrite.
+fn respace_once(text: &str) -> Result<String, String> {
+    if !text.starts_with("{\n") {
+        return Err("document does not open with a brace and a line end".to_string());
+    }
+    Ok(text.replacen("{\n", "{ \n", 1))
+}
+
 /// Drop the digits after each run-local stamp (`unix_ms:<n>`, the analyzer
 /// build's `process:<pid>:<nanos>`) and zero the digits of each
 /// `"generated_at"` string (the repo badge's `public_projection` stamps the
@@ -905,6 +917,47 @@ fn snapshot_readers_accept_powershell_encodings() -> Result<(), String> {
                 "{} [UTF-16LE redirect]: expected the CRLF rewrite to be refused with `{crlf_refusal}`\n{said}",
                 case.name
             ));
+        }
+        // The refusal names the route that keeps ripr's bytes, for the
+        // redirect's file and for a UTF-8 file whose line ends alone changed.
+        let crlf_utf8 = text.replace('\n', "\r\n").into_bytes();
+        for (spelling, bytes) in [
+            ("UTF-16LE redirect", powershell_redirect(&text)),
+            ("UTF-8, CRLF line ends", crlf_utf8),
+        ] {
+            let (observed, said) = run_case(&root, case, &bytes)?;
+            if observed.exit == Some(0)
+                || !said.contains(crlf_refusal)
+                || !said.contains(CRLF_NEXT_STEP)
+                || !said.contains("docs/WINDOWS.md")
+            {
+                failures.push(format!(
+                    "{} [{spelling}]: expected the CRLF refusal to name `{CRLF_NEXT_STEP}` and docs/WINDOWS.md\n{said}",
+                    case.name
+                ));
+            }
+        }
+        // A document changed in any other way reaches the same refusal and
+        // is not described as a line-ending problem, with LF or CRLF ends.
+        let edited = respace_once(&text)?;
+        for (spelling, bytes) in [
+            ("edited, LF line ends", edited.clone().into_bytes()),
+            (
+                "edited, CRLF line ends",
+                edited.replace('\n', "\r\n").into_bytes(),
+            ),
+        ] {
+            let (observed, said) = run_case(&root, case, &bytes)?;
+            if observed.exit == Some(0)
+                || !said.contains(crlf_refusal)
+                || said.contains(CRLF_NEXT_STEP)
+                || said.contains("CRLF")
+            {
+                failures.push(format!(
+                    "{} [{spelling}]: expected `{crlf_refusal}` without the CRLF next step\n{said}",
+                    case.name
+                ));
+            }
         }
     }
     finish(failures)

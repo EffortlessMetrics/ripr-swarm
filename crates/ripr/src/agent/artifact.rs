@@ -1435,8 +1435,16 @@ fn validate_artifact_commitment(
     let recomputed =
         content_sha256_with_placeholder_preparsed(raw).map_err(|error| error.to_string())?;
     if recomputed != identity.content_sha256 {
+        // The refusal stands either way. The next step is named only when
+        // undoing a CRLF rewrite reproduces the declared commitment, so an
+        // edited snapshot is never described as a line-ending problem.
+        let next_step = if crlf_rewrite_explains_mismatch(raw, &identity.content_sha256) {
+            format!("; {CRLF_REWRITE_NEXT_STEP}")
+        } else {
+            String::new()
+        };
         return Err(format!(
-            "agent verify {label} artifact content commitment mismatch: declared {}, recomputed {}",
+            "agent verify {label} artifact content commitment mismatch: declared {}, recomputed {}{next_step}",
             identity.content_sha256, recomputed
         ));
     }
@@ -2474,6 +2482,19 @@ fn content_sha256_with_placeholder(raw: &str) -> Result<String, ContentCommitmen
 /// Commitment recomputation over bytes already shown well-formed by a typed
 /// parse (#5301 item 7): skips the discarded full-`Value` well-formedness
 /// parse. All other behavior, including every rejection, is identical.
+/// Next step for an artifact whose only difference from what ripr wrote is
+/// CRLF line ends. Windows PowerShell 5.1 `>` does that rewrite; `cmd /c`
+/// keeps the producer's bytes (docs/WINDOWS.md).
+pub(crate) const CRLF_REWRITE_NEXT_STEP: &str = "the file matches what ripr wrote except that its line ends are CRLF, which a Windows PowerShell 5.1 `>` redirect produces; write it with `cmd /c \"ripr ... > FILE\"` so ripr's bytes are kept (docs/WINDOWS.md)";
+
+/// True when `raw` carries CRLF line ends and the same text with LF line ends
+/// satisfies the declared content commitment.
+fn crlf_rewrite_explains_mismatch(raw: &str, declared: &str) -> bool {
+    raw.contains("\r\n")
+        && content_sha256_with_placeholder_preparsed(&raw.replace("\r\n", "\n"))
+            .is_ok_and(|recomputed| recomputed == declared)
+}
+
 fn content_sha256_with_placeholder_preparsed(
     raw: &str,
 ) -> Result<String, ContentCommitmentRejection> {
