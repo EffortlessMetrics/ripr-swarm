@@ -323,12 +323,12 @@ fn cfg_attr_path_targets(module: &ast::Module) -> Vec<String> {
             continue;
         }
         for window in tokens.windows(3) {
-            if window[0].text() == "path" && window[1].kind() == SyntaxKind::EQ {
-                if let Some(value) = ast::String::cast(window[2].clone())
+            if window[0].text() == "path"
+                && window[1].kind() == SyntaxKind::EQ
+                && let Some(value) = ast::String::cast(window[2].clone())
                     .and_then(|text| text.value().ok().map(|v| v.to_string()))
-                {
-                    targets.push(value);
-                }
+            {
+                targets.push(value);
             }
         }
     }
