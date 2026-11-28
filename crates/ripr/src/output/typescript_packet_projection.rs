@@ -434,6 +434,12 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     boundary_input: Option<&TypeScriptBoundaryInputFact>,
     boundary_parameters: Option<&TypeScriptBoundaryParametersFact>,
 ) -> TargetAssertionShape {
+    // #16458: a wrapper around the owner call (`Math.max(owner(100), 100)`)
+    // is the observation the classifier refused as a discriminator; a packet
+    // repeating it would hand an agent the same non-discriminating shape.
+    // Project from the wrapped direct owner call instead.
+    let unwrapped = wrapped_owner_call_argument(observed, owner_name);
+    let observed = unwrapped.as_deref().unwrap_or(observed);
     let expected_clause = match family {
         crate::domain::ProbeFamily::ErrorPath => ".toThrow(expected)",
         _ => ".toBe(expected)",
@@ -641,6 +647,20 @@ fn parse_static_call_expression(expr: &str) -> Option<StaticCall> {
     Some(StaticCall {
         callee: callee.to_string(),
         args,
+    })
+}
+
+/// The first argument of a non-owner call that is itself one direct owner
+/// call (#16458): `owner(100)` for `Math.max(owner(100), 100)`. `None` when
+/// `observed` is not a call, already calls the owner, or wraps no owner call.
+fn wrapped_owner_call_argument(observed: &str, owner_name: Option<&str>) -> Option<String> {
+    let call = parse_static_call_expression(observed)?;
+    if call_callee_is_owner(&call.callee, owner_name) {
+        return None;
+    }
+    call.args.into_iter().find(|argument| {
+        parse_static_call_expression(argument)
+            .is_some_and(|inner| call_callee_is_owner(&inner.callee, owner_name))
     })
 }
 
@@ -1597,6 +1617,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         authority_boundary: TS_AUTHORITY_BOUNDARY.to_string(),
         typescript_package_root: evidence_value(finding, "typescript_package_root: ")
             .map(ToString::to_string),
+        verify_cwd: None,
     };
     // Receipt command (RIPR-SPEC-0079 `canonical_receipt_command` field rule):
     // the canonical `ripr receipt write …` form built by the shared receipt-write
@@ -1691,14 +1712,26 @@ pub(crate) fn typescript_dynamic_assertion_blocker(finding: &Finding) -> Option<
             "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at ",
         )
     })?;
-    let matcher = finding.evidence.iter().find_map(|line| {
-        let why = line.strip_prefix(
+    let why = finding.evidence.iter().find_map(|line| {
+        line.strip_prefix(
             "typescript_limitation_why: typescript_dynamic_assertion_unresolved \u{2014} the matcher `.",
-        )?;
-        why.split_once("(...)`").map(|(name, _)| name.to_string())
+        )
     });
+    let matcher = why.and_then(|why| why.split_once("(...)`"));
     Some(match matcher {
-        Some(name) => format!(
+        Some((name, rest)) if rest.starts_with(" expects `undefined`") => format!(
+            "ripr cannot tell whether the test at `{}` covers this change: its `.{name}(...)` expects `undefined`, which ripr does not read as a fixed expected value",
+            sample.trim()
+        ),
+        Some((name, rest))
+            if rest.starts_with(" receives an object or array literal that contains variables") =>
+        {
+            format!(
+                "ripr cannot tell whether the test at `{}` covers this change: its `.{name}(...)` expects an object or array literal that contains variables, so the expected value is not fixed",
+                sample.trim()
+            )
+        }
+        Some((name, _)) => format!(
             "ripr cannot tell whether the test at `{}` covers this change: its `.{name}(...)` compares against a variable or computed value, not a literal",
             sample.trim()
         ),
@@ -1804,6 +1837,7 @@ pub(crate) mod tests {
             id: "probe:src_discount.ts:typescript_preview:a1b2c3d4".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:src_discount.ts:typescript_preview:a1b2c3d4".to_string()),
                 location: SourceLocation::new("src/discount.ts", 3, 1),
                 owner: Some(SymbolId(
@@ -2853,6 +2887,49 @@ pub(crate) mod tests {
             shape,
             TargetAssertionShape::Observed {
                 shape: "expect(limit(3)).toBe(expected)".to_string(),
+            }
+        );
+    }
+
+    /// #16458: the classifier refuses a wrapper around the owner call as a
+    /// discriminator, so the packet projects the wrapped direct owner call
+    /// rather than repeating the wrapper. A call with no owner inside keeps
+    /// its observed shape.
+    #[test]
+    fn target_shape_unwraps_a_wrapper_around_the_owner_call() {
+        let hit = typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            "Math.max(limit(3), 3)",
+            Some("amount == 3"),
+            Some("limit"),
+        );
+        assert_eq!(
+            hit,
+            TargetAssertionShape::Observed {
+                shape: "expect(limit(3)).toBe(expected)".to_string(),
+            }
+        );
+        let miss = typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            "Math.max(limit(5), 3)",
+            Some("amount == 3"),
+            Some("limit"),
+        );
+        assert!(
+            matches!(&miss, TargetAssertionShape::Unreachable { observed_call, .. } if observed_call == "limit(5)"),
+            "{miss:?}"
+        );
+        assert!(!miss.shape().contains("Math.max"), "{miss:?}");
+        let unrelated = typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            "format(total)",
+            Some("amount == 3"),
+            Some("limit"),
+        );
+        assert_eq!(
+            unrelated,
+            TargetAssertionShape::Observed {
+                shape: "expect(format(total)).toBe(expected)".to_string(),
             }
         );
     }

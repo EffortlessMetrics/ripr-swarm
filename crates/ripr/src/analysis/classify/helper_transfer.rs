@@ -33,6 +33,8 @@
 
 mod cross_crate_hop;
 mod cross_crate_path;
+pub(super) use cross_crate_path::public_path;
+mod audited_macro_roots;
 mod macro_argument;
 mod own_crate_test_hop;
 mod qualified_hop;
@@ -47,7 +49,10 @@ mod method_hop_tests;
 mod multi_caller_tests;
 #[cfg(test)]
 mod multi_site_tests;
+#[cfg(test)]
+mod receiver_shape_tests;
 mod receiver_value;
+pub(in crate::analysis) use receiver_value::single_tuple_field_type;
 pub(in crate::analysis::classify) use receiver_value::{
     is_receiver_cell, project_receiver_field, receiver_cell_value,
 };
@@ -239,6 +244,13 @@ pub(crate) struct HelperHop {
     /// import, a glob or `#[macro_use]`), so no bare macro in the caller
     /// is trusted to be transparent (#10351).
     pub(crate) transparent_macros_rebound: bool,
+    /// The audited macro crate roots (`tracing`, `log`, `anyhow`,
+    /// `serde_json`) the caller spells as a macro path root and whose file
+    /// names the registry crate by them (#10357), so `tracing::info!(..)` or
+    /// `serde_json::json!(..)` there is transparent when its arguments do not
+    /// mention the callee. Empty when the caller spells none or the proof
+    /// fails.
+    pub(crate) verified_macro_roots: Vec<&'static str>,
     /// The `.unwrap_or_else(<path>)` handler paths in the caller's body whose
     /// target is one workspace function that only diverges (#9638), so an
     /// `Ok` value passes through that unwrap unchanged. Resolved once at hop
@@ -759,7 +771,7 @@ pub(crate) fn direct_callers<'a>(
 }
 
 /// The bare type name of an inherent/trait impl self type, if any.
-fn impl_self_type(function: &FunctionSummary) -> Option<String> {
+pub(in crate::analysis) fn impl_self_type(function: &FunctionSummary) -> Option<String> {
     match &function.impl_context {
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => self_type
             .split('<')
@@ -784,6 +796,93 @@ enum MethodReceiver {
     Constructed(String),
 }
 
+/// Whether `receiver` ends in the whole word `self` (#15301): the word
+/// may follow any character that cannot continue a path or identifier
+/// (`=self`, `{self`, `,self`, `!self`, `&self`, `(self`, a space; any
+/// Unicode identifier-continue character joins the name), so
+/// `self.unit()` binds in `let r=self.unit()?;`. `self.field.m()`
+/// (receiver `self.field`), `x.self` and `myself` never match.
+fn receiver_ends_with_self(receiver: &str) -> bool {
+    let Some(before) = receiver.strip_suffix("self") else {
+        return false;
+    };
+    before.chars().next_back().is_none_or(|c| {
+        !(unicode_ident::is_xid_continue(c) || matches!(c, '_' | '.' | ':' | '$' | '#'))
+    })
+}
+
+/// A receiver expression that is exactly a constructed value of an
+/// upper-case type: its text ends with the constructor's closing bracket
+/// (`Parser::new(1)`, `Parser { .. }`). A receiver ending in a variable
+/// (`check(Parser::new(1), p.parse())`, where `p` is the actual
+/// receiver) never binds to an earlier constructed argument.
+fn constructed_receiver(receiver: &str) -> Option<MethodReceiver> {
+    let (open_char, close_char) = match receiver.as_bytes().last() {
+        Some(b'}') => ('{', '}'),
+        Some(b')') => ('(', ')'),
+        _ => return None,
+    };
+    // Scan backward from that closing bracket only. An opener with no
+    // matching closer aborts the scan (fail closed) instead of
+    // underflowing `depth`.
+    let mut depth = 0usize;
+    let mut start = None;
+    for (at, ch) in receiver.char_indices().rev() {
+        if ch == close_char {
+            depth += 1;
+        } else if ch == open_char {
+            let next = depth.checked_sub(1)?;
+            depth = next;
+            if depth == 0 {
+                start = Some(at);
+                break;
+            }
+        }
+    }
+    let head = receiver[..start?].trim_end();
+    let ty = head
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .next()
+        .unwrap_or("")
+        .split("::")
+        .next()
+        .unwrap_or("");
+    (!ty.is_empty()
+        && ty
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+    .then(|| MethodReceiver::Constructed(ty.to_string()))
+}
+
+/// The receiver of a rustfmt-chained method call whose line starts with
+/// `.callee(` (#15301): `Parser {\n    n,\n}\n.parse()`. The receiver text
+/// is the caller body before the call line, and only a constructed value
+/// binds (a variable or call-result receiver stays unbound). `None` when
+/// the line is not exactly that shape or the body does not line up with
+/// the call fact.
+fn own_line_method_site(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    callee_name: &str,
+) -> Option<(usize, MethodReceiver)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&call.text);
+    let dot = masked.find(&format!(".{callee_name}("))?;
+    if !masked[..dot].trim().is_empty() {
+        return None;
+    }
+    let paren = dot + callee_name.len() + 1;
+    let index = call.line.checked_sub(caller.start_line)?;
+    let lines: Vec<&str> = caller.body.lines().collect();
+    if lines.get(index)?.trim() != call.text.trim() {
+        return None;
+    }
+    let before = lines[..index].join("\n");
+    let receiver = crate::analysis::extract::mask_comments_and_strings(&before);
+    let constructed = constructed_receiver(receiver.trim_end())?;
+    Some((paren, constructed))
+}
+
 /// The receiver of the first `.<callee>(` occurrence in `text`, with the
 /// byte index of its argument-list paren.
 fn method_call_site(text: &str, callee_name: &str) -> Option<(usize, MethodReceiver)> {
@@ -794,58 +893,11 @@ fn method_call_site(text: &str, callee_name: &str) -> Option<(usize, MethodRecei
         let dot = search + relative;
         let paren = dot + needle.len() - 1;
         let receiver = masked[..dot].trim_end();
-        if receiver == "self" || receiver.ends_with(" self") || receiver.ends_with("(self") {
+        if receiver_ends_with_self(receiver) {
             return Some((paren, MethodReceiver::SelfReceiver));
         }
-        // A constructed receiver is only the expression the method is
-        // called on, so the trimmed receiver text must end with that
-        // expression's closing bracket (`Parser::new(1).parse()`,
-        // `Parser { .. }.parse()`). A receiver ending in a variable
-        // (`check(Parser::new(1), p.parse())`, where `p` is the actual
-        // receiver) never binds to an earlier constructed argument.
-        let brackets = match receiver.as_bytes().last() {
-            Some(b'}') => Some(('{', '}')),
-            Some(b')') => Some(('(', ')')),
-            _ => None,
-        };
-        if let Some((open_char, close_char)) = brackets {
-            // Scan backward from that closing bracket only. An opener
-            // with no matching closer aborts the scan (fail closed)
-            // instead of underflowing `depth`.
-            let mut depth = 0usize;
-            let mut start = None;
-            for (at, ch) in receiver.char_indices().rev() {
-                if ch == close_char {
-                    depth += 1;
-                } else if ch == open_char {
-                    let Some(next) = depth.checked_sub(1) else {
-                        break;
-                    };
-                    depth = next;
-                    if depth == 0 {
-                        start = Some(at);
-                        break;
-                    }
-                }
-            }
-            if let Some(start) = start {
-                let head = receiver[..start].trim_end();
-                let ty = head
-                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
-                    .next()
-                    .unwrap_or("")
-                    .split("::")
-                    .next()
-                    .unwrap_or("");
-                if !ty.is_empty()
-                    && ty
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
-                {
-                    return Some((paren, MethodReceiver::Constructed(ty.to_string())));
-                }
-            }
+        if let Some(constructed) = constructed_receiver(receiver) {
+            return Some((paren, constructed));
         }
         search = dot + 1;
     }
@@ -909,7 +961,9 @@ pub(crate) fn call_sites(
         // on a value constructed from the callee's type, binds by impl
         // identity. Any other receiver stays unbound (fail closed).
         let Some(callee) = callee else { continue };
-        let Some((paren, receiver)) = method_call_site(&call.text, callee_name) else {
+        let Some((paren, receiver)) = method_call_site(&call.text, callee_name)
+            .or_else(|| own_line_method_site(caller, call, callee_name))
+        else {
             continue;
         };
         if !method_site_binds(caller, callee, &receiver) {
@@ -1109,6 +1163,7 @@ pub(crate) fn resolve_chain(
             module_qualified: false,
             crate_qualifier: None,
             transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+            verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
             diverging_handlers: diverging_handlers(caller, callee_name, index),
         };
         return extend_chain(hop, callee_name, index, workspace_complete, visited);
@@ -1320,6 +1375,7 @@ fn chain_through_caller(
         module_qualified: false,
         crate_qualifier: None,
         transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+        verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
         diverging_handlers: diverging_handlers(caller, callee_name, index),
     };
     extend_chain(hop, callee_name, index, workspace_complete, visited)
@@ -1347,14 +1403,20 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// (`expected.to_string()`) is not a caller: a method call can never resolve
 /// to a free function, so it neither binds nor makes the callee multi-caller.
 /// A callee whose container is not established keeps every caller.
+///
+/// #15932: a function in an integration-test crate is not a caller of a
+/// callee its crate does not export either. Its call of the name runs
+/// another function (`std::thread::sleep` beside a crate-private `sleep`),
+/// so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
-    let callee_is_free = index
+    let callee = index
         .functions()
         .iter()
-        .find(|function| function.name == callee_name)
-        .is_some_and(|function| {
-            function.item.container == crate::analysis::facts::FunctionContainer::Free
-        });
+        .find(|function| function.name == callee_name);
+    let callee_is_free = callee.is_some_and(|function| {
+        function.item.container == crate::analysis::facts::FunctionContainer::Free
+    });
+    let callee_is_crate_private = std::cell::OnceCell::new();
     direct_callers(callee_name, index)
         .into_iter()
         .filter(|caller| {
@@ -1364,6 +1426,14 @@ fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a Functio
                     .iter()
                     .filter(|call| call.name == callee_name)
                     .any(|call| !mentions_only_as_receiver_call(&call.text, callee_name))
+        })
+        .filter(|caller| {
+            !(super::call_identity::is_plain_integration_test_file(index, &caller.file)
+                && *callee_is_crate_private.get_or_init(|| {
+                    callee.is_some_and(|callee| {
+                        super::call_identity::owner_is_private_to_its_crate(index, callee)
+                    })
+                }))
         })
         .collect()
 }
@@ -1464,7 +1534,7 @@ pub(crate) fn test_calls_method_entry(
 /// `String`, an iterator, a parameter or field) never relates the test: a
 /// method name alone is not type identity. Reads the owner-pin receiver
 /// reader, which also refuses a foreign or aliased import of the type.
-fn receivers_are_entry_type(
+pub(in crate::analysis) fn receivers_are_entry_type(
     index: &RustIndex,
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
@@ -1692,6 +1762,7 @@ fn method_hop(caller: &FunctionSummary, callee_name: &str, index: &RustIndex) ->
         module_qualified: false,
         crate_qualifier: None,
         transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+        verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
         diverging_handlers: diverging_handlers(caller, callee_name, index),
     })
 }
@@ -2942,7 +3013,7 @@ fn hops_carry_owner_string_data(owner_name: &str, hops: &[HelperHop], index: &Ru
                 && format_placeholders_are_plain(&hop.caller.body)
                 && carried_value_stays_injective(&hop.caller.body, &callee.name)
                 && !caller_rebinds_parameter(&hop.caller.body, &callee.name)
-                && !caller_invokes_opaque_macro(&hop.caller.body, hop.transparent_macros_rebound)
+                && !hop_invokes_opaque_macro(hop, &callee.name)
         })
 }
 
@@ -3438,7 +3509,7 @@ fn hops_forward_owner_result_with(
                 // must not forward through a wrapper (`caller_rebinds_parameter`
                 // covers `let`/match only).
                 && !caller_body_rebinds_free_callee_name(&hop.caller.body, callee)
-                && !caller_invokes_opaque_macro(&hop.caller.body, hop.transparent_macros_rebound)
+                && !hop_invokes_opaque_macro(hop, callee)
                 && hop.arguments.iter().all(|argument| {
                     !is_identifier(argument.trim())
                         || !caller_rebinds_parameter(&hop.caller.body, argument.trim())
@@ -3452,6 +3523,8 @@ fn hops_forward_owner_result_with(
 /// change the forwarded value. Each is a parser-checked
 /// [`TRUSTED_MACRO_NAMES`](crate::analysis::syntax::TRUSTED_MACRO_NAMES)
 /// entry, so [`transparent_macro_name_rebound`] can establish its identity.
+/// The two non-standard names, `json` and `anyhow`, have the same
+/// parser-checked binding candidates and a verified drop-in import route.
 const TRANSPARENT_STD_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
@@ -3481,32 +3554,134 @@ const TRANSPARENT_STD_MACROS: &[&str] = &[
     "file",
     "line",
     "module_path",
+    // `env!` and `option_env!` expand to a literal read at compile time and
+    // evaluate no code. Both are trusted names, so the binding scan sees a
+    // local `macro_rules! env` or a foreign import of either (#10357).
+    "env",
+    "option_env",
+    // `include_str!` and `include_bytes!` expand to a literal read from a
+    // file at compile time; their argument is a path, never code. Both are
+    // trusted names (#14116), so the binding scan sees a rebinding (#10357).
+    "include_str",
+    "include_bytes",
+    // serde_json's `json!` builds a `Value` and has no `return`, `break`,
+    // `continue` or `?` of its own (the audit behind
+    // `AUDITED_VALUE_MACRO_VERSIONS`). It is not a standard macro: the
+    // binding scan exempts only a `use serde_json::json;` whose root the
+    // drop-in authority verifies at an audited locked version, and it
+    // reports any other import, glob, `#[macro_use]`, local definition or
+    // `serde_json` namespace alias as a rebinding (#10357).
+    "json",
+    // anyhow's `anyhow!` builds an `Error` from a message, format arguments
+    // or one error value, each evaluated once, with no `return`, `break`,
+    // `continue` or `?` of its own (audited for the same releases). The
+    // binding scan treats it like `json!`: only a verified
+    // `use anyhow::anyhow;` keeps it, and any other binding of `anyhow`, as a
+    // macro or as the crate's namespace, refuses it (#10357).
+    "anyhow",
+    // #16420: the leveled logging macros of an audited tracing or log
+    // release (see `audited_macro_roots`). The binding scan keeps a bare one
+    // only behind a verified `use tracing::info;` or `use log::warn;`, and
+    // the hop check also requires that its arguments do not mention the
+    // callee, since they run only when the level is enabled.
+    "trace",
+    "debug",
+    "info",
+    "warn",
+    "error",
+];
+
+/// The [`TRANSPARENT_STD_MACROS`] names the binding scan reads only for a
+/// caller that invokes them bare, so that a rebinding of `env` or
+/// `include_str` elsewhere does not withhold credit from a wrapper that
+/// never reads it (#10357, #16388).
+const BODY_SCOPED_TRANSPARENT_MACROS: &[&str] = &[
+    "env",
+    "option_env",
+    "include_str",
+    "include_bytes",
+    "json",
+    "anyhow",
+    "trace",
+    "debug",
+    "info",
+    "warn",
+    "error",
 ];
 
 /// Whether any indexed file binds a [`TRANSPARENT_STD_MACROS`] name to
 /// something other than the standard macro, by the parser-backed binding
 /// scan the trusted-assertion reading uses. An out-of-line module counts as
 /// unresolved, which only withholds forwarding credit. A caller with no
-/// `!` invokes no macro, so the index scan is skipped for it.
+/// `!` invokes no macro, so the index scan is skipped for it. The
+/// [`BODY_SCOPED_TRANSPARENT_MACROS`] join the scan only when the caller
+/// invokes them bare; any rebinding found still refuses every bare macro.
 fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool {
-    caller_body.contains('!')
-        && index.files().iter().any(|(path, file)| {
-            if file.macro_candidates.as_deref().is_some_and(|candidates| {
-                TRANSPARENT_STD_MACROS
-                    .iter()
-                    .all(|name| !candidates.may_bind(name))
-            }) {
-                return false;
-            }
-            !crate::analysis::syntax::trusted_macro_binding_sites(
-                &file.source,
-                index.macro_scope_crates(),
-                TRANSPARENT_STD_MACROS,
-                &|_, _| false,
-                &|krate| index.drop_in_manifests.verified_root(path, krate),
-            )
-            .is_empty()
+    let names: Vec<&str> = TRANSPARENT_STD_MACROS
+        .iter()
+        .copied()
+        .filter(|name| {
+            // A body-scoped name joins only for a caller that invokes it
+            // bare, by the invocation reading the hop check uses: only a bare
+            // invocation reads the scan, and the word in a string or comment
+            // (`println!("anyhow error")`) or a qualified path invokes
+            // nothing the scan could rebind (#16388, #16420).
+            !BODY_SCOPED_TRANSPARENT_MACROS.contains(name) || invokes_bare_macro(caller_body, name)
         })
+        .collect();
+    if !caller_body.contains('!') {
+        return false;
+    }
+    let sites = |file: &crate::analysis::facts::FileData,
+                 path: &std::path::Path,
+                 requested: &[&str],
+                 context: &[&str]| {
+        crate::analysis::syntax::trusted_macro_binding_sites_in_context(
+            &file.source,
+            index.macro_scope_crates(),
+            requested,
+            context,
+            &|_, _| false,
+            &|krate| index.drop_in_manifests.verified_root(path, krate),
+        )
+    };
+    let may_bind_any = |file: &crate::analysis::facts::FileData, requested: &[&str]| {
+        file.macro_candidates
+            .as_deref()
+            .is_none_or(|candidates| requested.iter().any(|name| candidates.may_bind(name)))
+    };
+    // #16462: a transparent name the caller does not invoke still reads as
+    // its standard macro, so a verified `anyhow!(format!(..))` elsewhere is no
+    // `format` binding. That holds only while no indexed file binds the name:
+    // a parent module's `macro_rules!` reaches its out-of-line children, which
+    // a per-file scan cannot see. Those names, found once and only when the
+    // wider context changes a file's answer, stay opaque.
+    let extra: Vec<&str> = TRANSPARENT_STD_MACROS
+        .iter()
+        .copied()
+        .filter(|name| !names.contains(name))
+        .collect();
+    let bound_anywhere = std::cell::OnceCell::new();
+    index.files().iter().any(|(path, file)| {
+        if !may_bind_any(&file, &names) || sites(&file, path, &names, &names).is_empty() {
+            return false;
+        }
+        let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
+            index
+                .files()
+                .iter()
+                .filter(|(_, other)| may_bind_any(other, &extra))
+                .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
+                .map(|(name, _)| name)
+                .collect()
+        });
+        let context: Vec<&str> = names
+            .iter()
+            .copied()
+            .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
+            .collect();
+        !sites(&file, path, &names, &context).is_empty()
+    })
 }
 
 /// Method-entry reach permits only evaluated assertion/collection macros.
@@ -3525,6 +3700,7 @@ pub(super) fn body_has_unresolved_macro_bindings(body: &str, index: &RustIndex) 
             "debug_assert_ne",
             "vec",
         ],
+        None,
     )
 }
 
@@ -3535,10 +3711,32 @@ pub(super) fn body_has_unresolved_macro_bindings(body: &str, index: &RustIndex) 
 /// (`use crate as tracing;`) can route the path to an exported user macro,
 /// and ripr does not resolve path roots here (#10351).
 fn caller_invokes_opaque_macro(body: &str, transparent_macros_rebound: bool) -> bool {
-    macro_invocation_is_unestablished(body, transparent_macros_rebound, TRANSPARENT_STD_MACROS)
+    macro_invocation_is_unestablished(
+        body,
+        transparent_macros_rebound,
+        TRANSPARENT_STD_MACROS,
+        None,
+    )
 }
 
-fn macro_invocation_is_unestablished(body: &str, macros_rebound: bool, permitted: &[&str]) -> bool {
+/// [`caller_invokes_opaque_macro`] for a hop: an audited macro under one of
+/// the hop's verified roots (`tracing::info!(..)`, `anyhow::anyhow!(..)`) is
+/// transparent when its arguments do not mention `callee` (#10357).
+fn hop_invokes_opaque_macro(hop: &HelperHop, callee: &str) -> bool {
+    macro_invocation_is_unestablished(
+        &hop.caller.body,
+        hop.transparent_macros_rebound,
+        TRANSPARENT_STD_MACROS,
+        Some((&hop.verified_macro_roots, callee)),
+    )
+}
+
+fn macro_invocation_is_unestablished(
+    body: &str,
+    macros_rebound: bool,
+    permitted: &[&str],
+    audited: Option<(&[&str], &str)>,
+) -> bool {
     // Expression keywords may precede a prefix `!` (`if !(a)`, `return !(b)`);
     // any other path before `!` and a delimiter is a macro path, even with
     // whitespace between (`bail ! (qty)` is valid Rust).
@@ -3553,6 +3751,15 @@ fn macro_invocation_is_unestablished(body: &str, macros_rebound: bool, permitted
             return false;
         }
         let (segments, global) = macro_path_before(masked.get(..at).unwrap_or_default());
+        if let Some((roots, callee)) = audited
+            && !global
+            && audited_macro_roots::is_verified_audited_macro(&segments, roots)
+        {
+            let open = masked.get(at + 1..).map_or(0, |rest| {
+                at + 1 + (rest.len() - rest.trim_start_matches(is_rust_whitespace).len())
+            });
+            return audited_macro_roots::arguments_mention(&masked, open, callee);
+        }
         let [name] = segments.as_slice() else {
             // No path is no macro; a qualified path (`dep :: r#println!`,
             // `::m!`) may name any crate's macro, so it is opaque.
@@ -3564,7 +3771,39 @@ fn macro_invocation_is_unestablished(body: &str, macros_rebound: bool, permitted
         if PREFIX_KEYWORDS.contains(name) {
             return false;
         }
-        macros_rebound || !permitted.contains(&name.trim_start_matches("r#"))
+        let bare = name.trim_start_matches("r#");
+        if audited_macro_roots::LEVELED_LOGGING_MACROS.contains(&bare) {
+            // #16420: a bare logging macro is the audited one only behind a
+            // verified import (the rebinding scan), and only when the helper
+            // call is not in arguments that run when the level is enabled.
+            let Some((_, callee)) = audited else {
+                return true;
+            };
+            let open = masked.get(at + 1..).map_or(0, |rest| {
+                at + 1 + (rest.len() - rest.trim_start_matches(is_rust_whitespace).len())
+            });
+            return macros_rebound
+                || !permitted.contains(&bare)
+                || audited_macro_roots::arguments_mention(&masked, open, callee);
+        }
+        macros_rebound || !permitted.contains(&bare)
+    })
+}
+
+/// Whether `body` invokes `name` as a bare macro (`info!(..)`, `r#info!`),
+/// by the invocation reading [`macro_invocation_is_unestablished`] uses.
+fn invokes_bare_macro(body: &str, name: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(body);
+    masked.match_indices('!').any(|(at, _)| {
+        let is_invocation = masked.get(at + 1..).is_some_and(|rest| {
+            rest.trim_start_matches(is_rust_whitespace)
+                .starts_with(['(', '[', '{'])
+        });
+        if !is_invocation {
+            return false;
+        }
+        let (segments, global) = macro_path_before(masked.get(..at).unwrap_or_default());
+        !global && matches!(segments.as_slice(), [only] if only.trim_start_matches("r#") == name)
     })
 }
 
@@ -4397,7 +4636,11 @@ pub(crate) fn caller_rebinds_parameter(body: &str, parameter: &str) -> bool {
     // `{` or a top-level `,`, cut at a top-level `if` guard. A guard only
     // reads the parameter (`n if n > qty =>`); the pattern before it can
     // bind it (`Some(qty) if .. =>`, `Foo { qty } =>`).
-    for (at, _) in inner.match_indices("=>") {
+    let parsed_arms = match_arm_patterns_bind(body, parameter);
+    if parsed_arms == Some(true) {
+        return true;
+    }
+    for (at, _) in inner.match_indices("=>").filter(|_| parsed_arms.is_none()) {
         let start = match_arm_start(&inner[..at]);
         let arm = &inner[start..at];
         // A comma-less block arm before this one (`None => if f { 1 } else
@@ -4426,6 +4669,67 @@ pub(crate) fn caller_rebinds_parameter(body: &str, parameter: &str) -> bool {
         }
     }
     false
+}
+
+/// Parser-backed match-arm reading (#10357 item 4): `Some(binds)` when
+/// `body` parses cleanly and no macro call's tokens hold a `=>` the parser
+/// cannot read as an arm, `None` otherwise (the lexical scan then decides).
+/// An arm binds the parameter when its pattern, not its guard or its body,
+/// holds an identifier pattern of that name, so a comma-less block arm that
+/// only reads the parameter (`0 => { qty + 1 }`) no longer refuses the arms
+/// after it.
+fn match_arm_patterns_bind(body: &str, parameter: &str) -> Option<bool> {
+    use ra_ap_syntax::AstNode;
+    use ra_ap_syntax::ast::{self, HasName};
+    let parse = crate::analysis::syntax::parse_clean_source_file_memoized(body)?;
+    let root = parse.tree();
+    // A pattern macro (`bind!(qty) =>`) can bind any name once expanded.
+    let pattern_macro = root
+        .syntax()
+        .descendants()
+        .any(|node| ast::MacroPat::can_cast(node.kind()));
+    let opaque_arms = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter_map(|call| call.token_tree())
+        .any(|tree| token_tree_holds_arrow(&tree));
+    if pattern_macro || opaque_arms {
+        return None;
+    }
+    let parameter = parameter.trim_start_matches("r#");
+    Some(
+        root.syntax()
+            .descendants()
+            .filter_map(ast::MatchArm::cast)
+            .filter_map(|arm| arm.pat())
+            .any(|pat| {
+                pat.syntax()
+                    .descendants()
+                    .filter_map(ast::IdentPat::cast)
+                    .filter_map(|ident| ident.name())
+                    .any(|name| name.text().trim_start_matches("r#") == parameter)
+            }),
+    )
+}
+
+/// Whether a macro call's tokens hold `=>` punctuation (one token, or `=`
+/// directly followed by `>`). String literals and comments are single
+/// tokens, so a log message such as `"qty => {qty}"` holds no arrow.
+fn token_tree_holds_arrow(tree: &ra_ap_syntax::ast::TokenTree) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, T};
+    let tokens: Vec<_> = tree
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .collect();
+    tokens.iter().enumerate().any(|(at, token)| {
+        token.kind() == T![=>]
+            || (token.kind() == T![=]
+                && tokens
+                    .get(at + 1)
+                    .is_some_and(|next| next.kind() == SyntaxKind::R_ANGLE))
+    })
 }
 
 /// Where the match arm ending at the end of `before` starts: after the
@@ -5386,6 +5690,7 @@ mod tests {
                 module_qualified: false,
                 crate_qualifier: None,
                 transparent_macros_rebound: false,
+                verified_macro_roots: Vec::new(),
                 diverging_handlers: Vec::new(),
             }],
             stop_above: None,
@@ -5419,6 +5724,7 @@ mod tests {
                 module_qualified,
                 crate_qualifier: None,
                 transparent_macros_rebound: false,
+                verified_macro_roots: Vec::new(),
                 diverging_handlers: Vec::new(),
             })
         };
@@ -5507,6 +5813,10 @@ mod tests {
             "let _d = cfg!(debug_assertions); if is_bulk(qty) { 5 } else { 0 }",
             "let _here = line!(); if is_bulk(qty) { 5 } else { 0 }",
             "file!(); column!(); module_path!(); if is_bulk(qty) { 5 } else { 0 }",
+            "let _n = env!(\"CARGO_PKG_NAME\"); if is_bulk(qty) { 5 } else { 0 }",
+            "let _x = option_env!(\"X\"); if is_bulk(qty) { 5 } else { 0 }",
+            "let _t = include_str!(\"t.txt\"); if is_bulk(qty) { 5 } else { 0 }",
+            "let _b = include_bytes!(\"b.bin\"); if is_bulk(qty) { 5 } else { 0 }",
         ] {
             assert!(
                 !caller_invokes_opaque_macro(body, false),
@@ -5514,9 +5824,10 @@ mod tests {
             );
         }
         for body in [
-            "env!(\"X\"); if is_bulk(qty) { 5 } else { 0 }",
+            "std::env!(\"X\"); if is_bulk(qty) { 5 } else { 0 }",
             "core::cfg!(debug_assertions); if is_bulk(qty) { 5 } else { 0 }",
             "std::line!(); if is_bulk(qty) { 5 } else { 0 }",
+            "std::include_str!(\"t.txt\"); if is_bulk(qty) { 5 } else { 0 }",
         ] {
             assert!(
                 caller_invokes_opaque_macro(body, false),
@@ -5542,6 +5853,39 @@ mod tests {
             caller_invokes_opaque_macro("cfg!(); if is_bulk(qty) { 5 } else { 0 }", true),
             "rebound cfg must stay opaque"
         );
+        Ok(())
+    }
+
+    /// #16388 item 2: a body-scoped name joins the rebinding scan only when
+    /// the caller invokes it bare, in any spelling. The word in a string, a
+    /// comment or a longer name leaves a local `anyhow` definition unread.
+    #[test]
+    fn a_body_scoped_name_joins_the_scan_only_when_invoked_bare() -> Result<(), String> {
+        let path = PathBuf::from("src/lib.rs");
+        let source = "macro_rules! anyhow { ($($t:tt)*) => { 0 }; }\npub fn w(qty: u32) -> u32 { if qty > 1 { 5 } else { 0 } }\n";
+        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, source)?;
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: facts.functions.clone(),
+            tests: facts.tests.clone(),
+            files: [(path, facts)].into_iter().collect(),
+            ..Default::default()
+        });
+        for body in [
+            "let _ = anyhow!(\"qty {qty}\");",
+            "let _ = anyhow ! (qty);",
+            "let _ = r#anyhow!(qty);",
+            "println!(\"{}\", anyhow!(qty));",
+        ] {
+            assert!(transparent_macro_name_rebound(body, &index), "{body}");
+        }
+        for body in [
+            "println!(\"anyhow error {qty}\");",
+            "// anyhow!(qty)\nprintln!(\"{qty}\");",
+            "let anyhow_count = 1; println!(\"{anyhow_count}\");",
+            "let _ = my_anyhow!(qty);",
+        ] {
+            assert!(!transparent_macro_name_rebound(body, &index), "{body}");
+        }
         Ok(())
     }
 
@@ -5662,6 +6006,33 @@ mod tests {
         }
     }
 
+    // #16420: a bare logging macro is transparent only on the hop path,
+    // with no rebinding, and with the callee outside its arguments.
+    #[test]
+    fn a_bare_logging_macro_needs_the_hop_check_and_clean_arguments() {
+        let opaque = |body: &str, rebound: bool| {
+            macro_invocation_is_unestablished(
+                body,
+                rebound,
+                TRANSPARENT_STD_MACROS,
+                Some((&[], "is_bulk")),
+            )
+        };
+        assert!(!opaque("info!(\"order {qty}\"); is_bulk(qty)", false));
+        assert!(!opaque("r#warn!(qty, \"order\"); is_bulk(qty)", false));
+        assert!(opaque("info!(\"bulk {}\", is_bulk(qty));", false));
+        assert!(opaque("error!(\"order\"); is_bulk(qty)", true));
+        assert!(caller_invokes_opaque_macro("info!(\"order\");", false));
+        assert!(invokes_bare_macro("info ! (\"order\")", "info"));
+        assert!(invokes_bare_macro("r#info!(\"order\")", "info"));
+        assert!(!invokes_bare_macro("tracing::info!(\"order\")", "info"));
+        assert!(!invokes_bare_macro("let e = \"info!(x)\";", "info"));
+        assert!(!invokes_bare_macro(
+            "information!(x); let info = 1;",
+            "info"
+        ));
+    }
+
     #[test]
     fn caller_rebinds_parameter_finds_patterns_and_assignments() {
         for body in [
@@ -5679,9 +6050,18 @@ mod tests {
             // #6780 review round 2: a comma-less block arm before the
             // binding arm must not hide `Some(qty)`.
             "fn w(qty: Option<u32>, f: bool) -> bool { match qty { None => if f { 1 } else { 2 } Some(qty) => is_bulk(qty) } }",
+            // #16406 review: a pattern macro may bind the parameter, and a
+            // macro whose tokens hold an arm stays on the lexical scan.
+            "fn w(qty: u32) -> bool { match Some(qty + 1) { bind!(qty) => is_bulk(qty), None => false } }",
+            "fn w(qty: u32) -> u32 { let _t = arms! { 0 => {\n qty + 1\n }\n Some(qty) => 0 }; 1 }",
         ] {
             assert!(caller_rebinds_parameter(body, "qty"), "{body}");
         }
+        // #16406 review: a raw-identifier parameter spelled `r#qty` in the
+        // signature is rebound by an arm pattern spelled `r#qty`.
+        let raw = "fn w(r#qty: u32) -> bool { match Some(r#qty + 1) { Some(r#qty) => is_bulk(r#qty), None => false } }";
+        assert!(caller_rebinds_parameter(raw, "r#qty"), "{raw}");
+        assert!(match_arm_patterns_bind(raw, "r#qty") == Some(true), "{raw}");
         for body in [
             "fn w(qty: u32) -> u32 { if is_bulk(qty) { 5 } else { 0 } }",
             "fn w(qty: u32) -> bool { qty <= 3 || qty == 9 || qty >= 7 }",
@@ -5694,6 +6074,11 @@ mod tests {
             // #6780 review round 3: a comma-less block arm (rustfmt's
             // layout) that never names the parameter is not a rebinding.
             "fn w(qty: u32, n: Option<u32>, f: bool) -> u32 { let k = is_bulk(qty); match n { None => {\n if f { 1 } else { 2 }\n }\n Some(m) => m, } }",
+            // #10357 item 4: a comma-less block arm that only reads the
+            // parameter does not rebind it for the arms after it.
+            "fn w(qty: u32, n: u32) -> u32 { let _t = match n { 0 => {\n qty + 1\n }\n _ => 0, }; if is_bulk(qty) { 5 } else { 0 } }",
+            // #16406 review: an arrow inside a log string is not an arm.
+            "fn w(qty: u32, n: u32) -> u32 { println!(\"qty => {qty}\"); let _t = match n { 0 => {\n qty + 1\n }\n _ => 0, }; if is_bulk(qty) { 5 } else { 0 } }",
         ] {
             assert!(!caller_rebinds_parameter(body, "qty"), "{body}");
         }
@@ -5968,6 +6353,7 @@ mod tests {
             module_qualified: false,
             crate_qualifier: None,
             transparent_macros_rebound: false,
+            verified_macro_roots: Vec::new(),
             diverging_handlers: Vec::new(),
         };
         let chain = HelperChain {
@@ -6055,6 +6441,7 @@ mod tests {
                     module_qualified: false,
                     crate_qualifier: None,
                     transparent_macros_rebound: false,
+                    verified_macro_roots: Vec::new(),
                     diverging_handlers: Vec::new(),
                 }],
                 stop_above: None,

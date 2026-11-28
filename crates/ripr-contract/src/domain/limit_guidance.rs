@@ -17,7 +17,7 @@ impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 36] = [
+    pub const ALL: [StaticLimitKind; 38] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -30,6 +30,7 @@ impl StaticLimitKind {
         StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
         StaticLimitKind::RustTransitiveReachUnresolved,
         StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+        StaticLimitKind::RustTraitDispatchUnresolved,
         StaticLimitKind::RustMacroReachUnresolved,
         StaticLimitKind::RustMacroWrappedTestCallUnresolved,
         StaticLimitKind::RustMacroWrappedAssertionUnresolved,
@@ -54,6 +55,7 @@ impl StaticLimitKind {
         StaticLimitKind::TypescriptWorkspaceReadLimited,
         StaticLimitKind::RustFutureNeverPolled,
         StaticLimitKind::ActivationBoundaryInputUnresolved,
+        StaticLimitKind::RustGatedDoctestUnread,
     ];
 
     /// What to do so ripr can settle this limitation. One imperative
@@ -61,8 +63,8 @@ impl StaticLimitKind {
     pub fn next_step(&self) -> &'static str {
         match self {
             StaticLimitKind::DynamicDispatch => {
-                "Add a test that calls the changed owner on the concrete type, not through a \
-                 trait object or `dyn` value, and assert on its result."
+                "Add a test that calls the changed owner directly by its own name, not through a \
+                 call whose target is chosen at runtime, and assert on its result."
             }
             StaticLimitKind::Metaprogramming => {
                 "Call the changed owner directly from a test instead of through the macro or \
@@ -111,6 +113,11 @@ impl StaticLimitKind {
                 "Call the changed owner directly from a test if tests can name it; if it is a \
                  private helper reached only through the public API, ripr cannot trace that \
                  edge, so it stays unresolved even when the public-API assertion is exact."
+            }
+            StaticLimitKind::RustTraitDispatchUnresolved => {
+                "Call the changed owner directly from a test if tests can name it; if it is a \
+                 trait method tests run only through formatting or comparison syntax, ripr cannot \
+                 trace that dispatch, so the limitation can remain even when the assertion is exact."
             }
             StaticLimitKind::RustMacroReachUnresolved => {
                 "Call the changed owner directly from a plain `#[test]` body if tests can name \
@@ -216,6 +223,11 @@ impl StaticLimitKind {
                  boundary and asserts on its exact result; ripr cannot map the computed operand \
                  to test inputs, so it does not name those inputs for you."
             }
+            StaticLimitKind::RustGatedDoctestUnread => {
+                "Check the doc examples and tests that run under the owner's cfg (for example a \
+                 nightly-only example) for an assertion on the changed behavior; ripr does not \
+                 read examples behind that gate. Add a test only if none asserts on it."
+            }
         }
     }
 }
@@ -258,8 +270,8 @@ impl StopReason {
                  its result there."
             }
             StopReason::DynamicDispatchUnresolved => {
-                "Call the changed owner on the concrete type in a test, not through a trait \
-                 object, and assert on its result."
+                "Call the changed owner directly by its own name in a test, not through a \
+                 dynamically dispatched call, and assert on its result."
             }
             StopReason::ProcMacroOpaque => {
                 "Call the changed owner directly from a test, outside the macro, and assert on \
@@ -278,8 +290,9 @@ impl StopReason {
                  only spawning it."
             }
             StopReason::NoChangedRustLine => {
-                "Make sure the changed line sits inside a function (not a macro body or item \
-                 attribute); if it does, report the shape in an issue."
+                "Check the tests that use the macro, attribute or item holding the change, since \
+                 ripr cannot trace a change outside a function; if the line is inside an \
+                 ordinary function, report the shape in an issue."
             }
             StopReason::InfectionEvidenceUnknown => {
                 "Add a test input that reaches the changed value, such as a boundary value, \
@@ -359,33 +372,35 @@ mod tests {
                 StaticLimitKind::CrossLanguageOracleVisibilityUnresolved => 9,
                 StaticLimitKind::RustTransitiveReachUnresolved => 10,
                 StaticLimitKind::RustIntegrationPublicApiPathUnresolved => 11,
-                StaticLimitKind::RustMacroReachUnresolved => 12,
-                StaticLimitKind::RustMacroWrappedTestCallUnresolved => 13,
-                StaticLimitKind::RustMacroWrappedAssertionUnresolved => 14,
-                StaticLimitKind::RustValuePropagationUnresolved => 15,
-                StaticLimitKind::RustFieldMatchSelectorUnresolved => 16,
-                StaticLimitKind::RustSubprocessBinaryReachUnresolved => 17,
-                StaticLimitKind::WrapperErrorBindingUnresolved => 18,
-                StaticLimitKind::PythonTransitiveReachUnresolved => 19,
-                StaticLimitKind::RustAssertionContextUnresolved => 20,
-                StaticLimitKind::RustLogCaptureUnresolved => 21,
-                StaticLimitKind::RustPanicOutcomeUnresolved => 22,
-                StaticLimitKind::RustDebugAssertionProfileUnresolved => 23,
-                StaticLimitKind::RustCallFactBudget => 24,
-                StaticLimitKind::RustFrameworkOracleUnresolved => 25,
-                StaticLimitKind::RustPinnedShapeUnresolved => 26,
-                StaticLimitKind::RustImplicitCallUnresolved => 27,
-                StaticLimitKind::RustIndirectOwnerCallUnresolved => 28,
-                StaticLimitKind::RustCallerLoopSelectorUnresolved => 29,
-                StaticLimitKind::ProofHarnessNotEvaluated => 30,
-                StaticLimitKind::RustInherentReceiverUnestablished => 31,
-                StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 32,
-                StaticLimitKind::TypescriptWorkspaceReadLimited => 33,
-                StaticLimitKind::RustFutureNeverPolled => 34,
-                StaticLimitKind::ActivationBoundaryInputUnresolved => 35,
+                StaticLimitKind::RustTraitDispatchUnresolved => 12,
+                StaticLimitKind::RustMacroReachUnresolved => 13,
+                StaticLimitKind::RustMacroWrappedTestCallUnresolved => 14,
+                StaticLimitKind::RustMacroWrappedAssertionUnresolved => 15,
+                StaticLimitKind::RustValuePropagationUnresolved => 16,
+                StaticLimitKind::RustFieldMatchSelectorUnresolved => 17,
+                StaticLimitKind::RustSubprocessBinaryReachUnresolved => 18,
+                StaticLimitKind::WrapperErrorBindingUnresolved => 19,
+                StaticLimitKind::PythonTransitiveReachUnresolved => 20,
+                StaticLimitKind::RustAssertionContextUnresolved => 21,
+                StaticLimitKind::RustLogCaptureUnresolved => 22,
+                StaticLimitKind::RustPanicOutcomeUnresolved => 23,
+                StaticLimitKind::RustDebugAssertionProfileUnresolved => 24,
+                StaticLimitKind::RustCallFactBudget => 25,
+                StaticLimitKind::RustFrameworkOracleUnresolved => 26,
+                StaticLimitKind::RustPinnedShapeUnresolved => 27,
+                StaticLimitKind::RustImplicitCallUnresolved => 28,
+                StaticLimitKind::RustIndirectOwnerCallUnresolved => 29,
+                StaticLimitKind::RustCallerLoopSelectorUnresolved => 30,
+                StaticLimitKind::ProofHarnessNotEvaluated => 31,
+                StaticLimitKind::RustInherentReceiverUnestablished => 32,
+                StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 33,
+                StaticLimitKind::TypescriptWorkspaceReadLimited => 34,
+                StaticLimitKind::RustFutureNeverPolled => 35,
+                StaticLimitKind::ActivationBoundaryInputUnresolved => 36,
+                StaticLimitKind::RustGatedDoctestUnread => 37,
             }
         }
-        const COUNT: usize = 36;
+        const COUNT: usize = 38;
         assert_eq!(StaticLimitKind::ALL.len(), COUNT);
         let ordinals: Vec<usize> = StaticLimitKind::ALL.iter().copied().map(ordinal).collect();
         assert_eq!(
@@ -434,6 +449,32 @@ mod tests {
         }
     }
 
+    /// `dynamic_dispatch` is produced by the Python, TypeScript and Perl
+    /// adapters and by no Rust producer, so its reader-facing text must not
+    /// describe the limit in Rust-only terms (#15617).
+    #[test]
+    fn dynamic_dispatch_text_uses_no_rust_only_vocabulary() {
+        const RUST_ONLY: [&str; 6] = ["trait", "traits", "dyn", "impl", "crate", "crates"];
+        let texts = [
+            StaticLimitKind::DynamicDispatch.describe(),
+            StaticLimitKind::DynamicDispatch.next_step(),
+            StopReason::DynamicDispatchUnresolved.describe(),
+            StopReason::DynamicDispatchUnresolved.next_step(),
+        ];
+        for text in texts {
+            let lower = text.to_lowercase();
+            for word in lower.split(|ch: char| !ch.is_ascii_alphanumeric()) {
+                assert!(!RUST_ONLY.contains(&word), "`{word}` in: {text}");
+            }
+        }
+        // The description still says what makes the dispatch unresolvable.
+        assert!(
+            StaticLimitKind::DynamicDispatch
+                .describe()
+                .contains("chosen at runtime")
+        );
+    }
+
     #[test]
     fn every_stop_reason_names_an_actionable_next_step() {
         for reason in StopReason::all() {
@@ -441,6 +482,19 @@ mod tests {
             assert!(is_actionable(step), "{}: {step}", reason.as_str());
             assert!(!step.contains("  "), "{}: {step}", reason.as_str());
         }
+    }
+
+    #[test]
+    fn no_changed_rust_line_step_does_not_ask_the_user_to_move_the_line() {
+        let step = StopReason::NoChangedRustLine.next_step();
+        assert!(!step.contains("Make sure"), "{step}");
+        assert!(!step.contains("sits inside"), "{step}");
+        assert!(
+            step.contains("cannot trace")
+                && step.contains("Check the tests")
+                && step.contains("report the shape in an issue"),
+            "{step}"
+        );
     }
 
     #[test]
