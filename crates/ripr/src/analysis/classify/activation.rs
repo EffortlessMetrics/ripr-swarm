@@ -7107,21 +7107,88 @@ fn is_ident_char(ch: char) -> bool {
 /// an `assert_eq!`/`assert_ne!` operand whose other operand is the whole
 /// result (`assert_eq!(c, Config::new(c.retries))`).
 fn reads_owner_result_field(body: &str, assertion: &str, read: &str, owner: &str) -> bool {
-    owner_result_field_read(body, assertion, read, owner, false)
+    owner_result_field_read(body, assertion, read, owner, None)
 }
 
-/// [`reads_owner_result_field`] that also refuses a method call of the
-/// field's name (`.y()`, `.y::<T>()`), for a changed field too short to
-/// tokenize (#15274). Nothing reads that method's body here, so a `y()`
-/// returning a constant would confirm a field it never reads; a getter of a
-/// short field stays unconfirmed, which fails closed.
+/// [`reads_owner_result_field`] held to what can fail the assertion, for a
+/// changed field too short to tokenize (#15274), where this read is the only
+/// confirmation:
+///
+/// - a method call of the field's name (`.y()`, `.y::<T>()`) is refused:
+///   nothing reads that method's body here, so a `y()` returning a constant
+///   would confirm a field it never reads, and a getter of a short field
+///   stays unconfirmed;
+/// - only the compared operands count (the first two of `assert_eq!` /
+///   `assert_ne!`, the condition of `assert!`); a read in the failure message
+///   never fails the test, and any other assertion form refuses;
+/// - a bound receiver must still hold the owner's result at the assertion:
+///   its latest `let` before the assertion binds from the owner call, so
+///   `let p = Point::default();` after `let p = origin_shift(3);` refuses,
+///   and an assertion not found exactly once in `body` refuses.
 pub(super) fn reads_owner_result_field_value(
     body: &str,
     assertion: &str,
     read: &str,
     owner: &str,
 ) -> bool {
-    owner_result_field_read(body, assertion, read, owner, true)
+    let Some(compared_end) = compared_operands_end(assertion) else {
+        return false;
+    };
+    owner_result_field_read(
+        body,
+        assertion,
+        read,
+        owner,
+        Some(ValueRead { compared_end }),
+    )
+}
+
+/// The strict reading of [`reads_owner_result_field_value`].
+#[derive(Clone, Copy)]
+struct ValueRead {
+    /// Byte offset in the assertion where its compared operands end.
+    compared_end: usize,
+}
+
+/// Where the compared operands of `assertion` end: after the second
+/// top-level argument of `assert_eq!`/`assert_ne!` (and their `debug_`
+/// forms), after the first of `assert!`/`debug_assert!`. Strings and
+/// comments are masked so a comma inside a message never splits. `None` for
+/// any other form or an unbalanced argument list.
+fn compared_operands_end(assertion: &str) -> Option<usize> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(assertion);
+    let bang = masked.find('!')?;
+    let name = masked[..bang].trim();
+    let compared = match name {
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
+        "assert" | "debug_assert" => 1,
+        _ => return None,
+    };
+    let open = bang + 1 + masked[bang + 1..].find(|ch: char| !ch.is_whitespace())?;
+    if masked.as_bytes().get(open) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut seen = 0_usize;
+    for (at, byte) in masked.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            b',' if depth == 1 => {
+                seen += 1;
+                if seen == compared {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn owner_result_field_read(
@@ -7129,12 +7196,15 @@ fn owner_result_field_read(
     assertion: &str,
     read: &str,
     owner: &str,
-    refuse_method_call: bool,
+    value: Option<ValueRead>,
 ) -> bool {
     let is_ident = is_ident_char;
     let owner_call = format!("{owner}(");
     let masked = crate::analysis::extract::mask_comments_and_strings(assertion);
     assertion.match_indices(read).any(|(start, matched)| {
+        if value.is_some_and(|value| start >= value.compared_end) {
+            return false;
+        }
         let braces = masked.get(..start).unwrap_or_default();
         if braces.matches('{').count() > braces.matches('}').count()
             || read_feeds_whole_result_comparison(body, assertion, &masked, start, owner)
@@ -7146,7 +7216,7 @@ fn owner_result_field_read(
             return false;
         }
         let after = after.trim_start();
-        if refuse_method_call && (after.starts_with('(') || after.starts_with("::")) {
+        if value.is_some() && (after.starts_with('(') || after.starts_with("::")) {
             return false;
         }
         let before = &assertion[..start];
@@ -7164,8 +7234,26 @@ fn owner_result_field_read(
         let receiver = &before[receiver_start..];
         !receiver.is_empty()
             && binds_from_owner_call(body, receiver, &owner_call)
+            && (value.is_none()
+                || latest_binding_is_owner_call(body, assertion, receiver, &owner_call))
             && !field_overwritten_before(body, assertion, receiver, &read[1..], &owner_call)
     })
+}
+
+/// Whether the latest `let [mut] receiver = ..` before the one occurrence
+/// of `assertion` in `body` binds from `owner_call`.
+fn latest_binding_is_owner_call(
+    body: &str,
+    assertion: &str,
+    receiver: &str,
+    owner_call: &str,
+) -> bool {
+    let mut found = body.match_indices(assertion).map(|(index, _)| index);
+    let (Some(at), None) = (found.next(), found.next()) else {
+        return false;
+    };
+    super::reveal::owner_call_binding_let_initializer(&body[..at], receiver)
+        .is_some_and(|init| init.contains(owner_call))
 }
 
 /// Whether the owner's value of `field` no longer sits in `receiver` where
@@ -11760,11 +11848,15 @@ mod tests {
     /// `.retries`.
     #[test]
     fn a_one_letter_field_read_holds_to_the_owner_result() {
-        let reads = |body: &str, assertion: &str| {
-            reads_owner_result_field_value(body, assertion, ".y", "origin_shift")
+        // The test body holds its assertion, as a parsed test's does.
+        let reads = |setup: &str, assertion: &str| {
+            let body = format!("{setup}\n{assertion}");
+            reads_owner_result_field_value(&body, assertion, ".y", "origin_shift")
         };
         assert!(reads("", "assert_eq!(origin_shift(3).y, 1);"));
         assert!(reads("let p = origin_shift(3);", "assert_eq!(p.y, 1);"));
+        assert!(reads("", "assert!(origin_shift(3).y == 1);"));
+        assert!(reads("", "assert_ne!(origin_shift(3).y, 0, \"y moved\");"));
         // Another field, a longer name that starts with `y`, and an
         // unrelated value's `y` are not the changed field.
         assert!(!reads("", "assert_eq!(origin_shift(3).x, 3);"));
@@ -11785,6 +11877,32 @@ mod tests {
         assert!(!reads(
             "let p = origin_shift(3);",
             "assert_eq!(p, Point { x: 3, y: p.y });"
+        ));
+        // A read in the failure message never fails the assertion, a comma
+        // inside the message string does not shift the operands, and an
+        // unread assertion form refuses.
+        assert!(!reads(
+            "",
+            "assert_eq!(origin_shift(3).x, 3, \"y was {}\", origin_shift(3).y);"
+        ));
+        assert!(!reads(
+            "",
+            "assert_eq!(origin_shift(3).x, 3, \"a, b {}\", origin_shift(3).y);"
+        ));
+        assert!(!reads(
+            "",
+            "assert!(origin_shift(3).x == 3, \"{}\", origin_shift(3).y);"
+        ));
+        assert!(!reads("", "assert_matches!(origin_shift(3).y, 1);"));
+        // A receiver rebound to another value before the assertion no longer
+        // holds the owner's result.
+        assert!(!reads(
+            "let p = origin_shift(3);\nassert_eq!(p.x, 3);\nlet p = Point::default();",
+            "assert_eq!(p.y, 0);"
+        ));
+        assert!(reads(
+            "let p = Point::default();\nlet p = origin_shift(3);",
+            "assert_eq!(p.y, 1);"
         ));
     }
 
