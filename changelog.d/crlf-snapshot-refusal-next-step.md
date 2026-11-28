@@ -6,4 +6,4 @@
   (`cmd /c "ripr ... > FILE"`, see `docs/WINDOWS.md`). It printed only the
   two digests, or told you to rerun `agent verify`, which the same `>`
   redirect would break again. The file is still refused, and a document
-  changed in any other way gets the earlier message.
+  changed in any other way gets the earlier message (#16530).

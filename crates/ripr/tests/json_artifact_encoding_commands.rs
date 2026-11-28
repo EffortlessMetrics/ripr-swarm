@@ -940,12 +940,10 @@ fn snapshot_readers_accept_powershell_encodings() -> Result<(), String> {
         // A document changed in any other way reaches the same refusal and
         // is not described as a line-ending problem, with LF or CRLF ends.
         let edited = respace_once(&text)?;
+        let edited_crlf = edited.replace('\n', "\r\n").into_bytes();
         for (spelling, bytes) in [
-            ("edited, LF line ends", edited.clone().into_bytes()),
-            (
-                "edited, CRLF line ends",
-                edited.replace('\n', "\r\n").into_bytes(),
-            ),
+            ("edited, LF line ends", edited.into_bytes()),
+            ("edited, CRLF line ends", edited_crlf),
         ] {
             let (observed, said) = run_case(&root, case, &bytes)?;
             if observed.exit == Some(0)
