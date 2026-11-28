@@ -151,6 +151,11 @@ The default contract is:
 
 ### CLI value diagnostics and option help
 
+The overview help gives `ripr init --agents all` as the agent setup command.
+`ripr init --help` and `ripr help init` describe the targets and instruction
+files. These routes provide usable setup instructions in projects without
+a copy of RIPR's source documentation.
+
 `ripr diff --format` accepts `human`, `text`, `md`, `markdown`, and `json`.
 The first four retain human output; `json` retains JSON output. Unknown values
 use the shared enum-value diagnostic: `xml` produces
@@ -177,6 +182,16 @@ remain accepted by the parser. The rendered `doctor` option line names
 `--profile NAME`, `analysis` as the default, and `source-build` as the
 alternative. Both profiles remain accepted. Help exits 0 with empty stderr;
 invalid or missing option values remain usage errors with exit 2.
+
+Misplacing `pilot` under `ripr agent` still refuses with exit 2. Only the exact
+`pilot` token adds guidance to the usual unknown-subcommand diagnostic:
+`pilot` is a top-level command; try `ripr pilot --root <dir>`. The accepted
+agent subcommand list stays the same and the hint does not dispatch the pilot.
+Plain output keeps stdout empty and writes the `ripr: `-prefixed diagnostic to
+stderr. With `--json`, the exit and stderr stay the same, and stdout carries
+the existing typed refusal (`unknown_value`, token `pilot`, the same message, and
+`next: null`). Other unknown agent subcommands keep their existing diagnostics
+(#16373).
 
 ## Surface Defaults
 
@@ -815,7 +830,9 @@ A suggested assertion that carries `/* ... */` placeholders for values only the
 developer knows (for example `assert_eq!(total(/* boundary input where a >= b
 */), /* expected */)`) is printed in human handoff output as
 `assertion shape: ...`, followed by a note to replace each `/* ... */` comment
-with a real value from the developer's test before using it. Any other
+with a real value from the developer's test before using it, where the
+expected value is what the changed code produces now; an input the change
+left alone keeps its value (#15361). Any other
 assertion text keeps its existing label and gets no note. The same fill-in note
 follows other human handoff lines that print the placeholder string under a
 different field name (`Focused proof intent`, Markdown `Assertion shape`,
@@ -933,6 +950,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/cli/mod.rs::tests::run_dispatches_check_parse_errors`
 - `crates/ripr/src/cli/mod.rs::tests::run_treats_a_repeated_global_verbose_as_one_enable`
 - `crates/ripr/src/cli/execute.rs::tests::execute_dispatches_subcommand_args_without_reparsing_argv`
+- `crates/ripr/tests/cli_smoke/cli_value_contracts.rs::misplaced_agent_pilot_preserves_usage_refusal_and_suggests_top_level`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::detected_but_not_enabled_languages_are_not_promised`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::force_refreshes_generated_cursor_frontmatter_but_not_user_frontmatter`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::python_block_names_pytest_and_does_not_promise_guided_repair`

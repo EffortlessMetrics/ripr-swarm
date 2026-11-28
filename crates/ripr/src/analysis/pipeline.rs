@@ -477,7 +477,7 @@ fn committed_paths_missing_disclosure(paths: &[String]) -> Option<String> {
     let mut named = paths
         .iter()
         .take(MAX_NAMED_PATHS)
-        .cloned()
+        .map(|path| crate::terminal_text::prose_path_text(path))
         .collect::<Vec<_>>();
     if paths.len() > MAX_NAMED_PATHS {
         named.push(format!("{} more", paths.len() - MAX_NAMED_PATHS));
@@ -851,14 +851,16 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
     // genuinely non-source file.
     let mut truncated_paths = std::collections::BTreeSet::new();
     for file in changed_files {
-        let display = file.path.to_string_lossy().replace('\\', "/");
+        // A line break in a name must not split the note (#16455).
+        let display =
+            crate::terminal_text::prose_path_text(&file.path.to_string_lossy().replace('\\', "/"));
         match file.path.extension().and_then(|ext| ext.to_str()) {
             Some("") => {
                 truncated_paths.insert(display.clone());
                 named_paths.insert(display);
             }
             Some(ext) => {
-                extensions.insert(format!(".{ext}"));
+                extensions.insert(format!(".{}", crate::terminal_text::prose_path_text(ext)));
             }
             None => {
                 named_paths.insert(display);
@@ -1002,10 +1004,11 @@ fn unanalyzed_source_language_limitation(
             by_language.len() - MAX_NAMED_LANGUAGES
         ));
     }
+    // A line break in a name must not split the limitation line (#16455).
     let mut listed = paths
         .iter()
         .take(MAX_NAMED_PATHS)
-        .cloned()
+        .map(|path| crate::terminal_text::prose_path_text(path))
         .collect::<Vec<_>>()
         .join(", ");
     if paths.len() > MAX_NAMED_PATHS {
@@ -1014,7 +1017,8 @@ fn unanalyzed_source_language_limitation(
     // The detail text is bounded; a long path shortens the listing, never
     // fails the analysis.
     if listed.chars().count() > 160 {
-        listed = format!("{}…", listed.chars().take(159).collect::<String>());
+        let kept = listed.chars().take(159).collect::<String>();
+        listed = format!("{}…", kept.trim_end_matches('\\'));
     }
     Ok(Some(
         AnalysisLimitation::new(
@@ -1198,7 +1202,12 @@ struct OutOfScopeFiles {
 
 impl OutOfScopeFiles {
     fn listing(&self) -> String {
-        let shown = self.sample.iter().take(3).cloned().collect::<Vec<_>>();
+        let shown = self
+            .sample
+            .iter()
+            .take(3)
+            .map(|path| crate::terminal_text::prose_path_text(path))
+            .collect::<Vec<_>>();
         let more = self.count.saturating_sub(shown.len());
         let listed = if more > 0 {
             format!("{} and {more} more", shown.join(", "))
@@ -1570,6 +1579,9 @@ fn run_pipeline_for_diff_text_with_language_config(
     // file count and the out-of-scope count. These are intake quantities, not
     // raw Git path counts and not adapter result counts.
     super::publish_scoped_intake_facts(changed_files.len(), out_of_scope.count);
+    // #16250: changed files the operator's own configuration left out, with
+    // the setting that matched, for the `explain` miss diagnosis.
+    let mut configured_exclusions: Vec<(String, String)> = Vec::new();
     let mut limitations = parsed_diff
         .limitations
         .into_iter()
@@ -1680,10 +1692,16 @@ fn run_pipeline_for_diff_text_with_language_config(
                     .collect::<Vec<_>>()
             };
             if !configured.is_empty() {
+                let setting = "[languages.rust] generated_file_patterns";
                 limitations.push(configured_exclusion_note(
-                    "[languages.rust] generated_file_patterns",
+                    setting,
                     &normalized(&configured),
                 )?);
+                configured_exclusions.extend(
+                    configured
+                        .iter()
+                        .map(|path| (super::stable_path_text(path), setting.to_string())),
+                );
             }
             let builtin_skipped = result.skipped_files.saturating_sub(configured.len());
             // The language outcome and every projection below count only
@@ -2161,10 +2179,14 @@ fn run_pipeline_for_diff_text_with_language_config(
         // #13894: paths the operator's own `excluded_file_patterns` left out
         // are requested scope: a scope note, not an incomplete limitation.
         if skip_class == PreviewSkipClass::ConfiguredPattern {
-            limitations.push(configured_exclusion_note(
-                &format!("[{config_section}] excluded_file_patterns"),
-                &skipped,
-            )?);
+            let setting = format!("[{config_section}] excluded_file_patterns");
+            limitations.push(configured_exclusion_note(&setting, &skipped)?);
+            configured_exclusions.extend(skipped.iter().map(|path| {
+                (
+                    super::stable_path_text(std::path::Path::new(path)),
+                    setting.clone(),
+                )
+            }));
             continue;
         }
         let (recovery_kind, recovery) = match skip_class {
@@ -2496,6 +2518,9 @@ fn run_pipeline_for_diff_text_with_language_config(
             super::stable_path_text(&file.path),
             file.added_lines.iter().map(|line| line.new_side_line),
         );
+    }
+    for (path, setting) in configured_exclusions {
+        changed_line_index.record_configured_exclusion(path, setting);
     }
     let kind = if limitations.iter().any(|limitation| {
         matches!(
@@ -3296,7 +3321,13 @@ fn file_is_eol_only_churn(file: &diff::ChangedFile, raw_line1_bom_paths: &[PathB
 }
 
 pub(crate) fn bounded_path_listing(paths: &[String]) -> String {
-    let shown = paths.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    // A line break in a name must not split the limitation line (#16455).
+    let shown = paths
+        .iter()
+        .take(3)
+        .map(|path| crate::terminal_text::prose_path_text(path))
+        .collect::<Vec<_>>()
+        .join(", ");
     let more = paths.len().saturating_sub(3);
     let listed = if more > 0 {
         format!("{shown} and {more} more")
@@ -3304,7 +3335,9 @@ pub(crate) fn bounded_path_listing(paths: &[String]) -> String {
         shown
     };
     if listed.chars().count() > 160 {
-        format!("{}…", listed.chars().take(159).collect::<String>())
+        let kept = listed.chars().take(159).collect::<String>();
+        // A cut must not leave half of a `\n` escape behind.
+        format!("{}…", kept.trim_end_matches('\\'))
     } else {
         listed
     }

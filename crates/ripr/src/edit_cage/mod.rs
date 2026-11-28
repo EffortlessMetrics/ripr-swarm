@@ -815,6 +815,19 @@ fn inline_target_copies_at_head(
 /// would resolve from the top-level rather than `root`), HEAD is unborn, or
 /// any git command fails for a reason other than the file being absent.
 pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
+    target_is_uncommitted(root, path, true)
+}
+
+/// Whether `ripr repair` would refuse `path` as a selected external test
+/// file because its tracked worktree or index copy differs from HEAD (#15265).
+/// The same predicate as [`inline_target_is_uncommitted`] for a file HEAD
+/// carries; a file HEAD does not carry stays with the attempt, which admits a
+/// new external test only when its absence is established.
+pub(crate) fn external_test_target_is_uncommitted(root: &Path, path: &str) -> bool {
+    target_is_uncommitted(root, path, false)
+}
+
+fn target_is_uncommitted(root: &Path, path: &str, absent_at_head: bool) -> bool {
     let Ok(root) = canonical_repository_root(root) else {
         return false;
     };
@@ -833,8 +846,9 @@ pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
         return false;
     };
     if listing.is_empty() {
-        // HEAD exists but does not carry the file: the attempt refuses it too.
-        return true;
+        // HEAD exists but does not carry the file: the attempt refuses an
+        // inline target too, and judges a new external test file itself.
+        return absent_at_head;
     }
     // Only a regular-file blob is comparable with `hash-object`; a symlink,
     // directory or submodule entry defers to the attempt.
@@ -2180,12 +2194,8 @@ fn not_exact_top_level_message(requested: &Path, top: &Path) -> String {
 /// so check never withholds a start the cage would accept, for example under
 /// an exported `GIT_DIR`.
 pub(crate) fn enclosing_git_top_level_above(root: &Path) -> Option<PathBuf> {
+    let top = exact_git_top_level_above(root)?;
     let requested = fs::canonicalize(root).ok()?;
-    let top = git_text(&requested, &["rev-parse", "--show-toplevel"]).ok()?;
-    let top = fs::canonicalize(&top).ok()?;
-    if requested == top {
-        return None;
-    }
     // A root that is its own Cargo project nested inside another Cargo
     // project is a standalone repository for repair-start purposes, not a
     // subdirectory of the enclosing work tree (#15488). Requiring the
@@ -2206,6 +2216,17 @@ pub(crate) fn enclosing_git_top_level_above(root: &Path) -> Option<PathBuf> {
         return None;
     }
     Some(top)
+}
+
+/// The Git top-level above `root` when `root` is not exactly it, asked as
+/// [`canonical_repository_root`] asks (the attempt's own refusal, with no
+/// standalone-Cargo-project exception). `None` at the top-level, or when Git
+/// cannot say.
+pub(crate) fn exact_git_top_level_above(root: &Path) -> Option<PathBuf> {
+    let requested = fs::canonicalize(root).ok()?;
+    let top = git_text(&requested, &["rev-parse", "--show-toplevel"]).ok()?;
+    let top = fs::canonicalize(&top).ok()?;
+    (requested != top).then_some(top)
 }
 
 /// Whether the Cargo workspace rooted at `top` claims `root` as one of its
@@ -4617,6 +4638,42 @@ mod tests {
         assert!(!inline_target_is_uncommitted(
             &unborn.root,
             "src/pricing.rs"
+        ));
+        Ok(())
+    }
+
+    /// #15265: the external test predicate shares the inline one for a file
+    /// HEAD carries, but leaves a file HEAD lacks to the attempt, which may
+    /// create a new external test file there.
+    #[test]
+    fn external_test_uncommitted_predicate_leaves_new_files_to_the_attempt() -> Result<(), String> {
+        let fixture = git_fixture("external-test-uncommitted-predicate")?;
+        fs::create_dir_all(fixture.root.join("tests"))
+            .map_err(|err| format!("create tests dir: {err}"))?;
+        let committed = "#[test]\nfn a() {}\n";
+        fs::write(fixture.root.join("tests/pricing.rs"), committed)
+            .map_err(|err| format!("write external test: {err}"))?;
+        git_ok(&fixture.root, &["add", "."])?;
+        git_ok(&fixture.root, &["commit", "-qm", "external test"])?;
+
+        assert!(!external_test_target_is_uncommitted(
+            &fixture.root,
+            "tests/pricing.rs"
+        ));
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            format!("{committed}\n#[test]\nfn b() {{}}\n"),
+        )
+        .map_err(|err| format!("dirty external test: {err}"))?;
+        assert!(external_test_target_is_uncommitted(
+            &fixture.root,
+            "tests/pricing.rs"
+        ));
+        // Absent from HEAD: the inline predicate refuses, the external one defers.
+        assert!(inline_target_is_uncommitted(&fixture.root, "tests/new.rs"));
+        assert!(!external_test_target_is_uncommitted(
+            &fixture.root,
+            "tests/new.rs"
         ));
         Ok(())
     }

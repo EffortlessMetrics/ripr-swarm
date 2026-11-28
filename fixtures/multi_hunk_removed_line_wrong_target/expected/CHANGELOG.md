@@ -777,11 +777,21 @@ Updated:
 ## Pending — multi_hunk_removed_line_wrong_target (46)
 
 Reason:
-RIPR-SPEC-0443: a bare parameter or local returned as the changed tail reaches the return sink (#13037)
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
 
 Command:
 `cargo xtask goldens bless multi_hunk_removed_line_wrong_target --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — multi_hunk_removed_line_wrong_target (47)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless multi_hunk_removed_line_wrong_target --reason "..."`
+
+Updated:
 - `expected/human.txt`

@@ -206,6 +206,7 @@ fn classified_with(
             seam_id: seam.id().clone(),
             related_tests: related_tests.into_iter().map(std::sync::Arc::new).collect(),
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2288,6 +2289,7 @@ fn why_line_uses_static_discriminator_summary_when_no_missing_discriminator() {
             seam_id: seam.id().clone(),
             related_tests: vec![std::sync::Arc::new(related_test())],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2318,6 +2320,7 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             seam_id: seam.id().clone(),
             related_tests: Vec::new(),
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2781,6 +2784,49 @@ fn pilot_repair_line_follows_the_canonical_pilot_decision() -> Result<(), String
     let terminal = render_pilot_terminal(&entries, pilot_context(&artifacts));
     assert!(!terminal.contains("agent repair --root"), "{terminal}");
     assert!(!terminal.contains("Next, in order:"), "{terminal}");
+    Ok(())
+}
+
+/// #16381 review: the CLI's dirty-premise probe runs only when the top seam's
+/// repair start will be printed. A seam with no start keeps its old (zero)
+/// spawn count with the probe enabled; a seam with a start pays for the
+/// probe once, though both surfaces render from it.
+#[test]
+fn pilot_premise_probe_runs_only_when_a_repair_start_is_printed() -> Result<(), String> {
+    let artifacts = pilot_artifacts();
+    let context = pilot_context(&artifacts);
+    let spawns = |entry: &ClassifiedSeam, observe: bool| {
+        let entries = std::slice::from_ref(entry);
+        let before = crate::git::test_process_spawns();
+        let _ = render_pilot_human_summaries_with_premise(entries, context, observe);
+        crate::git::test_process_spawns() - before
+    };
+    let ineligible = route_ready_entry(&["tests/pricing.rs", "tests/pricing.test.ts"]);
+    assert_eq!(
+        commands::repair_start_command(context.root, &ineligible),
+        None
+    );
+    assert_eq!(spawns(&ineligible, false), 0);
+    assert_eq!(spawns(&ineligible, true), 0, "no start, so no probe");
+
+    let eligible = route_ready_entry(&["tests/pricing.rs"]);
+    if commands::repair_start_command(context.root, &eligible).is_none() {
+        return Err("fixture seam must offer a repair start".to_string());
+    }
+    let without = spawns(&eligible, false);
+    let with = spawns(&eligible, true);
+    assert!(
+        with > without,
+        "a printed start is probed: {without} -> {with}"
+    );
+    // One observation: a second probe would at least double the delta.
+    let probe = with - without;
+    let single = {
+        let before = crate::git::test_process_spawns();
+        let _ = crate::app::seam_start_premise(context.root, None);
+        crate::git::test_process_spawns() - before
+    };
+    assert_eq!(probe, single, "both surfaces share one probe");
     Ok(())
 }
 
@@ -5810,6 +5856,68 @@ fn pilot_not_scanned_block_omits_python_pilot_analyzed() {
     assert!(terminal.contains("Not scanned by pilot"), "{terminal}");
     assert!(terminal.contains("perl:"), "{terminal}");
     assert!(!terminal.contains("  python:"), "{terminal}");
+}
+
+/// #15297: every blocker withholds the check command, so no rendered route
+/// sends the reader into a `ripr check` that refuses at this root, and each
+/// names the route that does work there.
+#[test]
+fn check_blockers_withhold_the_refused_check_and_name_a_working_route() {
+    use crate::domain::LanguageId;
+    let artifacts = pilot_artifacts();
+    let files = discovered_files(&[(LanguageId::Python, "src/pricing.py")]);
+    for (blocker, expected) in [
+        (
+            CheckBlocker::NotWorkTree,
+            ["git -C", "commit the files there", "--diff PATH"],
+        ),
+        // #15297 review: the bare-repository route names the repository's own
+        // path, so it runs from any directory.
+        (
+            CheckBlocker::BareRepository,
+            ["--git-dir=", "worktree add", "--root <path>"],
+        ),
+        (
+            CheckBlocker::GitMissing,
+            ["install Git", "saved patch", "--diff PATH"],
+        ),
+    ] {
+        let routes = PilotLanguageRoutes::from_discovered(
+            Path::new("."),
+            false,
+            &[LanguageId::Python],
+            false,
+            &files,
+        )
+        .with_check_blocker(Path::new("."), blocker);
+        assert!(
+            PilotLanguageRoutes::commands(&routes.routes).is_empty(),
+            "{blocker:?}"
+        );
+        let python = routes
+            .routes
+            .iter()
+            .find(|route| route.language == LanguageId::Python);
+        assert!(
+            python.is_some_and(|route| route.route() == "needs_git_work_tree"),
+            "{blocker:?}"
+        );
+        let context = PilotSummaryContext {
+            language_routes: Some(&routes),
+            ..pilot_context(&artifacts)
+        };
+        let terminal = render_pilot_terminal(&[], context);
+        for needle in expected {
+            assert!(
+                terminal.contains(needle),
+                "{blocker:?} lacks {needle}: {terminal}"
+            );
+        }
+        assert!(
+            !terminal.contains("run the command below to check the diff"),
+            "{blocker:?}: {terminal}"
+        );
+    }
 }
 
 /// #15302: a nested Python project's project-relative verify command is shown

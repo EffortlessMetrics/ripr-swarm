@@ -611,11 +611,10 @@ Updated:
 ## Pending — assertion_form_parity_err_guard (47)
 
 Reason:
-RIPR-SPEC-0443: a bare parameter or local returned as the changed tail reaches the return sink (#13037)
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
 
 Command:
 `cargo xtask goldens bless assertion_form_parity_err_guard --reason "..."`
 
 Updated:
-- `expected/check.json`
 - `expected/human.txt`
