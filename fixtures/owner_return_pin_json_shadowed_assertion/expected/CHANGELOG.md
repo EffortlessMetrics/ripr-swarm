@@ -314,6 +314,28 @@ Updated:
 ## Pending — owner_return_pin_json_shadowed_assertion (26)
 
 Reason:
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_assertion (27)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_assertion (28)
+
+Reason:
 RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
 
 Command:

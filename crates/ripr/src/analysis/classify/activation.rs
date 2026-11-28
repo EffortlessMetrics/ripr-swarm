@@ -4599,37 +4599,22 @@ pub(in crate::analysis) use crate::domain::ARM_UNSELECTED_REASON_PREFIX;
 /// refusal to print (it never starts a repair), and `ripr repair` re-reads the
 /// full inventory. The same refusals apply as in `check` (a same-named
 /// function, a helper or unreadable use of the owner, a computed input), each
-/// leaving the arm unnamed.
+/// leaving the arm unnamed. A rebound read macro (#15022) is the one refusal
+/// that comes back as [`UnselectedArm::ReadMacroRebound`] rather than `None`
+/// (#15233): the inputs the reading saw sit inside a macro whose expansion it
+/// does not read, so they do not establish that any test runs the arm either.
 pub(in crate::analysis) fn repo_seam_unselected_arm(
     file: &std::path::Path,
     line: usize,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
-) -> Option<MissingDiscriminatorFact> {
-    let source_line = owner
-        .body
-        .lines()
-        .nth(line.checked_sub(owner.start_line)?)?
-        .trim()
-        .to_string();
-    let probe = Probe {
-        id: ProbeId(format!("repo-seam-arm:{}:{line}", file.display())),
-        location: SourceLocation::new(file, line, 1),
-        owner: Some(owner.id.clone()),
-        family: ProbeFamily::MatchArm,
-        delta: DeltaKind::Control,
-        before: None,
-        after: Some(source_line.clone()),
-        expression: source_line,
-        expected_sinks: Vec::new(),
-        required_oracles: Vec::new(),
-    };
+) -> Option<UnselectedArm> {
+    let probe = repo_seam_arm_probe(file, line, owner)?;
     // The selector read is cheap and refuses most arms (a computed or
     // guarded arm, a non-parameter scrutinee) before the workspace lookups.
     super::arm_selection::ArmSelector::establish(&probe, owner)?;
-    let fact =
-        missing_match_arm_discriminator(&probe, Some(owner), related_tests, &[], index, true)?;
+    let reading = unselected_match_arm(&probe, Some(owner), related_tests, &[], index, true)?;
     // The check-side callee-identity defeat (`classifier::evidence`): a test
     // file that imports the owner's name from a foreign path may call that
     // item instead, so its bare call's input says nothing about which arm
@@ -4642,16 +4627,157 @@ pub(in crate::analysis) fn repo_seam_unselected_arm(
             context.test_file_imports_foreign_callee_name(&test.file, &facts.source, &owner.name)
         })
     });
-    (!imports_foreign).then_some(fact)
+    (!imports_foreign).then_some(reading)
 }
 
-/// RIPR-SPEC-0229 (#5432): name a changed match arm as the missing
-/// discriminator when every related test calls the owner directly and every
-/// call's scrutinee input provably selects a different arm (`reason(Some(5))`
-/// against `None => 0`). One unreadable use of the owner, one variable or
-/// computed input, one wildcard or refutable alternative, or one related
-/// test that never names the owner leaves the arm unnamed: such a test may
-/// select the arm in a way this reading cannot see.
+/// The probe a repo `match_arm` seam reads as: the owner's own source line
+/// at the seam, as an arm whose pattern did not change.
+fn repo_seam_arm_probe(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+) -> Option<Probe> {
+    let source_line = owner
+        .body
+        .lines()
+        .nth(line.checked_sub(owner.start_line)?)?
+        .trim()
+        .to_string();
+    Some(Probe {
+        before_condition: None,
+        id: ProbeId(format!("repo-seam-arm:{}:{line}", file.display())),
+        location: SourceLocation::new(file, line, 1),
+        owner: Some(owner.id.clone()),
+        family: ProbeFamily::MatchArm,
+        delta: DeltaKind::Control,
+        before: None,
+        after: Some(source_line.clone()),
+        expression: source_line,
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+    })
+}
+
+/// #15359: whether some related test's direct owner call passes an input
+/// the shared arm reading ([`super::arm_selection::ArmSelector`]) reads as
+/// selecting the `match_arm` seam on `line` of `owner`. A call to the owner
+/// runs the `match`, not every arm of it, so only this reading shows that a
+/// test runs the arm. A guarded arm, a scrutinee computed inside the owner
+/// (`match (a.parse::<u64>(), b.parse::<u64>())`), or an input the reading
+/// cannot resolve reads `false`: the arm may run or not, and nothing shows
+/// which.
+pub(in crate::analysis) fn repo_seam_arm_selected(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let Some(probe) = repo_seam_arm_probe(file, line, owner) else {
+        return false;
+    };
+    let Some(selector) = super::arm_selection::ArmSelector::establish(&probe, owner) else {
+        return false;
+    };
+    // A selecting input names the owner only when a bare call reaches it:
+    // a trait method runs from calls that never name it, a same-named
+    // function elsewhere makes the call ambiguous, and a test file that
+    // imports the name from a foreign path may call that item instead
+    // (#15359 review; the same identity refusals as the unselected reading).
+    if !matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+            | crate::analysis::facts::FunctionContainer::Local
+            | crate::analysis::facts::FunctionContainer::Inherent { .. }
+    ) {
+        return false;
+    }
+    // A same-named method on another type (`Other::rate` beside
+    // `Window::rate`) leaves the name ambiguous, but an inherent method
+    // call whose receiver the test built as the owner's own impl type
+    // (`let window = Window { .. }; window.rate(..)`) resolves to the owner
+    // (#15359 CI): there every mention of the name in the test must be such
+    // a call.
+    // The receiver reading compares bare type names, so another method of
+    // that name on the same bare type (a `Window<Silver>` impl beside
+    // `Window<Gold>`, or a trait method, which a by-value receiver may
+    // reach first) leaves the call ambiguous (#15359 review).
+    let unique = super::helper_transfer::callee_is_unique(&owner.name, index);
+    let inherent_method = matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Inherent { .. }
+    ) && owner.item.has_self_param
+        && super::helper_transfer::impl_self_type(owner).is_some_and(|self_type| {
+            index
+                .functions()
+                .iter()
+                .filter(|function| {
+                    function.name == owner.name
+                        && !(function.file == owner.file && function.start_line == owner.start_line)
+                })
+                .all(|function| {
+                    super::helper_transfer::impl_self_type(function)
+                        .is_some_and(|other| other != self_type)
+                })
+        });
+    if !unique && !inherent_method {
+        return false;
+    }
+    // RIPR-SPEC-0229 decision 7: a constant-row table's cells select the
+    // arm the way a literal input does (#5328), as in `check`.
+    let selector = selector
+        .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
+        .with_table_rows(related_tests.iter().copied());
+    let context =
+        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+    related_tests.iter().any(|test| {
+        let imports_foreign = index.files().get(&test.file).is_some_and(|facts| {
+            context.test_file_imports_foreign_callee_name(&test.file, &facts.source, &owner.name)
+        });
+        // A unique name is enough for a free function, but a method call's
+        // receiver may be a dependency value whose same-named method the
+        // index never sees, so a method owner always needs a receiver the
+        // reading ties to its type (#15359 review).
+        let identity = (unique && !owner.item.has_self_param)
+            || test
+                .body
+                .lines()
+                .filter(|line| {
+                    !super::owner_pin::whole_word_offsets(
+                        &crate::analysis::extract::mask_comments_and_strings(line),
+                        &owner.name,
+                    )
+                    .is_empty()
+                })
+                .all(|line| {
+                    super::helper_transfer::receivers_are_entry_type(index, test, owner, line)
+                });
+        identity
+            && !imports_foreign
+            && (selector.some_call_selects(test)
+                || test
+                    .assertions
+                    .iter()
+                    .any(|assertion| selector.lent_selects(test, assertion)))
+    })
+}
+
+/// The arm reading's answer when every related test's visible input selects
+/// another arm.
+#[derive(Debug)]
+pub(in crate::analysis) enum UnselectedArm {
+    /// No related test runs the arm: its pattern is the missing
+    /// discriminator.
+    Named(MissingDiscriminatorFact),
+    /// #15233: a read macro the owner, a function it reaches, a related test
+    /// or a test helper invokes is rebound (#15022), so the arm stays
+    /// unnamed, and the visible inputs, read through that macro, establish
+    /// no activation of it either. The string is the stage summary.
+    ReadMacroRebound(String),
+}
+
+/// [`unselected_match_arm`] read as `ripr check` reads it: only a named arm
+/// is a missing discriminator.
 fn missing_match_arm_discriminator(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -4660,6 +4786,35 @@ fn missing_match_arm_discriminator(
     index: &crate::analysis::rust_index::RustIndex,
     workspace_complete: bool,
 ) -> Option<MissingDiscriminatorFact> {
+    match unselected_match_arm(
+        probe,
+        owner_fn,
+        related_tests,
+        flow_sinks,
+        index,
+        workspace_complete,
+    )? {
+        UnselectedArm::Named(fact) => Some(fact),
+        UnselectedArm::ReadMacroRebound(_) => None,
+    }
+}
+
+/// RIPR-SPEC-0229 (#5432): name a changed match arm as the missing
+/// discriminator when every related test calls the owner directly and every
+/// call's scrutinee input provably selects a different arm (`reason(Some(5))`
+/// against `None => 0`). One unreadable use of the owner, one variable or
+/// computed input, one wildcard or refutable alternative, or one related
+/// test that never names the owner leaves the arm unnamed: such a test may
+/// select the arm in a way this reading cannot see. A rebound read macro
+/// leaves it unnamed too, as [`UnselectedArm::ReadMacroRebound`].
+fn unselected_match_arm(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    related_tests: &[&TestSummary],
+    flow_sinks: &[FlowSinkFact],
+    index: &crate::analysis::rust_index::RustIndex,
+    workspace_complete: bool,
+) -> Option<UnselectedArm> {
     let owner = owner_fn?;
     // A trait method runs from calls that never name it (`.into()` reaching
     // `from`, `==` reaching `eq`, `{}` reaching `fmt`), so a test outside the
@@ -4703,6 +4858,39 @@ fn missing_match_arm_discriminator(
             .or_default()
             .push(function);
     }
+    inputs.sort();
+    inputs.dedup();
+    let pattern = selector.pattern_text();
+    let observed = inputs
+        .iter()
+        .map(|input| format!("`{input}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // The read macros are trusted by name (#15022, as in
+    // `missing_guard_entry_discriminator`): a workspace that defines,
+    // imports or may glob in another macro under one of those names can run
+    // the owner with an input the call it wraps never shows, or never run
+    // the call it wraps at all. Only the names the owner, its callees, the
+    // related tests and their helpers invoke are asked about, so an
+    // unrelated `macro_rules! assert` elsewhere leaves an `assert_eq!`-only
+    // arm readable. Asked before the refusals below (#15233): every visible
+    // input selects another arm, and those inputs were read through the
+    // rebound macro, so they establish no activation whatever else holds. A
+    // later refusal would keep the generic `yes` they produced. A rebinding
+    // inside an inline test module, for one, also reads as a mention of the
+    // owner outside the related tests' calls.
+    let rebound = invoked_read_macros_rebound(owner, &functions_by_name, index, related_tests);
+    if !rebound.is_empty() {
+        return Some(UnselectedArm::ReadMacroRebound(format!(
+            "A read macro on the related tests' path ({}) is rebound in the workspace, so ripr cannot tell whether a related test runs arm `{pattern} =>`; the inputs read through it select other arms (observed `{}` values: {observed})",
+            rebound
+                .iter()
+                .map(|name| format!("`{name}!`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            selector.scrutinee(),
+        )));
+    }
     if related_tests
         .iter()
         .any(|test| may_reach_owner_unread(test, &owner.name, &functions_by_name))
@@ -4718,19 +4906,11 @@ fn missing_match_arm_discriminator(
     if owner_may_call_itself(owner, &functions_by_name, index, related_tests) {
         return None;
     }
-    inputs.sort();
-    inputs.dedup();
-    let pattern = selector.pattern_text();
-    Some(MissingDiscriminatorFact {
+    Some(UnselectedArm::Named(MissingDiscriminatorFact {
         value: pattern.to_string(),
         reason: format!(
-            "{ARM_UNSELECTED_REASON_PREFIX} `{pattern} =>`; observed `{}` values: {}",
+            "{ARM_UNSELECTED_REASON_PREFIX} `{pattern} =>`; observed `{}` values: {observed}",
             selector.scrutinee(),
-            inputs
-                .iter()
-                .map(|input| format!("`{input}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
         ),
         flow_sink: flow_sinks
             .iter()
@@ -4739,7 +4919,7 @@ fn missing_match_arm_discriminator(
             .cloned(),
         shape: DiscriminatorShape::Other,
         drafted_boundary: None,
-    })
+    }))
 }
 
 pub(in crate::analysis) use crate::domain::GUARD_UNENTERED_REASON_PREFIX;
@@ -4830,10 +5010,7 @@ fn missing_guard_entry_discriminator(
 /// that selects one arm can still run another. The same refusals as
 /// [`missing_guard_entry_discriminator`]: a callee may call it back
 /// ([`owner_may_reenter`]), its body invokes a macro whose expansion is not
-/// read, a read macro that it, a callee, a related test or a test helper
-/// invokes is rebound ([`invoked_read_macro_rebound`]; the guard reading
-/// asks about every read-macro name), or anything outside the related tests
-/// names it
+/// read, or anything outside the related tests names it
 /// ([`owner_named_outside_related_tests`]): its own body (a direct,
 /// `Self::`-qualified or `self.` self-call), a helper passed as a function
 /// value, an operator, `Display` or `Drop` impl, a stored pointer. Comments
@@ -4850,26 +5027,19 @@ fn owner_may_call_itself(
     owner_may_reenter(owner, functions_by_name)
         || invokes_unread_macro(&owner.body)
         || owner_named_outside_related_tests(index, &owner.name, related_tests)
-        // The read macros are trusted by name (#15022, as in
-        // `missing_guard_entry_discriminator`): a workspace that defines,
-        // imports or may glob in another macro under one of those names can
-        // run the owner with an input the call it wraps never shows. Only
-        // the names the owner, its callees, the related tests and their
-        // helpers invoke are asked about, so an unrelated `macro_rules!
-        // assert` elsewhere leaves an `assert_eq!`-only arm readable.
-        || invoked_read_macro_rebound(owner, functions_by_name, index, related_tests)
 }
 
-/// Whether a [`READ_MACROS`] name that the owner, a function it reaches,
-/// a related test or a helper that test reaches invokes is rebound in the
-/// workspace ([`macro_names_rebound`]). A name nothing on those paths
-/// invokes cannot run the owner from a read call.
-fn invoked_read_macro_rebound(
+/// The [`READ_MACROS`] names that the owner, a function it reaches, a
+/// related test or a helper that test reaches invoke and that are rebound
+/// in the workspace ([`macro_names_rebound`]); empty when none is. A
+/// name nothing on those paths invokes cannot run the owner from a read
+/// call (#15022).
+fn invoked_read_macros_rebound(
     owner: &FunctionSummary,
     functions_by_name: &std::collections::BTreeMap<&str, Vec<&FunctionSummary>>,
     index: &crate::analysis::rust_index::RustIndex,
     related_tests: &[&TestSummary],
-) -> bool {
+) -> Vec<&'static str> {
     let mut invoked = std::collections::BTreeSet::new();
     let mut pending = Vec::new();
     collect_read_macros(&owner.body, &mut invoked);
@@ -4889,7 +5059,21 @@ fn invoked_read_macro_rebound(
         }
     }
     let names = invoked.into_iter().collect::<Vec<_>>();
-    !names.is_empty() && macro_names_rebound(index, &names)
+    if names.is_empty() || !macro_names_rebound(index, &names) {
+        return Vec::new();
+    }
+    // The set query refuses; the per-name queries (memoized like it) pick
+    // out the names actually rebound, so the summary never names a plain
+    // `println!` beside a rebound `assert_eq!` (#15233 review). The scan
+    // asks whether any requested name is bound, so some name answers; if
+    // none does, the whole set stays named rather than an empty list that
+    // would drop the refusal.
+    let rebound = names
+        .iter()
+        .copied()
+        .filter(|name| macro_names_rebound(index, &[name]))
+        .collect::<Vec<_>>();
+    if rebound.is_empty() { names } else { rebound }
 }
 
 /// Whether a function the owner reaches through its calls names the owner
@@ -6106,7 +6290,7 @@ pub(in crate::analysis) fn assigned_field_weak_read_start(
     tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
-    assigned_field_unchecked(owner, expression, path, tests, index, false)
+    assigned_field_unchecked(owner, expression, path, tests, index, Placement::WeakRead)
 }
 
 /// RIPR-SPEC-0228 examples 3, 4 and 6 (#12771): whether the changed field
@@ -6125,7 +6309,44 @@ pub(in crate::analysis) fn assigned_field_gap_is_placed(
     tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
-    assigned_field_unchecked(owner, expression, path, tests, index, true)
+    assigned_field_unchecked(
+        owner,
+        expression,
+        path,
+        tests,
+        index,
+        Placement::WeakOrSibling,
+    )
+}
+
+/// RIPR-SPEC-0228 example 5 and Decision 3 (#6485): whether every test that
+/// runs the owner runs it once on a local binding and observes nothing
+/// afterwards ([`runs_owner_and_reads_nothing`]), under the same owner,
+/// attribute, owner-name-mention and `Drop` guards as
+/// [`assigned_field_gap_is_placed`]. Such a write is `reachable_unrevealed`:
+/// no reaching test holds even a weak read, so a file neighbour's assertion
+/// on another field must not read as a weak discriminator. It is never a
+/// repair start ([`assigned_field_weak_read_start`] stays with weak reads),
+/// and a test that holds any assertion withholds it.
+pub(in crate::analysis) fn assigned_field_is_unread(
+    owner: &FunctionSummary,
+    expression: &str,
+    path: &str,
+    tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    assigned_field_unchecked(owner, expression, path, tests, index, Placement::Unread)
+}
+
+/// Which reaching tests [`assigned_field_unchecked`] places.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// A weak relational or `assert_ne!` read of the field (the repair start).
+    WeakRead,
+    /// A weak read, or a read of only sibling fields (`check`'s gap class).
+    WeakOrSibling,
+    /// No read at all after one owner call (`reachable_unrevealed`).
+    Unread,
 }
 
 fn assigned_field_unchecked(
@@ -6134,8 +6355,9 @@ fn assigned_field_unchecked(
     path: &str,
     tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
-    sibling_reads: bool,
+    placement: Placement,
 ) -> bool {
+    let sibling_reads = placement == Placement::WeakOrSibling;
     if !owner_borrows_receiver(&owner.body)
         || path.is_empty()
         || tests.iter().any(|test| {
@@ -6154,12 +6376,20 @@ fn assigned_field_unchecked(
     let mut weak = false;
     for test in tests {
         // Every test that runs the owner must itself be a placed weak read:
-        // a test that reaches the owner another way (a helper, a loop, an
-        // alias), or that reads the write through a getter, `Display`, a
+        // a test that reaches the owner another way (a helper, an alias, a
+        // closure or a loop-held call that no read after it can confirm,
+        // #6485), or that reads the write through a getter, `Display`, a
         // helper-held assertion or an `if`/`panic!` check, may be the exact
         // check these rules do not place.
         if !super::related_tests::owner_call_is_direct(test, owner, index) {
             return false;
+        }
+        if placement == Placement::Unread {
+            if !runs_owner_and_reads_nothing(test, call.name(), path) {
+                return false;
+            }
+            weak = true;
+            continue;
         }
         // Pass one: the weak reads, as (assertion index, binding).
         let mut weak_reads: Vec<(usize, String)> = Vec::new();
@@ -6242,6 +6472,108 @@ fn assigned_field_unchecked(
         &format!("{expression} Self"),
         index,
     )
+}
+
+/// RIPR-SPEC-0228 example 5 (#6485): whether `test` calls `owner_name` on one
+/// owned local binding as its last statement and observes nothing. Fails
+/// closed:
+/// - the test holds no assertion fact and invokes no macro that could hide one
+///   (`check!(..)`);
+/// - the masked body names the written field `path` nowhere and spells
+///   `.owner_name(` exactly once, on a plain binding, as a bare statement
+///   whose result nothing consumes (`.unwrap()`, `.expect(..)` or `?` may
+///   panic or return on a changed owner, which observes it);
+/// - the call is an unconditional top-level statement of the test body (not
+///   inside a loop, `if`, `match`, block or closure: `for _ in 0..0 {
+///   stats.record() }` may never run), and nothing follows it but the test
+///   fn's closing brace, so no later helper
+///   call, move or read of any binding (`verify(&outer)` after
+///   `let s = &mut outer; s.record()`) can observe the write;
+/// - the binding has exactly one `let [mut]` declaration, with no reference
+///   type annotation, initialized by an owned construction headed by a type
+///   path (`Stats::default()`, `Stats { .. }`) that borrows nothing (`&`), so
+///   the binding is not an alias of another local;
+/// - the binding appears nowhere else, format captures included.
+fn runs_owner_and_reads_nothing(test: &TestSummary, owner_name: &str, path: &str) -> bool {
+    if !test.assertions.is_empty() || super::reach::invokes_opaque_macro(test.body.as_ref()) {
+        return false;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(test.body.as_ref());
+    if names_field_access(&masked, path) {
+        return false;
+    }
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let needle = format!(".{owner_name}(");
+    let mut sites = masked.match_indices(&needle).map(|(at, _)| at);
+    let (Some(dot), None) = (sites.next(), sites.next()) else {
+        return false;
+    };
+    let before = &masked[..dot];
+    let binding_start = before
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| !is_ident(*ch))
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
+    let binding = &before[binding_start..];
+    if binding.is_empty()
+        || binding.starts_with(|ch: char| ch.is_ascii_digit())
+        || binding == "self"
+        || !masked[..binding_start]
+            .trim_end()
+            .chars()
+            .next_back()
+            .is_none_or(|ch| matches!(ch, ';' | '{' | '}'))
+        || !super::reveal::runs_unconditionally(&masked, binding_start)
+    {
+        return false;
+    }
+    let Some((call_end, false)) =
+        super::reveal::call_statement_tail(&masked, binding_start, binding.len() + needle.len())
+    else {
+        return false;
+    };
+    // Only the test fn's own closing brace may follow: a `}` of a loop, `if`
+    // or block around the call would mean the call may not run.
+    if masked[call_end..].trim() != "}" {
+        return false;
+    }
+    // Every whole-word `let [mut] binding` declaration, as (start, end of
+    // the head).
+    let mut declarations = Vec::new();
+    for head in [format!("let mut {binding}"), format!("let {binding}")] {
+        for (at, _) in masked.match_indices(&head) {
+            let end = at + head.len();
+            let starts_word = !masked[..at].chars().next_back().is_some_and(is_ident);
+            if starts_word && !masked[end..].chars().next().is_some_and(is_ident) {
+                declarations.push((at, end));
+            }
+        }
+    }
+    let [(declared_at, head_end)] = declarations[..] else {
+        return false;
+    };
+    let Some(statement_len) = masked[head_end..].find(';') else {
+        return false;
+    };
+    let declaration = &masked[head_end..head_end + statement_len];
+    let Some((annotation, initializer)) = declaration.split_once('=') else {
+        return false;
+    };
+    let initializer = initializer.trim();
+    if annotation.contains('&')
+        || initializer.contains('&')
+        || !initializer.starts_with(|ch: char| ch.is_ascii_uppercase())
+        || !initializer.contains(['(', '{'])
+    {
+        return false;
+    }
+    let mut rest = masked.clone();
+    rest.replace_range(
+        binding_start..dot + needle.len(),
+        &" ".repeat(dot + needle.len() - binding_start),
+    );
+    rest.replace_range(declared_at..head_end, &" ".repeat(head_end - declared_at));
+    !names_whole_ident(&rest, binding) && !names_format_capture(test.body.as_ref(), binding)
 }
 
 /// Whether `test`'s body, with the weak-read assertions (`weak_reads`) cut
@@ -8754,7 +9086,14 @@ fn boundary_local_operand_parameter(
     parameters: &[String],
     operand: &str,
 ) -> Option<String> {
-    if operand.is_empty() {
+    // A numeric literal (`17`) is never a local, so it aliases no parameter;
+    // a `Some(17)` literal pattern binds nothing. This is the seam path's
+    // rule (`local_operand_alias::is_numeric_literal`, #15189). Each arm of
+    // an `a > N` chain compares its own literal, so without it every changed
+    // comparison scanned the whole owner body for that literal (#11738).
+    if operand.is_empty()
+        || crate::analysis::test_grip_evidence::local_operand_alias::is_numeric_literal(operand)
+    {
         return None;
     }
     for parameter in parameters {
@@ -11738,6 +12077,7 @@ mod tests {
             generated: None,
         };
         let probe = Probe {
+            before_condition: None,
             id: ProbeId("probe:src_lib.rs:predicate:eval".to_string()),
             location: SourceLocation::new("src/lib.rs", 4, 1),
             owner: Some(SymbolId("src/lib.rs::split_after".to_string())),
@@ -11839,6 +12179,35 @@ mod tests {
             boundary_local_operand_parameter(&owner, None, &parameters, ""),
             None
         );
+        // #11738: a numeric literal aliases no parameter, even through a
+        // literal pattern the alias scans would otherwise read as a binding.
+        let literal_patterns = function(
+            "pub fn score(raw_amount: Option<i32>, threshold: i32) -> bool {\n    if let Some(17) = raw_amount { return true; }\n    if let Some(-1) = raw_amount { return false; }\n    if let Some(2u8) = raw_amount { return true; }\n    match raw_amount {\n        Some(17) => true,\n        _ => false,\n    }\n}",
+        );
+        let literal_parameters = function_parameters(&literal_patterns);
+        for literal in ["17", "-1", "2u8"] {
+            // Premise: the raw scan reads each literal pattern as an alias,
+            // so the answer below is the literal rule, not a missed scan.
+            assert!(
+                body_contains_wrapped_local_alias(
+                    &literal_patterns.body,
+                    "Some",
+                    literal,
+                    "raw_amount"
+                ),
+                "{literal}"
+            );
+            assert_eq!(
+                boundary_local_operand_parameter(
+                    &literal_patterns,
+                    None,
+                    &literal_parameters,
+                    literal
+                ),
+                None,
+                "{literal}"
+            );
+        }
         assert!(body_contains_wrapped_local_alias(
             &owner.body,
             "Some",
@@ -12561,6 +12930,7 @@ mod tests {
         );
         activation_and_boundary_input(
             &Probe {
+                before_condition: None,
                 id: ProbeId("probe:src/lib.rs:field-boundary".to_string()),
                 location: SourceLocation::new("src/lib.rs", probe_line, 5),
                 owner: None,
@@ -14089,6 +14459,7 @@ assert_eq!(input.amount, 100);"#
 
     fn probe(family: ProbeFamily, expression: &str) -> Probe {
         Probe {
+            before_condition: None,
             id: ProbeId("probe:src/lib.rs:2:score".to_string()),
             location: SourceLocation::new("src/lib.rs", 2, 5),
             owner: None,
@@ -15694,6 +16065,7 @@ assert_eq!(input.amount, 100);"#
                     module_qualified: false,
                     crate_qualifier: None,
                     transparent_macros_rebound: false,
+                    verified_macro_roots: Vec::new(),
                     diverging_handlers: Vec::new(),
                 },
                 super::super::helper_transfer::HelperHop {
@@ -15706,6 +16078,7 @@ assert_eq!(input.amount, 100);"#
                     module_qualified: false,
                     crate_qualifier: None,
                     transparent_macros_rebound: false,
+                    verified_macro_roots: Vec::new(),
                     diverging_handlers: Vec::new(),
                 },
             ],
@@ -15784,6 +16157,7 @@ assert_eq!(input.amount, 100);"#
             module_qualified: false,
             crate_qualifier: None,
             transparent_macros_rebound: false,
+            verified_macro_roots: Vec::new(),
             diverging_handlers: Vec::new(),
         }
     }

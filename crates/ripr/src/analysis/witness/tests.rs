@@ -132,6 +132,7 @@ impl FindingSpec {
                 normalized_discriminator: self.discriminator.to_string(),
             }),
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:pricing".to_string()),
                 location: SourceLocation::new("src/pricing.rs", self.line, 5),
                 owner: Some(SymbolId(self.owner.to_string())),
@@ -279,6 +280,7 @@ impl SeamSpec {
                 seam_id,
                 related_tests: self.related.into_iter().map(std::sync::Arc::new).collect(),
                 reach: stage(self.reach),
+                unresolved_reach_limit: None,
                 activate: stage(self.activate),
                 propagate: stage(self.propagate),
                 observe: stage(self.observe),
