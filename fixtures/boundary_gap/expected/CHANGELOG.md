@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.231 for bare-name return tails (#13037)
+
+A bare owner parameter or `let`-bound local returned as the changed tail now
+reaches the return-value sink, and the matching owner-scoped name alone no
+longer confirms observation, which bumps the analyzer cache schema to 1.231.
+Move the portable unchanged-attempt snapshots to 1.231, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain the same. No other fixture output is regenerated.
+
 ## Pending — corpus cache generation 1.228 for whole-value repo field grip (#7894)
 
 Repo field discrimination now reuses the bounded whole-value field pin beside

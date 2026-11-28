@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_bare_name_return_tail_reached (2)
+
+Reason:
+RIPR-SPEC-0443: refresh human-full Terms wording from main
+
+Command:
+`cargo xtask goldens bless rust_bare_name_return_tail_reached --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
