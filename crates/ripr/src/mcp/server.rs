@@ -16,6 +16,12 @@ use tokio::sync::Mutex;
 /// Upper bound for the `ripr_refresh` `base` revision text; no real ref name
 /// or commit id approaches it, and it keeps a hostile argument out of Git.
 const MAX_BASE_REVISION_BYTES: usize = 256;
+tokio::task_local! {
+    /// Whether the tool call being dispatched carries the transport's
+    /// [`super::transport::BesideRunningRefresh`] mark. Unset outside
+    /// `call_tool` (direct handler calls in tests), which reads as `false`.
+    static BESIDE_RUNNING_REFRESH: bool;
+}
 
 /// Application adapter only. The SDK owns RPC dispatch and lifecycle, except
 /// initialize-session `ping`: method name wins over `params._meta` so a
@@ -31,6 +37,19 @@ pub(super) struct McpServer {
     analysis_root: Option<PathBuf>,
     root_identity: Option<String>,
     session: Arc<Mutex<workspace::WorkspaceSession>>,
+    /// Set from the moment a refresh claims the session until its handler
+    /// returns. The transport reads it when it admits a repeated refresh
+    /// (#15983); the session's own `in_flight` sits behind an async lock.
+    attempt_running: Arc<AtomicBool>,
+}
+
+/// Clears the transport-visible attempt flag on every exit of `refresh_tool`,
+/// unwind and dropped handler included.
+struct AttemptRunning(Arc<AtomicBool>);
+impl Drop for AttemptRunning {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl McpServer {
@@ -59,6 +78,7 @@ impl McpServer {
             analysis_root,
             status,
             session: Arc::new(Mutex::new(session)),
+            attempt_running: Arc::new(AtomicBool::new(false)),
         };
         // Domain JSON carries status/catalog data, not version-dependent SDK
         // result metadata. SDK constructors supply current result fields and
@@ -158,19 +178,27 @@ impl McpServer {
         let session = self.session.clone();
         {
             let mut session = session.lock().await;
-            if session.in_flight {
+            // A refresh the transport admitted beside a running one is
+            // refused even when that attempt has since committed (#15983):
+            // the caller re-sent it while an analysis was running.
+            let beside_running = BESIDE_RUNNING_REFRESH
+                .try_with(|beside| *beside)
+                .unwrap_or(false);
+            if session.in_flight || beside_running {
                 let failure = workspace::AttemptFailure::new(
                     workspace::CODE_ANALYSIS_IN_FLIGHT,
                     "an analysis attempt is already running",
-                    "wait for the running attempt to finish (the stdio transport answers one request at a time, so a pipelined request is served after it), then retry",
+                    "do not re-send ripr_refresh while it runs: poll ripr_workspace_status until attempt_state leaves in_flight, then use its snapshot or follow its failure recovery",
                 );
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
             }
             session.in_flight = true;
+            self.attempt_running.store(true, Ordering::SeqCst);
             session.desired_base = base.clone();
             session.desired_source = source;
             session.desired_source_defaulted = source_defaulted;
         }
+        let _attempt_running = AttemptRunning(self.attempt_running.clone());
         let mut attempt = workspace::InFlightAttempt::new(session.clone());
         #[cfg(test)]
         super::panic_containment::injected_tool_panic::fire(
@@ -244,7 +272,7 @@ impl McpServer {
                 "repair_ready",
             ],
         )?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
+        let requested = optional_snapshot_id_argument(&arguments)?;
         let offset = optional_nonnegative_argument(&arguments, "offset")?;
         let omitted_offset = optional_nonnegative_argument(&arguments, "omitted_offset")?;
         let independent_pages = optional_bool_argument(&arguments, "independent_pages")?;
@@ -268,17 +296,17 @@ impl McpServer {
                 .iter()
                 .map(crate::domain::ExposureClass::as_str)
                 .collect::<Vec<_>>();
-            // The echoed token is caller-controlled and unbounded; cap it so
+            // The echoed token is caller-controlled and unbounded; the shared
+            // helper escapes control and bidi characters and caps the echo so
             // the error stays well under the writer's response bound.
             const ECHO_CHARS: usize = 32;
-            let echoed: String = token.chars().take(ECHO_CHARS).collect();
-            let marker = if token.chars().nth(ECHO_CHARS).is_some() {
-                "..."
-            } else {
-                ""
-            };
+            let mut echoed =
+                super::escape_echoed_argument(&token.chars().take(ECHO_CHARS).collect::<String>());
+            if token.chars().nth(ECHO_CHARS).is_some() {
+                echoed.push_str("...");
+            }
             return Err(ErrorData::invalid_params(
-                format!("unknown class \"{echoed}{marker}\"; allowed: {allowed:?}"),
+                format!("unknown class \"{echoed}\"; allowed: {allowed:?}"),
                 Some(serde_json::json!({ "argument": "class", "allowed": allowed })),
             ));
         }
@@ -293,9 +321,10 @@ impl McpServer {
                 .collect();
             // Echo only a short value: a huge one would push the error past
             // the response cap and replace -32602 with a generic -32603.
-            let shown: String = language.chars().take(32).collect();
+            let shown =
+                super::escape_echoed_argument(&language.chars().take(32).collect::<String>());
             return Err(ErrorData::invalid_params(
-                format!("unknown language {shown:?}; allowed: {allowed:?}"),
+                format!("unknown language \"{shown}\"; allowed: {allowed:?}"),
                 Some(serde_json::json!({ "allowed": allowed })),
             ));
         }
@@ -335,7 +364,7 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
+        let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
         match session.get_gap_with_recovery(&canonical_id, requested.as_deref()) {
             Ok((document, recovery)) => self.bounded_tool_result(
@@ -375,7 +404,7 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
+        let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
         match session.get_limitation(&canonical_id, requested.as_deref()) {
             Ok(document) => self.bounded_tool_result(
@@ -416,13 +445,25 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
-        let mut session = self.session.lock().await;
-        match session.prepare_repair(
-            &canonical_id,
-            requested.as_deref(),
-            self.root_identity.as_deref(),
-        ) {
+        let requested = optional_snapshot_id_argument(&arguments)?;
+        let result = match self.analysis_root.clone() {
+            Some(root) => {
+                self.prepare_repair_document_with(
+                    &canonical_id,
+                    requested.as_deref(),
+                    move |lookup| lookup.read(&root),
+                )
+                .await
+            }
+            // No store to check: the session-only route, as before.
+            None => self.session.lock().await.prepare_repair_checked(
+                &canonical_id,
+                requested.as_deref(),
+                self.root_identity.as_deref(),
+                None,
+            ),
+        };
+        match result {
             Ok(document) => {
                 // A refused item created no transaction: say so with
                 // `isError`, the same convention `ripr_get_repair_card`
@@ -439,6 +480,41 @@ impl McpServer {
             }
             Err(failure) => self.typed_failure(failure, repair::REPAIR_PACKET_SCHEMA_VERSION),
         }
+    }
+
+    /// `ripr_prepare_repair` without holding the session lock across the
+    /// durable store read (#15244): the lookup is taken under the lock, read
+    /// on a blocking worker (it runs git and the filesystem inventory, which
+    /// would stall the current-thread runtime), and the session lock is
+    /// re-taken to revalidate the admitted snapshot before any transaction is
+    /// replayed or created.
+    async fn prepare_repair_document_with(
+        &self,
+        canonical_id: &str,
+        requested: Option<&str>,
+        durable_read: impl FnOnce(
+            repair::DurableLookup,
+        ) -> Result<repair::DurableCheck, workspace::AttemptFailure>
+        + Send
+        + 'static,
+    ) -> Result<Value, workspace::AttemptFailure> {
+        let lookup = {
+            let session = self.session.lock().await;
+            session.prepare_repair_durable_lookup(canonical_id, requested)?
+        };
+        let durable = blocking_durable_worker(
+            move || durable_read(lookup),
+            "durable attempt store read worker failed",
+            "retry ripr_prepare_repair",
+        )
+        .await?;
+        let mut session = self.session.lock().await;
+        session.prepare_repair_checked(
+            canonical_id,
+            requested,
+            self.root_identity.as_deref(),
+            Some(durable),
+        )
     }
 
     async fn list_repair_attempts_tool(
@@ -579,7 +655,7 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
+        let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
         match session.repair_card_document(
             &canonical_id,
@@ -863,6 +939,34 @@ fn optional_string_argument(
             Some(serde_json::json!({ "argument": name, "expected": "string" })),
         )),
     }
+}
+
+/// A tool's optional `snapshot_id`: a string of the portable
+/// `snapshot:sha256:<64 lowercase hex>` shape the server issues. A value of
+/// any other shape can never name a snapshot, so it is a malformed argument
+/// (`invalid_argument`) rather than a well-formed identity that merely is not
+/// current (`stale_snapshot`). Resources keep their own stale handling.
+fn optional_snapshot_id_argument(
+    arguments: &Option<serde_json::Map<String, Value>>,
+) -> Result<Option<String>, ErrorData> {
+    let Some(value) = optional_string_argument(arguments, "snapshot_id")? else {
+        return Ok(None);
+    };
+    if workspace::is_snapshot_identity_wire(&value) {
+        return Ok(Some(value));
+    }
+    // The form and the omit option come before the echoed preview: the
+    // detail is bounded, and an escaped preview can fill that bound.
+    Err(ErrorData::invalid_params(
+        format!(
+            "snapshot_id must be `snapshot:sha256:<64 lowercase hex characters>` as returned by ripr_refresh or ripr_workspace_status, or omit snapshot_id for the current snapshot; received \"{}\"",
+            super::escape_echoed_argument(&value)
+        ),
+        Some(serde_json::json!({
+            "argument": "snapshot_id",
+            "expected": "snapshot:sha256:<64 lowercase hex characters>, or omit for the current snapshot",
+        })),
+    ))
 }
 
 /// The refusal sentence for a wrongly typed optional argument. Optional
@@ -1433,11 +1537,24 @@ fn repair_document_from_session(
 async fn blocking_repair_read(
     read: impl FnOnce() -> Result<Value, workspace::AttemptFailure> + Send + 'static,
 ) -> Result<Value, workspace::AttemptFailure> {
+    blocking_durable_worker(
+        read,
+        "durable repair read worker failed",
+        "retry the exact attempt or receipt read",
+    )
+    .await
+}
+
+async fn blocking_durable_worker<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, workspace::AttemptFailure> + Send + 'static,
+    failure: &str,
+    recovery: &str,
+) -> Result<T, workspace::AttemptFailure> {
     tokio::task::spawn_blocking(read).await.map_err(|error| {
         workspace::AttemptFailure::new(
             workspace::CODE_ANALYSIS_FAILED,
-            format!("durable repair read worker failed: {error}"),
-            "retry the exact attempt or receipt read",
+            format!("{failure}: {error}"),
+            recovery,
         )
     })?
 }
@@ -1496,10 +1613,19 @@ impl ServerHandler for McpServer {
         ];
         if SERVED_METHODS.contains(&request.method.as_str()) {
             let message = if request.method == "initialize" {
-                "invalid params for `initialize`: expected `protocolVersion`, `capabilities` and `clientInfo`"
-                    .to_owned()
+                // The same description the pre-handshake path gives, so a
+                // repeated malformed `initialize` names its bad field too.
+                super::transport::describe_malformed_initialize(request.params.as_ref())
+                    .unwrap_or_else(|| {
+                        "invalid params for `initialize`: expected `protocolVersion`, `capabilities` and `clientInfo`"
+                            .to_owned()
+                    })
             } else {
-                format!("invalid params for `{}`", request.method)
+                match request.method.as_str() {
+                    "tools/call" => "invalid params for `tools/call`: `name` (string) is required and `arguments`, when present, must be an object".to_owned(),
+                    "resources/read" => "invalid params for `resources/read`: `uri` (string) is required".to_owned(),
+                    other => format!("invalid params for `{other}`"),
+                }
             };
             return Err(ErrorData::invalid_params(
                 message,
@@ -1557,7 +1683,16 @@ impl ServerHandler for McpServer {
         // the response bound minus the JSON-escaped request id of the call
         // being answered minus the fixed outer reserve.
         let max_envelope_bytes = super::outer_envelope_budget(&context.id);
-        self.call_tool_contained(request, max_envelope_bytes).await
+        let beside_running = context
+            .extensions
+            .get::<super::transport::BesideRunningRefresh>()
+            .is_some();
+        BESIDE_RUNNING_REFRESH
+            .scope(
+                beside_running,
+                self.call_tool_contained(request, max_envelope_bytes),
+            )
+            .await
     }
     async fn read_resource(
         &self,
@@ -1815,6 +1950,10 @@ impl InitializeSessionService {
             inner: McpServer::new(status, analysis_root)?,
             handshake_seen: AtomicBool::new(false),
         })
+    }
+    /// The flag the transport reads when it admits a repeated refresh.
+    pub(super) fn attempt_running(&self) -> Arc<AtomicBool> {
+        self.inner.attempt_running.clone()
     }
 }
 

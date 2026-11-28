@@ -338,3 +338,131 @@ fn pool_check_falls_back_to_the_complete_relation_when_the_ranking_truncates() -
     }
     Ok(())
 }
+
+/// A two-package workspace: `wscore` owns `discount`, and `app` depends on
+/// it. Every test lives in `app`, outside the owner's package.
+fn cross_package_fixture() -> Result<(FixtureIndex, Vec<RepoSeam>), String> {
+    let files = [
+        (
+            PathBuf::from("wscore/src/lib.rs"),
+            "pub fn discount(price: u32) -> u32 { if price >= 100 { price - 10 } else { price } }\n",
+        ),
+        (
+            PathBuf::from("app/src/lib.rs"),
+            "pub fn checkout(price: u32) -> u32 { wscore::discount(price) }\n",
+        ),
+        (
+            PathBuf::from("app/tests/settled.rs"),
+            "#[test] fn crate_qualified() { assert_eq!(wscore::discount(100), 90); }\n",
+        ),
+        (
+            PathBuf::from("app/tests/elsewhere.rs"),
+            "#[test] fn other_crate() { assert_eq!(pricing::discount(100), 90); }\n\
+             #[test] fn unrelated() { assert_eq!(2 + 2, 4); }\n",
+        ),
+    ];
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let fixture_root = claim_index_fixture_root(stamp)?;
+    let manifests = [
+        (
+            PathBuf::from("Cargo.toml"),
+            "[workspace]\nmembers = [\"wscore\", \"app\"]\nresolver = \"2\"\n",
+        ),
+        (
+            PathBuf::from("wscore/Cargo.toml"),
+            "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            PathBuf::from("app/Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nwscore = { path = \"../wscore\" }\n",
+        ),
+    ];
+    for (path, source) in files.iter().chain(manifests.iter()) {
+        let full = fixture_root.join(path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        fs::write(full, source).map_err(|error| error.to_string())?;
+    }
+    // The production index build: the cross-package credit reads the
+    // manifests' dependency names, which a hand-assembled index lacks.
+    let paths = files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    let index = crate::analysis::facts::build_index(&fixture_root, &paths)
+        .map_err(|error| error.to_string())?;
+    let seams = inventory_seams_from_index(&[PathBuf::from("wscore/src/lib.rs")], &index);
+    Ok((
+        FixtureIndex {
+            index,
+            _fixture_root: fixture_root,
+        },
+        seams,
+    ))
+}
+
+/// #15278 credits a direct call from another package when it settles on the
+/// owner. A pool holding only that outside-package test must still relate,
+/// so the pool check may not answer from the owner's package alone. A call
+/// spelled through another crate, and a test with no call, stay unrelated.
+#[test]
+fn pool_check_preserves_cross_package_direct_call_identity() -> Result<(), String> {
+    let (index, seams) = cross_package_fixture()?;
+    let context = CompactGripContext::new(&index);
+    let position = |name: &str| {
+        context
+            .tests
+            .iter()
+            .position(|indexed| indexed.test.name == name)
+            .ok_or_else(|| format!("fixture lost {name}"))
+    };
+    let settled = position("crate_qualified")?;
+    let seam = seams
+        .iter()
+        .find(|seam| seam.file() == Path::new("wscore/src/lib.rs"))
+        .ok_or("fixture needs a seam in wscore")?;
+    // The shortcut under test only applies when the owner has a package
+    // prefix and the pool test sits outside it.
+    let owner_package =
+        crate::analysis::test_grip_evidence::related_tests::package_prefix(seam.file());
+    let settled_path = &context.tests[settled].path_normalized;
+    if owner_package.as_deref() != Some("wscore/") || settled_path.starts_with("wscore/") {
+        return Err(format!(
+            "owner package {owner_package:?} must be wscore/ and exclude {settled_path}"
+        ));
+    }
+
+    // The complete relation credits the outside-package test, and only it.
+    let complete = find_related_tests_with_context(seam, &context)
+        .into_iter()
+        .map(|(indexed, reason)| (indexed.test.name.clone(), reason))
+        .collect::<Vec<_>>();
+    if complete
+        != [(
+            "crate_qualified".to_string(),
+            RelationReason::DirectOwnerCall,
+        )]
+    {
+        return Err(format!(
+            "complete relation should credit only the settled cross-package call, got {complete:?}"
+        ));
+    }
+
+    for name in ["crate_qualified", "other_crate", "unrelated"] {
+        let pool = BTreeSet::from([position(name)?]);
+        let direct_calls = PoolDirectCalls::default();
+        let expected = complete_answer(seam, &context, &pool, counted);
+        let actual = relates_to_pool_test(seam, &context, &pool, counted, &direct_calls);
+        if actual != expected || expected != (pool.contains(&settled)) {
+            return Err(format!(
+                "pool {name}: pool check {actual}, complete relation {expected}"
+            ));
+        }
+    }
+    Ok(())
+}
