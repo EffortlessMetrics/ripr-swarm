@@ -153,6 +153,7 @@ fn forwarded_macro_resolves_owner(
                 .iter()
                 .map(|(path, file)| (path.clone(), file.source.clone())),
         )
+        .with_declared_roots(index.declared_crate_roots.clone())
     });
     let imported = visibility.imported_macros(&test.file);
     let calls = crate::analysis::facts::imported_forwarding_calls(&data.source, &imported, test);
