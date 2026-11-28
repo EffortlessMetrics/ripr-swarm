@@ -5699,7 +5699,11 @@ mod tests {
                     })?;
                 let eligible = projection_eligible(record, "agent_packet");
                 match pair {
-                    (Some("direct"), Some("strong_oracle_observes_owner_name")) => {
+                    (Some("direct"), Some("strong_oracle_observes_owner_name"))
+                    | (
+                        Some("direct"),
+                        Some("strong_oracle_observes_owner_method_on_bound_receiver"),
+                    ) => {
                         direct += 1;
                         if !eligible {
                             return Err(format!("direct fixture denied: {name}"));
@@ -5924,7 +5928,8 @@ mod tests {
         // strong assertion observes the helper, one more orthogonal card.
         // #16010: `python_self_container_record_unread_no_exposed_credit`
         // downgrades a recorded value no test reads back; its weak card
-        // names the read of `self._seen`, one more direct-aligned card.
+        // names the values `tick` records in `self._seen`; its strong oracle
+        // observes `tick` on a bound receiver, one more direct-aligned card.
         if (direct, no_strong, orthogonal, family_selection) != (35, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
