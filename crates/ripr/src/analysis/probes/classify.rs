@@ -422,6 +422,12 @@ fn inline_tail_if_arm_edit(
     removed: &str,
 ) -> Option<InlineTailIfArmEdit> {
     let line_range = source_line_byte_range(source, line)?;
+    // Cheap line-local gate before any tree walk: the line must start with
+    // the `if` (an ordinary replacement never pays for the parse walk).
+    let changed_line = source.get(line_range.clone())?;
+    if !changed_line.trim_start().starts_with("if ") || !changed_line.contains("else") {
+        return None;
+    }
     let parse = last_file_parse(source)?;
     let root = parse.tree();
     let tail_if = root
@@ -448,9 +454,26 @@ fn inline_tail_if_arm_edit(
         let range = tail_if.syntax().text_range();
         usize::from(range.start())..usize::from(range.end())
     };
-    let changed_line = source.get(line_range.clone())?;
     let prefix = source.get(line_range.start..if_range.start)?;
     let suffix = source.get(if_range.end..line_range.end)?;
+    // The `if` is alone on its line: indentation before it, at most a `//`
+    // comment after it. A statement before it (`let _ = b; if ..`) or the
+    // signature and closing brace around it are other readers' lines, and the
+    // canonical-text and owner-pin readers would not see the arm on its own.
+    let suffix_rest = suffix.trim();
+    if !prefix.trim().is_empty() || !(suffix_rest.is_empty() || suffix_rest.starts_with("//")) {
+        return None;
+    }
+    // A macro anywhere in the `if` can read the edit's position (`column!()`
+    // in the unchanged arm moves when the changed arm's width does), so the
+    // unchanged arm may change value too.
+    if tail_if
+        .syntax()
+        .descendants()
+        .any(|node| ast::MacroCall::can_cast(node.kind()))
+    {
+        return None;
+    }
     // The paired removed line may arrive with or without its indentation.
     let removed_trimmed = removed.trim();
     let old_if_text = removed_trimmed
@@ -548,7 +571,19 @@ fn plain_arm_value(value: &ast::Expr) -> bool {
                 .op_kind()
                 .is_some_and(|op| matches!(op, ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_)))
         });
+    // Control flow nested in the value (`Some(x?)`, `Some(return 1)`) can
+    // leave the function instead of producing the arm's value.
+    let nested_control_flow = value.syntax().descendants().any(|node| {
+        ast::TryExpr::can_cast(node.kind())
+            || ast::ReturnExpr::can_cast(node.kind())
+            || ast::BreakExpr::can_cast(node.kind())
+            || ast::ContinueExpr::can_cast(node.kind())
+            || ast::AwaitExpr::can_cast(node.kind())
+            || ast::YieldExpr::can_cast(node.kind())
+            || ast::MacroCall::can_cast(node.kind())
+    });
     !predicate
+        && !nested_control_flow
         && !matches!(
             value,
             ast::Expr::IfExpr(_)
@@ -1611,6 +1646,37 @@ mod tests {
                 "if x % 2 == 0 { Some(x) } else { Some(0) } // even"
             )
             .is_some()
+        );
+        // The `if` must be alone on its line, nested control flow and any
+        // macro in the `if` refuse.
+        for (new_line, old_line) in [
+            (
+                "let _ = x; if x % 2 == 0 { None } else { Some(0) }",
+                "let _ = x; if x % 2 == 0 { Some(x) } else { Some(0) }",
+            ),
+            (
+                "if x % 2 == 0 { Some(2) } else { Some(0) }",
+                "if x % 2 == 0 { Some(x.checked_add(1)?) } else { Some(0) }",
+            ),
+            (
+                "if x % 2 == 0 { Some(2) } else { Some(column!() as i32) }",
+                "if x % 2 == 0 { Some(1000) } else { Some(column!() as i32) }",
+            ),
+        ] {
+            assert!(
+                inline_tail_if_arm_edit(&source(new_line), 2, old_line).is_none(),
+                "{old_line}"
+            );
+        }
+        let signature_line =
+            "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { None } else { Some(0) } }\n";
+        assert!(
+            inline_tail_if_arm_edit(
+                signature_line,
+                1,
+                "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x) } else { Some(0) } }"
+            )
+            .is_none()
         );
         let unit = "pub fn g(x: i32) {\n    if x == 0 { a() } else { b() }\n}\n";
         assert!(inline_tail_if_arm_edit(unit, 2, "if x == 0 { c() } else { b() }").is_none());
