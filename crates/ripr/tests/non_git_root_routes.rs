@@ -51,15 +51,13 @@ fn non_repository_temp_dir() -> Result<PathBuf, String> {
             .output()
             .is_ok_and(|output| output.status.success())
     };
-    let from_env = |name: &str, child: &str| {
-        std::env::var_os(name).map(|value| PathBuf::from(value).join(child))
-    };
+    let from_env = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let candidates = [
         Some(std::env::temp_dir()),
         // GitHub runners: a per-job directory beside the checkout, not in it.
-        from_env("RUNNER_TEMP", ""),
+        from_env("RUNNER_TEMP"),
         // Windows: the user's own temp directory, whatever `TEMP` was set to.
-        from_env("LOCALAPPDATA", "Temp"),
+        from_env("LOCALAPPDATA").map(|local| local.join("Temp")),
         Some(PathBuf::from("/tmp")),
     ];
     let mut refused = Vec::new();
