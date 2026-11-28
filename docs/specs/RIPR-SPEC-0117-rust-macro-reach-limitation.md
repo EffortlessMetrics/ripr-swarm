@@ -393,8 +393,8 @@ A third route names the generator by path (#10298). The file spells an
 attribute-free `use crate::name;` (or a group `use crate::{a, b};` of plain
 names, each resolved on its own) at the top level, and in the file's crate
 (the crate root its `mod` declarations lead up to: `lib.rs`, `main.rs`,
-`build.rs`, or a file directly in `tests`, `benches`, `examples` or `src/bin`
-that no other file declares, plainly or with an attribute, and that no
+`build.rs`, a file directly in `tests`, `benches`, `examples` or `src/bin`,
+or a target its package manifest names with `path`, that no other file declares, plainly or with an attribute, and that no
 `#[path]` value elsewhere names once its escapes are decoded (its last
 component after `/` or `\`, compared without ASCII case); a value that
 does not decode, or a macro fragment in its place, may name any file. Two
