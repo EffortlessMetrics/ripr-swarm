@@ -7,6 +7,7 @@
 use super::driver::Transport;
 use super::plan::{
     CratesIoTransactionRequest, PackageObservation, RegistryInventory, RegistryObservation,
+    registry_name,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +35,8 @@ impl Fault {
 
 pub(crate) struct SimulatedRegistry {
     fault: Fault,
-    /// Name to the SHA-256 of the archive the registry holds.
+    /// Registry name (case and `-`/`_` folded, as crates.io does) to the
+    /// SHA-256 of the archive the registry holds.
     published: BTreeMap<String, String>,
     attempted: BTreeSet<String>,
     /// Packages whose next read fails.
@@ -53,14 +55,24 @@ impl SimulatedRegistry {
 
     /// Start with the first `published` packages already public and exact,
     /// with no attempt recorded: a fresh authorization over a partial set.
-    pub(crate) fn partial(request: &CratesIoTransactionRequest, published: usize) -> Self {
+    /// More than the set holds is refused: it is not a state of this request.
+    pub(crate) fn partial(
+        request: &CratesIoTransactionRequest,
+        published: usize,
+    ) -> Result<Self, String> {
+        if published > request.packages.len() {
+            return Err(format!(
+                "cannot resume after {published} packages: the set has {}",
+                request.packages.len()
+            ));
+        }
         let mut registry = Self::new(Fault::None);
         for package in request.packages.iter().take(published) {
             registry
                 .published
-                .insert(package.name.clone(), package.crate_sha256.clone());
+                .insert(registry_name(&package.name), package.crate_sha256.clone());
         }
-        registry
+        Ok(registry)
     }
 
     pub(crate) fn published_count(&self) -> usize {
@@ -79,7 +91,7 @@ impl Transport for SimulatedRegistry {
                         reason: "simulated: the index has not caught up".to_string(),
                     }
                 } else {
-                    match self.published.get(&package.name) {
+                    match self.published.get(&registry_name(&package.name)) {
                         None => RegistryObservation::Absent,
                         Some(sha256) => RegistryObservation::Present {
                             yanked: false,
@@ -104,7 +116,7 @@ impl Transport for SimulatedRegistry {
         let Some(package) = request.packages.iter().find(|p| p.name == name) else {
             return Err(format!("refused: `{name}` is not in the package set"));
         };
-        if self.published.contains_key(name) {
+        if self.published.contains_key(&registry_name(name)) {
             return Err(format!(
                 "refused: `{name}` is already published and is never replaced"
             ));
@@ -112,7 +124,7 @@ impl Transport for SimulatedRegistry {
         if package
             .requires
             .iter()
-            .any(|dependency| !self.published.contains_key(dependency))
+            .any(|dependency| !self.published.contains_key(&registry_name(dependency)))
         {
             return Err(format!(
                 "refused: a dependency of `{name}` is not published"
@@ -132,7 +144,7 @@ impl Transport for SimulatedRegistry {
             Fault::PublishesOtherBytes => "0".repeat(64),
             _ => package.crate_sha256.clone(),
         };
-        self.published.insert(name.to_string(), sha256);
+        self.published.insert(registry_name(name), sha256);
         match fault {
             Fault::PublishErrorAfterApply => Err("simulated: connection reset".to_string()),
             Fault::PropagationDelay => {

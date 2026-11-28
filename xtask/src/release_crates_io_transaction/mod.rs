@@ -119,7 +119,7 @@ pub(crate) fn rehearse_command(args: &[String]) -> Result<(), String> {
             let published = published
                 .parse()
                 .map_err(|error| format!("--resume-after {published}: {error}"))?;
-            simulate::SimulatedRegistry::partial(&request, published)
+            simulate::SimulatedRegistry::partial(&request, published)?
         }
         _ => return Err(USAGE.to_string()),
     };

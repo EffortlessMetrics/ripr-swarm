@@ -124,7 +124,10 @@ The attempt record is matched by registry name, so `ripr_contract` and
 the registry still does not show the package. The outcome of that upload is
 unknown, so a retry needs a successor authorization.
 
-The plan also reports an aggregate: `nothing_published`,
+The plan also reports an aggregate: `nothing_published` when every package
+read as absent, `publication_not_established` when no package read as public
+but at least one could not be read as absent either (a registry non-answer or
+a version whose bytes could not be downloaded),
 `partial_publication_hold` when some package is public, with the requested
 bytes or not, and the set is not exactly published, or
 `package_set_published_exact`.
@@ -170,7 +173,7 @@ applies to the first upload only.
 | `propagation_delay` | The published version cannot be read back on the next read | `stopped`, `registry_unavailable` |
 
 `--resume-after <published>` starts with that many packages already public
-and exact. The command exits zero only for `complete` with every package
+and exact; a count above the size of the set is refused. The command exits zero only for `complete` with every package
 published.
 
 A rehearsal shows the loop and the decision core agree with each other. It
@@ -178,7 +181,7 @@ does not show that crates.io behaves like the simulated registry.
 
 ## Proof
 
-`cargo test -p xtask release_crates_io_transaction` runs 20 tests. One sweeps
+`cargo test -p xtask release_crates_io_transaction` runs 21 tests. One sweeps
 all 144 combinations of six registry states for each of two packages and four
 attempt records, and checks that an upload is proposed only for an absent,
 unattempted package whose dependency is exact, while every other package

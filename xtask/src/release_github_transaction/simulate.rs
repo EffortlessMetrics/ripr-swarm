@@ -73,7 +73,13 @@ impl SimulatedRemote {
         request: &GitHubReleaseTransactionRequest,
         authorization: &VerifiedAuthorization,
         uploaded: usize,
-    ) -> Self {
+    ) -> Result<Self, String> {
+        if uploaded > request.subjects.len() {
+            return Err(format!(
+                "cannot resume after {uploaded} uploads: the request has {}",
+                request.subjects.len()
+            ));
+        }
         let mut remote = Self::new(Fault::None);
         remote.tag_object = Some(authorization.expected_tag_object.clone());
         remote.release = Some(SimulatedRelease {
@@ -84,7 +90,7 @@ impl SimulatedRemote {
         for subject in request.subjects.iter().take(uploaded) {
             remote.store(&subject.name, subject.size, &subject.sha256);
         }
-        remote
+        Ok(remote)
     }
 
     pub(crate) fn is_public(&self) -> bool {

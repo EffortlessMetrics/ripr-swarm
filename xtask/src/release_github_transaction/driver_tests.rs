@@ -156,11 +156,16 @@ fn an_interrupted_transaction_resumes_with_only_the_missing_writes() -> Result<(
         ),
         (2, vec![Step::FinalizeRelease { release_id: 1 }]),
     ] {
-        let mut remote = SimulatedRemote::interrupted(&request, &auth, uploaded);
+        let mut remote = SimulatedRemote::interrupted(&request, &auth, uploaded)?;
         let receipt = run(&request, &auth, &mut remote);
         assert_eq!(receipt.outcome, Outcome::Complete, "{uploaded} uploaded");
         assert_eq!(receipt.performed, expected, "{uploaded} uploaded");
     }
+    // More uploads than the request has subjects is not a state of it.
+    assert_eq!(
+        SimulatedRemote::interrupted(&request, &auth, 3).err(),
+        Some("cannot resume after 3 uploads: the request has 2".to_string())
+    );
     Ok(())
 }
 
@@ -248,6 +253,12 @@ fn fault_names_parse_exactly() {
         Fault::parse("reads_fail_after_write"),
         Ok(Fault::ReadsFailAfterWrite)
     );
+    assert_eq!(Fault::parse("upload_corrupts"), Ok(Fault::UploadCorrupts));
+    assert_eq!(
+        Fault::parse("write_error_after_apply"),
+        Ok(Fault::WriteErrorAfterApply)
+    );
+    assert_eq!(Fault::parse("no_provenance"), Ok(Fault::NoProvenance));
     for unknown in ["None", "", "upload"] {
         assert_eq!(
             Fault::parse(unknown),

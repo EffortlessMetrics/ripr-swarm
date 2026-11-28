@@ -224,7 +224,8 @@ assets, and refuses any write that would replace or duplicate an object.
 | `reads_fail_after_write` | Every read after the first write fails | `stopped`, `remote_unavailable` |
 
 `--resume-after <uploads>` starts from a transaction interrupted after the
-tag, the draft and that many uploads. The command exits zero only for
+tag, the draft and that many uploads; a count above the number of subjects is
+refused. The command exits zero only for
 `complete` with the simulated release public. No fault ends with a public
 release.
 

@@ -120,7 +120,7 @@ pub(crate) fn rehearse_command(args: &[String]) -> Result<(), String> {
             let uploads = uploads
                 .parse()
                 .map_err(|error| format!("--resume-after {uploads}: {error}"))?;
-            simulate::SimulatedRemote::interrupted(&request, &authorization, uploads)
+            simulate::SimulatedRemote::interrupted(&request, &authorization, uploads)?
         }
         _ => return Err(USAGE.to_string()),
     };
