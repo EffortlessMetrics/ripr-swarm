@@ -25,3 +25,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_vitest_compared_owner_call_boundary (3)
+
+Reason:
+RIPR-SPEC-0087: the unreachable-boundary refusal says missing check, the glossary's plain wording for missing discriminator (#16502)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_compared_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

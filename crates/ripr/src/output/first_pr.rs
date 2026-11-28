@@ -6258,7 +6258,7 @@ mod tests {
             "{reason}"
         );
         assert!(
-            reason.contains("does not reach the missing discriminator `user.length == 3`"),
+            reason.contains("does not reach the missing check `user.length == 3`"),
             "{reason}"
         );
         assert!(

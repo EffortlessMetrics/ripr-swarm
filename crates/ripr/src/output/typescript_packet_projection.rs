@@ -271,7 +271,7 @@ impl TargetAssertionShape {
             } => Some(format!(
                 "derive an input that hits the boundary before this repair can be \
                  handed to an agent: observed call input `{observed_call}` does not \
-                 reach the missing discriminator `{discriminator}`"
+                 reach the missing check `{discriminator}`"
             )),
             Self::UnresolvedBoundary {
                 observed_call,
