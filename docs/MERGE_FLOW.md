@@ -424,8 +424,9 @@ only a head that matches it:
   base re-keyed by the transform's own rule: references to a moved test, or to
   a function defined only in the moved body, name the test file, a
   `.ripr/test_intent.toml` block's `path` follows its `test` only when that
-  function moved, and an allowlist row moves only when its pattern left the
-  owner;
+  function moved, an allowlist row moves only when its pattern left the
+  owner, and an exact-count row (process and network allowlists) whose pattern
+  stays in both files splits into one row per file with that file's count;
 - a module relocated under its own name (loaded through the transform's
   `#[path]`) adds exactly its target to `policy/relocation-indirect-owners.txt`,
   and no other relocation changes that list;

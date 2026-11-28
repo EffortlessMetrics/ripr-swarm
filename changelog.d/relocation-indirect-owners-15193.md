@@ -1,2 +1,0 @@
-<!-- section: Internal / CI -->
-- The mechanical test-relocation verifier (#15217) now also relocates owners that another file loads through `#[path]` or `include!`, moving each test module beside its owner under an explicit `#[path = "<stem>_tests.rs"]`, `apply` refuses and restores the checkout when rustfmt fails or its output would not pass `verify`, and `indirect-owners` resolves `#[path]` inside nested inline modules and fails on one placed on an inline module (#15193).

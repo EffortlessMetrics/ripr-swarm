@@ -67,6 +67,7 @@ METADATA_EXACT = (
 METADATA_PREFIXES = (
     (".ripr/traceability.d/", ".toml"),
     ("policy/process_allowlist.d/", ".txt"),
+    ("policy/network_allowlist.d/", ".txt"),
 )
 # Owners another file loads through `#[path]` or `include!` (xtask, build
 # scripts, tests, sibling modules). Rust resolves their `mod name;` children
@@ -817,6 +818,10 @@ def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str])
     }
     out = []
     for line in text.splitlines(keepends=True):
+        rows = _split_count_row(line, moves, owners_after)
+        if rows is not None:
+            out.extend(rows)
+            continue
         new = line
         for m in moves:
             if m.owner not in new:
@@ -831,6 +836,26 @@ def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str])
                     new = m.target + new[len(m.owner) :]
         out.append(new)
     return "".join(_rekey_test_intent(out, moves, moved_fns))
+
+
+def _split_count_row(line: str, moves: list[Move], owners_after: dict[str, str]) -> list[str] | None:
+    """An exact-count allowlist row `OWNER|pattern|N|..` whose pattern now
+    occurs both in the owner and in a moved body: the count policies count
+    each tracked file, so the row splits into one row per file holding the
+    pattern, with that file's count (the total is kept). None otherwise."""
+    parts = line.rstrip("\n").split("|")
+    if len(parts) < 3 or not parts[1] or not parts[2].isdigit():
+        return None
+    owner, pattern = parts[0], parts[1]
+    holders = [m for m in moves if m.owner == owner and pattern in m.body]
+    if not holders or owner not in owners_after or pattern not in owners_after[owner]:
+        return None
+    counts = [(owner, owners_after[owner].count(pattern))] + [(m.target, m.body.count(pattern)) for m in holders]
+    if sum(n for _, n in counts) != int(parts[2]):
+        raise Refusal(f"{owner}: allowlist row for `{pattern}` counts {parts[2]}, not the {sum(n for _, n in counts)} occurrences it would split")
+    rest = "|".join(parts[3:])
+    tail = "\n" if line.endswith("\n") else ""
+    return [f"{path}|{pattern}|{n}" + (f"|{rest}" if len(parts) > 3 else "") + tail for path, n in counts]
 
 
 _INTENT_TEST = re.compile(r'\s*test\s*=\s*"([^"\\]+)"\s*')
@@ -1088,14 +1113,21 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
         moves.extend(planned)
     if len({m.target for m in moves}) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
-    originals = {path: (path.read_text(encoding="utf-8") if path.exists() else None) for path, _ in writes}
+    originals: dict[Path, str | None] = {}
     created_dirs: list[Path] = []
+
+    def write(path: Path, text: str) -> None:
+        if path not in originals:
+            originals[path] = path.read_text(encoding="utf-8") if path.exists() else None
+        missing = [d for d in [path.parent, *path.parent.parents] if not d.exists()]
+        created_dirs.extend(reversed(missing))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    # Every write, metadata included, is undone on any failure.
     try:
         for path, text in writes:
-            missing = [d for d in [path.parent, *path.parent.parents] if not d.exists()]
-            created_dirs.extend(reversed(missing))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            write(path, text)
         if rustfmt and moves:
             command = formatter or ["rustfmt", "--edition", "2024"]
             subprocess.run([*command, *[str(repo / m.target) for m in moves]], check=True)
@@ -1105,6 +1137,27 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
                 text = (repo / m.target).read_text(encoding="utf-8")
                 if significant(text) != expected_body_tokens(m) or comment_texts(text) != comment_texts(m.body):
                     raise Refusal(f"{m.target}: rustfmt output is not the token-identical body of {m.owner}::{m.name}")
+        removed: dict[str, int] = {}
+        for m in moves:
+            removed[m.owner] = removed.get(m.owner, 0) + 1
+        baseline = repo / BASELINE_PATH
+        if baseline.exists():
+            write(baseline, baseline_after(baseline.read_text(encoding="utf-8"), removed))
+        if indirect_file.exists():
+            before = indirect_file.read_text(encoding="utf-8")
+            after = indirect_after(before, moves)
+            if after != before:
+                write(indirect_file, after)
+        owners_after = {m.owner: (repo / m.owner).read_text(encoding="utf-8") for m in moves}
+        meta_files = [repo / p for p in METADATA_EXACT]
+        for prefix, suffix in METADATA_PREFIXES:
+            meta_files += sorted((repo / prefix).glob(f"*{suffix}")) if (repo / prefix).is_dir() else []
+        for meta in meta_files:
+            if meta.exists():
+                before = meta.read_text(encoding="utf-8")
+                after = rewrite_metadata(before, moves, owners_after)
+                if after != before:
+                    write(meta, after)
     except BaseException:
         for path, before in originals.items():
             if before is None:
@@ -1117,27 +1170,6 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
             except OSError:
                 pass
         raise
-    removed: dict[str, int] = {}
-    for m in moves:
-        removed[m.owner] = removed.get(m.owner, 0) + 1
-    baseline = repo / BASELINE_PATH
-    if baseline.exists():
-        baseline.write_text(baseline_after(baseline.read_text(encoding="utf-8"), removed), encoding="utf-8")
-    if indirect_file.exists():
-        before = indirect_file.read_text(encoding="utf-8")
-        after = indirect_after(before, moves)
-        if after != before:
-            indirect_file.write_text(after, encoding="utf-8")
-    owners_after = {m.owner: (repo / m.owner).read_text(encoding="utf-8") for m in moves}
-    meta_files = [repo / p for p in METADATA_EXACT]
-    for prefix, suffix in METADATA_PREFIXES:
-        meta_files += sorted((repo / prefix).glob(f"*{suffix}")) if (repo / prefix).is_dir() else []
-    for meta in meta_files:
-        if meta.exists():
-            before = meta.read_text(encoding="utf-8")
-            after = rewrite_metadata(before, moves, owners_after)
-            if after != before:
-                meta.write_text(after, encoding="utf-8")
     return moves
 
 
@@ -1150,6 +1182,11 @@ def _literal_value(tok: str) -> str | None:
     return m.group(2) if m else None
 
 
+def _is_module_name(tok: str) -> bool:
+    """A module name token: an identifier, or a raw identifier (`r#type`)."""
+    return _is_name(tok) or (tok.startswith("r#") and bool(_IDENT.fullmatch(tok[2:])))
+
+
 def _attributes_an_inline_module(raw: list[str], j: int) -> bool:
     """Whether the item after the attribute that is open at `raw[j]` (and any
     attributes and visibility after it) is an inline `mod NAME { .. }`."""
@@ -1159,7 +1196,9 @@ def _attributes_an_inline_module(raw: list[str], j: int) -> bool:
         level -= raw[j] == "]"
         j += 1
     while j < len(raw):
-        if raw[j] == "#" and j + 1 < len(raw) and raw[j + 1] == "[":
+        if _is_doc_comment(raw[j]):
+            j += 1
+        elif raw[j] == "#" and j + 1 < len(raw) and raw[j + 1] == "[":
             level, j = 0, j + 1
             while j < len(raw):
                 level += raw[j] == "["
@@ -1175,7 +1214,7 @@ def _attributes_an_inline_module(raw: list[str], j: int) -> bool:
                 j += 1
         else:
             break
-    return j + 2 < len(raw) and raw[j] == "mod" and _is_name(_bare(raw[j + 1])) and raw[j + 2] == "{"
+    return j + 2 < len(raw) and raw[j] == "mod" and _is_module_name(raw[j + 1]) and raw[j + 2] == "{"
 
 
 def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list[str]]:
@@ -1203,7 +1242,7 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
     for k, tok in enumerate(raw):
         if tok == "{":
             braces += 1
-            if k >= 2 and raw[k - 2] == "mod" and _is_name(_bare(raw[k - 1])):
+            if k >= 2 and raw[k - 2] == "mod" and _is_module_name(raw[k - 1]):
                 inline.append((_bare(raw[k - 1]), braces))
         elif tok == "}":
             if inline and inline[-1][1] == braces:
@@ -1327,6 +1366,22 @@ def _self_test_apply() -> None:
         assert [m.target for m in moves] == ["crates/ripr/src/output/deep_tests.rs"], moves
         assert '#[path = "deep_tests.rs"]\nmod tests;\n' in (repo / owner).read_text(encoding="utf-8")
         assert (repo / "crates/ripr/src/output/deep_tests.rs").exists()
+    # A metadata failure after the source writes (here a baseline without the
+    # owner's row) restores the sources too.
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        (repo / owner).parent.mkdir(parents=True)
+        (repo / owner).write_text(text, encoding="utf-8")
+        (repo / BASELINE_PATH).parent.mkdir(parents=True)
+        (repo / BASELINE_PATH).write_text("# header\ncrates/ripr/src/a.rs|1\n", encoding="utf-8")
+        try:
+            apply(repo, [owner], rustfmt=False)
+        except Refusal as why:
+            assert "has no row" in str(why), why
+        else:
+            raise AssertionError("a baseline without the owner's row did not refuse")
+        assert (repo / owner).read_text(encoding="utf-8") == text, "owner restored after a metadata failure"
+        assert not (repo / "crates/ripr/src/output/deep").exists(), "target removed after a metadata failure"
     for formatter, needle in (
         ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]: open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
         ([sys.executable, "-I", "-c", "raise SystemExit(3)"], "returned non-zero"),
@@ -1479,8 +1534,15 @@ def self_test() -> None:
     kept_head = owner_after(kept_owner, owner, {"tests"})
     refused(
         {**good, owner: (kept_owner, kept_head), "policy/process_allowlist.txt": (allow, moved_row)},
-        "not the base re-keyed",
+        "not the 2 occurrences it would split",
     )
+    # A pattern left in both files splits its exact count across them (the
+    # count policies count each file); keeping one row is refused.
+    allow2 = f"{owner}|include_str|2|fixture read\n"
+    split = f"{owner}|include_str|1|fixture read\n{target}|include_str|1|fixture read\n"
+    kept_good = {**good, owner: (kept_owner, kept_head), "policy/process_allowlist.txt": (allow2, split)}
+    assert run(kept_good).status == "validated", run(kept_good).detail
+    refused({**kept_good, "policy/process_allowlist.txt": (allow2, allow2)}, "not the base re-keyed")
     refused({**good, "policy/architecture.txt": ("a\n", "b\n")}, "not an owner, a new test file or relocation metadata")
 
     # Owners another file loads, and crate roots the transform does not model.
@@ -1522,8 +1584,10 @@ def self_test() -> None:
     assert "crates/ripr/src/a/x.rs" in loads and not missed, (loads, missed)
     loads, _ = indirect_loads("crates/ripr/src/b.rs", 'mod a { mod r#c { #[path = "x.rs"] mod x; } }', "crates/ripr")
     assert "crates/ripr/src/b/a/c/x.rs" in loads, loads
+    loads, _ = indirect_loads("crates/ripr/src/b.rs", 'mod r#type { #[path = "x.rs"] mod x; }', "crates/ripr")
+    assert "crates/ripr/src/b/type/x.rs" in loads, loads
     # ...and a `#[path]` on an inline module itself is not modelled.
-    for text in ('#[path = "p"]\nmod a {\n    mod x;\n}\n', '#[cfg_attr(unix, path = "p")]\n#[allow(dead_code)]\npub(crate) mod a { mod x; }'):
+    for text in ('#[path = "p"]\n/// docs\nmod a {\n    mod x;\n}\n', '#[path = "p"]\nmod a {\n    mod x;\n}\n', '#[cfg_attr(unix, path = "p")]\n#[allow(dead_code)]\npub(crate) mod a { mod x; }'):
         _, missed = indirect_loads("crates/ripr/src/lib.rs", text, "crates/ripr")
         assert len(missed) == 1 and "on an inline module" in missed[0], (text, missed)
     # Load forms the scan cannot resolve are reported, never skipped.
