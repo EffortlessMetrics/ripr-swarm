@@ -2267,8 +2267,20 @@ impl FoldPlan {
         // overflow. A reduction or match tail computes a value the guard does
         // not check, so a guarded fold refuses it. A suffixed literal may
         // compute in a narrower type than the guard, so it refuses too.
+        // Arithmetic with no type link to a parameter
+        // (`(if x == 2 { 2147483647 } else { 0 }) + 1`) computes in `i32`,
+        // the unsuffixed-literal default, so a guarded result must fit `i32`
+        // as well as the parameters' width (#16447 review): every
+        // intermediate then fits whichever of the two types it has.
         let guarded = self.fold_range.is_none() && operand_range.is_some();
-        let range = self.fold_range.or(operand_range);
+        // Every recognized integer range holds zero, so the intersection is
+        // never empty.
+        let range = self.fold_range.or(operand_range.map(|(low, high)| {
+            (
+                low.max(i128::from(i32::MIN)),
+                high.min(i128::from(i32::MAX)),
+            )
+        }));
         match &self.block {
             FoldPlanBlock::Tail(tail) if guarded && !tail.is_membership() => None,
             FoldPlanBlock::Tokens(_) if guarded && self.suffixed_literal => None,

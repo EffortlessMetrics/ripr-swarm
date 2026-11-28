@@ -1015,6 +1015,38 @@ fn a_wrapped_bool_payload_with_a_suffixed_literal_is_not_read_as_the_same_value(
     Ok(())
 }
 
+#[test]
+fn a_wrapped_bool_payload_with_unanchored_literal_arithmetic_is_not_read_as_the_same_value()
+-> Result<(), String> {
+    // The `+ 1` has no type link to the `u64` parameter, so its unsuffixed
+    // literals compute in `i32`: `2147483647 + 1` overflows in the baseline at
+    // `check(2)` though it fits `u64`, and the pin can tell the versions apart
+    // (#16447 review).
+    let findings = findings(
+        "pub fn check(x: u64) -> Option<bool> {\n    Some(x > 0)\n}\n",
+        "    Some((if x == 2 { 2147483647 } else { 0 }) + 1 > 0)",
+        "use invisible::check;\n\n#[test]\nfn two() {\n    assert_eq!(check(2), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_bool_payload_with_unanchored_literal_arithmetic_in_range_is_read_as_the_same_value()
+-> Result<(), String> {
+    // Control: `5 + 1` fits `i32` and `u64` alike, so both versions are
+    // `Some(true)` at `check(2)`.
+    let findings = findings(
+        "pub fn check(x: u64) -> Option<bool> {\n    Some(x > 0)\n}\n",
+        "    Some((if x == 2 { 5 } else { 0 }) + 1 > 0)",
+        "use invisible::check;\n\n#[test]\nfn two() {\n    assert_eq!(check(2), Some(true));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(same_value(finding), "{finding:?}");
+    Ok(())
+}
+
 const PAIR_RANGE: &str =
     "pub fn pair(x: i32) -> (i32, bool) {\n    (x, (0..=10).contains(&x))\n}\n";
 const PAIR_RANGE_OLD: &str = "    (x, (0..=9).contains(&x))";
@@ -1044,5 +1076,23 @@ fn a_tuple_bool_range_membership_at_the_separating_input_keeps_the_credit() -> R
     )?;
     let finding = return_value(&findings)?;
     assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+const NARROW_FEE: &str = "type u32 = u8;\npub fn fee(x: u32) -> u32 {\n    x * 3\n}\n";
+
+#[test]
+fn a_qualified_pin_under_a_rebound_integer_name_keeps_the_credit() -> Result<(), String> {
+    // #16447 review: `type u32 = u8;` makes `fee(100)` wrap to 44 now and 200
+    // before, so the pin on 44 can tell the versions apart. The closed reader
+    // folds `u32` by its spelling (300), so it must not withhold the pin.
+    let findings = findings_at(
+        NARROW_FEE,
+        3,
+        "    x * 2",
+        "#[test]\nfn hundred() {\n    assert_eq!(invisible::fee(100), 44);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
