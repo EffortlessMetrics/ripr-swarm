@@ -59,3 +59,12 @@ fn a_final_header_without_a_newline_and_non_utf8_headings_are_cut() {
     assert_eq!(stripped(b"@@ -1 +1 @@ tail"), b"@@ -1 +1 @@");
     assert_eq!(stripped(b"@@ -1 +1 @@ caf\xe9\n+x\n"), b"@@ -1 +1 @@\n+x\n");
 }
+
+#[test]
+fn a_crlf_header_keeps_its_carriage_return() {
+    assert_eq!(
+        stripped(b"@@ -3,2 +3 @@ fn price() {\r\n-a\r\n+b\r\n"),
+        b"@@ -3,2 +3 @@\r\n-a\r\n+b\r\n"
+    );
+    assert_eq!(stripped(b"@@ -1 +1 @@ tail\r"), b"@@ -1 +1 @@\r");
+}

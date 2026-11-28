@@ -310,23 +310,30 @@ fn ci_packet_diff_capture_ignores_a_diff_driver_function_name() -> TestResult {
     let (_cleanup, root, base) = ambient_fixture("ci-packet-driver-function-name")?;
     fixture_git_ok(&root, &["update-ref", "refs/remotes/origin/main", &base])?;
     let range = format!("{base}...HEAD");
-    let raw_default = fixture_git_output(&root, &["diff", &range])?;
+    // Plain git in the packet's presentation: whole blob ids, binary hunks.
+    let plain =
+        |root: &Path| fixture_git_output(root, &["diff", "--full-index", "--binary", &range]);
+    let raw_default = plain(&root)?;
     assert!(
         !section_headings(&raw_default).is_empty(),
         "plain git printed no heading to vary: {raw_default}"
     );
     let expected = captured_pr_diff(&root)?;
-    let text = String::from_utf8_lossy(&expected).into_owned();
-    // Same hunks as plain git, in the same order, with the headings gone.
-    let ranges = |patch: &str| -> Vec<String> {
-        patch
-            .lines()
-            .filter(|line| line.starts_with("@@ -"))
-            .map(|line| line.split(" @@").next().unwrap_or(line).to_string())
-            .collect()
-    };
-    assert_eq!(ranges(&text), ranges(&raw_default), "{text}");
-    assert_eq!(section_headings(&text), Vec::<&str>::new(), "{text}");
+    // The capture is plain git's patch with each heading cut and nothing
+    // else touched: every other line, body lines included, is git's own.
+    let without_headings: String = raw_default
+        .lines()
+        .map(|line| match line.split_once(" @@ ") {
+            Some((header, _)) if line.starts_with("@@ -") => format!("{header} @@\n"),
+            _ => format!("{line}\n"),
+        })
+        .collect();
+    assert_ne!(without_headings, raw_default, "no heading was cut");
+    assert_eq!(
+        String::from_utf8_lossy(&expected),
+        without_headings,
+        "the capture is not plain git's patch minus its headings"
+    );
     // With the packet's three context lines the built-in `rust` patterns
     // pick the lines plain git picks in this fixture, so only the named
     // driver is a stimulus here; the analysis test above covers both.
@@ -335,7 +342,7 @@ fn ci_packet_diff_capture_ignores_a_diff_driver_function_name() -> TestResult {
         .filter(|(_, xfuncname)| xfuncname.is_some())
     {
         use_diff_driver(&root, driver, xfuncname)?;
-        let raw = fixture_git_output(&root, &["diff", &range])?;
+        let raw = plain(&root)?;
         assert_ne!(
             section_headings(&raw),
             section_headings(&raw_default),

@@ -27,9 +27,18 @@ pub(super) fn strip_hunk_section_headings(patch: &mut Vec<u8>) {
             .position(|&byte| byte == b'\n')
             .map_or(patch.len(), |offset| read + offset);
         let next = (line_end + 1).min(patch.len());
-        let keep = hunk_header_len(&patch[read..line_end]).unwrap_or(line_end - read);
+        let line = &patch[read..line_end];
+        let cut = hunk_header_len(line);
+        // Git trims a heading and ends the header with a bare newline, but a
+        // patch that passed through a CRLF conversion keeps its `\r`.
+        let carriage_return = cut.is_some() && line.ends_with(b"\r");
+        let keep = cut.unwrap_or(line.len());
         patch.copy_within(read..read + keep, write);
         write += keep;
+        if carriage_return {
+            patch[write] = b'\r';
+            write += 1;
+        }
         if line_end < patch.len() {
             patch[write] = b'\n';
             write += 1;
