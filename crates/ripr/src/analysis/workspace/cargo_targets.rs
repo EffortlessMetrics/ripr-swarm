@@ -1468,12 +1468,16 @@ pub(crate) fn declared_crate_roots_for_files<'a, I>(
 where
     I: IntoIterator<Item = &'a Path>,
 {
-    let mut packages: BTreeSet<PathBuf> = BTreeSet::new();
+    // The owner depends only on the file's directory (both lookups start
+    // at its parent), so each directory is walked once, not each file.
+    let mut owners: BTreeMap<PathBuf, Option<PathBuf>> = BTreeMap::new();
     for file in files {
-        if let Some(package) = owning_package_dir(workspace_root, &workspace_root.join(file)) {
-            packages.insert(package);
-        }
+        let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        owners
+            .entry(directory)
+            .or_insert_with(|| owning_package_dir(workspace_root, &workspace_root.join(file)));
     }
+    let packages: BTreeSet<PathBuf> = owners.into_values().flatten().collect();
     let mut roots = BTreeSet::new();
     for package in packages {
         let Ok(text) = crate::bounded_input::read_metadata_toml(package.join("Cargo.toml")) else {
