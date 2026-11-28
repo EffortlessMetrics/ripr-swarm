@@ -53,6 +53,15 @@ pub(crate) fn display_path(path: &Path) -> String {
     display_path_for_host(&crate::analysis::stable_path_text(path), cfg!(windows))
 }
 
+/// [`display_path`] with the separator rule taken from `windows` instead of
+/// the host (see [`crate::analysis::stable_path_text_on`]).
+fn display_path_on(path: &Path, windows: bool) -> String {
+    display_path_for_host(
+        &crate::analysis::stable_path_text_on(path, windows),
+        windows,
+    )
+}
+
 /// Render a related-test or other source-file path without collapsing a literal
 /// Unix backslash into a directory separator (#7838).
 pub(crate) fn display_source_path(path: &Path) -> String {
@@ -312,7 +321,7 @@ pub(crate) fn repository_relative_path_text_with(
             .components()
             .any(|component| matches!(component, Component::ParentDir))
     {
-        return display_path(relative);
+        return display_path_on(relative, windows);
     }
     if windows
         && let Some(relative) =
@@ -320,15 +329,15 @@ pub(crate) fn repository_relative_path_text_with(
     {
         // Re-encode through the shared stable renderer so `%` escaping
         // matches every other path rendering.
-        return display_path(&PathBuf::from(relative));
+        return display_path_on(&PathBuf::from(relative), windows);
     }
     if !windows
         && case_insensitive
         && let Some(relative) = strip_case_insensitive_root(root, file)
     {
-        return display_path(&relative);
+        return display_path_on(&relative, windows);
     }
-    display_path(file)
+    display_path_on(file, windows)
 }
 
 /// Component-wise, ASCII-case-insensitive root strip (ASCII-only by design:
@@ -424,7 +433,7 @@ fn windows_absolute_segments(path_text: &str) -> Option<Vec<String>> {
 /// Reduce a verbatim prefix to its plain form: `//?/X:` becomes `X:`,
 /// `//?/UNC/server/share` becomes `//server/share`. Any other `//?/` form
 /// (and non-verbatim text) is returned unchanged.
-fn strip_windows_verbatim_prefix(unified: &str) -> Option<String> {
+pub(crate) fn strip_windows_verbatim_prefix(unified: &str) -> Option<String> {
     let rest = unified.strip_prefix("//?/")?;
     let bytes = rest.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
@@ -464,6 +473,11 @@ fn is_windows_drive_path(unified: &str) -> bool {
 pub(crate) fn display_path_text(path: &str) -> String {
     path.replace('\\', "/")
 }
+
+/// The one-line path spelling for human prose (#16455), defined beside the
+/// terminal escape so the analysis producers that write recovery prose can use
+/// it without importing the output layer.
+pub(crate) use crate::terminal_text::prose_path_text;
 
 /// Compare output destinations after collapsing `.` / `..` so `--out ./a.json`
 /// and `--out-jsonl a.json` are treated as the same file.
@@ -573,8 +587,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        CheckoutAnchor, display_path, display_path_for_host, display_path_text, human_path_text,
-        repository_display_path, repository_relative_path_text_on, same_output_leaf,
+        CheckoutAnchor, display_path, display_path_for_host, display_path_on, display_path_text,
+        human_path_text, prose_path_text, repository_display_path,
+        repository_relative_path_text_on, same_output_leaf,
     };
 
     #[test]
@@ -676,7 +691,22 @@ mod tests {
 
     #[test]
     fn display_path_normalizes_backslashes() {
-        assert_eq!(display_path(Path::new("a\\b\\c")), "a/b/c");
+        // A backslash is a separator on Windows and a file-name byte, spelled
+        // `%5C`, on Unix (#15908); the host-explicit form folds it anywhere.
+        let expected = if cfg!(unix) { "a%5Cb%5Cc" } else { "a/b/c" };
+        assert_eq!(display_path(Path::new("a\\b\\c")), expected);
+        assert_eq!(display_path_on(Path::new("a\\b\\c"), true), "a/b/c");
+    }
+
+    #[test]
+    fn prose_path_text_keeps_one_line_and_ordinary_paths() {
+        assert_eq!(prose_path_text("src/lib.rs"), "src/lib.rs");
+        assert_eq!(prose_path_text("src/a\\b.rs"), "src/a\\b.rs");
+        assert_eq!(
+            prose_path_text("src/x\n```\necho forged\r\t.rs"),
+            "src/x\\n```\\necho forged\\r\\t.rs"
+        );
+        assert!(!prose_path_text("a\nb\rc").contains(['\n', '\r']));
     }
 
     #[test]
@@ -1113,7 +1143,8 @@ mod tests {
                 Path::new(&root_text),
                 Path::new(&verbatim_looking)
             ),
-            verbatim_looking.replace('\\', "/")
+            // A backslash is a file-name byte here, spelled `%5C` (#15908).
+            verbatim_looking.replace('\\', "%5C")
         );
     }
 
