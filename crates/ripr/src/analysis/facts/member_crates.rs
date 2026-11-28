@@ -44,6 +44,17 @@ const TEST_DEPENDENCY_TABLES: &[&str] = &["dependencies", "dev-dependencies", "d
 /// and `[build-dependencies]` to the build script only (#11401).
 const LIBRARY_DEPENDENCY_TABLES: &[&str] = &["dependencies"];
 
+/// What a package's manifests say about first path segments (#16078).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ForeignDependencies {
+    /// Import names bound to a registry or git dependency a test target
+    /// sees, with nothing that may redirect them to a workspace file.
+    pub(crate) foreign: BTreeSet<String>,
+    /// Every dependency key of any table, plus the package's own name and
+    /// library name: a sysroot crate name among these is not the sysroot's.
+    pub(crate) declared: BTreeSet<String>,
+}
+
 /// Where a package's library root and its module files sit when that is not
 /// the default `src/lib.rs` with modules under `src/`: a manifest `[lib] path`
 /// (#14495), or a target path that resolves through a symlink (#15909). All
@@ -126,7 +137,7 @@ pub(crate) struct MemberCrates {
     custom_lib_roots: Arc<Mutex<BTreeMap<PathBuf, Option<CustomLibRoot>>>>,
     /// Per source directory: the crate names its nearest package binds to a
     /// registry or git dependency (#16078).
-    foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<BTreeSet<String>>>>>,
+    foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<ForeignDependencies>>>>,
 }
 
 impl MemberCrates {
@@ -150,11 +161,13 @@ impl MemberCrates {
     /// any dependency table, read through `workspace = true` (#16078). A
     /// path so named reaches no indexed function.
     ///
-    /// Fail open: a name some entry also binds to a `path` dependency, a
-    /// name a `[patch]`, `[replace]` or Cargo configuration between the
-    /// file and the root mentions, an entry that does not parse and a
-    /// package without readable manifests all contribute nothing.
-    pub(crate) fn foreign_dependency_names(&self, file: &Path) -> Arc<BTreeSet<String>> {
+    /// Fail open: a name only `[build-dependencies]` declares, a name some
+    /// entry also binds to a `path` dependency or that is the package's own
+    /// library, a name (or its `package =` target) a `[patch]`, `[replace]`
+    /// or Cargo configuration between the file and the root mentions, an
+    /// entry that does not parse and a package without readable manifests
+    /// all contribute nothing.
+    pub(crate) fn foreign_dependency_names(&self, file: &Path) -> Arc<ForeignDependencies> {
         let Some(root) = &self.root else {
             return Arc::default();
         };
@@ -163,12 +176,12 @@ impl MemberCrates {
         let Some(directory) = file.parent() else {
             return Arc::default();
         };
-        if let Some(names) = self
+        let cached = self
             .foreign_dependencies
             .lock()
             .ok()
-            .and_then(|names| names.get(directory).cloned())
-        {
+            .and_then(|names| names.get(directory).cloned());
+        if let Some(names) = cached {
             return names;
         }
         let names = Arc::new(foreign_dependency_names_in(&root, directory).unwrap_or_default());
@@ -1584,10 +1597,11 @@ fn resolve(
 }
 
 /// [`MemberCrates::foreign_dependency_names`] for a source directory,
-/// uncached.
-fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<BTreeSet<String>> {
-    let (package, chain) = nearest_package(root, directory)?;
-    let manifests = ancestor_manifests_snapshot(root, &chain, false)?;
+/// uncached. Manifests are read where the analyzed sources are read, so an
+/// uncommitted dependency edit cannot reclassify a committed-source call.
+fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<ForeignDependencies> {
+    let (package, chain) = nearest_package_snapshot(root, directory, true)?;
+    let manifests = ancestor_manifests_snapshot(root, &chain, true)?;
     let workspace = manifests.iter().find_map(|(_, manifest)| {
         manifest
             .get("workspace")
@@ -1605,36 +1619,72 @@ fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<BTreeSet
             .then_some(true),
         _ => None,
     };
-    let mut foreign = BTreeSet::new();
+    // The entry a key resolves to: its own, or the workspace's when it
+    // inherits.
+    let effective = |key: &str, spec: &'_ toml::Value| -> Option<toml::Value> {
+        let inherits = spec
+            .as_table()
+            .is_some_and(|spec| spec.get("workspace").and_then(toml::Value::as_bool) == Some(true));
+        if inherits {
+            workspace.and_then(|workspace| workspace.get(key)).cloned()
+        } else {
+            Some(spec.clone())
+        }
+    };
+    // Every name the manifest binds, whatever it binds it to. `std`, `core`
+    // and `alloc` are the sysroot crates only while none of these takes the
+    // name.
+    let mut declared: BTreeSet<String> = all_dependency_tables(&package.manifest)
+        .into_iter()
+        .flat_map(|table| table.keys())
+        .map(|key| normalized(key))
+        .collect();
+    declared.extend(package.library_identifier());
+    declared.extend(package.name().map(normalized));
+    // Positive evidence comes only from tables a test target sees: a
+    // `[build-dependencies]` entry names a crate for the build script alone.
+    // `foreign` maps each import name to the package names a patch may use.
+    let mut foreign: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for table in test_dependency_tables(&package.manifest, false) {
+        for (key, spec) in table {
+            let spec = effective(key, spec);
+            if spec.as_ref().and_then(is_foreign) == Some(true) {
+                let packages = foreign.entry(normalized(key)).or_default();
+                packages.insert(normalized(key));
+                packages.extend(
+                    spec.as_ref()
+                        .and_then(|spec| spec.get("package"))
+                        .and_then(toml::Value::as_str)
+                        .map(normalized),
+                );
+            }
+        }
+    }
     let mut elsewhere = BTreeSet::new();
     for table in all_dependency_tables(&package.manifest) {
         for (key, spec) in table {
-            let inherits = spec.as_table().is_some_and(|spec| {
-                spec.get("workspace").and_then(toml::Value::as_bool) == Some(true)
-            });
-            let answer = if inherits {
-                workspace
-                    .and_then(|workspace| workspace.get(key))
-                    .and_then(is_foreign)
-            } else {
-                is_foreign(spec)
-            };
-            match answer {
-                Some(true) => foreign.insert(normalized(key)),
-                _ => elsewhere.insert(normalized(key)),
-            };
+            if effective(key, spec).as_ref().and_then(is_foreign) != Some(true) {
+                elsewhere.insert(normalized(key));
+            }
         }
     }
-    foreign.retain(|name| {
-        !elsewhere.contains(name)
-            && !manifests
-                .iter()
-                .any(|(_, manifest)| patches(manifest, name))
-            && !chain
-                .iter()
-                .any(|directory| config_mentions(directory, name))
-    });
-    Some(foreign)
+    elsewhere.extend(package.library_identifier());
+    let foreign = foreign
+        .into_iter()
+        .filter(|(name, packages)| {
+            !elsewhere.contains(name)
+                && !packages.iter().any(|package| {
+                    manifests
+                        .iter()
+                        .any(|(_, manifest)| patches(manifest, package))
+                        || chain
+                            .iter()
+                            .any(|directory| config_mentions(directory, package))
+                })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    Some(ForeignDependencies { foreign, declared })
 }
 
 /// The import name a dependency entry gives the owner's library, when the

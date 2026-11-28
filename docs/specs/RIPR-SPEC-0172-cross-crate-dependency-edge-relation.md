@@ -592,10 +592,14 @@ helper chain. Every other route (a public entry in front of the function, an
 equality dispatch, file proximity) relates the test as it would without the
 call.
 
-A first segment names another crate when it is `std`, `core` or `alloc`, or a
-dependency the test's package declares from a registry or git source, read
-through `workspace = true`. It may reach the call through one `use`
-(`use std::thread;` for `thread::sleep(..)`).
+A first segment names another crate when it is `std`, `core` or `alloc` and
+no dependency key, package name or library name of the test's package takes
+that name, or when it is a dependency the test's package declares from a
+registry or git source in a table a test target sees (`[dependencies]`,
+`[dev-dependencies]`, their `[target.*]` forms), read through
+`workspace = true`. It may reach the call through one `use`
+(`use std::thread;` for `thread::sleep(..)`). Manifests are read where the
+analyzed sources are read.
 
 The rule answers only when the files settle it. The name-only reading stays
 when:
@@ -603,14 +607,22 @@ when:
 - a site's qualifier is unreadable, or the test has a call site that does not
   name another crate (`wscore::discount(6)` beside `pricing::discount(5)`);
 - the segment is bound by a local item, a child module, a pattern, a nested
-  block, a renamed or unreadable import, or may be bound by a glob other than
-  a module's `use super::*;`;
-- the dependency name is also a `path` entry in any table, or a `[patch]`,
-  `[replace]` or Cargo configuration between the test and the root mentions
-  it;
+  block, a renamed or unreadable import (an `extern crate` item included), or
+  may be bound by a glob other than an inline module's `use super::*;`. A
+  `use super::*;` at the top of a file reads a module another file declares,
+  so it keeps the name-only reading too;
+- the dependency name is also a `path` entry in any table, is the package's
+  own library name, is declared only under `[build-dependencies]`, or a
+  `[patch]`, `[replace]` or Cargo configuration between the test and the root
+  mentions it or the package its `package =` field names;
 - a bare call has no `use` that binds the name;
 - the changed function is a method. A spelling inside `stringify!` is not a
   call site.
+
+Non-claims: an item macro that expands to a module or import named like the
+first segment is not seen, since scopes are read from unexpanded source. The
+entry-selection step of the helper chain still reads test calls by name; a
+namesake of a public entry there is outside this rule.
 
 - `crates/ripr/tests/foreign_crate_call.rs::a_call_through_another_crate_is_not_a_call_of_the_workspace_function`
 - `crates/ripr/tests/foreign_crate_call.rs::a_call_that_may_be_the_workspace_function_keeps_its_relation`

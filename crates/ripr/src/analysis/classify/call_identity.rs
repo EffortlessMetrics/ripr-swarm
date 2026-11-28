@@ -3598,10 +3598,10 @@ pub(in crate::analysis) fn test_call_settles_on_owner(
 fn names_other_crate(
     name: &str,
     scopes: &NameScopes,
-    dependencies: &BTreeSet<String>,
+    dependencies: &crate::analysis::facts::member_crates::ForeignDependencies,
     follow_use: bool,
 ) -> bool {
-    for scope in &scopes.scopes {
+    for (depth, scope) in scopes.scopes.iter().enumerate() {
         if scope.block_binds(name)
             || scope.defines.contains(name)
             || scope.child_modules.contains(name)
@@ -3621,16 +3621,19 @@ fn names_other_crate(
         }
         // `use super::*;` brings in what the enclosing module binds, which
         // the next scope answers; any other glob may bind the name unseen.
+        // The outermost scope is the file itself: its enclosing module sits
+        // in another file, which no scope here answers.
         if !scope
             .globs
             .iter()
             .all(|glob| matches!(glob.as_deref(), Some([only]) if only == "super"))
-            || (scope.fn_body && !scope.globs.is_empty())
+            || (!scope.globs.is_empty() && (scope.fn_body || depth + 1 == scopes.scopes.len()))
         {
             return false;
         }
     }
-    matches!(name, "std" | "core" | "alloc") || dependencies.contains(name)
+    (matches!(name, "std" | "core" | "alloc") && !dependencies.declared.contains(name))
+        || dependencies.foreign.contains(name)
 }
 
 /// #16078: whether every call site of the free owner's name in `test` names

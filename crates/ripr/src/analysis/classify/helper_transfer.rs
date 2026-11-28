@@ -1421,6 +1421,8 @@ fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a Functio
         function.item.container == crate::analysis::facts::FunctionContainer::Free
     });
     let callee_is_crate_private = std::cell::OnceCell::new();
+    // One pass over the tests, taken only when a free callee has a caller.
+    let tests_by_site = std::cell::OnceCell::new();
     direct_callers(callee_name, index)
         .into_iter()
         .filter(|caller| {
@@ -1442,14 +1444,17 @@ fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a Functio
         .filter(|caller| {
             !callee.is_some_and(|callee| {
                 callee_is_free
-                    && index
-                        .tests()
-                        .iter()
-                        .find(|test| {
-                            test.file == caller.file
-                                && test.start_line == caller.start_line
-                                && test.name == caller.name
+                    && tests_by_site
+                        .get_or_init(|| {
+                            index
+                                .tests()
+                                .iter()
+                                .map(|test| {
+                                    ((test.file.as_path(), test.start_line, &*test.name), test)
+                                })
+                                .collect::<std::collections::HashMap<_, _>>()
                         })
+                        .get(&(caller.file.as_path(), caller.start_line, &*caller.name))
                         .is_some_and(|test| {
                             super::call_identity::test_calls_only_name_other_crates(
                                 index, callee, test,

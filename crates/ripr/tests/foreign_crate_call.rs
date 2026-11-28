@@ -233,6 +233,24 @@ fn a_call_that_may_be_the_workspace_function_keeps_its_relation() -> Result<(), 
             ),
         ),
         (
+            "a patch redirects the package a renamed entry names",
+            patched.as_str(),
+            "wscore = { path = \"../wscore\" }\nrates = { package = \"pricing\", version = \"1\" }\n",
+            app_test("", "    assert!(rates::discount(5) > 0);\n"),
+        ),
+        (
+            "a path dependency takes a sysroot crate's name",
+            ROOT_TOML,
+            "alloc = { path = \"../wscore\", package = \"wscore\" }\n",
+            app_test("", "    assert!(alloc::discount(5) > 0);\n"),
+        ),
+        (
+            "only the build script sees the registry name",
+            ROOT_TOML,
+            "wscore = { path = \"../wscore\" }\n\n[build-dependencies]\npricing = \"1\"\n",
+            through_pricing.clone(),
+        ),
+        (
             "a bare call no import binds",
             ROOT_TOML,
             APP_DEPENDENCIES,
@@ -326,6 +344,26 @@ fn a_unit_test_calling_a_std_namesake_is_not_related() -> Result<(), String> {
     ] {
         assert_eq!(single(uses, &body)?, Vec::<String>::new(), "{case}");
     }
+    // A module in its own file: `use super::*;` there brings in what the
+    // declaring file binds, which this file does not show.
+    let out_of_line = related(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"solo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                "mod std {\n    pub use crate::sleep;\n}\n\n#[cfg(test)]\nmod checks;\n\npub fn sleep(ticks: u64) -> u64 {\n    ticks + 2\n}\n",
+            ),
+            (
+                "src/checks.rs",
+                "use super::*;\n\n#[test]\nfn t1() {\n    assert_eq!(std::sleep(1), 3);\n}\n",
+            ),
+        ],
+        "src/lib.rs",
+    )?;
+    assert_eq!(out_of_line, t1(), "a glob of a module in another file");
     for (case, uses, body) in [
         (
             "the crate's own function",
