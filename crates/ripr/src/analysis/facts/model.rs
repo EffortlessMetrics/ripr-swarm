@@ -621,6 +621,12 @@ pub struct UnresolvedPropertyMacroFact {
     pub name: String,
     pub line: usize,
     pub mentioned_identifiers: Vec<String>,
+    /// Mentions whose every occurrence declares the property function or one
+    /// of its parameters (#10864). They name no callee, so they never bind a
+    /// failed provider verification to a same-named owner. The lexical
+    /// fallback leaves this empty, which keeps its withholding conservative.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_only_identifiers: Vec<String>,
 }
 
 /// Text that shares its file's `source` allocation instead of copying it
@@ -1477,7 +1483,8 @@ pub struct TestFact {
     serde::Deserialize,
 )]
 pub struct MacroGeneratedOrigin {
-    /// The expanded test body declares its own `use` or item, which can
+    /// The expanded test body declares its own `use` or item, or carries an
+    /// unrecognised attribute macro that could rewrite it (#12857), which can
     /// rebind a callee the invocation-site scopes would resolve differently.
     /// Such a test borrows no invocation-site scopes: wrong credit is worse
     /// than abstaining.
