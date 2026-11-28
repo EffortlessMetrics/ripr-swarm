@@ -390,6 +390,17 @@ Updated:
 ## Pending — rust_sibling_effect_oracle (30)
 
 Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless rust_sibling_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_sibling_effect_oracle (31)
+
+Reason:
 RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
 
 Command:
