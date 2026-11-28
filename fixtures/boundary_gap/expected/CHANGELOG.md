@@ -5,7 +5,7 @@
 A path-qualified pin such as `mycrate::fee(4)` is now read as unpinned, and a
 bool payload peeled from `Some`, `Ok` or `Err` is now compared, which changes
 classified output for those shapes and bumps the analyzer cache schema to
-1.227. Move the portable unchanged-attempt snapshots to 1.227, recompute the
+1.230. Move the portable unchanged-attempt snapshots to 1.230, recompute the
 `raw_json_placeholder_v1` artifact content commitment, then the dependent
 verify commitments and receipt byte hashes. Weak grip, unchanged movement,
 historical currentness, incomplete receipt status and fail-closed

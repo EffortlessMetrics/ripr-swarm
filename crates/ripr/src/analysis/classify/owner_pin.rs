@@ -5697,6 +5697,8 @@ impl OwnerReturnPin {
     /// #7894 review: the bare owner call a whole-value field refusal
     /// evaluates. `awaited_call_shape` admitted `helper(owner(..))` only for a
     /// verified polling helper, so the call inside is the owner call itself.
+    /// The call is then read through [`Self::closed_call_text`], so an
+    /// admitted module-path call is read as the bare call too (#16400).
     fn polled_call_text<'a>(&self, call: &'a str) -> &'a str {
         let call = call.trim();
         let call = if self.awaited {
