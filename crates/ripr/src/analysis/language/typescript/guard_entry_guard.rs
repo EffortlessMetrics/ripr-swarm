@@ -1220,27 +1220,23 @@ impl CallInputs<'_> {
         }
         for operator in ["===", "!==", "==", "!=", "<=", ">=", "<", ">"] {
             if let Some((left, right)) = split_once_top_level(condition, operator) {
-                // `typeof` is read under strict comparison only.
-                if matches!(operator, "==" | "!=")
-                    && (is_typeof_expression(left) || is_typeof_expression(right))
-                {
-                    return None;
-                }
-                let left = self.operand(left, 0)?;
-                let right = self.operand(right, 0)?;
+                // Carry the strict-only policy through operand grouping.
+                let allow_typeof = !matches!(operator, "==" | "!=");
+                let left = self.operand(left, 0, allow_typeof)?;
+                let right = self.operand(right, 0, allow_typeof)?;
                 return compare(&left, operator, &right);
             }
         }
-        self.operand(condition, 0).map(|value| value.truthy())
+        self.operand(condition, 0, true).map(|value| value.truthy())
     }
 
-    fn operand(&self, text: &str, depth: usize) -> Option<Lit> {
+    fn operand(&self, text: &str, depth: usize, allow_typeof: bool) -> Option<Lit> {
         if depth > MAX_DEPTH {
             return None;
         }
         let text = text.trim();
         if let Some(inner) = strip_outer_parens(text) {
-            return self.operand(inner, depth + 1);
+            return self.operand(inner, depth + 1, allow_typeof);
         }
         if let Some(literal) = parse_literal(text) {
             return Some(literal);
@@ -1257,6 +1253,9 @@ impl CallInputs<'_> {
             };
         }
         if is_typeof_expression(text) {
+            if !allow_typeof {
+                return None;
+            }
             let name = text["typeof".len()..].trim();
             if !is_plain_identifier(name) {
                 return None;
@@ -2098,6 +2097,27 @@ mod tests {
         let defaulted = "function f(x = 1) {\n  if (typeof x === 'string') {\n    a();\n  }\n}\n";
         assert!(!excludes_plain(defaulted, 3, "a();", &[]));
         assert!(!excludes_plain(defaulted, 3, "a();", &["undefined"]));
+    }
+
+    #[test]
+    fn grouped_typeof_keeps_strict_comparison_only_at_operand_depth_limit() {
+        for depth in [0, 1, 2, MAX_DEPTH, MAX_DEPTH + 1] {
+            let grouped = format!("{}typeof x{}", "(".repeat(depth), ")".repeat(depth));
+            for (expression, expected) in [
+                (format!("{grouped} == 'number'"), false),
+                (format!("'object' != {grouped}"), false),
+                (format!("{grouped} === 'number'"), depth <= MAX_DEPTH),
+                (format!("'object' !== {grouped}"), depth <= MAX_DEPTH),
+            ] {
+                let source =
+                    format!("function f(x) {{\n  if ({expression}) {{\n    a();\n  }}\n}}\n");
+                assert_eq!(
+                    excludes_plain(&source, 3, "a();", &["{}"]),
+                    expected,
+                    "depth {depth}, expression {expression}"
+                );
+            }
+        }
     }
 
     #[test]
