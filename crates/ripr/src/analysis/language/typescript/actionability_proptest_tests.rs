@@ -61,7 +61,7 @@ fn config() -> Config {
 /// step by the exhaustive match in `static_limit_kind_ordinal`: a new variant
 /// fails to compile there, and a variant added to the match but not to this
 /// array fails `static_limit_kind_list_is_complete_and_ordered`.
-const STATIC_LIMIT_KINDS: [StaticLimitKind; 38] = [
+const STATIC_LIMIT_KINDS: [StaticLimitKind; 39] = [
     StaticLimitKind::DynamicDispatch,
     StaticLimitKind::Metaprogramming,
     StaticLimitKind::MissingImportGraph,
@@ -149,7 +149,7 @@ fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
 
 /// The largest ordinal `static_limit_kind_ordinal` assigns. Keep it equal to
 /// the last arm; the test below checks the array reaches it.
-const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 37;
+const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 38;
 
 #[test]
 fn static_limit_kind_list_is_complete_and_ordered() {
