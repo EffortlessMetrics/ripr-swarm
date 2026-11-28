@@ -645,7 +645,7 @@ pub(crate) fn macro_binding_candidates(source: &ast::SourceFile) -> MacroBinding
     };
     let mut names = BTreeSet::new();
     for node in source.syntax().descendants() {
-        if json_namespace_rebound(&node) {
+        if json_root_may_be_rebound(&node) {
             names.insert("json".to_string());
         }
         if crate_namespace_rebound(&node, "anyhow") {
@@ -1025,6 +1025,10 @@ fn renames_standard_crate(node: &SyntaxNode) -> bool {
 fn macro_binding_scan_needed(source: &str, trusted: &[&str]) -> bool {
     trusted.contains(&"json") && source.contains("serde_json")
         || trusted.contains(&"anyhow") && source.contains("anyhow")
+        || trusted
+            .iter()
+            .any(|name| LEVELED_LOGGING_MACROS.contains(name))
+            && (source.contains("tracing") || source.contains("log"))
         || source.contains("macro")
         || source.contains("use")
         || source.contains("extern")
@@ -1052,6 +1056,72 @@ fn macro_binding_ambiguities(
         None,
     )
     .0
+}
+
+/// The binding sites of `trusted` in `source`, reading a call of any
+/// `context` name as that standard macro unless this file binds it (#16462).
+/// [`trusted_macro_binding_sites`] reads only `trusted` calls that way, so a
+/// verified `anyhow!(format!(..))` elsewhere looks opaque to a query that
+/// does not ask about `anyhow`, and its `format` token reads as a binding.
+/// The `context` names' own sites decide which of their calls stay opaque;
+/// they are not reported.
+pub(crate) fn trusted_macro_binding_sites_in_context(
+    source: &str,
+    packages: &BTreeSet<String>,
+    trusted: &[&str],
+    context: &[&str],
+    module_resolved: &dyn Fn(usize, &str) -> bool,
+    drop_in_verified: &dyn Fn(&str) -> bool,
+) -> Vec<(String, MacroBindingSite)> {
+    let extra: Vec<&str> = context
+        .iter()
+        .copied()
+        .filter(|name| !trusted.contains(name))
+        .collect();
+    if extra.is_empty() || !macro_binding_scan_needed(source, trusted) {
+        return trusted_macro_binding_sites(
+            source,
+            packages,
+            trusted,
+            module_resolved,
+            drop_in_verified,
+        );
+    }
+    let Some(parse) = parse_clean_source_file(source) else {
+        return trusted_macro_binding_sites(
+            source,
+            packages,
+            trusted,
+            module_resolved,
+            drop_in_verified,
+        );
+    };
+    let binding_free = BindingFreeFileIndex::collect(parse.tree().syntax());
+    let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
+        macro_binding_sites_in_tree(
+            source,
+            packages,
+            &ScanNames {
+                trusted: names,
+                known,
+                known_bound,
+            },
+            &BTreeSet::new(),
+            module_resolved,
+            drop_in_verified,
+            &binding_free,
+        )
+    };
+    let mut extra_bound = BoundNames::default();
+    if macro_binding_scan_needed(source, &extra) {
+        for (name, site) in scan(&extra, &extra, &BoundNames::default()) {
+            if !confined_pass_through_site(&site) {
+                extra_bound.insert(&name, site.scope_bytes);
+            }
+        }
+    }
+    let known: Vec<&str> = trusted.iter().copied().chain(extra).collect();
+    scan(trusted, &known, &extra_bound)
 }
 
 /// Returns the admission union and per-name disclosure queries. Their trust
@@ -1370,7 +1440,7 @@ fn macro_binding_sites_in_tree(
         }
         // An extern-crate alias or module in another file can defeat this
         // import's root even when that file never mentions `json` itself.
-        if trusted.contains(&"json") && json_namespace_rebound(node) {
+        if trusted.contains(&"json") && json_root_may_be_rebound(node) {
             ambiguous.push((
                 "json".to_string(),
                 MacroBindingSite {
@@ -1382,6 +1452,34 @@ fn macro_binding_sites_in_tree(
                     module_local: false,
                 },
             ));
+        }
+        // #16420: a module, rename or foreign import named `tracing` or
+        // `log` may take over the root a bare logging import names, and so
+        // may an item-position macro call whose tokens name either root
+        // (`cfg_if! { if #[cfg(unix)] { use compat as tracing; } }`), since
+        // its expansion is not read.
+        if LOGGING_CRATES
+            .iter()
+            .any(|krate| crate_namespace_rebound(node, krate))
+            || item_macro_names_root(node, LOGGING_CRATES)
+        {
+            for name in trusted
+                .iter()
+                .copied()
+                .filter(|name| LEVELED_LOGGING_MACROS.contains(name))
+            {
+                ambiguous.push((
+                    name.to_string(),
+                    MacroBindingSite {
+                        line: line_of(node),
+                        kind: MacroBindingKind::Import,
+                        scope: None,
+                        scope_bytes: None,
+                        crate_local: false,
+                        module_local: false,
+                    },
+                ));
+            }
         }
         if trusted.contains(&"anyhow") && crate_namespace_rebound(node, "anyhow") {
             ambiguous.push((
@@ -1972,6 +2070,34 @@ fn macro_binding_sites_in_tree(
                 };
                 if let Some(name) = name {
                     let name = name.trim_start_matches("r#");
+                    // #16388: a rootless group (`use {anyhow::anyhow, ..};`)
+                    // has no outer path, so each leaf is verified against its
+                    // own first segment, as if it were imported alone.
+                    let leaf_root;
+                    let (root, external) = if root.is_empty() {
+                        leaf_root = use_tree_segments(&item)
+                            .into_iter()
+                            .next()
+                            .unwrap_or_default();
+                        // The root and its `::` qualifier both come from the
+                        // outermost path-bearing tree (`{::krate::{name}}`).
+                        let leaf_external = item
+                            .syntax()
+                            .ancestors()
+                            .filter_map(ast::UseTree::cast)
+                            .filter_map(|tree| tree.path())
+                            .last()
+                            .and_then(|path| {
+                                path.syntax()
+                                    .descendants_with_tokens()
+                                    .filter_map(|element| element.into_token())
+                                    .find(|token| !token.kind().is_trivia())
+                            })
+                            .is_some_and(|token| token.kind() == ra_ap_syntax::T![::]);
+                        (leaf_root.as_str(), leaf_external)
+                    } else {
+                        (root, external)
+                    };
                     let kind = if !trusted.contains(&name) {
                         None
                     } else if item.rename().is_none()
@@ -2187,6 +2313,42 @@ const EXPECT_TEST_CRATES: &[&str] = &["expect_test"];
 /// and (for `assert_ok!`/`assert_some!`) yields the payload.
 const CLAIMS_CRATES: &[&str] = &["claims"];
 
+/// #16420: the leveled logging macros tracing and log both export, whose
+/// bare spelling is trusted for helper forwarding only through a verified
+/// import from one of [`LOGGING_CRATES`].
+pub(crate) const LEVELED_LOGGING_MACROS: &[&str] = &["trace", "debug", "info", "warn", "error"];
+
+/// The crates whose leveled logging macros were audited (#10357, #16420).
+const LOGGING_CRATES: &[&str] = &["tracing", "log"];
+
+/// Whether `node` is an item-position macro call whose tokens name one of
+/// `roots`. Its expansion may bind that root (`cfg_if! { .. use compat as
+/// tracing; }`), which no use-tree scan of the file sees (#16420, #16388).
+fn item_macro_names_root(node: &SyntaxNode, roots: &[&str]) -> bool {
+    ast::MacroCall::cast(node.clone())
+        .filter(|_| {
+            node.parent().is_some_and(|parent| {
+                matches!(
+                    parent.kind(),
+                    SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST
+                )
+            })
+        })
+        .and_then(|call| call.token_tree())
+        .is_some_and(|tree| {
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| roots.contains(&token.text().trim_start_matches("r#")))
+        })
+}
+
+/// [`json_namespace_rebound`], or an item macro whose tokens name
+/// `serde_json` and whose expansion is not read (#16388).
+fn json_root_may_be_rebound(node: &SyntaxNode) -> bool {
+    json_namespace_rebound(node) || item_macro_names_root(node, &["serde_json"])
+}
+
 /// The crates whose export under `name` is a drop-in for the trusted macro.
 fn drop_in_crates(name: &str) -> &'static [&'static str] {
     match name {
@@ -2195,6 +2357,9 @@ fn drop_in_crates(name: &str) -> &'static [&'static str] {
         "expect" | "expect_file" => EXPECT_TEST_CRATES,
         "json" => &["serde_json"],
         "anyhow" => &["anyhow"],
+        // #16420: tracing and log export the leveled logging macros under
+        // the same names; a verified import from either is the audited one.
+        _ if LEVELED_LOGGING_MACROS.contains(&name) => LOGGING_CRATES,
         // `use std::env;` names the module and, in the macro namespace, the
         // standard `env!` itself; `use std::include_str;` is the standard
         // macro as well.
@@ -3013,13 +3178,13 @@ fn is_standard_macro_import(item: &ast::UseTree, name: &str) -> bool {
 /// Whether `item` is a top-level `use krate;` or `use ::krate;` of a drop-in
 /// crate whose own name is the trusted macro name (`anyhow`).
 fn imports_bare_drop_in_crate(item: &ast::UseTree, name: &str) -> bool {
+    // Only pathless groups may enclose it (`use {anyhow, ..};`, #16388).
     let top_level = item
         .syntax()
         .ancestors()
         .skip(1)
         .filter_map(ast::UseTree::cast)
-        .next()
-        .is_none();
+        .all(|tree| tree.path().is_none());
     let path: String = item
         .path()
         .map(|path| {

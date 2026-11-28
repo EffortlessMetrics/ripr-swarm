@@ -771,7 +771,7 @@ pub(crate) fn direct_callers<'a>(
 }
 
 /// The bare type name of an inherent/trait impl self type, if any.
-fn impl_self_type(function: &FunctionSummary) -> Option<String> {
+pub(in crate::analysis) fn impl_self_type(function: &FunctionSummary) -> Option<String> {
     match &function.impl_context {
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => self_type
             .split('<')
@@ -1534,7 +1534,7 @@ pub(crate) fn test_calls_method_entry(
 /// `String`, an iterator, a parameter or field) never relates the test: a
 /// method name alone is not type identity. Reads the owner-pin receiver
 /// reader, which also refuses a foreign or aliased import of the type.
-fn receivers_are_entry_type(
+pub(in crate::analysis) fn receivers_are_entry_type(
     index: &RustIndex,
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
@@ -3579,12 +3579,22 @@ const TRANSPARENT_STD_MACROS: &[&str] = &[
     // `use anyhow::anyhow;` keeps it, and any other binding of `anyhow`, as a
     // macro or as the crate's namespace, refuses it (#10357).
     "anyhow",
+    // #16420: the leveled logging macros of an audited tracing or log
+    // release (see `audited_macro_roots`). The binding scan keeps a bare one
+    // only behind a verified `use tracing::info;` or `use log::warn;`, and
+    // the hop check also requires that its arguments do not mention the
+    // callee, since they run only when the level is enabled.
+    "trace",
+    "debug",
+    "info",
+    "warn",
+    "error",
 ];
 
 /// The [`TRANSPARENT_STD_MACROS`] names the binding scan reads only for a
-/// caller whose body mentions them, so that a rebinding of `env` or
+/// caller that invokes them bare, so that a rebinding of `env` or
 /// `include_str` elsewhere does not withhold credit from a wrapper that
-/// never reads it (#10357).
+/// never reads it (#10357, #16388).
 const BODY_SCOPED_TRANSPARENT_MACROS: &[&str] = &[
     "env",
     "option_env",
@@ -3592,6 +3602,11 @@ const BODY_SCOPED_TRANSPARENT_MACROS: &[&str] = &[
     "include_bytes",
     "json",
     "anyhow",
+    "trace",
+    "debug",
+    "info",
+    "warn",
+    "error",
 ];
 
 /// Whether any indexed file binds a [`TRANSPARENT_STD_MACROS`] name to
@@ -3599,36 +3614,74 @@ const BODY_SCOPED_TRANSPARENT_MACROS: &[&str] = &[
 /// scan the trusted-assertion reading uses. An out-of-line module counts as
 /// unresolved, which only withholds forwarding credit. A caller with no
 /// `!` invokes no macro, so the index scan is skipped for it. The
-/// [`BODY_SCOPED_TRANSPARENT_MACROS`] join the scan only when the caller's
-/// body mentions them (`env` also covers `option_env`); any rebinding found
-/// still refuses every bare macro.
+/// [`BODY_SCOPED_TRANSPARENT_MACROS`] join the scan only when the caller
+/// invokes them bare; any rebinding found still refuses every bare macro.
 fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool {
     let names: Vec<&str> = TRANSPARENT_STD_MACROS
         .iter()
         .copied()
         .filter(|name| {
-            !BODY_SCOPED_TRANSPARENT_MACROS.contains(name)
-                || caller_body.contains(name.trim_start_matches("option_"))
+            // A body-scoped name joins only for a caller that invokes it
+            // bare, by the invocation reading the hop check uses: only a bare
+            // invocation reads the scan, and the word in a string or comment
+            // (`println!("anyhow error")`) or a qualified path invokes
+            // nothing the scan could rebind (#16388, #16420).
+            !BODY_SCOPED_TRANSPARENT_MACROS.contains(name) || invokes_bare_macro(caller_body, name)
         })
         .collect();
-    caller_body.contains('!')
-        && index.files().iter().any(|(path, file)| {
-            if file
-                .macro_candidates
-                .as_deref()
-                .is_some_and(|candidates| names.iter().all(|name| !candidates.may_bind(name)))
-            {
-                return false;
-            }
-            !crate::analysis::syntax::trusted_macro_binding_sites(
-                &file.source,
-                index.macro_scope_crates(),
-                &names,
-                &|_, _| false,
-                &|krate| index.drop_in_manifests.verified_root(path, krate),
-            )
-            .is_empty()
-        })
+    if !caller_body.contains('!') {
+        return false;
+    }
+    let sites = |file: &crate::analysis::facts::FileData,
+                 path: &std::path::Path,
+                 requested: &[&str],
+                 context: &[&str]| {
+        crate::analysis::syntax::trusted_macro_binding_sites_in_context(
+            &file.source,
+            index.macro_scope_crates(),
+            requested,
+            context,
+            &|_, _| false,
+            &|krate| index.drop_in_manifests.verified_root(path, krate),
+        )
+    };
+    let may_bind_any = |file: &crate::analysis::facts::FileData, requested: &[&str]| {
+        file.macro_candidates
+            .as_deref()
+            .is_none_or(|candidates| requested.iter().any(|name| candidates.may_bind(name)))
+    };
+    // #16462: a transparent name the caller does not invoke still reads as
+    // its standard macro, so a verified `anyhow!(format!(..))` elsewhere is no
+    // `format` binding. That holds only while no indexed file binds the name:
+    // a parent module's `macro_rules!` reaches its out-of-line children, which
+    // a per-file scan cannot see. Those names, found once and only when the
+    // wider context changes a file's answer, stay opaque.
+    let extra: Vec<&str> = TRANSPARENT_STD_MACROS
+        .iter()
+        .copied()
+        .filter(|name| !names.contains(name))
+        .collect();
+    let bound_anywhere = std::cell::OnceCell::new();
+    index.files().iter().any(|(path, file)| {
+        if !may_bind_any(&file, &names) || sites(&file, path, &names, &names).is_empty() {
+            return false;
+        }
+        let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
+            index
+                .files()
+                .iter()
+                .filter(|(_, other)| may_bind_any(other, &extra))
+                .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
+                .map(|(name, _)| name)
+                .collect()
+        });
+        let context: Vec<&str> = names
+            .iter()
+            .copied()
+            .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
+            .collect();
+        !sites(&file, path, &names, &context).is_empty()
+    })
 }
 
 /// Method-entry reach permits only evaluated assertion/collection macros.
@@ -3718,7 +3771,39 @@ fn macro_invocation_is_unestablished(
         if PREFIX_KEYWORDS.contains(name) {
             return false;
         }
-        macros_rebound || !permitted.contains(&name.trim_start_matches("r#"))
+        let bare = name.trim_start_matches("r#");
+        if audited_macro_roots::LEVELED_LOGGING_MACROS.contains(&bare) {
+            // #16420: a bare logging macro is the audited one only behind a
+            // verified import (the rebinding scan), and only when the helper
+            // call is not in arguments that run when the level is enabled.
+            let Some((_, callee)) = audited else {
+                return true;
+            };
+            let open = masked.get(at + 1..).map_or(0, |rest| {
+                at + 1 + (rest.len() - rest.trim_start_matches(is_rust_whitespace).len())
+            });
+            return macros_rebound
+                || !permitted.contains(&bare)
+                || audited_macro_roots::arguments_mention(&masked, open, callee);
+        }
+        macros_rebound || !permitted.contains(&bare)
+    })
+}
+
+/// Whether `body` invokes `name` as a bare macro (`info!(..)`, `r#info!`),
+/// by the invocation reading [`macro_invocation_is_unestablished`] uses.
+fn invokes_bare_macro(body: &str, name: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(body);
+    masked.match_indices('!').any(|(at, _)| {
+        let is_invocation = masked.get(at + 1..).is_some_and(|rest| {
+            rest.trim_start_matches(is_rust_whitespace)
+                .starts_with(['(', '[', '{'])
+        });
+        if !is_invocation {
+            return false;
+        }
+        let (segments, global) = macro_path_before(masked.get(..at).unwrap_or_default());
+        !global && matches!(segments.as_slice(), [only] if only.trim_start_matches("r#") == name)
     })
 }
 
@@ -5771,6 +5856,39 @@ mod tests {
         Ok(())
     }
 
+    /// #16388 item 2: a body-scoped name joins the rebinding scan only when
+    /// the caller invokes it bare, in any spelling. The word in a string, a
+    /// comment or a longer name leaves a local `anyhow` definition unread.
+    #[test]
+    fn a_body_scoped_name_joins_the_scan_only_when_invoked_bare() -> Result<(), String> {
+        let path = PathBuf::from("src/lib.rs");
+        let source = "macro_rules! anyhow { ($($t:tt)*) => { 0 }; }\npub fn w(qty: u32) -> u32 { if qty > 1 { 5 } else { 0 } }\n";
+        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, source)?;
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: facts.functions.clone(),
+            tests: facts.tests.clone(),
+            files: [(path, facts)].into_iter().collect(),
+            ..Default::default()
+        });
+        for body in [
+            "let _ = anyhow!(\"qty {qty}\");",
+            "let _ = anyhow ! (qty);",
+            "let _ = r#anyhow!(qty);",
+            "println!(\"{}\", anyhow!(qty));",
+        ] {
+            assert!(transparent_macro_name_rebound(body, &index), "{body}");
+        }
+        for body in [
+            "println!(\"anyhow error {qty}\");",
+            "// anyhow!(qty)\nprintln!(\"{qty}\");",
+            "let anyhow_count = 1; println!(\"{anyhow_count}\");",
+            "let _ = my_anyhow!(qty);",
+        ] {
+            assert!(!transparent_macro_name_rebound(body, &index), "{body}");
+        }
+        Ok(())
+    }
+
     // #6694 / #6672: an exact oracle on the wrapper's result stands for the
     // helper's result only when the wrapper hands that result to its return.
     #[test]
@@ -5886,6 +6004,33 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    // #16420: a bare logging macro is transparent only on the hop path,
+    // with no rebinding, and with the callee outside its arguments.
+    #[test]
+    fn a_bare_logging_macro_needs_the_hop_check_and_clean_arguments() {
+        let opaque = |body: &str, rebound: bool| {
+            macro_invocation_is_unestablished(
+                body,
+                rebound,
+                TRANSPARENT_STD_MACROS,
+                Some((&[], "is_bulk")),
+            )
+        };
+        assert!(!opaque("info!(\"order {qty}\"); is_bulk(qty)", false));
+        assert!(!opaque("r#warn!(qty, \"order\"); is_bulk(qty)", false));
+        assert!(opaque("info!(\"bulk {}\", is_bulk(qty));", false));
+        assert!(opaque("error!(\"order\"); is_bulk(qty)", true));
+        assert!(caller_invokes_opaque_macro("info!(\"order\");", false));
+        assert!(invokes_bare_macro("info ! (\"order\")", "info"));
+        assert!(invokes_bare_macro("r#info!(\"order\")", "info"));
+        assert!(!invokes_bare_macro("tracing::info!(\"order\")", "info"));
+        assert!(!invokes_bare_macro("let e = \"info!(x)\";", "info"));
+        assert!(!invokes_bare_macro(
+            "information!(x); let info = 1;",
+            "info"
+        ));
     }
 
     #[test]
