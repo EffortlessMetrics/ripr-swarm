@@ -52,6 +52,8 @@ pub(crate) enum Product {
     OwnerMatchArms,
     ClosedOwnerRead,
     ExitRecordTypes,
+    ScalarReturnExits,
+    ReturnsLeaveTheFunction,
 }
 
 impl Product {
@@ -83,6 +85,8 @@ impl Product {
             Self::OwnerMatchArms => "owner_match_arms",
             Self::ClosedOwnerRead => "closed_owner_read",
             Self::ExitRecordTypes => "exit_record_types",
+            Self::ScalarReturnExits => "scalar_return_exits",
+            Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
         }
     }
 }
