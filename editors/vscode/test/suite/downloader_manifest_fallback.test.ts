@@ -804,7 +804,10 @@ suite('Downloader Manifest Placement', () => {
     function storageInstallRequest(storage: string, version: string): ManagedServerInstallRequest {
       const platform = fixturePlatform();
       return {
-        serversRoot: path.join(storage, 'servers'),
+        // Spell the root the way downloadServer does. `Uri.fsPath` lower-cases a
+        // Windows drive letter, so the raw temp path names the same directory
+        // with a different string (packaged run 46195085053).
+        serversRoot: path.join(mockContext(storage).globalStorageUri.fsPath, 'servers'),
         version,
         platformTarget: platform.target,
         executableName: platform.executableName,

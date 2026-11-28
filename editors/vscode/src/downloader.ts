@@ -582,15 +582,11 @@ async function extractArchive(archivePath: string, destination: string, platform
  * variable, Windows PowerShell builds its own default module path.
  */
 export function windowsPowerShellEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const cleaned: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(env)) {
-    // Windows environment names are case-insensitive; a copied environment
-    // keeps whatever spelling the parent used.
-    if (name.toLowerCase() !== 'psmodulepath') {
-      cleaned[name] = value;
-    }
-  }
-  return cleaned;
+  // Windows environment names are case-insensitive; a copied environment
+  // keeps whatever spelling the parent used.
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'),
+  );
 }
 
 /**
