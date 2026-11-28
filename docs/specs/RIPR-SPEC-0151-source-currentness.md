@@ -77,7 +77,10 @@ coordinate whose trimmed text is the probe's `before`. When two removed lines
 of one run have the same text the probe cannot be matched to one of them and
 `base_line` is absent, never guessed. Python and TypeScript deleted-line
 records set it from the removed line they were built from. A
-`candidate_current` finding never carries it. Check JSON emits it as an
+`candidate_current` finding never carries it. `base_line` counts lines in the
+base revision of the file. The finding's path is always the candidate path,
+so in a renamed file the base revision lived at the old path, which the
+finding does not carry. Check JSON emits it as an
 optional integer directly before `source_currentness`; the removal-only rows
 of the human check output print it as `(old line N)` (RIPR-SPEC-0122). SARIF,
 GitHub annotations, LSP diagnostics and `--at FILE:LINE` selection keep using
@@ -121,8 +124,10 @@ the location coordinate, which names a line that exists in the candidate.
   evidence-less shape; those stay `unresolved_subject`.
 - Accept: two statements removed together report the same `probe.line` and
   different `base_line` values, each the statement's old-file line.
-- Reject: a `base_line` on a `candidate_current` finding, or on a removed
-  line that shares its text with another line of the same removed run.
+- Reject: a `base_line` on a `candidate_current` finding, or on a Rust
+  removed line that shares its text with another line of the same removed
+  run. Python and TypeScript build one record per removed line, so identical
+  removed lines there each keep their own `base_line`.
 
 ## Test Mapping
 

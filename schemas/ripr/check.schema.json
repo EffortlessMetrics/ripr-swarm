@@ -715,7 +715,7 @@
         "oracle_alignment": { "type": "string" },
         "alignment_reason": { "type": "string" },
         "base_line": {
-          "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position.",
+          "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position. In a renamed file the line counts in the base revision at its old path, which the report does not carry.",
           "type": "integer",
           "minimum": 1
         },

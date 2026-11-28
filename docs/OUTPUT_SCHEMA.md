@@ -3039,7 +3039,9 @@ The evidence-first fields are additive in schema `0.2`:
   line: Rust omits it when two removed lines of one run have the same text,
   and no `candidate_current` finding carries it. `probe.line` is unchanged
   and stays the current-file position, because editor, SARIF and `--at`
-  consumers need a line that exists in the candidate. Example:
+  consumers need a line that exists in the candidate. `probe.file` is the
+  candidate path; in a renamed file `base_line` counts lines in the base
+  revision at its old path, which the report does not carry. Example:
   `"base_line": 15, "source_currentness": "base_deleted"`.
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
