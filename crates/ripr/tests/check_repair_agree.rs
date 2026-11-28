@@ -68,6 +68,18 @@ impl Repo {
         test: &str,
         commit_change: bool,
     ) -> Result<Self, String> {
+        Self::create_with_base_files(old_src, new_src, test, commit_change, &[])
+    }
+
+    /// [`Self::create_with`] with extra (relative path, text) files committed
+    /// in the base commit alongside `src/lib.rs` and `tests/t.rs`.
+    fn create_with_base_files(
+        old_src: &str,
+        new_src: &str,
+        test: &str,
+        commit_change: bool,
+        base_files: &[(&str, &str)],
+    ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-check-repair-agree-{}-{}",
@@ -82,6 +94,9 @@ impl Repo {
         repo.write("Cargo.toml", CARGO_TOML)?;
         repo.write("src/lib.rs", old_src)?;
         repo.write("tests/t.rs", test)?;
+        for (name, text) in base_files {
+            repo.write(name, text)?;
+        }
         repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
         repo.git(&["config", "user.email", "t@example.com"])?;
         repo.git(&["config", "user.name", "t"])?;
@@ -988,9 +1003,9 @@ fn sibling_err_variant_pin_leaves_the_return_value_seam_weak() -> Result<(), Str
 }
 
 /// #15278: the regex `is_word_byte` shape. Tests elsewhere in the repository
-/// pin the whole match seam, so the seam inventory reads it as already gripped,
-/// while `ripr check` reads the changed arm as weak (no test input selects the
-/// changed digit range). Bare repair must not say "the existing tests already
+/// pin the whole match seam, so the seam inventory used to read the arm as
+/// already gripped, while `ripr check` reads the changed arm as weak (no test
+/// input selects the changed digit range). Bare repair must not say "the existing tests already
 /// check it, and `ripr check` reports the same" while check reports a gap.
 const WORD_OLD: &str = "pub fn is_word_byte(c: u8) -> bool {\n    match c {\n        b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => true,\n        _ => false,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn word_byte() {\n        assert!(is_word_byte(b'a'));\n        assert!(!is_word_byte(b'-'));\n    }\n}\n";
 const WORD_TEST: &str = "use ar::is_word_byte;\n\n#[test]\nfn pins() {\n    assert_eq!(is_word_byte(b'a'), true);\n    assert_eq!(is_word_byte(b'-'), false);\n}\n";
@@ -1012,10 +1027,14 @@ fn repair_never_says_check_reports_the_same_while_check_reports_a_weak_gap() -> 
             && !repair.contains("already check it"),
         "repair must not call a change check reads as weak already checked:\n{repair}"
     );
+    // Since #15359 no test input is read as selecting the changed arm, so the
+    // arm is no longer read as gripped and repair names the missing evidence
+    // instead of contradicting check.
     assert!(
-        repair.contains("`ripr check` reads this changed code as weak")
-            && repair.contains("write or strengthen the test by hand"),
-        "repair must name check's reading and the by-hand next step:\n{repair}"
+        repair.contains("repair route not ready")
+            && repair.contains("a test input that reaches the changed code")
+            && repair.contains("Check by hand"),
+        "repair must name the missing evidence and the by-hand next step:\n{repair}"
     );
     Ok(())
 }
@@ -2135,6 +2154,151 @@ fn pilot_names_the_commit_step_before_a_repair_start_that_would_refuse() -> Resu
     Ok(())
 }
 
+/// #16408: the commit step pilot and check print before a repair start names
+/// every dirty file the start then refuses over, so running it and then the
+/// printed start begins the repair. A deleted tracked file (repros a, b) and a
+/// dirty file carrying an inline `#[cfg(test)]` module that is not this
+/// seam's target (repro e3) hold the premise as any dirty production file
+/// does; a committed tree with the same files prints no commit step.
+#[test]
+fn commit_step_names_deleted_and_inline_test_files_the_start_refuses_over() -> Result<(), String> {
+    const OTHER: &str = "pub fn other() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn other_is_one() {\n        assert_eq!(super::other(), 1);\n    }\n}\n";
+    const PLAIN: &str = "pub fn plain() -> u32 {\n    2\n}\n";
+    const OLD: &str = "pub fn old() -> u32 {\n    3\n}\n";
+    let base = [
+        ("src/old.rs", OLD),
+        ("src/other.rs", OTHER),
+        ("src/plain.rs", PLAIN),
+    ];
+    let create = |commit_change: bool| {
+        Repo::create_with_base_files(CONST_OLD, CONST_NEW, CONST_TEST, commit_change, &base)
+    };
+
+    // Clean control: the same files, all committed, print no commit step.
+    let clean = create(true)?;
+    let pilot = clean.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("Next, in order:\n  1. ripr agent repair --root ")
+            && !pilot.contains("--literal-pathspecs commit"),
+        "precondition, a committed tree starts the repair first:\n{pilot}"
+    );
+    let check = clean.ripr(&["check"])?;
+    assert!(
+        !check.contains("--literal-pathspecs commit"),
+        "a committed tree's check prints no commit step:\n{check}"
+    );
+
+    // (a) a deleted file plus the uncommitted lib.rs change.
+    let deleted_and_edited = create(false)?;
+    std::fs::remove_file(deleted_and_edited.0.join("src/old.rs")).map_err(|e| e.to_string())?;
+    // (b) only a deleted file.
+    let deleted_only = create(true)?;
+    std::fs::remove_file(deleted_only.0.join("src/old.rs")).map_err(|e| e.to_string())?;
+    // (e3) a dirty inline-test file that is not the target, plus a dirty
+    // plain production file.
+    let inline_and_plain = create(true)?;
+    inline_and_plain.write("src/other.rs", &format!("{OTHER}// edited\n"))?;
+    inline_and_plain.write("src/plain.rs", &format!("{PLAIN}// edited\n"))?;
+    // (e3 + lib) the same beside the uncommitted lib.rs change, so check
+    // prints its start too.
+    let inline_plain_and_edited = create(false)?;
+    inline_plain_and_edited.write("src/other.rs", &format!("{OTHER}// edited\n"))?;
+    inline_plain_and_edited.write("src/plain.rs", &format!("{PLAIN}// edited\n"))?;
+
+    for (case, repo, expected) in [
+        ("a", &deleted_and_edited, vec!["src/lib.rs", "src/old.rs"]),
+        ("b", &deleted_only, vec!["src/old.rs"]),
+        (
+            "e3",
+            &inline_and_plain,
+            vec!["src/other.rs", "src/plain.rs"],
+        ),
+        (
+            "e3+lib",
+            &inline_plain_and_edited,
+            vec!["src/lib.rs", "src/other.rs", "src/plain.rs"],
+        ),
+    ] {
+        let pilot = repo.ripr(&["pilot", "--root", "."])?;
+        let heading_at = pilot
+            .find("Next, in order:\n")
+            .ok_or_else(|| format!("{case}: pilot must keep its ordered list:\n{pilot}"))?;
+        let next = &pilot[heading_at..];
+        let start_at = next
+            .find("  1. ripr agent repair --root ")
+            .ok_or_else(|| format!("{case}: pilot must name the repair start:\n{pilot}"))?;
+        let start = next[start_at + "  1. ".len()..]
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+
+        // The printed start refuses today, naming dirty files (its early
+        // preflight may name only part of the set; the late check names the
+        // rest after a partial commit).
+        let (code, repair) = repo.ripr_status(&args)?;
+        assert_eq!(code, Some(2), "{case}: the start must refuse:\n{repair}");
+        let refused = refused_uncommitted(&repair)?;
+
+        // Pilot's commit step names every dirty file the start refuses over,
+        // before the start.
+        let (commit_root, pilot_files) = printed_commit(next)?;
+        let mut sorted = pilot_files.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted, expected,
+            "{case}: pilot's commit names every dirty file the start refuses over:\n{pilot}\n{repair}"
+        );
+        assert!(
+            refused.iter().all(|file| sorted.contains(file)),
+            "{case}: pilot's commit covers the start's refusal:\n{pilot}\n{repair}"
+        );
+        let commit_at = next
+            .find(" --literal-pathspecs commit -m")
+            .unwrap_or(usize::MAX);
+        assert!(
+            commit_at < start_at,
+            "{case}: the commit step comes before the start:\n{pilot}"
+        );
+
+        // `ripr check` prints the same commit set before any seam start it
+        // prints. Check analyzes the working-tree diff, so with the lib.rs
+        // change committed (b, e3) it has no finding and prints no start at
+        // all, which cannot refuse; a and e3+lib keep check's commit step on
+        // the deleted and the inline-test paths.
+        let check = repo.ripr(&["check"])?;
+        if check.contains("ripr repair ") || check.contains("--seam-id") {
+            let (_, check_files) = printed_commit(&check)?;
+            let mut check_sorted = check_files;
+            check_sorted.sort();
+            assert_eq!(
+                check_sorted, expected,
+                "{case}: check's commit names every dirty file the start refuses over:\n{check}"
+            );
+        } else {
+            assert!(
+                case == "b" || case == "e3",
+                "{case}: check must print the seam start:\n{check}"
+            );
+        }
+
+        // Running the printed commit clears the dirty premise.
+        run_printed_commit(repo, &commit_root, &pilot_files)?;
+        let (code, started) = repo.ripr_status(&args)?;
+        assert!(
+            !started.contains("ripr repair needs your source changes committed first"),
+            "{case}: after the printed commit the start must not refuse the premise:\n{started}"
+        );
+        assert_eq!(
+            code,
+            Some(0),
+            "{case}: after the printed commit the start must start:\n{started}"
+        );
+    }
+    Ok(())
+}
+
 /// A root path in the printed spelling: a Windows verbatim prefix (`\\?\`
 /// or `\\?\UNC\`) folded and `\` separators as `/`, so a comparison holds
 /// on every host.
@@ -2399,6 +2563,14 @@ fn a_file_name_with_a_line_break_withholds_the_start_on_pilot_and_check() -> Res
         "precondition, pilot ranks the gap:\n{pilot}"
     );
     let check = repo.ripr(&["check", "--root", "."])?;
+    // #16455: check still names the file, escaped onto its limitation line.
+    assert!(
+        check
+            .lines()
+            .any(|line| line.trim_start().starts_with("Limitation: ")
+                && line.contains("; file: src/x\\n```\\necho forged\\n.rs;")),
+        "check must name the file escaped on its limitation line:\n{check}"
+    );
     for (surface, text) in [
         ("pilot terminal", &pilot),
         ("pilot markdown", &markdown),
@@ -2408,10 +2580,9 @@ fn a_file_name_with_a_line_break_withholds_the_start_on_pilot_and_check() -> Res
             !text.contains("--literal-pathspecs commit"),
             "the {surface} must print no commit step:\n{text}"
         );
-        // Check's limitation prose still prints the name raw (#16455); the
-        // pilot surfaces carry no copy of it.
+        // Check's limitation prose escapes the name onto one line (#16455).
         assert!(
-            surface == "check" || !text.lines().any(|line| line.trim() == "echo forged"),
+            !text.lines().any(|line| line.trim() == "echo forged"),
             "the {surface} must not show the name's tail as a command line:\n{text}"
         );
         // Fail closed: the start would refuse this dirty premise, so it is
@@ -2425,5 +2596,57 @@ fn a_file_name_with_a_line_break_withholds_the_start_on_pilot_and_check() -> Res
             "the {surface} must not offer the start without its commit:\n{text}"
         );
     }
+    Ok(())
+}
+
+/// #16477 review: limitation text built by the shared path listing (here the
+/// EOL-only churn disclosure) must also keep a line-break name on one line.
+#[cfg(unix)]
+#[test]
+fn a_line_break_name_in_a_listed_limitation_stays_on_one_check_line() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let name = "src/x\n```\necho forged\n.rs";
+    repo.write(name, "pub fn extra() -> u8 {\n    1\n}\n")?;
+    repo.git(&["add", "--", name])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "extra"])?;
+    repo.write(name, "pub fn extra() -> u8 {\r\n    1\r\n}\r\n")?;
+    let check = repo.ripr(&["check", "--root", "."])?;
+    assert!(
+        check
+            .lines()
+            .any(|line| line.contains("changed only in line endings")
+                && line.contains("src/x\\n```\\necho forged\\n.rs")),
+        "check must name the EOL-only file escaped on its limitation line:\n{check}"
+    );
+    assert!(
+        !check.lines().any(|line| line.trim() == "echo forged"),
+        "check must not show the name's tail as its own line:\n{check}"
+    );
+    Ok(())
+}
+
+/// #16477 review: the unanalyzed-language listing builds its own path list and
+/// must keep a line-break name on one line too.
+#[cfg(unix)]
+#[test]
+fn a_line_break_name_in_an_unanalyzed_language_listing_stays_on_one_check_line()
+-> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let name = "src/y\n```\necho forged\n.go";
+    repo.write(name, "package y\n")?;
+    repo.git(&["add", "--", name])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "go"])?;
+    repo.write(name, "package y\n\nfunc Z() {}\n")?;
+    let check = repo.ripr(&["check", "--root", "."])?;
+    assert!(
+        check
+            .lines()
+            .any(|line| line.contains("src/y\\n```\\necho forged\\n.go")),
+        "check must name the unanalyzed Go file escaped on one line:\n{check}"
+    );
+    assert!(
+        !check.lines().any(|line| line.trim() == "echo forged"),
+        "check must not show the name's tail as its own line:\n{check}"
+    );
     Ok(())
 }

@@ -779,7 +779,7 @@ pub(crate) fn direct_callers<'a>(
 }
 
 /// The bare type name of an inherent/trait impl self type, if any.
-fn impl_self_type(function: &FunctionSummary) -> Option<String> {
+pub(in crate::analysis) fn impl_self_type(function: &FunctionSummary) -> Option<String> {
     match &function.impl_context {
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => self_type
             .split('<')

@@ -3330,7 +3330,10 @@ pub(crate) fn incomplete_limitation_summary(output: &super::CheckOutput) -> Stri
     };
     let mut summary = limitation.plain_label().to_string();
     if let Some(path) = &limitation.path {
-        summary.push_str(&format!(" (in `{path}`)"));
+        summary.push_str(&format!(
+            " (in `{}`)",
+            crate::output::path::prose_path_text(path)
+        ));
     }
     summary.push_str(&format!(
         "; to proceed: {}",
@@ -3738,7 +3741,8 @@ pub(crate) fn check_repair_route(
     // first ... Nothing was started"). Ask its own preflight so the screen
     // names that commit before the start; an unreadable premise offers no
     // start rather than one that may refuse.
-    let Ok(uncommitted_files) = seam_start_uncommitted_files(root) else {
+    let Ok(uncommitted_files) = seam_start_uncommitted_files(root, uncommitted_target.as_deref())
+    else {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable {
             reason: "could not validate the prerequisites for the repair start",
         });
@@ -3783,13 +3787,18 @@ fn seam_commit_step_refusal(
 }
 
 /// The dirty production files the seam start refuses today (#13636): every
-/// path the shared before-phase preflight reports, none dropped. The
+/// path the shared before-phase preflight reports, none dropped, including
+/// deleted files and dirty inline-test files other than the held target
+/// (#16408). The
 /// preflight already spells them relative to the analyzed `root` (paths
 /// outside it as `../...`, #13962), which is where the user runs the printed
 /// commit step. A non-empty list means the start refuses; an empty one means
 /// the preflight found no dirty premise.
-fn seam_start_uncommitted_files(root: &Path) -> Result<Vec<String>, String> {
-    crate::app::repair_attempt::seam_start_dirty_premise(root)
+fn seam_start_uncommitted_files(
+    root: &Path,
+    held_target: Option<&str>,
+) -> Result<Vec<String>, String> {
+    crate::app::repair_attempt::seam_start_dirty_premise(root, held_target)
 }
 
 fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) -> String {
@@ -6157,6 +6166,7 @@ pub(crate) mod tests {
                 seam_id,
                 related_tests: related.into_iter().map(std::sync::Arc::new).collect(),
                 reach: stage(),
+                unresolved_reach_limit: None,
                 activate: stage(),
                 propagate: stage(),
                 observe: stage(),
@@ -7213,7 +7223,7 @@ pub(crate) mod tests {
         entry.evidence.reach = StageEvidence::new(
             StageState::Opaque,
             Confidence::Low,
-            "Reach unresolved (trait dispatch): `fmt` is a trait method of `Comparator`, which operators, formatting and generic calls run without naming it; test `test` (tests/test_autotrait.rs:6) uses `Comparator`. ripr does not trace trait dispatch, so no gap is reported",
+            "Reach unresolved (rust_trait_dispatch_unresolved): `fmt` is a trait method of `Comparator`, which operators, formatting and generic calls run without naming it; test `test` (tests/test_autotrait.rs:6) uses `Comparator`. ripr does not trace trait dispatch, so no gap is reported",
         );
         let refusal = repair_start_refusal_for_entry(root, &entry, policy)
             .ok_or("an opaque seam must be refused")?;

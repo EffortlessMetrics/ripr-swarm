@@ -411,6 +411,12 @@ pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
         })
 }
 
+/// Load the repository configuration for `root`.
+///
+/// This walks from `root` to the discovered `ripr.toml`, parses it and applies
+/// the repository-scoped validation. A failure is returned as the human
+/// display of the structured load failure, so the message names the offending
+/// file and the validation that rejected it.
 pub fn load_for_root(root: &Path) -> Result<RiprConfig, String> {
     load_for_root_failure(root).map_err(|failure| failure.human_display(root, cfg!(windows)))
 }

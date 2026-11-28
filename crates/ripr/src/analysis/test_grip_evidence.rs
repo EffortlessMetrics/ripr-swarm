@@ -26,6 +26,7 @@ mod related_tests;
 pub(crate) mod shared_grips;
 mod snapshot_owner_binding;
 pub(crate) mod summary;
+mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
 mod value_contradiction;
@@ -46,6 +47,7 @@ pub(in crate::analysis) use value_contradiction::{
     fold_owner_body_at, owner_change_visibility, range_change_visibility,
     return_seam_tail_reached_by_call, tuple_branch_reached,
 };
+use whole_value_field_pin::WholeValueFieldPin;
 
 pub(crate) use related_tests::CompactGripContext;
 use related_tests::{
@@ -77,7 +79,7 @@ use crate::analysis::cancellation;
 use crate::{
     domain::{
         Confidence, DiscriminatorShape, MissingDiscriminatorFact, OracleKind, OracleStrength,
-        StageEvidence, StageState, SymbolId, ValueContext,
+        StageEvidence, StageState, StaticLimitKind, SymbolId, ValueContext,
     },
     value_origins::LocatedValueFact as ValueFact,
 };
@@ -100,6 +102,10 @@ pub(crate) struct TestGripEvidence {
     /// Shared records: equal grips across seams are one allocation (#5341).
     pub(crate) related_tests: Vec<Arc<RelatedTestGrip>>,
     pub(crate) reach: StageEvidence,
+    /// Producer-owned unresolved-reach category when reach is `opaque` with a
+    /// named witness (#5492). The reach summary remains a projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unresolved_reach_limit: Option<crate::domain::StaticLimitKind>,
     pub(crate) activate: StageEvidence,
     pub(crate) propagate: StageEvidence,
     pub(crate) observe: StageEvidence,
@@ -128,6 +134,9 @@ impl TestGripEvidence {
     /// Panic and framework uncertainty have a reserved discriminator prefix:
     /// a source identifier mentioned by another stage is not that marker.
     pub(crate) fn names_static_limit(&self, limit: crate::domain::StaticLimitKind) -> bool {
+        if self.unresolved_reach_limit == Some(limit) {
+            return true;
+        }
         if matches!(
             limit,
             crate::domain::StaticLimitKind::RustFrameworkOracleUnresolved
@@ -773,6 +782,7 @@ impl<'index> EvidencePass<'index> {
                     missing_discriminators: Vec::new(),
                     statically_contradicted_related_tests: 0,
                     new_test_target: None,
+                    unresolved_reach_limit: None,
                 }
             })
             .collect();
@@ -1274,6 +1284,8 @@ fn evidence_for_seam_with_context<'a>(
         .map(|(indexed, reason)| (indexed.test, *reason))
         .collect();
     let reach = reach_evidence(seam, &related_reasons, owner_fn, context);
+    let unresolved_reach_limit =
+        unresolved_reach_limit_for_owner(reach.state.clone(), owner_fn, context, &reach.summary);
     let (mut activate, observed_values, mut missing_discriminators) =
         activate_evidence(seam, &related_indexed, context, owner_fn);
     weaken_unselected_arm(
@@ -1410,6 +1422,7 @@ fn evidence_for_seam_with_context<'a>(
         seam_id: seam.id().clone(),
         related_tests,
         reach,
+        unresolved_reach_limit,
         activate,
         propagate,
         observe,
@@ -3286,11 +3299,14 @@ pub(crate) fn compact_evidence_for_seam(
         .iter()
         .filter(|test| test_has_contradicted_assertion(test, owner_fn, context.index))
         .count();
+    let unresolved_reach_limit =
+        unresolved_reach_limit_for_owner(reach.state.clone(), owner_fn, context, &reach.summary);
 
     let mut evidence = TestGripEvidence {
         seam_id: seam.id().clone(),
         related_tests: Vec::new(),
         reach,
+        unresolved_reach_limit,
         activate,
         propagate,
         observe,
@@ -3335,6 +3351,28 @@ pub(crate) fn compact_evidence_for_seam(
     evidence
 }
 
+/// The producer-owned limit kind behind an `opaque` or `weak` reach stage
+/// (#5492). The kind is the reach producer's own answer for the owner, taken
+/// only when the stage summary carries that witness's summary: an `opaque`
+/// reach with another cause (a file outside every module tree, #7426) must not
+/// borrow a witness the stage never named. The summary token is the fallback
+/// when no producer witness exists.
+fn unresolved_reach_limit_for_owner(
+    reach_state: StageState,
+    owner_fn: Option<&FunctionSummary>,
+    context: &CompactGripContext<'_>,
+    reach_summary: &str,
+) -> Option<StaticLimitKind> {
+    match reach_state {
+        StageState::Opaque | StageState::Weak => owner_fn
+            .and_then(|owner| reach_limit::unresolved_reach_evidence(owner, context))
+            .filter(|(summary, _kind)| reach_summary.contains(summary.as_str()))
+            .map(|(_summary, kind)| kind)
+            .or_else(|| reach_limit::summary_limit_kind(reach_summary)),
+        _ => None,
+    }
+}
+
 /// Failed property registration is unknown owner reach, not a missing test.
 /// Ordinary established owner paths remain authoritative independently of the
 /// unsupported property invocation. Both full and compact paths call this.
@@ -3366,6 +3404,9 @@ fn withhold_unverified_property_provider(
         return;
     };
     evidence.reach = StageEvidence::new(StageState::Opaque, Confidence::Low, summary.clone());
+    // The replaced reach names the provider failure, not an earlier witness:
+    // a typed reach limit read from the old summary must not survive (#5492).
+    evidence.unresolved_reach_limit = None;
     for stage in [
         &mut evidence.activate,
         &mut evidence.propagate,
@@ -3778,6 +3819,14 @@ fn activate_evidence(
 /// tests' path (#15233): those inputs, read through a macro whose expansion
 /// is not read, select other arms, so the stage they produced reads unknown,
 /// never the generic `yes` it would otherwise keep.
+///
+/// #15359: a call to the owner runs the `match`, not every arm of it, so an
+/// established activation of an arm also needs one related test whose input
+/// the shared reading sees selecting it. Without one (a guarded arm, a
+/// scrutinee computed inside the owner, an input the reading cannot
+/// resolve) activation is unknown: the arm may run under the tests or not,
+/// and their oracle cannot make it strongly gripped. No missing value is
+/// named, since nothing shows which input the tests lack.
 fn weaken_unselected_arm(
     seam: &RepoSeam,
     related: &[&TestSummary],
@@ -3799,17 +3848,51 @@ fn weaken_unselected_arm(
         related,
         index,
     ) {
-        None => {}
         Some(super::classify::UnselectedArm::Named(fact)) => {
             *activate =
                 StageEvidence::new(StageState::Weak, Confidence::Medium, fact.reason.clone());
             missing.push(fact);
+            return;
         }
         Some(super::classify::UnselectedArm::ReadMacroRebound(summary)) => {
             *activate = StageEvidence::new(StageState::Unknown, Confidence::Low, summary);
+            return;
         }
+        None => {}
+    }
+    // The `match` header seam (`match (a, b) {`) runs whenever the owner
+    // reaches it; only an arm head (`pattern =>`, the seam's normalized
+    // expression) needs a selecting input. A header whose scrutinee holds a
+    // closure with its own `match` does not end in `=>`.
+    let first_line = seam
+        .expression()
+        .lines()
+        .next()
+        .unwrap_or(seam.expression());
+    if seam.expression().trim_end().ends_with("=>")
+        && !super::classify::repo_seam_arm_selected(
+            seam.file(),
+            seam.display_line(),
+            owner,
+            related,
+            index,
+        )
+    {
+        *activate = StageEvidence::new(
+            StageState::Unknown,
+            Confidence::Low,
+            format!(
+                "{ARM_SELECTION_UNREAD_REASON_PREFIX} `{}`: no related test of `{}` is read as passing an input that selects this arm",
+                first_line, owner.name
+            ),
+        );
     }
 }
+
+/// Opens the activation reason of a `match_arm` seam whose related tests
+/// call the owner with no input read as selecting the arm (#15359).
+pub(crate) const ARM_SELECTION_UNREAD_REASON_PREFIX: &str =
+    "No related test input is read as selecting arm";
 
 fn requires_concrete_activation_values(seam: &RepoSeam) -> bool {
     seam.kind() == SeamKind::PredicateBoundary && comparison_operands(seam.expression()).is_some()
@@ -5593,7 +5676,7 @@ fn oracles_match_sink(
             ExpectedSink::SideEffect => {
                 if direct_collection_mutation_receiver(seam.expression()).is_some() {
                     oracle_discriminates_seam_in_test(
-                        seam, oracle, test, owner_fn, index, pin_syntax,
+                        seam, oracle, test, owner_fn, index, pin_syntax, None,
                     )
                 } else {
                     matches!(oracle.kind, OracleKind::MockExpectation)
@@ -5677,6 +5760,7 @@ fn discriminate_evidence(
         );
     }
     let boolean_pin = BooleanBoundaryPin::establish(seam, owner_fn, index);
+    let whole_value_field_pin = WholeValueFieldPin::establish(seam, owner_fn, index);
     let mut best = OracleStrength::None;
     let mut best_matching = OracleStrength::None;
     // The kind match of the best-ranked oracle, kept apart from whether that
@@ -5731,8 +5815,15 @@ fn discriminate_evidence(
             // RIPR-SPEC-0106 (Part B): for ErrorVariant seams, oracle_kind_matches_seam
             // is necessary but not sufficient — the oracle must also structurally pin
             // the seam's specific variant. oracle_discriminates_seam checks both.
-            if oracle_discriminates_seam_in_test(seam, oracle, test, owner_fn, index, pin_syntax)
-                && strength.rank() > best_matching.rank()
+            if oracle_discriminates_seam_in_test(
+                seam,
+                oracle,
+                test,
+                owner_fn,
+                index,
+                pin_syntax,
+                whole_value_field_pin.as_ref(),
+            ) && strength.rank() > best_matching.rank()
             {
                 best_matching = strength;
             }
@@ -5832,7 +5923,7 @@ fn boundary_oracle_paired(
             None,
         );
         let admitted = |test: &TestSummary, oracle: &OracleFact| {
-            oracle_discriminates_seam_in_test(seam, oracle, test, Some(owner), index, syntax)
+            oracle_discriminates_seam_in_test(seam, oracle, test, Some(owner), index, syntax, None)
         };
         let pinned = |test: &TestSummary, oracle: &OracleFact| {
             boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, syntax))
@@ -6080,6 +6171,7 @@ fn oracle_discriminates_seam_in_test(
     owner: Option<&FunctionSummary>,
     index: &RustIndex,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
+    whole_value_field_pin: Option<&WholeValueFieldPin<'_>>,
 ) -> bool {
     if !collection_assertion_admitted(seam, oracle, test, index, pin_syntax) {
         return false;
@@ -6121,6 +6213,11 @@ fn oracle_discriminates_seam_in_test(
     // the fold cannot read) keeps today's credit.
     if branch_gate_withholds(seam, oracle, test, owner, index) {
         return false;
+    }
+    if seam.kind() == SeamKind::FieldConstruction
+        && whole_value_field_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax))
+    {
+        return true;
     }
     oracle_discriminates_seam(seam, oracle)
         || direct_collection_mutation_receiver(seam.expression())
@@ -7158,6 +7255,7 @@ fn best_oracle(
     index: &RustIndex,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
     boolean_pin: Option<&BooleanBoundaryPin<'_>>,
+    whole_value_field_pin: Option<&WholeValueFieldPin<'_>>,
 ) -> (OracleKind, OracleStrength, Option<String>) {
     let mut best_kind = OracleKind::Unknown;
     let mut best_strength = OracleStrength::None;
@@ -7193,8 +7291,9 @@ fn best_oracle(
                 OracleKind::ExactErrorVariant | OracleKind::GuardedResultMatch
             )
             && matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
-            && !oracle_discriminates_seam_in_test(seam, oracle, test, owner_fn, index, pin_syntax)
-        {
+            && !oracle_discriminates_seam_in_test(
+                seam, oracle, test, owner_fn, index, pin_syntax, None,
+            ) {
             OracleStrength::Weak
         } else {
             strength
@@ -7220,7 +7319,15 @@ fn best_oracle(
             best_contradiction = contradiction.clone();
         }
         if seam.kind() == SeamKind::FieldConstruction
-            && oracle_discriminates_seam_in_test(seam, oracle, test, owner_fn, index, pin_syntax)
+            && oracle_discriminates_seam_in_test(
+                seam,
+                oracle,
+                test,
+                owner_fn,
+                index,
+                pin_syntax,
+                whole_value_field_pin,
+            )
             && strength.rank() > best_matching_strength.rank()
         {
             best_matching_strength = strength;

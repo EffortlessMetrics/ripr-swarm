@@ -206,6 +206,7 @@ fn classified_with(
             seam_id: seam.id().clone(),
             related_tests: related_tests.into_iter().map(std::sync::Arc::new).collect(),
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2288,6 +2289,7 @@ fn why_line_uses_static_discriminator_summary_when_no_missing_discriminator() {
             seam_id: seam.id().clone(),
             related_tests: vec![std::sync::Arc::new(related_test())],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2318,6 +2320,7 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             seam_id: seam.id().clone(),
             related_tests: Vec::new(),
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2820,7 +2823,7 @@ fn pilot_premise_probe_runs_only_when_a_repair_start_is_printed() -> Result<(), 
     let probe = with - without;
     let single = {
         let before = crate::git::test_process_spawns();
-        let _ = crate::app::seam_start_premise(context.root);
+        let _ = crate::app::seam_start_premise(context.root, None);
         crate::git::test_process_spawns() - before
     };
     assert_eq!(probe, single, "both surfaces share one probe");

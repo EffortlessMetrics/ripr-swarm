@@ -17,7 +17,7 @@ impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 38] = [
+    pub const ALL: [StaticLimitKind; 39] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -30,6 +30,7 @@ impl StaticLimitKind {
         StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
         StaticLimitKind::RustTransitiveReachUnresolved,
         StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+        StaticLimitKind::RustTraitDispatchUnresolved,
         StaticLimitKind::RustMacroReachUnresolved,
         StaticLimitKind::RustMacroWrappedTestCallUnresolved,
         StaticLimitKind::RustMacroWrappedAssertionUnresolved,
@@ -113,6 +114,11 @@ impl StaticLimitKind {
                 "Call the changed owner directly from a test if tests can name it; if it is a \
                  private helper reached only through the public API, ripr cannot trace that \
                  edge, so it stays unresolved even when the public-API assertion is exact."
+            }
+            StaticLimitKind::RustTraitDispatchUnresolved => {
+                "Call the changed owner directly from a test if tests can name it; if it is a \
+                 trait method tests run only through formatting or comparison syntax, ripr cannot \
+                 trace that dispatch, so the limitation can remain even when the assertion is exact."
             }
             StaticLimitKind::RustMacroReachUnresolved => {
                 "Call the changed owner directly from a plain `#[test]` body if tests can name \
@@ -372,35 +378,36 @@ mod tests {
                 StaticLimitKind::CrossLanguageOracleVisibilityUnresolved => 9,
                 StaticLimitKind::RustTransitiveReachUnresolved => 10,
                 StaticLimitKind::RustIntegrationPublicApiPathUnresolved => 11,
-                StaticLimitKind::RustMacroReachUnresolved => 12,
-                StaticLimitKind::RustMacroWrappedTestCallUnresolved => 13,
-                StaticLimitKind::RustMacroWrappedAssertionUnresolved => 14,
-                StaticLimitKind::RustValuePropagationUnresolved => 15,
-                StaticLimitKind::RustFieldMatchSelectorUnresolved => 16,
-                StaticLimitKind::RustSubprocessBinaryReachUnresolved => 17,
-                StaticLimitKind::WrapperErrorBindingUnresolved => 18,
-                StaticLimitKind::PythonTransitiveReachUnresolved => 19,
-                StaticLimitKind::RustAssertionContextUnresolved => 20,
-                StaticLimitKind::RustLogCaptureUnresolved => 21,
-                StaticLimitKind::RustPanicOutcomeUnresolved => 22,
-                StaticLimitKind::RustDebugAssertionProfileUnresolved => 23,
-                StaticLimitKind::RustCallFactBudget => 24,
-                StaticLimitKind::RustFrameworkOracleUnresolved => 25,
-                StaticLimitKind::RustPinnedShapeUnresolved => 26,
-                StaticLimitKind::RustImplicitCallUnresolved => 27,
-                StaticLimitKind::RustIndirectOwnerCallUnresolved => 28,
-                StaticLimitKind::RustObserverDispatchUnresolved => 29,
-                StaticLimitKind::RustCallerLoopSelectorUnresolved => 30,
-                StaticLimitKind::ProofHarnessNotEvaluated => 31,
-                StaticLimitKind::RustInherentReceiverUnestablished => 32,
-                StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 33,
-                StaticLimitKind::TypescriptWorkspaceReadLimited => 34,
-                StaticLimitKind::RustFutureNeverPolled => 35,
-                StaticLimitKind::ActivationBoundaryInputUnresolved => 36,
-                StaticLimitKind::RustGatedDoctestUnread => 37,
+                StaticLimitKind::RustTraitDispatchUnresolved => 12,
+                StaticLimitKind::RustMacroReachUnresolved => 13,
+                StaticLimitKind::RustMacroWrappedTestCallUnresolved => 14,
+                StaticLimitKind::RustMacroWrappedAssertionUnresolved => 15,
+                StaticLimitKind::RustValuePropagationUnresolved => 16,
+                StaticLimitKind::RustFieldMatchSelectorUnresolved => 17,
+                StaticLimitKind::RustSubprocessBinaryReachUnresolved => 18,
+                StaticLimitKind::WrapperErrorBindingUnresolved => 19,
+                StaticLimitKind::PythonTransitiveReachUnresolved => 20,
+                StaticLimitKind::RustAssertionContextUnresolved => 21,
+                StaticLimitKind::RustLogCaptureUnresolved => 22,
+                StaticLimitKind::RustPanicOutcomeUnresolved => 23,
+                StaticLimitKind::RustDebugAssertionProfileUnresolved => 24,
+                StaticLimitKind::RustCallFactBudget => 25,
+                StaticLimitKind::RustFrameworkOracleUnresolved => 26,
+                StaticLimitKind::RustPinnedShapeUnresolved => 27,
+                StaticLimitKind::RustImplicitCallUnresolved => 28,
+                StaticLimitKind::RustIndirectOwnerCallUnresolved => 29,
+                StaticLimitKind::RustObserverDispatchUnresolved => 30,
+                StaticLimitKind::RustCallerLoopSelectorUnresolved => 31,
+                StaticLimitKind::ProofHarnessNotEvaluated => 32,
+                StaticLimitKind::RustInherentReceiverUnestablished => 33,
+                StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 34,
+                StaticLimitKind::TypescriptWorkspaceReadLimited => 35,
+                StaticLimitKind::RustFutureNeverPolled => 36,
+                StaticLimitKind::ActivationBoundaryInputUnresolved => 37,
+                StaticLimitKind::RustGatedDoctestUnread => 38,
             }
         }
-        const COUNT: usize = 38;
+        const COUNT: usize = 39;
         assert_eq!(StaticLimitKind::ALL.len(), COUNT);
         let ordinals: Vec<usize> = StaticLimitKind::ALL.iter().copied().map(ordinal).collect();
         assert_eq!(
