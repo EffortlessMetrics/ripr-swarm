@@ -12,6 +12,27 @@ historical currentness, incomplete receipt status and fail-closed
 first-action routing remain the same. No other fixture output is
 regenerated.
 
+## Pending — corpus cache generation 1.228 for whole-value repo field grip (#7894)
+
+Repo field discrimination now reuses the bounded whole-value field pin beside
+legacy token matching, which bumps the analyzer cache schema to 1.228. Move the
+portable unchanged-attempt snapshots to 1.228, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain the same. No other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.230 for both readings on one base (#16400, #7894)
+
+Merging main's whole-value repo field grip (#7894) onto the path-qualified pin
+and peeled bool payload reading (#16400) composes the two semantic changes, so
+the analyzer cache schema takes 1.230 (sharded and compact 0.232). Move the
+portable unchanged-attempt snapshots to 1.230, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain the same. No other fixture output is regenerated.
+
 ## Pending — corpus cache generation 1.226 for binary crate roots in macro visibility (#10298)
 
 Macro visibility now reads a file directly in `src/bin/` as a binary crate
