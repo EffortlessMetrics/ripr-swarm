@@ -748,6 +748,15 @@ fn a_table_in_a_manifest_named_root_reads_like_the_hand_written_test() -> Result
             ),
         ),
         (
+            "mounted by a raw path",
+            "integration/suite.rs",
+            suite.clone(),
+            (
+                "tests/other.rs",
+                "#[r#path = \"../integration/suite.rs\"]\nmod mounted;\n",
+            ),
+        ),
+        (
             "named main.rs mounted by path",
             "integration/main.rs",
             main_suite.clone(),
@@ -770,6 +779,28 @@ fn a_table_in_a_manifest_named_root_reads_like_the_hand_written_test() -> Result
             "{label}: {refused:?}"
         );
     }
+
+    // A named root beside the package's build script reads its children
+    // there, unless `build.rs` declares it as a module of its own.
+    let beside_build = |build: Option<&str>| {
+        let mut files = vec![
+            ("suite.rs", "mod common;\nmod cases;\n".to_string()),
+            ("common.rs", exported_table()),
+            (
+                "cases.rs",
+                format!("{USE_GATE}use crate::gate_table;\n{BOUNDARY_ROWS}"),
+            ),
+            ("Cargo.toml", manifest("test", "suite", "suite.rs")),
+        ];
+        files.extend(build.map(|source| ("build.rs", source.to_string())));
+        files
+    };
+    let credited = TempRepo::create(&beside_build(Some("fn main() {}\n")))?.predicate()?;
+    assert_eq!(credited.class, ExposureClass::Exposed, "{credited:?}");
+    let refused =
+        TempRepo::create(&beside_build(Some("mod suite;\nfn main() {}\n")))?.predicate()?;
+    assert!(refused.related_tests.is_empty(), "{refused:?}");
+    assert_ne!(refused.class, ExposureClass::Exposed, "{refused:?}");
 
     // Refused: no manifest entry names the file, or the manifest names
     // another file.

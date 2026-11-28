@@ -814,13 +814,18 @@ impl MacroVisibility {
                 }
             }
         }
-        // A manifest-named root declares its children beside it too.
-        candidates.extend(
-            self.declared_roots
-                .iter()
-                .filter(|root| root.parent() == Some(location))
-                .cloned(),
-        );
+        // A manifest-named root declares its children beside it too, and so
+        // can the package's build script that sits beside it.
+        let named_roots_here: Vec<PathBuf> = self
+            .declared_roots
+            .iter()
+            .filter(|root| root.parent() == Some(location))
+            .cloned()
+            .collect();
+        if !named_roots_here.is_empty() {
+            candidates.insert(location.join("build.rs"));
+        }
+        candidates.extend(named_roots_here);
         if let (Some(grandparent), Some(name)) = (location.parent(), location.file_name()) {
             candidates.insert(grandparent.join(Path::new(name).with_extension("rs")));
         }
@@ -937,8 +942,11 @@ fn may_mount_file_named(source: &str, file_name: &str) -> bool {
             return false;
         }
         // Attribute argument position: `#[path`, or `path` after `(` or `,`
-        // as in `cfg_attr(test, path = …)`.
-        let before = source[..start].trim_end_matches(is_lexer_whitespace);
+        // as in `cfg_attr(test, path = …)`. rustc reads the raw `r#path`
+        // as the same attribute.
+        let before = &source[..start];
+        let before = before.strip_suffix("r#").unwrap_or(before);
+        let before = before.trim_end_matches(is_lexer_whitespace);
         let direct = before.ends_with('[') || ends_in_comment_or_unicode(before, true);
         if !direct && !before.ends_with(['(', ',']) {
             return false;
@@ -1654,6 +1662,8 @@ mod tests {
             "#[path = r\"..\\bin\\tool.rs\"]\nmod mounted;\n",
             "#[path = \"../bin/Tool.RS\"]\nmod mounted;\n",
             "#[cfg_attr(test, path = \"tool.rs\")]\nmod mounted;\n",
+            "#[r#path = \"tool.rs\"]\nmod mounted;\n",
+            "#[cfg_attr(test, r#path = \"tool.rs\")]\nmod mounted;\n",
             "macro_rules! m { ($f:literal) => { #[path = $f] mod mounted; }; }\n",
         ] {
             assert!(may_mount_file_named(source, "tool.rs"), "{source}");
@@ -1667,6 +1677,7 @@ mod tests {
             "#[serde(path = some::module)]\nstruct S;\n",
             "#[path = \"\\x6Fther.rs\"]\nmod mounted;\n",
             "#[path = \"a\\\"tool.rs\"]\nmod mounted;\n",
+            "#[xr#path = \"tool.rs\"]\nmod mounted;\n",
         ] {
             assert!(!may_mount_file_named(source, "tool.rs"), "{source}");
         }
