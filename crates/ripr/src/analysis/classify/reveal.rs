@@ -2536,33 +2536,7 @@ fn analyze_related_assertions(
             (error_construction_variant.as_deref() != Some(removed)).then(|| removed.to_string())
         })
         .flatten();
-    // A plain return's shared tokens survive the edit and cannot confirm it.
-    // Association keeps the full token set; producer-bound return/field/effect
-    // witnesses retain their existing authority. No-before probes keep the
-    // prior lexical behavior.
-    let delta_tokens = probe
-        .before
-        .as_deref()
-        .filter(|before| {
-            !before.trim().is_empty()
-                && matches!(probe.family, ProbeFamily::ReturnValue)
-                && changed_literal_fields(probe).is_none()
-        })
-        .map(|before| {
-            let mut before_tokens = extract_identifier_tokens(before);
-            before_tokens.extend(
-                super::value_transfer::fold_literal_integer(before)
-                    .into_iter()
-                    .flat_map(|folded| extract_identifier_tokens(&folded)),
-            );
-            probe_tokens
-                .iter()
-                .filter(|token| !before_tokens.contains(token))
-                .cloned()
-                .collect::<Vec<_>>()
-        });
     let match_context = RevealMatchContext {
-        confirmation_tokens: delta_tokens.as_deref(),
         probe_tokens: &probe_tokens,
         effect_literals: &effect_literals,
         match_arm_variants: &match_arm_variants,
@@ -3470,7 +3444,14 @@ fn analyze_related_assertions(
                     || recording_double_read
                     || field_collection_read
                     || collection_argument_read
-                    || out_parameter_confirmed;
+                    || out_parameter_confirmed
+                    // RIPR-SPEC-0094 (#6297, #7063): a test related only by
+                    // file or module proximity that calls something the index
+                    // shows may run the owner keeps the sink identity its
+                    // confirmation already relies on. Proximity with no reach
+                    // evidence stays unresolved.
+                    || (is_proximity_only(*reason)
+                        && (return_admission.proximity_may_reach_owner)(test));
                 // Keep strength, kind, and confirmation on one assertion.
                 // An equally strong confirmed oracle wins over an unrelated
                 // one regardless of encounter order; a weaker oracle cannot.
@@ -3791,8 +3772,6 @@ fn identifier_names_error_observer(token: &str) -> bool {
 /// (grouped so the per-assertion matcher stays under the argument limit).
 struct RevealMatchContext<'a> {
     probe_tokens: &'a [String],
-    /// ReturnValue lexical confirmation only; association uses all probe tokens.
-    confirmation_tokens: Option<&'a [String]>,
     effect_literals: &'a [String],
     match_arm_variants: &'a [String],
     match_arm_literals: &'a [String],
@@ -4859,7 +4838,6 @@ fn assertion_matches_probe_detail_with_literals(
 ) -> (bool, bool) {
     let RevealMatchContext {
         probe_tokens,
-        confirmation_tokens,
         effect_literals,
         match_arm_variants,
         match_arm_literals,
@@ -4920,14 +4898,10 @@ fn assertion_matches_probe_detail_with_literals(
         .then(|| crate::analysis::extract::assertion_oracle_text(&assertion.text))
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
-    let confirming_token_match = confirmation_tokens
-        .unwrap_or(probe_tokens)
-        .iter()
-        .any(|token| {
-            probe_tokens.contains(token)
-                && contains_as_whole_word(confirmation_text, token)
-                && (owner_bound || !owner_scoped_tokens.contains(token))
-        });
+    let confirming_token_match = probe_tokens.iter().any(|token| {
+        contains_as_whole_word(confirmation_text, token)
+            && (owner_bound || !owner_scoped_tokens.contains(token))
+    });
     let effect_literal_match = !effect_literals.is_empty()
         && rust_string_literals(&assertion.text)
             .iter()
@@ -5179,7 +5153,6 @@ fn assertion_matches_probe_detail(
     assertion_matches_probe_detail_with_literals(
         &RevealMatchContext {
             probe_tokens,
-            confirmation_tokens: None,
             effect_literals: &[],
             match_arm_variants,
             match_arm_literals,
@@ -10093,7 +10066,6 @@ mod tests {
         ] {
             let context = RevealMatchContext {
                 probe_tokens: &empty,
-                confirmation_tokens: None,
                 effect_literals: &empty,
                 match_arm_variants: &empty,
                 match_arm_literals: &pattern_literals,
