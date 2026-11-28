@@ -5694,6 +5694,19 @@ impl OwnerReturnPin {
     /// resolves to, so a value neither version computes is refused for an
     /// associated owner as it is for a free function; a trailing `.unwrap()`
     /// is dropped as before.
+    /// #7894 review: the bare owner call a whole-value field refusal
+    /// evaluates. `awaited_call_shape` admitted `helper(owner(..))` only for a
+    /// verified polling helper, so the call inside is the owner call itself.
+    fn polled_call_text<'a>(&self, call: &'a str) -> &'a str {
+        let call = call.trim();
+        let call = if self.awaited {
+            super::poll_helper::strip_helper_call(call, &self.poll_helpers).unwrap_or(call)
+        } else {
+            call
+        };
+        self.closed_call_text(call).trim_end_matches(".await")
+    }
+
     fn closed_call_text<'a>(&self, call: &'a str) -> &'a str {
         let call = call.trim();
         match &self.call {
@@ -7464,12 +7477,9 @@ impl OwnerReturnPin {
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
             && let Some(pinned) = gate.pinned_field_text(expected)
             // An awaited call evaluates like its bare call, as in the
-            // #12716 check above.
-            && closed.provably_unpinned(
-                &self.name,
-                self.closed_call_text(&call).trim_end_matches(".await"),
-                &pinned,
-            )
+            // #12716 check above, and so does a verified polling helper's
+            // `helper(owner(..))` (#7894 review).
+            && closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
         {
             return false;
         }

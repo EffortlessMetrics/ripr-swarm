@@ -526,3 +526,28 @@ fn repo_field_seam_withholds_an_unwrapped_pinned_value_the_owner_does_not_comput
     }
     Ok(())
 }
+
+#[test]
+fn repo_field_seam_withholds_a_polled_pinned_value_the_owner_does_not_compute() -> Result<(), String>
+{
+    // #7894 review: an async owner reached through a dependency-free polling
+    // helper. The field refusal reads the bare `build(3)` inside `run(..)`.
+    // Guard only: the poll-helper verifier also refuses a file holding a
+    // derive, so this shape earns no strong credit for any value today.
+    let helper = "use std::future::Future;\nuse std::pin::pin;\nuse std::task::{Context, Poll, Waker};\nfn run<F: Future>(fut: F) -> F::Output {\nlet mut fut = pin!(fut);\nlet mut cx = Context::from_waker(Waker::noop());\nloop {\nif let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {\nreturn v;\n}\n}\n}\n";
+    for value in [4, 5, 99] {
+        let label = format!("repo_polled_{value}");
+        let polled = source(&format!(
+            "let actual = run(build(3));\nlet expected = Config {{ retries: {value}, name: \"x\".into() }};\nassert_eq!(actual, expected);"
+        ))?
+        .replacen("pub fn build", "pub async fn build", 1)
+        .replacen("use super::*;\n", &format!("use super::*;\n{helper}"), 1);
+        assert!(polled.contains("pub async fn build"), "{label}: premise");
+        runtime(&polled, value != 4, &label)?;
+        if value != 4 {
+            let grip = repo_field_grip(&polled, &label)?;
+            assert_ne!(grip, "strongly_gripped", "{label}");
+        }
+    }
+    Ok(())
+}
