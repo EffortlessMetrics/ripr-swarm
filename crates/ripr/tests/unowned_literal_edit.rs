@@ -145,7 +145,8 @@ fn relations(finding: &Value) -> Vec<&str> {
 #[test]
 fn a_help_table_copy_edit_is_withheld_not_a_gap() -> Result<(), String> {
     let (json, found) = checked(&source(UNRELATED_ASSERTION), Some(SUMMARY_BEFORE), SUMMARY)?;
-    // The summary counts are what the agent header's gap count is built from.
+    // No finding is left in a gap class. The agent header's `gaps=` counts
+    // by the same classes; its rendered line is not pinned here.
     let summary = &json["summary"];
     assert_eq!(summary["weakly_exposed"], 0, "{summary}");
     assert_eq!(summary["reachable_unrevealed"], 0, "{summary}");
