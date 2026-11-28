@@ -46,3 +46,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — invisible_change_wrapped_bool_payload (5)
+
+Reason:
+RIPR-SPEC-0185: adopt the #16468 weak-legend wording in this new fixture after merging main
+
+Command:
+`cargo xtask goldens bless invisible_change_wrapped_bool_payload --reason "..."`
+
+Updated:
+- `expected/human.txt`
