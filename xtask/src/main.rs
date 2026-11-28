@@ -672,6 +672,7 @@ const PRECOMMIT_GATE_COMMANDS: &[&str] = &[
     "check-ripr-agent-disposition",
     "check-proof-packs",
     "check-release-targets",
+    "check-package-content",
     "check-dependencies",
     "check-process-policy",
     "check-network-policy",
@@ -816,6 +817,7 @@ fn precommit_policy_remaining(
     check_ripr_agent_disposition()?;
     check_proof_packs()?;
     check_release_targets()?;
+    check_package_content()?;
     check_dependencies()?;
     if !collect_all {
         check_process_policy()?;
@@ -1894,6 +1896,7 @@ fn run_policy_checks() -> Result<(), String> {
     check_generated_clean()?;
     check_proof_packs()?;
     check_release_targets()?;
+    check_package_content()?;
     check_dependencies()?;
     check_process_policy()?;
     check_network_policy()?;
@@ -5983,7 +5986,7 @@ fn receipts_report_markdown(
 }
 
 fn precommit_report_body() -> String {
-    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- `cargo fmt --check`\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
+    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- `cargo fmt --check`\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-package-content`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
 }
 
 /// Compose the check-pr report for either terminal state (#3036). One
@@ -14676,6 +14679,9 @@ fn check_architecture() -> Result<(), String> {
     // #2958: ratchet against new inline consumer evidence-state literals.
     violations.extend(policy::evidence_state_literals::violations(&files)?);
 
+    // #15193: ratchet against new inline test modules in the published crates.
+    violations.extend(policy::inline_test_modules::violations(&files)?);
+
     // RIPR-SPEC-0087 §8 (issue #2028): repair-packet authority coupling guard.
     for file in &files {
         if !file.starts_with("crates/ripr/src/") || !file.ends_with(".rs") {
@@ -15037,6 +15043,24 @@ mod architecture_rule_tests {
     }
 }
 
+/// Reads every Rust file under `scan_root` and returns the out-of-line test
+/// files and directories `rust_region_scan::out_of_line_test_exemptions`
+/// derives from their module declarations (#15193).
+fn out_of_line_test_files(
+    files: &[String],
+    scan_root: &str,
+) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let mut sources = Vec::new();
+    for file in files {
+        if file.starts_with(scan_root) && file.ends_with(".rs") {
+            sources.push((file.clone(), read_text_lossy(Path::new(file))?));
+        }
+    }
+    Ok(rust_region_scan::out_of_line_test_exemptions(
+        files, &sources,
+    ))
+}
+
 /// #3534: Rust source-role authority. Producer modules derive source role
 /// from Cargo target declarations, role configuration, test-defining
 /// attributes, cfg predicates, harness registrations, and composition
@@ -15067,12 +15091,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// the reason it is not a role authority. New entries need the reason in
     /// the surrounding code and a review that the check stays display- or
     /// identity-scoped.
-    const ALLOWED_SITE_PATTERNS: [(&str, &str, &str); 9] = [
-        (
-            "crates/ripr/src/output/related_test_role_tests.rs",
-            "\"#[cfg(test)]\"",
-            "#5563 source-text guard strips test modules from production text it scans for miss-based eligibility; it decides no analysis role",
-        ),
+    const ALLOWED_SITE_PATTERNS: [(&str, &str, &str); 6] = [
         (
             "crates/ripr/src/output/review_comments/placement.rs",
             "starts_with(\"tests",
@@ -15102,16 +15121,6 @@ fn check_rust_source_role_authority() -> Result<(), String> {
             "crates/ripr/src/analysis/classify/related_tests.rs",
             "starts_with(\"tests",
             "package_prefix/package_scope derive package identity from paths, which the source-role contract explicitly permits; they do not classify role",
-        ),
-        (
-            "crates/ripr/src/analysis/classify/owner_pin/tests.rs",
-            "\"#[cfg(test)]\"",
-            "owner-pin collectability preservation fixture in the cfg(test)-gated tests module; source spelling is input data, while cfg_predicates owns the production availability decision (#4478)",
-        ),
-        (
-            "crates/ripr/src/lsp/tests.rs",
-            "\"#[cfg(test)]\"",
-            "LSP test fixtures split source text on the attribute spelling; the string is test data, not a role decision",
         ),
     ];
     /// Rules: (pattern, owner guidance). Patterns are matched as plain
@@ -15182,10 +15191,17 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     ];
 
     let files = tracked_files()?;
+    // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
+    // Such a file is test code as a whole, exactly like the interior of the
+    // inline module it replaces, so it gets the same exemption.
+    let (test_files, test_dirs) = out_of_line_test_files(&files, SCAN_ROOT)?;
     let mut violations = Vec::new();
     let mut fallbacks = Vec::new();
     for file in &files {
         if !file.starts_with(SCAN_ROOT) || !file.ends_with(".rs") {
+            continue;
+        }
+        if test_files.contains(file) || test_dirs.iter().any(|dir| file.starts_with(dir.as_str())) {
             continue;
         }
         if OUT_OF_SCOPE_PREFIXES
