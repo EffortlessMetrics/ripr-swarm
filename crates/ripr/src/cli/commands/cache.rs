@@ -20,7 +20,8 @@ Usage: ripr cache export [--root PATH] --out NEW_DIRECTORY
 
 Copy a qualified current-input cache snapshot, excluding historical keys,
 unreferenced shards, fingerprint mappings and staging files. The live cache
-is never changed. Run repo exposure or repo badge analysis first.
+is never changed. Run `ripr check --format repo-exposure-summary-json`
+first (same --root).
 
   --root PATH   Analyzed root, preserving the spelling supplied to check.
                 Default: the same implicit workspace resolution as check.
@@ -215,7 +216,7 @@ fn cache_dir_for_current_dir(
     } else {
         let current_dir = std::fs::canonicalize(current_dir).map_err(|error| {
             format!(
-                "resolve cache workspace root from {} failed: {error}",
+                "resolve cache workspace root from {} failed: {error}; check that the current directory exists and you can read it, or pass `--root <dir>`",
                 current_dir.display()
             )
         })?;
@@ -697,7 +698,14 @@ fn run_status(args: &[String]) -> Result<(), String> {
     }
 
     let (root, is_json) = parse_status_args(args)?;
-    let cache_dir = resolve_cache_dir(root.as_deref())?;
+    // #15260: under `--json` an unusable `--root` is the shared refusal
+    // document on stdout, like its sibling commands, not prose alone.
+    let cache_dir = resolve_cache_dir(root.as_deref()).map_err(|message| {
+        let token = root
+            .as_deref()
+            .map(|root| root.to_string_lossy().into_owned());
+        crate::cli::usage_refusal::input_unusable(token.as_deref(), &message)
+    })?;
     let (inspect_dir, real_dir) = resolve_status_base(&cache_dir);
     let status = inspect_cache_root(&inspect_dir);
     // Read separately from the status, so a cache created in between could
@@ -896,8 +904,29 @@ mod tests {
 
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+    /// A working directory that cannot be canonicalized names the fix
+    /// instead of stopping at the OS error (#16019).
+    #[test]
+    fn unresolvable_current_dir_names_the_fix() -> Result<(), String> {
+        let missing = std::env::temp_dir()
+            .join(format!("ripr-cache-absent-{}", std::process::id()))
+            .join("cwd");
+        let error = match cache_dir_for_current_dir(&missing, Err(std::env::VarError::NotPresent)) {
+            Ok(dir) => return Err(format!("missing directory resolved to {dir:?}")),
+            Err(error) => error,
+        };
+        let wanted =
+            "; check that the current directory exists and you can read it, or pass `--root <dir>`";
+        if error.starts_with("resolve cache workspace root from ") && error.ends_with(wanted) {
+            Ok(())
+        } else {
+            Err(format!("unexpected refusal: {error}"))
+        }
+    }
+
     // #7487: the clear refusal for a symlink alias names the real directory
     // through the shared human renderer, not the verbatim `\\?\` spelling.
+
     #[test]
     fn symlink_refusal_detail_strips_windows_verbatim_prefix() {
         let verbatim = PathBuf::from(format!(r"\\?\{}\work\target\ripr\cache", "F:"));
