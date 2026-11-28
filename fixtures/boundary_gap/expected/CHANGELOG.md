@@ -1,16 +1,17 @@
 # Golden Output Changes
 
-## Pending — corpus cache generation 1.227 for qualified pins and peeled bool payloads (#16400)
+## Pending — corpus cache generation 1.226 for binary crate roots in macro visibility (#10298)
 
-A path-qualified pin such as `mycrate::fee(4)` is now read as unpinned, and a
-bool payload peeled from `Some`, `Ok` or `Err` is now compared, which changes
-classified output for those shapes and bumps the analyzer cache schema to
-1.227. Move the portable unchanged-attempt snapshots to 1.227, recompute the
-`raw_json_placeholder_v1` artifact content commitment, then the dependent
-verify commitments and receipt byte hashes. Weak grip, unchanged movement,
-historical currentness, incomplete receipt status and fail-closed
-first-action routing remain the same. No other fixture output is
-regenerated.
+Macro visibility now reads a file directly in `src/bin/` as a binary crate
+root, so a test-table generator that `src/bin/<name>.rs` imports with
+`#[macro_use] mod common;` from `src/bin/common/mod.rs` reaches its rows,
+which bumps the analyzer cache schema to 1.226. Move the portable
+unchanged-attempt snapshots to 1.226, recompute
+the `raw_json_placeholder_v1` artifact content commitment, then the
+dependent verify commitments and receipt byte hashes. Weak grip, unchanged
+movement, historical currentness, incomplete receipt status and
+fail-closed first-action routing remain the same. No other fixture output
+is regenerated.
 
 ## Pending — corpus cache generation 1.225 for the producer-owned reach limit (#5492)
 
