@@ -77,6 +77,9 @@ pub(crate) struct MacroVisibility {
     /// reached by that file's `use crate::name;` (assertion wrappers, #12886).
     /// The test-generator expander calls at item position and keeps `false`.
     fn_nested_calls: bool,
+    /// Crate roots the manifests name with `path = ...` (#10298), read like
+    /// the layout roots in `tests/` or `src/bin/`.
+    declared_roots: BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -143,6 +146,7 @@ impl Clone for MacroVisibility {
             path_mounts: SyncMemo::default(),
             exports: OnceLock::new(),
             fn_nested_calls: self.fn_nested_calls,
+            declared_roots: self.declared_roots.clone(),
         }
     }
 }
@@ -370,7 +374,15 @@ impl MacroVisibility {
             path_mounts: SyncMemo::default(),
             exports: OnceLock::new(),
             fn_nested_calls: false,
+            declared_roots: BTreeSet::new(),
         }
+    }
+
+    /// The same resolver, also reading `roots` (workspace-relative, as the
+    /// manifests name them with `path = ...`) as crate roots (#10298).
+    pub(crate) fn with_declared_roots(mut self, roots: BTreeSet<PathBuf>) -> Self {
+        self.declared_roots = roots;
+        self
     }
 
     /// The `macro_rules!` items `file` sees from other files, or nothing.
@@ -503,6 +515,12 @@ impl MacroVisibility {
     fn crate_root(&self, file: &Path) -> Option<PathBuf> {
         let mut current = file.to_path_buf();
         for _ in 0..=CRATE_ROOT_DEPTH {
+            // A manifest-named root is a crate of its own; one that a file
+            // may also declare as a module is compiled in two crates, whose
+            // macros differ, so its crate is unknown.
+            if self.declared_roots.contains(&current) {
+                return (!self.may_be_declared(&current)).then_some(current);
+            }
             // A declaration decides first: `src/commands/build.rs` declared
             // by `mod build;` is a module, not a crate root.
             match self.parent(&current) {
@@ -519,9 +537,13 @@ impl MacroVisibility {
     }
 
     /// A root file nothing declares: `lib.rs`, `main.rs`, `build.rs` (not
-    /// inside a `src` tree, where it is a module), or a file directly in
-    /// `tests`, `benches`, `examples` or `src/bin`.
+    /// inside a `src` tree, where it is a module), a file directly in
+    /// `tests`, `benches`, `examples` or `src/bin`, or a target a manifest
+    /// names with `path = ...`.
     fn is_crate_root(&self, file: &Path) -> bool {
+        if self.declared_roots.contains(file) {
+            return true;
+        }
         match file.file_name().and_then(|name| name.to_str()) {
             // `src/lib.rs`, `src/main.rs` and `src/bin/<name>/main.rs`; a
             // `lib.rs` deeper in a tree is a module that `mod lib;` names.
@@ -648,6 +670,12 @@ impl MacroVisibility {
         let Some((parent, offset)) = self.parent(file) else {
             return;
         };
+        // A manifest-named root that a module also declares sees the
+        // parent's macros only in that other crate.
+        if self.declared_roots.contains(file) {
+            walk.refused = true;
+            return;
+        }
         if depth >= MAX_DEPTH {
             walk.refused = true;
             return;
@@ -786,6 +814,18 @@ impl MacroVisibility {
                 }
             }
         }
+        // A manifest-named root declares its children beside it too, and so
+        // can the package's build script that sits beside it.
+        let named_roots_here: Vec<PathBuf> = self
+            .declared_roots
+            .iter()
+            .filter(|root| root.parent() == Some(location))
+            .cloned()
+            .collect();
+        if !named_roots_here.is_empty() {
+            candidates.insert(location.join("build.rs"));
+        }
+        candidates.extend(named_roots_here);
         if let (Some(grandparent), Some(name)) = (location.parent(), location.file_name()) {
             candidates.insert(grandparent.join(Path::new(name).with_extension("rs")));
         }
@@ -799,12 +839,13 @@ impl MacroVisibility {
     /// so the answer never recurses through `child_file`. Only `false`
     /// confirms a root-directory file as a crate root.
     fn may_be_declared(&self, file: &Path) -> bool {
-        // `src/bin/build.rs` or `src/bin/main.rs` has no module identity of
-        // its own, but a sibling's `mod build;` can still name it.
+        // `src/bin/build.rs` or `src/bin/main.rs`, or a manifest-named
+        // `lib.rs`/`main.rs`, has no module identity of its own, but a
+        // sibling's `mod build;` or a `#[path]` can still name it.
         let Some((name, location)) = module_identity(file).or_else(|| {
-            let directory = file
-                .parent()
-                .filter(|directory| is_root_directory(directory))?;
+            let directory = file.parent().filter(|directory| {
+                is_root_directory(directory) || self.declared_roots.contains(file)
+            })?;
             let stem = file.file_stem()?.to_str()?;
             Some((stem.to_string(), directory.to_path_buf()))
         }) else {
@@ -813,9 +854,12 @@ impl MacroVisibility {
         if self.attributed_elsewhere(&name, file) {
             return true;
         }
-        // A file directly in a root directory is confirmed as a crate root
-        // only when no `#[path]` can mount it under a different name either.
-        if file.parent().is_some_and(is_root_directory) && self.path_mounted_elsewhere(file) {
+        // A file directly in a root directory, or one a manifest names, is
+        // confirmed as a crate root only when no `#[path]` can mount it under
+        // a different name either.
+        if (file.parent().is_some_and(is_root_directory) || self.declared_roots.contains(file))
+            && self.path_mounted_elsewhere(file)
+        {
             return true;
         }
         self.declarer_candidates(&location)
@@ -844,7 +888,10 @@ impl MacroVisibility {
             declarer.file_name().and_then(|name| name.to_str()),
             Some("lib.rs" | "main.rs" | "mod.rs" | "build.rs")
         );
-        let in_root_directory = is_root_directory(directory);
+        // A manifest-named root reads its children beside it, like a file
+        // directly in a root directory.
+        let in_root_directory =
+            is_root_directory(directory) || self.declared_roots.contains(declarer);
         // A file in a root directory that no module declares is a crate
         // root, whose children rustc reads only beside it (#10298). The
         // check reads declarations without resolving them, since `parent`
@@ -895,8 +942,11 @@ fn may_mount_file_named(source: &str, file_name: &str) -> bool {
             return false;
         }
         // Attribute argument position: `#[path`, or `path` after `(` or `,`
-        // as in `cfg_attr(test, path = …)`.
-        let before = source[..start].trim_end_matches(is_lexer_whitespace);
+        // as in `cfg_attr(test, path = …)`. rustc reads the raw `r#path`
+        // as the same attribute.
+        let before = &source[..start];
+        let before = before.strip_suffix("r#").unwrap_or(before);
+        let before = before.trim_end_matches(is_lexer_whitespace);
         let direct = before.ends_with('[') || ends_in_comment_or_unicode(before, true);
         if !direct && !before.ends_with(['(', ',']) {
             return false;
@@ -1612,6 +1662,8 @@ mod tests {
             "#[path = r\"..\\bin\\tool.rs\"]\nmod mounted;\n",
             "#[path = \"../bin/Tool.RS\"]\nmod mounted;\n",
             "#[cfg_attr(test, path = \"tool.rs\")]\nmod mounted;\n",
+            "#[r#path = \"tool.rs\"]\nmod mounted;\n",
+            "#[cfg_attr(test, r#path = \"tool.rs\")]\nmod mounted;\n",
             "macro_rules! m { ($f:literal) => { #[path = $f] mod mounted; }; }\n",
         ] {
             assert!(may_mount_file_named(source, "tool.rs"), "{source}");
@@ -1625,6 +1677,7 @@ mod tests {
             "#[serde(path = some::module)]\nstruct S;\n",
             "#[path = \"\\x6Fther.rs\"]\nmod mounted;\n",
             "#[path = \"a\\\"tool.rs\"]\nmod mounted;\n",
+            "#[xr#path = \"tool.rs\"]\nmod mounted;\n",
         ] {
             assert!(!may_mount_file_named(source, "tool.rs"), "{source}");
         }
