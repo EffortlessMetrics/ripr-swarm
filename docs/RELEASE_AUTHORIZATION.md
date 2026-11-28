@@ -425,9 +425,10 @@ reached is reported as `not_evaluated`.
 | --- | --- |
 | `record_authorized` | `verify-record`'s verdict on the re-fetched record is `authorized` |
 | `tag_backed_packet` | the packet's event is an annotated tag push |
-| `control_checkout` | the checkout has no uncommitted or untracked change |
+| `remote_identity` | every fetch and push URL of `--remote`, after `insteadOf` and `pushInsteadOf` rewriting, is the packet's repository on GitHub |
+| `control_checkout` | the checkout has no uncommitted or untracked change and is at the packet's workflow commit |
 | `candidate_tree` | the packet's source commit is present and has the packet's tree |
-| `executor` | `--executor-id` is in the packet's executor list |
+| `executor` | the declared `--executor-id` is in the packet's executor list |
 | `consumption_state` | the packet is `unused`, or already reserved, started, completed or consumed for an RC or stable packet (verify only) |
 | `remote_ref` | the tag ref is absent, or already holds the exact derived object |
 | `push` | only with `--push exact-tag`: the one push created the tag |
@@ -452,12 +453,22 @@ Outcomes:
 written to the local object store, its id is compared with the planned id,
 and one `git push` runs with exactly one `<object id>:<refs/tags/name>`
 refspec. There is no force marker, glob, deletion, mirror or follow-tags, and
-hooks are disabled for the push. A rejected push leaves the remote unchanged
+hooks are disabled for the push (`core.hooksPath=/dev/null`). A rejected push leaves the remote unchanged
 and is not a reservation.
+
+`--remote` must be a configured remote name. The tag read and the push go
+nowhere but the packet's repository: a remote with any other fetch or push
+URL is refused before either happens.
 
 `--push` is refused with `--fixture`, since a replay is never authority, and
 inside a CI or workflow run, since the release workflow must not create the
-tag whose push triggers it. The command uses the operator's own Git transport.
+tag whose push triggers it. That guard reads `CI` and `GITHUB_ACTIONS` and
+only prevents an accident; it is not a control against a workflow that unsets
+them. `--executor-id` is a declaration by the caller, recorded as
+`declared_executor_id`; the actor who actually pushed is observed and checked
+by event verification. The authorizer policy is read from the control
+checkout at the packet's workflow commit; this command does not compare it
+with the default branch. The command uses the operator's own Git transport.
 It reads no token, requests no environment, and creates no release, comment or
 other ref.
 

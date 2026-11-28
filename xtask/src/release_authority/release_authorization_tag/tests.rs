@@ -168,7 +168,7 @@ fn release_authorization_tag_push_is_one_exact_no_force_refspec() -> Result<(), 
     let refspec = format!("{object}:refs/tags/v0.11.0");
     let expected = [
         "-c",
-        "core.hooksPath=disabled-hooks/",
+        "core.hooksPath=/dev/null",
         "push",
         "--porcelain",
         "--no-follow-tags",
@@ -261,6 +261,8 @@ struct Scene {
     disposition: &'static str,
     admits: bool,
     clean: Result<bool, String>,
+    head: Result<Option<String>, String>,
+    bound: Result<bool, String>,
     tree: Result<Option<String>, String>,
     executor: u64,
     consumption: Consumption,
@@ -270,12 +272,15 @@ struct Scene {
 fn scene(kind: Kind) -> Result<Scene, String> {
     let tag = derived(Packet::parse(&seal(&draft(kind))?)?)?;
     let tree = tag.packet.source_tree.clone();
+    let head = tag.packet.workflow_commit.clone();
     Ok(Scene {
         tag,
         expected: oid('e'),
         disposition: "authorized",
         admits: true,
         clean: Ok(true),
+        head: Ok(Some(head)),
+        bound: Ok(true),
         tree: Ok(Some(tree)),
         executor: ISSUER_ID,
         consumption: Consumption {
@@ -309,7 +314,9 @@ impl Scene {
             record_admits: self.admits,
             envelope: Some(&self.tag.envelope),
             expected_tag_object: Some(&self.expected),
+            remote_bound: self.bound.clone(),
             checkout_clean: self.clean.clone(),
+            checkout_head: self.head.clone(),
             candidate_tree: self.tree.clone(),
             executor_id: self.executor,
             consumption: &self.consumption,
@@ -416,12 +423,104 @@ fn release_authorization_tag_prepare_plans_then_pushes_exactly_once() -> Result<
     Ok(())
 }
 
+// The remote is the packet's repository only when every fetch and push URL,
+// after rewriting, names it: a diverging push URL would let the absence read
+// and the push address two repositories.
+#[test]
+fn release_authorization_tag_remote_must_be_the_packets_repository() -> Result<(), String> {
+    for (url, named) in [
+        ("https://github.com/acme/ripr", true),
+        ("https://github.com/acme/ripr.git", true),
+        ("git@github.com:acme/ripr.git", true),
+        ("ssh://git@github.com/acme/ripr", true),
+        ("https://github.com/acme/ripr-fork.git", false),
+        ("https://github.com/other/ripr", false),
+        ("https://github.com.evil.example/acme/ripr", false),
+        ("https://example.com/acme/ripr", false),
+        ("/tmp/acme/ripr", false),
+    ] {
+        if names_repository(url, "acme/ripr") != named {
+            return Err(format!("{url}: expected {named}"));
+        }
+    }
+    let sandbox = sandbox("release-authority-tag-remote-identity")?;
+    let git = &sandbox.git;
+    let set = |args: &[&str]| -> Result<(), String> {
+        git.text(args, None)?
+            .map(|_| ())
+            .ok_or_else(|| format!("git {args:?} failed"))
+    };
+    let canonical = "https://github.com/acme/ripr.git";
+    set(&["remote", "add", "origin", canonical])?;
+    let bound = || git.remote_is("origin", "acme/ripr");
+    if !bound()?
+        || git.remote_is("origin", "acme/other")?
+        || git.remote_is(canonical, "acme/ripr")?
+    {
+        return Err("a configured canonical remote, and only that, is bound".to_string());
+    }
+    set(&[
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        "https://github.com/evil/ripr.git",
+    ])?;
+    if bound()? {
+        return Err("a diverging push URL was accepted".to_string());
+    }
+    // Git applies `pushInsteadOf` only to a remote without an explicit push URL.
+    set(&["config", "--unset", "remote.origin.pushurl"])?;
+    if !bound()? {
+        return Err("the canonical remote stopped being bound".to_string());
+    }
+    set(&[
+        "config",
+        "url.https://example.com/.pushInsteadOf",
+        "https://github.com/",
+    ])?;
+    if bound()? {
+        return Err("a pushInsteadOf rewrite was accepted".to_string());
+    }
+    Ok(())
+}
+
 // Every refusal happens before the push closure is ever called.
 #[test]
 fn release_authorization_tag_prepare_refuses_before_any_push() -> Result<(), String> {
     type Edit = fn(Scene) -> Scene;
     let push = || Some(PushResult::Created);
-    let cases: [(&str, Kind, Edit, Outcome, &str); 17] = [
+    let cases: [(&str, Kind, Edit, Outcome, &str); 20] = [
+        (
+            "remote of another repository or a diverging push URL",
+            Kind::StableGithub,
+            |mut s| {
+                s.bound = Ok(false);
+                s
+            },
+            Outcome::Rejected,
+            "remote_identity",
+        ),
+        (
+            "unreadable remote configuration",
+            Kind::StableGithub,
+            |mut s| {
+                s.bound = Err("git timed out".to_string());
+                s
+            },
+            Outcome::Unavailable,
+            "remote_identity",
+        ),
+        (
+            "clean checkout of another commit",
+            Kind::StableGithub,
+            |mut s| {
+                s.head = Ok(Some(oid('7')));
+                s
+            },
+            Outcome::Rejected,
+            "control_checkout",
+        ),
         (
             "record not authorized",
             Kind::StableGithub,

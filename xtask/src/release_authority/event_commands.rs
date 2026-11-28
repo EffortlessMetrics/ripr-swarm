@@ -45,6 +45,7 @@ struct Durable {
     tag_bytes: Option<Vec<u8>>,
     expected_tag_object: Option<String>,
     remote: RemoteTag,
+    remote_bound: Result<bool, String>,
     consumption: Consumption,
 }
 
@@ -84,6 +85,7 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
         tag_bytes: None,
         expected_tag_object: None,
         remote: RemoteTag::NotTagBacked,
+        remote_bound: Ok(false),
         consumption: Consumption::unread("the record is not a live authorization"),
     };
     let Some(packet) = out.receipt.packet().cloned() else {
@@ -94,7 +96,13 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
         let bytes = tag_object_bytes(&packet, &envelope)?;
         out.expected_tag_object = Some(git.hash_tag(&bytes, false)?);
         out.tag_bytes = Some(bytes);
-        out.remote = git.remote_tag(remote, packet.event_ref.as_deref().unwrap_or_default());
+        // No remote read or push is addressed anywhere but the packet's
+        // repository.
+        out.remote_bound = git.remote_is(remote, &packet.repository_name);
+        out.remote = match out.remote_bound {
+            Ok(true) => git.remote_tag(remote, packet.event_ref.as_deref().unwrap_or_default()),
+            _ => RemoteTag::Unavailable("the remote is not the packet's repository".into()),
+        };
     }
     let index = reader.issue_comments(&locator.repository_name, packet.record_issue);
     out.consumption = state_of(
@@ -185,7 +193,9 @@ pub(super) fn prepare_tag(args: &[String]) -> Result<(), String> {
         record_admits: seen.receipt.admits(),
         envelope: seen.envelope.as_ref(),
         expected_tag_object: seen.expected_tag_object.as_deref(),
+        remote_bound: seen.remote_bound.clone(),
         checkout_clean: git.worktree_clean(),
+        checkout_head: git.head(),
         candidate_tree,
         executor_id,
         consumption: &seen.consumption,

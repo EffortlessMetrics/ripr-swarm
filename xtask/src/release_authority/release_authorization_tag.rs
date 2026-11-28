@@ -16,8 +16,8 @@ use super::release_authorization_consumption::{Consumption, RemoteTag, State};
 use super::release_authorization_event::{Envelope, Outcome, Steps};
 use super::release_authorization_packet::{EventKind, Packet, Profile, is_git_object};
 
-/// The tagger is a fixed label, not an identity claim. Who may push is the
-/// packet's executor list, checked against the observed actor.
+/// The tagger is a fixed label, not an identity claim. Here the executor is
+/// only declared by the caller; `verify-event` checks the observed actor.
 pub(crate) const TAGGER: &str = "ripr-release-authority <release-authority@ripr.invalid>";
 
 /// The exact bytes of the tag object for a tag-backed packet.
@@ -39,6 +39,18 @@ pub(crate) fn tag_name(packet: &Packet) -> Result<&str, String> {
         .filter(|_| packet.event_kind == EventKind::AnnotatedTagPush)
         .and_then(|full| full.strip_prefix("refs/tags/"))
         .ok_or_else(|| "the packet is not tag-backed".to_string())
+}
+
+/// Whether `url` is GitHub's address of exactly `repository` (`owner/name`).
+pub(crate) fn names_repository(url: &str, repository: &str) -> bool {
+    [
+        "https://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ]
+    .iter()
+    .filter_map(|prefix| url.strip_prefix(prefix))
+    .any(|path| path.strip_suffix(".git").unwrap_or(path) == repository)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +79,7 @@ pub(crate) fn push_argv(remote: &str, oid: &str, full_ref: &str) -> Result<Vec<S
     }
     Ok([
         "-c",
-        "core.hooksPath=disabled-hooks/",
+        "core.hooksPath=/dev/null",
         "push",
         "--porcelain",
         "--no-follow-tags",
@@ -163,6 +175,32 @@ impl Git {
         )
     }
 
+    /// The commit the control checkout is at.
+    pub(crate) fn head(&self) -> Result<Option<String>, String> {
+        self.text(&["rev-parse", "--verify", "--quiet", "HEAD"], None)
+    }
+
+    /// Whether every fetch and push URL of the configured remote, after
+    /// `insteadOf` and `pushInsteadOf` rewriting, is `repository` on GitHub.
+    /// `ls-remote` reads the fetch URL and `push` writes the push URL, so the
+    /// absence read and the push address one repository only if all agree.
+    pub(crate) fn remote_is(&self, remote: &str, repository: &str) -> Result<bool, String> {
+        if remote.is_empty() || remote.starts_with('-') {
+            return Ok(false);
+        }
+        let mut urls = Vec::new();
+        for direction in [&["--all"][..], &["--push", "--all"]] {
+            let args = [&["remote", "get-url"], direction, &["--", remote]].concat();
+            match self.text(&args, None)? {
+                Some(listing) if !listing.is_empty() => {
+                    urls.extend(listing.lines().map(str::to_string));
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(urls.iter().all(|url| names_repository(url, repository)))
+    }
+
     pub(crate) fn worktree_clean(&self) -> Result<bool, String> {
         Ok(self
             .text(&["status", "--porcelain", "--untracked-files=all"], None)?
@@ -216,6 +254,7 @@ impl Git {
 const PRE_EVENT_CHECKS: &[&str] = &[
     "record_authorized",
     "tag_backed_packet",
+    "remote_identity",
     "control_checkout",
     "candidate_tree",
     "executor",
@@ -233,7 +272,9 @@ pub(crate) struct PreEvent<'a> {
     pub(crate) record_admits: bool,
     pub(crate) envelope: Option<&'a Envelope>,
     pub(crate) expected_tag_object: Option<&'a str>,
+    pub(crate) remote_bound: Result<bool, String>,
     pub(crate) checkout_clean: Result<bool, String>,
+    pub(crate) checkout_head: Result<Option<String>, String>,
     pub(crate) candidate_tree: Result<Option<String>, String>,
     pub(crate) executor_id: u64,
     pub(crate) consumption: &'a Consumption,
@@ -270,7 +311,7 @@ pub(crate) fn prepare_tag(seen: &PreEvent<'_>, push: Option<Pusher<'_>>) -> PreE
         "authorization_id": seen.packet.map(|packet| packet.authorization_id.as_str()),
         "event_envelope_id": seen.envelope.map(|envelope| envelope.id.as_str()),
         "expected_tag_object": seen.expected_tag_object,
-        "executor_id": seen.executor_id,
+        "declared_executor_id": seen.executor_id,
         "consumption": seen.consumption.json(),
         "proposed_operation": {
             "refspec": refspec,
@@ -328,15 +369,36 @@ fn decide(
     };
     steps.pass("tag_backed_packet", format!("envelope {}", envelope.id));
 
-    match &seen.checkout_clean {
-        Err(error) => return Err(steps.unavailable("control_checkout", error)),
+    match &seen.remote_bound {
+        Err(error) => return Err(steps.unavailable("remote_identity", error)),
         Ok(false) => {
+            return Err(steps.reject(
+                "remote_identity",
+                "the remote's fetch and push URLs are not exactly the packet's repository"
+                    .to_string(),
+            ));
+        }
+        Ok(true) => steps.pass("remote_identity", "fetch and push URLs name the repository"),
+    }
+    // The authorizer policy is read from this checkout, so it must be the
+    // unmodified commit the packet pins for the release workflow.
+    match (&seen.checkout_clean, &seen.checkout_head) {
+        (Err(error), _) | (_, Err(error)) => {
+            return Err(steps.unavailable("control_checkout", error));
+        }
+        (Ok(false), _) => {
             return Err(steps.reject(
                 "control_checkout",
                 "the control checkout has uncommitted or untracked changes".to_string(),
             ));
         }
-        Ok(true) => steps.pass("control_checkout", "clean control checkout"),
+        (Ok(true), Ok(head)) if head.as_deref() != Some(packet.workflow_commit.as_str()) => {
+            return Err(steps.reject(
+                "control_checkout",
+                "the control checkout is not at the packet's workflow commit".to_string(),
+            ));
+        }
+        (Ok(true), Ok(_)) => steps.pass("control_checkout", "clean, at the workflow commit"),
     }
     match &seen.candidate_tree {
         Err(error) => return Err(steps.unavailable("candidate_tree", error)),
@@ -358,7 +420,7 @@ fn decide(
             format!("executor {} is not allowed by the packet", seen.executor_id),
         ));
     }
-    steps.pass("executor", "requested executor is allowed by the packet");
+    steps.pass("executor", "declared executor is allowed by the packet");
 
     let probe = packet.profile == Profile::ReservedProbe;
     let mut verify_only = false;
