@@ -83,7 +83,11 @@ every ambiguity:
   without regard to case. That rules out a declaration file (`owner.d.ts`,
   `style.d.css.ts`), any other extension `tsc` may load, a directory it would
   search for an index or `package.json`, and a differently-cased file a
-  case-insensitive host would open. An earlier
+  case-insensitive host would open. A candidate counts as a workspace file
+  only when a directory listing shows every component in exactly the spelling
+  the import produces, and a missing directory counts as absent only when no
+  component on the way exists in another letter case. The answer is then the
+  same on a case-sensitive and a case-insensitive checkout (#16385). An earlier
   candidate that is ambiguous, unsafe (`..`/absolute), multi-`*`, non-relative
   without a `baseUrl`, or present in a form this reader does not model ends
   the walk unresolved.
