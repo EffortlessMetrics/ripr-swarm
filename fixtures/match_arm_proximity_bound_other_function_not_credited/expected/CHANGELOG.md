@@ -122,3 +122,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_proximity_bound_other_function_not_credited (12)
+
+Reason:
+RIPR-SPEC-0122: the imported bounded match-arm owner receipt withholds a repair start when the producer does not establish owner identity (#11515); the classification rows are unchanged
+
+Command:
+`cargo xtask goldens bless match_arm_proximity_bound_other_function_not_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`

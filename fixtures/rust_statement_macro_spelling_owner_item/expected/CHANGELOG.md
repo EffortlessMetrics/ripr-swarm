@@ -69,3 +69,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_statement_macro_spelling_owner_item (7)
+
+Reason:
+RIPR-SPEC-0122: the imported bounded match-arm owner receipt withholds a repair start when the producer does not establish owner identity (#11515); the classification rows are unchanged
+
+Command:
+`cargo xtask goldens bless rust_statement_macro_spelling_owner_item --reason "..."`
+
+Updated:
+- `expected/human.txt`
