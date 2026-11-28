@@ -162,29 +162,6 @@
       ]
     },
     {
-      "id": "rust_catalog_description_structural_oracle",
-      "language": "rust",
-      "tier": "pure",
-      "source_fixture": "fixtures/rust_catalog_description_structural_oracle",
-      "vector": "structural_oracle_with_coincidental_token_overlap_must_not_promote",
-      "assertions": [
-        {
-          "type": "must_not_report_clean"
-        },
-        {
-          "type": "must_not_promote"
-        },
-        {
-          "type": "expected_class",
-          "class": "weakly_exposed"
-        },
-        {
-          "type": "maximum_class",
-          "class": "weakly_exposed"
-        }
-      ]
-    },
-    {
       "id": "rust_repo_exposure_lib_test_false_skipped",
       "language": "rust",
       "tier": "pure",

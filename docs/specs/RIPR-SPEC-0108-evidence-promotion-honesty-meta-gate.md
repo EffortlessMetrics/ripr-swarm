@@ -961,27 +961,28 @@ with a NoScope error, so it must run with a non-empty diff against
 - `evidence_promotion_honesty_charter_members`: count of `must_not_promote` cases in corpus
 - `evidence_promotion_honesty_control_cases`: count of `must_promote` cases in corpus
 
-## Sink identity and returned-text changes (#12010)
+## Sink identity on the selected oracle (#12010)
 
 `rust_binding_status_wrong_owner_observer` rejects strong exposure from an
-oracle on a nearby status rather than the changed binding decision.
-`rust_catalog_description_structural_oracle` rejects strong exposure for a
-wording change when the oracle checks only structure and shares unchanged
-tokens. Both controls are registered with `must_not_promote` and a maximum
-`weakly_exposed` class.
+oracle on a nearby status rather than the changed binding decision. It is
+registered with `must_not_promote` and a maximum `weakly_exposed` class.
 
 Reveal keeps the selected oracle's identity, strength and observation
-confirmation together. A file/module relation alone caps a `Yes` discriminator
-to `Weak`; an admitted producer-bound return/effect witness retains its
+confirmation together. A file/module relation alone caps a `Yes`
+discriminator to `Weak` (`identity_unresolved`), unless the index shows the
+proximity test calls something that may run the owner (RIPR-SPEC-0094,
+#6297); an admitted producer-bound return/effect witness retains its
 existing authority. Equal-strength ties prefer an identity-bound, confirmed
-oracle regardless of order. For a ReturnValue probe with nonempty before-text,
-plain lexical confirmation uses after-tokens absent from the before-text.
-A returned struct literal with parser-established changed fields retains the
-existing field-specific confirmation and overwrite refusals.
-Association still uses all tokens, and a producer-bound value pin remains
-authoritative. No-before-text probes retain the existing lexical behavior.
+oracle regardless of order, so identity and a change reference cannot be
+combined from two different assertions.
 
-The paired controls in `classify/reveal/tests/sink_identity_tests.rs` exercise
-proximity/direct/helper identity, reversed equal-strength ties, changed versus
-shared return tokens, no-before-text compatibility and refusal to borrow a
-weaker oracle's confirmation.
+Not yet carried from public ripr #1751: ReturnValue confirmation scoped to
+after-tokens absent from the before-text. On swarm main several exact
+return-value controls are confirmed only through shared identifiers, so that
+rule needs producer-bound return witnesses first. The shared-token
+structural-oracle control (`rust_catalog_description_structural_oracle`)
+lands with it.
+
+The paired controls in `classify/reveal/tests/sink_identity_tests.rs`
+exercise proximity/direct/helper identity, reversed equal-strength ties and
+the split of identity and change reference across oracles.
