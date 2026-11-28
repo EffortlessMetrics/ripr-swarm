@@ -4,7 +4,7 @@ Spec: RIPR-SPEC-0001
 
 Owner: analysis-fixtures
 
-Issue: #15801
+Issue: #15277
 
 ## Given
 
@@ -22,7 +22,8 @@ passes on the old code and on the new code, because it never runs
 ## Then
 
 The `return_value` finding does not read `exposed`. The shared type-scope
-check of the operator, equality, iterator, drop and parse readings refuses when a value item named like the impl type shadows its
+check of the operator, equality, iterator, drop, parse and `.into()`
+readings refuses when a value item named like the impl type shadows its
 constructor.
 
 ## Must Not

@@ -16,7 +16,8 @@ mod both_diff_versions;
 mod call_budget;
 mod claims_payload_pin;
 mod framework_snapshot;
-mod local_operand_alias;
+pub(in crate::analysis) mod local_operand_alias;
+mod macro_operand_owner_call;
 mod owner_result_binding;
 mod panic_outcome;
 mod reach_limit;
@@ -24,6 +25,7 @@ mod related_tests;
 pub(crate) mod shared_grips;
 mod snapshot_owner_binding;
 pub(crate) mod summary;
+mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
 mod value_contradiction;
@@ -42,6 +44,7 @@ pub(in crate::analysis) use value_contradiction::{
     owner_change_visibility, range_change_visibility, return_seam_tail_reached_by_call,
     tuple_branch_reached,
 };
+use whole_value_field_pin::WholeValueFieldPin;
 
 pub(crate) use related_tests::CompactGripContext;
 use related_tests::{
@@ -73,7 +76,7 @@ use crate::analysis::cancellation;
 use crate::{
     domain::{
         Confidence, DiscriminatorShape, MissingDiscriminatorFact, OracleKind, OracleStrength,
-        StageEvidence, StageState, SymbolId, ValueContext,
+        StageEvidence, StageState, StaticLimitKind, SymbolId, ValueContext,
     },
     value_origins::LocatedValueFact as ValueFact,
 };
@@ -96,6 +99,10 @@ pub(crate) struct TestGripEvidence {
     /// Shared records: equal grips across seams are one allocation (#5341).
     pub(crate) related_tests: Vec<Arc<RelatedTestGrip>>,
     pub(crate) reach: StageEvidence,
+    /// Producer-owned unresolved-reach category when reach is `opaque` with a
+    /// named witness (#5492). The reach summary remains a projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unresolved_reach_limit: Option<crate::domain::StaticLimitKind>,
     pub(crate) activate: StageEvidence,
     pub(crate) propagate: StageEvidence,
     pub(crate) observe: StageEvidence,
@@ -124,6 +131,9 @@ impl TestGripEvidence {
     /// Panic and framework uncertainty have a reserved discriminator prefix:
     /// a source identifier mentioned by another stage is not that marker.
     pub(crate) fn names_static_limit(&self, limit: crate::domain::StaticLimitKind) -> bool {
+        if self.unresolved_reach_limit == Some(limit) {
+            return true;
+        }
         if matches!(
             limit,
             crate::domain::StaticLimitKind::RustFrameworkOracleUnresolved
@@ -765,6 +775,7 @@ impl<'index> EvidencePass<'index> {
                     missing_discriminators: Vec::new(),
                     statically_contradicted_related_tests: 0,
                     new_test_target: None,
+                    unresolved_reach_limit: None,
                 }
             })
             .collect();
@@ -1144,6 +1155,22 @@ fn credited_related_tests<'a>(
                     });
                 }
             }
+            // #16188: an owner call that only an untrusted inner macro holds
+            // is not established by the assertion.
+            if let Some(owner) = owner_fn {
+                let source = context
+                    .index
+                    .files()
+                    .get(&test.file)
+                    .map(|facts| facts.data().source.as_ref());
+                if let Some(assertions) = macro_operand_owner_call::demoted_view(
+                    &view,
+                    &macro_operand_owner_call::OwnerName::of(owner),
+                    source,
+                ) {
+                    view.to_mut().assertions = assertions;
+                }
+            }
             view
         })
         .collect()
@@ -1193,6 +1220,8 @@ fn evidence_for_seam_with_context<'a>(
         .map(|(indexed, reason)| (indexed.test, *reason))
         .collect();
     let reach = reach_evidence(seam, &related_reasons, owner_fn, context);
+    let unresolved_reach_limit =
+        unresolved_reach_limit_for_owner(reach.state.clone(), owner_fn, context, &reach.summary);
     let (mut activate, observed_values, mut missing_discriminators) =
         activate_evidence(seam, &related_indexed, context, owner_fn);
     weaken_unselected_arm(
@@ -1225,7 +1254,14 @@ fn evidence_for_seam_with_context<'a>(
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
     let propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
     let observe = observe_evidence(&credited);
-    let discriminate = discriminate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
+    let discriminate = discriminate_evidence(
+        seam,
+        &credited,
+        owner_fn,
+        context.index,
+        pin_syntax,
+        activate.state == StageState::Yes && missing_discriminators.is_empty(),
+    );
 
     // One admission per test file for this seam: the verdict depends only on
     // the (test file, seam file) pair, and a file's tests share it (#5361).
@@ -1305,6 +1341,7 @@ fn evidence_for_seam_with_context<'a>(
         seam_id: seam.id().clone(),
         related_tests,
         reach,
+        unresolved_reach_limit,
         activate,
         propagate,
         observe,
@@ -1346,6 +1383,7 @@ fn evidence_for_seam_with_context<'a>(
             .filter(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
             .map(|(indexed, _)| indexed.test),
     );
+    withhold_unverified_property_provider(&mut evidence, owner_fn, context);
     evidence
 }
 
@@ -1736,6 +1774,16 @@ fn enclosing_header_generics(owner: &FunctionSummary, index: &RustIndex) -> Opti
 /// offset past its closing `>`, or `None` when unbalanced. A `->` in a bound
 /// does not close it.
 fn generic_parameter_names(text: &str) -> Option<(Vec<String>, usize)> {
+    generic_parameter_list(text, true)
+}
+
+/// Like `generic_parameter_names`, but names only type parameters. A const
+/// parameter lives in the value namespace and does not shadow a module.
+fn generic_type_parameter_names(text: &str) -> Option<(Vec<String>, usize)> {
+    generic_parameter_list(text, false)
+}
+
+fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String>, usize)> {
     let word = |ch: char| ch.is_alphanumeric() || ch == '_';
     let mut depth = 0usize;
     let mut params: Vec<&str> = Vec::new();
@@ -1767,6 +1815,9 @@ fn generic_parameter_names(text: &str) -> Option<(Vec<String>, usize)> {
         .iter()
         .filter_map(|param| {
             let param = param.trim();
+            if !include_const && param.starts_with("const ") {
+                return None;
+            }
             let param = param.strip_prefix("const ").unwrap_or(param).trim_start();
             if param.starts_with('\'') {
                 return None;
@@ -3105,16 +3156,26 @@ pub(crate) fn compact_evidence_for_seam(
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
     let propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
     let observe = observe_evidence(&credited);
-    let discriminate = discriminate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
+    let discriminate = discriminate_evidence(
+        seam,
+        &credited,
+        owner_fn,
+        context.index,
+        pin_syntax,
+        activate.state == StageState::Yes && missing_discriminators.is_empty(),
+    );
     let statically_contradicted_related_tests = related
         .iter()
         .filter(|test| test_has_contradicted_assertion(test, owner_fn, context.index))
         .count();
+    let unresolved_reach_limit =
+        unresolved_reach_limit_for_owner(reach.state.clone(), owner_fn, context, &reach.summary);
 
     let mut evidence = TestGripEvidence {
         seam_id: seam.id().clone(),
         related_tests: Vec::new(),
         reach,
+        unresolved_reach_limit,
         activate,
         propagate,
         observe,
@@ -3155,7 +3216,82 @@ pub(crate) fn compact_evidence_for_seam(
             .filter(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
             .map(|(indexed, _)| indexed.test),
     );
+    withhold_unverified_property_provider(&mut evidence, owner_fn, context);
     evidence
+}
+
+/// The producer-owned limit kind behind an `opaque` or `weak` reach stage
+/// (#5492). The kind is the reach producer's own answer for the owner, taken
+/// only when the stage summary carries that witness's summary: an `opaque`
+/// reach with another cause (a file outside every module tree, #7426) must not
+/// borrow a witness the stage never named. The summary token is the fallback
+/// when no producer witness exists.
+fn unresolved_reach_limit_for_owner(
+    reach_state: StageState,
+    owner_fn: Option<&FunctionSummary>,
+    context: &CompactGripContext<'_>,
+    reach_summary: &str,
+) -> Option<StaticLimitKind> {
+    match reach_state {
+        StageState::Opaque | StageState::Weak => owner_fn
+            .and_then(|owner| reach_limit::unresolved_reach_evidence(owner, context))
+            .filter(|(summary, _kind)| reach_summary.contains(summary.as_str()))
+            .map(|(_summary, kind)| kind)
+            .or_else(|| reach_limit::summary_limit_kind(reach_summary)),
+        _ => None,
+    }
+}
+
+/// Failed property registration is unknown owner reach, not a missing test.
+/// Ordinary established owner paths remain authoritative independently of the
+/// unsupported property invocation. Both full and compact paths call this.
+fn withhold_unverified_property_provider(
+    evidence: &mut TestGripEvidence,
+    owner: Option<&FunctionSummary>,
+    context: &CompactGripContext<'_>,
+) {
+    if evidence.reach.state == StageState::Yes {
+        return;
+    }
+    let Some(owner) = owner else {
+        return;
+    };
+    // A file no `mod` reaches is an established wiring limit (#7426); a recovered
+    // provider cannot make Cargo compile it, so keep its specific repair.
+    if context
+        .index
+        .files()
+        .get(&owner.file)
+        .is_some_and(|facts| facts.role_provenance.outside_module_tree)
+    {
+        return;
+    }
+    let Some(summary) = context
+        .property_macros
+        .provider_failure_summary(&owner.name, &owner.file)
+    else {
+        return;
+    };
+    evidence.reach = StageEvidence::new(StageState::Opaque, Confidence::Low, summary.clone());
+    // The replaced reach names the provider failure, not an earlier witness:
+    // a typed reach limit read from the old summary must not survive (#5492).
+    evidence.unresolved_reach_limit = None;
+    for stage in [
+        &mut evidence.activate,
+        &mut evidence.propagate,
+        &mut evidence.observe,
+        &mut evidence.discriminate,
+    ] {
+        *stage = StageEvidence::new(
+            StageState::Unknown,
+            Confidence::Low,
+            "Owner execution remains unverified after offline provider verification; inspect the reach limitation for its retained diagnosis and recovery.",
+        );
+    }
+    evidence.related_tests.clear();
+    evidence.observed_values.clear();
+    evidence.missing_discriminators.clear();
+    evidence.new_test_target = None;
 }
 
 /// Reach evidence: does a related test call the seam's owner?
@@ -3547,8 +3683,19 @@ fn activate_evidence(
 /// inputs that select other arms is not activated by them, whatever their
 /// oracle: activation reads weak and the arm's pattern is the missing
 /// discriminator, as `ripr check` reads the same arm (RIPR-SPEC-0229). Only
-/// an established activation is weakened; every refusal of the shared
-/// reading keeps the stage as it was.
+/// an established activation is weakened. Every refusal of the shared
+/// reading keeps the stage as it was, except a rebound read macro on the
+/// tests' path (#15233): those inputs, read through a macro whose expansion
+/// is not read, select other arms, so the stage they produced reads unknown,
+/// never the generic `yes` it would otherwise keep.
+///
+/// #15359: a call to the owner runs the `match`, not every arm of it, so an
+/// established activation of an arm also needs one related test whose input
+/// the shared reading sees selecting it. Without one (a guarded arm, a
+/// scrutinee computed inside the owner, an input the reading cannot
+/// resolve) activation is unknown: the arm may run under the tests or not,
+/// and their oracle cannot make it strongly gripped. No missing value is
+/// named, since nothing shows which input the tests lack.
 fn weaken_unselected_arm(
     seam: &RepoSeam,
     related: &[&TestSummary],
@@ -3563,18 +3710,58 @@ fn weaken_unselected_arm(
     let Some(owner) = owner_fn else {
         return;
     };
-    let Some(fact) = super::classify::repo_seam_unselected_arm(
+    match super::classify::repo_seam_unselected_arm(
         seam.file(),
         seam.display_line(),
         owner,
         related,
         index,
-    ) else {
-        return;
-    };
-    *activate = StageEvidence::new(StageState::Weak, Confidence::Medium, fact.reason.clone());
-    missing.push(fact);
+    ) {
+        Some(super::classify::UnselectedArm::Named(fact)) => {
+            *activate =
+                StageEvidence::new(StageState::Weak, Confidence::Medium, fact.reason.clone());
+            missing.push(fact);
+            return;
+        }
+        Some(super::classify::UnselectedArm::ReadMacroRebound(summary)) => {
+            *activate = StageEvidence::new(StageState::Unknown, Confidence::Low, summary);
+            return;
+        }
+        None => {}
+    }
+    // The `match` header seam (`match (a, b) {`) runs whenever the owner
+    // reaches it; only an arm head (`pattern =>`, the seam's normalized
+    // expression) needs a selecting input. A header whose scrutinee holds a
+    // closure with its own `match` does not end in `=>`.
+    let first_line = seam
+        .expression()
+        .lines()
+        .next()
+        .unwrap_or(seam.expression());
+    if seam.expression().trim_end().ends_with("=>")
+        && !super::classify::repo_seam_arm_selected(
+            seam.file(),
+            seam.display_line(),
+            owner,
+            related,
+            index,
+        )
+    {
+        *activate = StageEvidence::new(
+            StageState::Unknown,
+            Confidence::Low,
+            format!(
+                "{ARM_SELECTION_UNREAD_REASON_PREFIX} `{}`: no related test of `{}` is read as passing an input that selects this arm",
+                first_line, owner.name
+            ),
+        );
+    }
 }
+
+/// Opens the activation reason of a `match_arm` seam whose related tests
+/// call the owner with no input read as selecting the arm (#15359).
+pub(crate) const ARM_SELECTION_UNREAD_REASON_PREFIX: &str =
+    "No related test input is read as selecting arm";
 
 fn requires_concrete_activation_values(seam: &RepoSeam) -> bool {
     seam.kind() == SeamKind::PredicateBoundary && comparison_operands(seam.expression()).is_some()
@@ -5358,7 +5545,7 @@ fn oracles_match_sink(
             ExpectedSink::SideEffect => {
                 if direct_collection_mutation_receiver(seam.expression()).is_some() {
                     oracle_discriminates_seam_in_test(
-                        seam, oracle, test, owner_fn, index, pin_syntax,
+                        seam, oracle, test, owner_fn, index, pin_syntax, None,
                     )
                 } else {
                     matches!(oracle.kind, OracleKind::MockExpectation)
@@ -5432,6 +5619,7 @@ fn discriminate_evidence(
     owner_fn: Option<&FunctionSummary>,
     index: &RustIndex,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
+    boundary_activated: bool,
 ) -> StageEvidence {
     if related.is_empty() {
         return StageEvidence::new(
@@ -5441,6 +5629,7 @@ fn discriminate_evidence(
         );
     }
     let boolean_pin = BooleanBoundaryPin::establish(seam, owner_fn, index);
+    let whole_value_field_pin = WholeValueFieldPin::establish(seam, owner_fn, index);
     let mut best = OracleStrength::None;
     let mut best_matching = OracleStrength::None;
     // The kind match of the best-ranked oracle, kept apart from whether that
@@ -5495,8 +5684,15 @@ fn discriminate_evidence(
             // RIPR-SPEC-0106 (Part B): for ErrorVariant seams, oracle_kind_matches_seam
             // is necessary but not sufficient — the oracle must also structurally pin
             // the seam's specific variant. oracle_discriminates_seam checks both.
-            if oracle_discriminates_seam_in_test(seam, oracle, test, owner_fn, index, pin_syntax)
-                && strength.rank() > best_matching.rank()
+            if oracle_discriminates_seam_in_test(
+                seam,
+                oracle,
+                test,
+                owner_fn,
+                index,
+                pin_syntax,
+                whole_value_field_pin.as_ref(),
+            ) && strength.rank() > best_matching.rank()
             {
                 best_matching = strength;
             }
@@ -5520,6 +5716,29 @@ fn discriminate_evidence(
             (false, OracleStrength::Strong | OracleStrength::Medium) => StageState::Weak,
         }
     };
+    if state == StageState::Yes
+        && boundary_activated
+        && seam.kind() == SeamKind::PredicateBoundary
+        && comparison_operands(seam.expression()).is_some()
+        && let Some(owner) = owner_fn
+        && related
+            .iter()
+            .any(|test| test.body_calls().any(|call| call.name == owner.name))
+        && !boundary_oracle_paired(
+            seam,
+            owner,
+            related,
+            index,
+            pin_syntax,
+            boolean_pin.as_ref(),
+        )
+    {
+        return StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            super::classify::same_test_pairing_missing_summary(),
+        );
+    }
     // #14496: name the gate that actually refused. The parenthetical used to
     // print `best_matching != None` as "kind-match", so any refusal that was
     // not a kind mismatch (a branch-reach refusal, a #8121/#12189/#11398
@@ -5545,6 +5764,135 @@ fn discriminate_evidence(
         summary.push_str(&contradictions.join("; "));
     }
     StageEvidence::new(state, Confidence::Medium, summary)
+}
+
+/// Judge each test's oracle against its own activation rows. An exact check
+/// at a different input cannot lend its strength to a bare boundary call.
+fn boundary_oracle_paired(
+    seam: &RepoSeam,
+    owner: &FunctionSummary,
+    related: &[&TestSummary],
+    index: &RustIndex,
+    syntax: &super::classify::OwnerPinSyntax,
+    boolean_pin: Option<&BooleanBoundaryPin<'_>>,
+) -> bool {
+    let probe = boolean_boundary_pin::predicate_probe(seam, owner);
+    related.iter().any(|test| {
+        if test.assertions.is_empty() || test_has_contradicted_assertion(test, Some(owner), index) {
+            return false;
+        }
+        let activation = super::classify::activation_and_boundary_input(
+            &probe,
+            Some(owner),
+            &[test],
+            &[],
+            None,
+            index,
+            false,
+            None,
+        );
+        let admitted = |test: &TestSummary, oracle: &OracleFact| {
+            oracle_discriminates_seam_in_test(seam, oracle, test, Some(owner), index, syntax, None)
+        };
+        let pinned = |test: &TestSummary, oracle: &OracleFact| {
+            boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, syntax))
+        };
+        super::classify::has_same_test_boundary_oracle_pairing(
+            &probe,
+            Some(owner),
+            &[test],
+            &activation.activation,
+            &admitted,
+            &pinned,
+            &|test, oracle| syntax.helper_loan(test, oracle, index),
+            None,
+            index,
+        ) || (activation.unresolved_boundary.is_none()
+            && activation.activation.missing_discriminators.is_empty()
+            && test.assertions.iter().any(|oracle| {
+                // Test-local assertion transfer has already checked callback
+                // execution. Keep its credit when the call result is passed
+                // to the helper that supplied this test's exact assertion.
+                !(test.start_line..=test.end_line).contains(&oracle.line)
+                    && super::classify::assertion_is_discriminating(oracle)
+                    && admitted(test, oracle)
+                    && rust_index::find_owner_function(index, &test.file, oracle.line).is_some_and(
+                        |helper| {
+                            super::classify::test_helper_call_arguments(test, &helper.name, index)
+                                .into_iter()
+                                .any(|(call, arguments)| {
+                                    compared_helper_arguments(helper, oracle, &arguments).any(
+                                        |arg| {
+                                            super::classify::helper_argument_is_boundary_call(
+                                                &probe,
+                                                owner,
+                                                test,
+                                                arg,
+                                                &call,
+                                                &activation.activation,
+                                                index,
+                                            )
+                                        },
+                                    )
+                                })
+                        },
+                    )
+            }))
+    })
+}
+
+/// Project this exact helper assertion back to the argument it reads. The
+/// helper body is the equality alone, optionally preceded by a single
+/// binding of a callback's result. Neither a discarded argument nor an
+/// oracle comparing two copies of the same value establishes a pairing.
+fn compared_helper_arguments<'a>(
+    helper: &FunctionSummary,
+    oracle: &OracleFact,
+    arguments: &'a [String],
+) -> impl Iterator<Item = &'a str> {
+    let parameters = whole_signature_parameters(helper);
+    let operands = super::classify::assertion_comparison_operands(&oracle.text);
+    let body = helper
+        .body
+        .split_once('{')
+        .and_then(|(_, body)| body.trim_end().strip_suffix('}'));
+    let equality = oracle.text.trim().trim_end_matches(';').trim();
+    let prefix = body.and_then(|body| {
+        body.trim()
+            .trim_end_matches(';')
+            .trim_end()
+            .strip_suffix(equality)
+    });
+    let pair = operands.zip(prefix).filter(|(operands, _)| {
+        equality.starts_with("assert_eq!") && operands[0].trim() != operands[1].trim()
+    });
+    [0, 1].into_iter().filter_map(move |side| {
+        let (operands, prefix) = pair?;
+        let position = |name: &str| parameters.iter().position(|param| param == name.trim());
+        let expected = operands[1 - side].trim();
+        let expected = position(expected)
+            .and_then(|at| arguments.get(at))
+            .map_or(expected, String::as_str);
+        if !matches!(expected.trim(), "true" | "false") && !is_plain_literal_pattern(expected) {
+            return None;
+        }
+        let subject = operands[side].trim();
+        let prefix = prefix.trim();
+        if prefix.is_empty() {
+            let actual = arguments.get(position(subject)?)?.trim();
+            return (!actual.starts_with("||")).then_some(actual);
+        }
+        let (binding, value) = prefix
+            .strip_prefix("let ")?
+            .strip_suffix(';')?
+            .split_once('=')?;
+        if binding.trim() != subject {
+            return None;
+        }
+        let callback = value.trim().strip_suffix("()")?.trim();
+        let actual = arguments.get(position(callback)?)?.trim();
+        actual.starts_with("||").then_some(actual)
+    })
 }
 
 /// Owner-relative oracle strength and any static-contradiction disclosure.
@@ -5692,6 +6040,7 @@ fn oracle_discriminates_seam_in_test(
     owner: Option<&FunctionSummary>,
     index: &RustIndex,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
+    whole_value_field_pin: Option<&WholeValueFieldPin<'_>>,
 ) -> bool {
     if !collection_assertion_admitted(seam, oracle, test, index, pin_syntax) {
         return false;
@@ -5733,6 +6082,11 @@ fn oracle_discriminates_seam_in_test(
     // the fold cannot read) keeps today's credit.
     if branch_gate_withholds(seam, oracle, test, owner, index) {
         return false;
+    }
+    if seam.kind() == SeamKind::FieldConstruction
+        && whole_value_field_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax))
+    {
+        return true;
     }
     oracle_discriminates_seam(seam, oracle)
         || direct_collection_mutation_receiver(seam.expression())
@@ -6770,6 +7124,7 @@ fn best_oracle(
     index: &RustIndex,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
     boolean_pin: Option<&BooleanBoundaryPin<'_>>,
+    whole_value_field_pin: Option<&WholeValueFieldPin<'_>>,
 ) -> (OracleKind, OracleStrength, Option<String>) {
     let mut best_kind = OracleKind::Unknown;
     let mut best_strength = OracleStrength::None;
@@ -6805,8 +7160,9 @@ fn best_oracle(
                 OracleKind::ExactErrorVariant | OracleKind::GuardedResultMatch
             )
             && matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
-            && !oracle_discriminates_seam_in_test(seam, oracle, test, owner_fn, index, pin_syntax)
-        {
+            && !oracle_discriminates_seam_in_test(
+                seam, oracle, test, owner_fn, index, pin_syntax, None,
+            ) {
             OracleStrength::Weak
         } else {
             strength
@@ -6832,7 +7188,15 @@ fn best_oracle(
             best_contradiction = contradiction.clone();
         }
         if seam.kind() == SeamKind::FieldConstruction
-            && oracle_discriminates_seam_in_test(seam, oracle, test, owner_fn, index, pin_syntax)
+            && oracle_discriminates_seam_in_test(
+                seam,
+                oracle,
+                test,
+                owner_fn,
+                index,
+                pin_syntax,
+                whole_value_field_pin,
+            )
             && strength.rank() > best_matching_strength.rank()
         {
             best_matching_strength = strength;
