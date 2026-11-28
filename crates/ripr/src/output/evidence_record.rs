@@ -23,7 +23,7 @@ pub(crate) use crate::analysis::repair_route::{
     cross_language_oracle_visibility_unresolved, cross_language_test_target_unresolved,
 };
 use crate::analysis::seams::{SeamGripClass, SeamKind};
-use crate::analysis::test_grip_evidence::{RelationReason, oracle_semantics_for};
+use crate::analysis::test_grip_evidence::{RelationReason, oracle_semantics_for_seam};
 use crate::domain::{CommandSpec, EvidenceState, StaticLimitKind};
 use crate::domain::{OracleKind, OracleStrength, StageEvidence, StageState};
 use crate::output::agent_seam_packets::{
@@ -487,7 +487,7 @@ pub(crate) fn evidence_record_with_bound_verify_command(
             .related_tests
             .iter()
             .take(MAX_RELATED_TESTS_PER_EVIDENCE_RECORD)
-            .map(|test| related_test_record(test, entry.seam.kind()))
+            .map(|test| related_test_record(test, &entry.seam))
             .collect(),
         recommendation,
         actionability,
@@ -1113,7 +1113,7 @@ fn recommendation_for(
                         )
                     })
             })
-            .map(|test| related_test_record(test, entry.seam.kind()));
+            .map(|test| related_test_record(test, &entry.seam));
 
     EvidenceRecordRecommendation {
         action: action.to_string(),
@@ -1219,9 +1219,9 @@ fn assertion_shape_record(shape: AssertionShape) -> Option<EvidenceRecordAsserti
 
 fn related_test_record(
     test: &crate::analysis::test_grip_evidence::RelatedTestGrip,
-    seam_kind: SeamKind,
+    seam: &crate::analysis::seams::RepoSeam,
 ) -> EvidenceRecordRelatedTest {
-    let semantics = oracle_semantics_record(&test.oracle_kind, &test.oracle_strength, seam_kind);
+    let semantics = oracle_semantics_record(&test.oracle_kind, &test.oracle_strength, seam);
     EvidenceRecordRelatedTest {
         name: test.test_name.clone(),
         file: display_path(&test.file),
@@ -1238,9 +1238,9 @@ fn related_test_record(
 fn oracle_semantics_record(
     kind: &OracleKind,
     strength: &OracleStrength,
-    seam_kind: SeamKind,
+    seam: &crate::analysis::seams::RepoSeam,
 ) -> EvidenceRecordOracleSemantics {
-    let semantics = oracle_semantics_for(kind, strength, seam_kind);
+    let semantics = oracle_semantics_for_seam(kind, strength, seam);
     EvidenceRecordOracleSemantics {
         observes: semantics.observes,
         missing: semantics.missing,
@@ -1423,7 +1423,10 @@ fn push_stage_limitation(
             StageLimitationCategory::Typed(StaticLimitKind::RustPanicOutcomeUnresolved)
         } else if framework_unresolved {
             StageLimitationCategory::Typed(StaticLimitKind::RustFrameworkOracleUnresolved)
-        } else if stage == "reach" && rust_macro_reach_limitation_reason(&evidence.summary) {
+        } else if stage == "reach"
+            && (entry.evidence.unresolved_reach_limit.is_some()
+                || rust_macro_reach_limitation_reason(&evidence.summary))
+        {
             StageLimitationCategory::Untyped(UntypedStageLimitation::OpaqueStaticEvidence)
         } else {
             let base_category = legacy_static_limitation_category(stage, state, &evidence.summary);
@@ -2186,6 +2189,7 @@ mod tests {
                     relation_confidence: RelationConfidence::High,
                 })],
                 reach: stage(StageState::Yes, "owner is reached"),
+                unresolved_reach_limit: None,
                 activate: stage(activate_state, "activation evidence unavailable"),
                 propagate: stage(StageState::Yes, "return value flow"),
                 observe: stage(StageState::Yes, "assertion observes output"),
@@ -2259,6 +2263,7 @@ mod tests {
                     StageState::Yes,
                     "binding seam is visible through external tests",
                 ),
+                unresolved_reach_limit: None,
                 activate: stage(
                     StageState::Yes,
                     "configured binding route reaches the Rust seam",
@@ -2340,6 +2345,7 @@ mod tests {
                     relation_confidence: RelationConfidence::Medium,
                 })],
                 reach: stage(StageState::Yes, "owner is reached"),
+                unresolved_reach_limit: None,
                 activate: stage(
                     StageState::Unknown,
                     "No direct owner call observed for value-insensitive seam `zq_render_target_token(path)`",
@@ -4448,6 +4454,37 @@ mod tests {
     }
 
     #[test]
+    fn evidence_record_renders_withheld_property_provider_failure_as_static_limitation() {
+        // The evidence shape `withhold_unverified_property_provider` produces
+        // for a failed offline provider probe (#10864): opaque reach with the
+        // provider diagnosis and recovery step, every later stage unknown.
+        let summary = "Reach unresolved (rust_macro_reach_unresolved): property macro `proptest!` at tests/props.rs:3 lexically mentions `discounted_total`; offline provider verification; Offline Cargo metadata exited unsuccessfully (status 101). From the same analysis root and environment, run `cargo metadata --offline --locked --format-version 1 --manifest-path Cargo.toml` to inspect Cargo's own diagnostic. Check the installed Cargo/toolchain and locked local inputs, then rerun RIPR after addressing the reported problem. RIPR did not fetch dependencies, install a toolchain or retry online. No generated test, observed value, owner execution or missing-test certainty is established.";
+        let mut entry = example_23_macro_witness_classified(summary);
+        for stage_evidence in [
+            &mut entry.evidence.activate,
+            &mut entry.evidence.propagate,
+            &mut entry.evidence.observe,
+            &mut entry.evidence.discriminate,
+        ] {
+            *stage_evidence = stage(StageState::Unknown, "provider verification failed");
+        }
+        entry.evidence.new_test_target = None;
+        entry.class = crate::analysis::classify_seam(&entry.seam, &entry.evidence);
+
+        let record = evidence_record_for(&entry, None);
+        assert_eq!(record.actionability.class, "static_limitation");
+        assert!(!record.actionability.has_concrete_guidance);
+        assert!(
+            record
+                .static_limitations
+                .iter()
+                .any(|limit| limit.reason.contains("same analysis root and environment")),
+            "{:?}",
+            record.static_limitations
+        );
+    }
+
+    #[test]
     fn evidence_record_keeps_macro_generated_value_for_actual_macro_value_limitations() {
         let mut entry = sample_classified(StageState::Unknown, SeamGripClass::ActivationUnknown);
         entry.evidence.activate = stage(StageState::Unknown, "macro generated value hides literal");
@@ -4502,6 +4539,47 @@ mod tests {
             Some("macro_generated_value"),
             "example 22 generated-entry inference stays out of this lane"
         );
+    }
+
+    #[test]
+    fn evidence_record_maps_a_producer_typed_reach_limit_to_opaque_static_evidence() {
+        // RIPR-SPEC-0236 examples 21 and 22 as the reach producer emits them
+        // (#5492): the producer-owned limit decides the category, so a test,
+        // entry or type name quoted in the summary cannot. The two tests above
+        // keep the untyped summaries on the substring classifier.
+        for (summary, limit) in [
+            (
+                "Reach unresolved (rust_integration_public_api_path_unresolved): `snapshot_checkout` (tests/checkout.rs:2) calls `checkout`, which may lead to `tier` through a call path ripr does not fully trace; no gap is reported",
+                StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+            ),
+            (
+                "Reach unresolved (rust_integration_public_api_path_unresolved): `mock_checkout` (tests/checkout.rs:2) calls `checkout`, which may lead to `tier` through a call path ripr does not fully trace; no gap is reported",
+                StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+            ),
+            (
+                "Reach unresolved (rust_transitive_reach_unresolved): `checks_out` (src/lib.rs:9) calls `generated_route`, which may lead to `tier` through a call path ripr does not fully trace; no gap is reported",
+                StaticLimitKind::RustTransitiveReachUnresolved,
+            ),
+            (
+                "Reach unresolved (rust_trait_dispatch_unresolved): `fmt` is a trait method of `MockSnapshot`, which operators, formatting and generic calls run without naming it; test `renders` (tests/render.rs:2) uses `MockSnapshot`. ripr does not trace trait dispatch, so no gap is reported",
+                StaticLimitKind::RustTraitDispatchUnresolved,
+            ),
+        ] {
+            let mut entry = example_23_macro_witness_classified(summary);
+            entry.evidence.unresolved_reach_limit = Some(limit);
+            let json = evidence_record_json_value(&evidence_record_for(&entry, None));
+
+            assert_eq!(
+                reach_limitation(&json).and_then(|item| item["category"].as_str()),
+                Some("opaque_static_evidence"),
+                "{summary}"
+            );
+            assert_eq!(
+                reach_limitation(&json).and_then(|item| item["repair_route"].as_str()),
+                Some("analysis/static-limitation-taxonomy"),
+                "{summary}"
+            );
+        }
     }
 
     #[test]

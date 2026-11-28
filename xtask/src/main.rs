@@ -49,6 +49,10 @@ mod kani_lane;
 mod public_proof;
 mod publish_rehearsal;
 mod publish_stage;
+mod release_authority;
+mod release_crates_io_transaction;
+mod release_github_transaction;
+mod source_package_contents;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -122,6 +126,7 @@ mod work_result_identity;
 mod work_selection_identity;
 mod work_synthesis_identity;
 mod work_wave_identity;
+mod workspace_format;
 pub(crate) use types::*;
 mod exact_schema_json;
 mod reports;
@@ -336,9 +341,10 @@ use policy::{
     check_allow_attributes, check_changelog_fragments, check_ci_lane_whitelist,
     check_cli_exit_contract, check_covered_by, check_doc_roles, check_droid_review_config,
     check_executable_files, check_file_policy, check_local_context, check_network_policy,
-    check_no_panic_family, check_packaged_readme, check_positioning_language, check_process_policy,
-    check_product_copy, check_proof_packs, check_release_targets, check_static_language,
-    check_text_encoding, check_user_text, check_workflows, qualify_python_wheelhouse,
+    check_no_panic_family, check_package_content, check_packaged_readme,
+    check_positioning_language, check_process_policy, check_product_copy, check_proof_packs,
+    check_release_targets, check_static_language, check_text_encoding, check_user_text,
+    check_workflows, qualify_python_wheelhouse,
 };
 use public_api_surface::public_api_surface;
 #[cfg(test)]
@@ -608,7 +614,11 @@ fn ci_fast() -> Result<(), String> {
 }
 
 fn ci_fast_with_envs(envs: &[(&str, &str)]) -> Result<(), String> {
-    run_with_envs("cargo", &["fmt", "--check"], envs)?;
+    workspace_format::run(workspace_format::FormatStep {
+        check: true,
+        envs,
+        diagnostics: None,
+    })?;
     run_with_envs("cargo", &["check", "--workspace", "--all-targets"], envs)?;
     run_with_envs("cargo", &["test", "--workspace"], envs)?;
     run_policy_checks()
@@ -662,6 +672,7 @@ const PRECOMMIT_GATE_COMMANDS: &[&str] = &[
     "check-ripr-agent-disposition",
     "check-proof-packs",
     "check-release-targets",
+    "check-package-content",
     "check-dependencies",
     "check-process-policy",
     "check-network-policy",
@@ -696,7 +707,7 @@ fn precommit_policy(
         repo_policy::verify_preflight(Path::new(path))?;
     }
     precommit_formatting::run(collect_all, || {
-        run("cargo", &["fmt", "--check"]).map(|_| ())
+        workspace_format::run(workspace_format::FormatStep::new(true))
     })?;
     if collect_all {
         policy::check_policy_all()?;
@@ -806,6 +817,7 @@ fn precommit_policy_remaining(
     check_ripr_agent_disposition()?;
     check_proof_packs()?;
     check_release_targets()?;
+    check_package_content()?;
     check_dependencies()?;
     if !collect_all {
         check_process_policy()?;
@@ -953,7 +965,11 @@ fn check_fast_gates(
     impact_disclosure: &mut String,
 ) -> Result<(), String> {
     // Always run: these are cheap and catch cross-cutting drift.
-    run::run_diagnostic("cargo", &["fmt", "--check"], child_diagnostics)?;
+    workspace_format::run(workspace_format::FormatStep {
+        check: true,
+        envs: &[],
+        diagnostics: Some(&mut *child_diagnostics),
+    })?;
     ran.push("fmt --check");
     check_static_language()?;
     ran.push("check-static-language");
@@ -1160,7 +1176,11 @@ fn categorize_changed_files(files: &[String]) -> ChangedFileCategories {
         policy: files
             .iter()
             .any(|f| f.starts_with("policy/") || f.starts_with(".ripr/")),
-        fixture: files.iter().any(|f| f.starts_with("fixtures/")),
+        // The floor is the fixture gates' denominator: an edit that removes a
+        // line from it must meet the gate that reads it (#15925).
+        fixture: files.iter().any(|f| {
+            f.starts_with("fixtures/") || f == fixture_contracts::FIXTURE_DENOMINATOR_FLOOR_PATH
+        }),
     }
 }
 
@@ -1325,6 +1345,10 @@ mod check_fast_selector_tests {
             assert!(!categories.rust_src, "{path}");
             assert_eq!(categories.fixture, path.starts_with("fixtures/"), "{path}");
         }
+        // #15925: a floor-only edit selects the gate that reads the floor.
+        let floor = categorize_changed_files(&["policy/fixture-denominator-floor.txt".to_string()]);
+        assert!(floor.fixture && floor.policy);
+        assert!(!categorize_changed_files(&["policy/other.txt".to_string()]).fixture);
     }
 
     fn run_fixture_git(root: &std::path::Path, args: &[&str]) -> Result<(), String> {
@@ -1872,6 +1896,7 @@ fn run_policy_checks() -> Result<(), String> {
     check_generated_clean()?;
     check_proof_packs()?;
     check_release_targets()?;
+    check_package_content()?;
     check_dependencies()?;
     check_process_policy()?;
     check_network_policy()?;
@@ -2755,7 +2780,7 @@ fn make_hook_executable(path: &Path) -> Result<(), String> {
 
 fn shape() -> Result<(), String> {
     ensure_reports_dir()?;
-    run("cargo", &["fmt"])?;
+    workspace_format::run(workspace_format::FormatStep::new(false))?;
     let sorted = sort_allowlist_files()?;
     // Surface the tracked-file rewrites before the contributor commits: a
     // silent `policy/*.txt` / `.ripr/*.txt` rewrite is a surprising diff in
@@ -5961,7 +5986,7 @@ fn receipts_report_markdown(
 }
 
 fn precommit_report_body() -> String {
-    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- `cargo fmt --check`\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
+    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- `cargo fmt --check`\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-package-content`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
 }
 
 /// Compose the check-pr report for either terminal state (#3036). One
@@ -14654,6 +14679,9 @@ fn check_architecture() -> Result<(), String> {
     // #2958: ratchet against new inline consumer evidence-state literals.
     violations.extend(policy::evidence_state_literals::violations(&files)?);
 
+    // #15193: ratchet against new inline test modules in the published crates.
+    violations.extend(policy::inline_test_modules::violations(&files)?);
+
     // RIPR-SPEC-0087 §8 (issue #2028): repair-packet authority coupling guard.
     for file in &files {
         if !file.starts_with("crates/ripr/src/") || !file.ends_with(".rs") {
@@ -15015,6 +15043,24 @@ mod architecture_rule_tests {
     }
 }
 
+/// Reads every Rust file under `scan_root` and returns the out-of-line test
+/// files and directories `rust_region_scan::out_of_line_test_exemptions`
+/// derives from their module declarations (#15193).
+fn out_of_line_test_files(
+    files: &[String],
+    scan_root: &str,
+) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let mut sources = Vec::new();
+    for file in files {
+        if file.starts_with(scan_root) && file.ends_with(".rs") {
+            sources.push((file.clone(), read_text_lossy(Path::new(file))?));
+        }
+    }
+    Ok(rust_region_scan::out_of_line_test_exemptions(
+        files, &sources,
+    ))
+}
+
 /// #3534: Rust source-role authority. Producer modules derive source role
 /// from Cargo target declarations, role configuration, test-defining
 /// attributes, cfg predicates, harness registrations, and composition
@@ -15045,12 +15091,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// the reason it is not a role authority. New entries need the reason in
     /// the surrounding code and a review that the check stays display- or
     /// identity-scoped.
-    const ALLOWED_SITE_PATTERNS: [(&str, &str, &str); 9] = [
-        (
-            "crates/ripr/src/output/related_test_role_tests.rs",
-            "\"#[cfg(test)]\"",
-            "#5563 source-text guard strips test modules from production text it scans for miss-based eligibility; it decides no analysis role",
-        ),
+    const ALLOWED_SITE_PATTERNS: [(&str, &str, &str); 6] = [
         (
             "crates/ripr/src/output/review_comments/placement.rs",
             "starts_with(\"tests",
@@ -15080,16 +15121,6 @@ fn check_rust_source_role_authority() -> Result<(), String> {
             "crates/ripr/src/analysis/classify/related_tests.rs",
             "starts_with(\"tests",
             "package_prefix/package_scope derive package identity from paths, which the source-role contract explicitly permits; they do not classify role",
-        ),
-        (
-            "crates/ripr/src/analysis/classify/owner_pin/tests.rs",
-            "\"#[cfg(test)]\"",
-            "owner-pin collectability preservation fixture in the cfg(test)-gated tests module; source spelling is input data, while cfg_predicates owns the production availability decision (#4478)",
-        ),
-        (
-            "crates/ripr/src/lsp/tests.rs",
-            "\"#[cfg(test)]\"",
-            "LSP test fixtures split source text on the attribute spelling; the string is test data, not a role decision",
         ),
     ];
     /// Rules: (pattern, owner guidance). Patterns are matched as plain
@@ -15160,10 +15191,17 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     ];
 
     let files = tracked_files()?;
+    // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
+    // Such a file is test code as a whole, exactly like the interior of the
+    // inline module it replaces, so it gets the same exemption.
+    let (test_files, test_dirs) = out_of_line_test_files(&files, SCAN_ROOT)?;
     let mut violations = Vec::new();
     let mut fallbacks = Vec::new();
     for file in &files {
         if !file.starts_with(SCAN_ROOT) || !file.ends_with(".rs") {
+            continue;
+        }
+        if test_files.contains(file) || test_dirs.iter().any(|dir| file.starts_with(dir.as_str())) {
             continue;
         }
         if OUT_OF_SCOPE_PREFIXES
@@ -21741,6 +21779,8 @@ pub(crate) fn read_file_policy_test_commands(
             (None, entry.covered_by),
             (Some(FilePolicyHost::Unix), entry.covered_by_unix),
             (Some(FilePolicyHost::Windows), entry.covered_by_windows),
+            (Some(FilePolicyHost::Linux), entry.covered_by_linux),
+            (Some(FilePolicyHost::Macos), entry.covered_by_macos),
         ] {
             for command in values.unwrap_or_default() {
                 if is_cargo_test_command(&command) {
@@ -21760,18 +21800,31 @@ impl FilePolicyHost {
     fn parse(family: &str) -> Result<Self, String> {
         match family {
             "unix" => Ok(Self::Unix),
+            "linux" => Ok(Self::Linux),
+            "macos" => Ok(Self::Macos),
             "windows" => Ok(Self::Windows),
             _ => Err(format!("unsupported file-policy host family `{family}`")),
         }
     }
 
     fn current() -> Result<Self, String> {
-        Self::parse(std::env::consts::FAMILY)
+        Self::parse(match std::env::consts::OS {
+            "linux" => "linux",
+            "macos" => "macos",
+            _ => std::env::consts::FAMILY,
+        })
+    }
+
+    /// Whether this declared scope includes the executing host.
+    fn applies_to(self, host: Self) -> bool {
+        self == host || (self == Self::Unix && matches!(host, Self::Linux | Self::Macos))
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Unix => "unix",
+            Self::Linux => "linux",
+            Self::Macos => "macos",
             Self::Windows => "windows",
         }
     }
@@ -21859,7 +21912,8 @@ fn parse_file_policy_allowlist(path: &str) -> Result<Vec<FilePolicyAllowEntry>, 
                     "classification" => entry.classification = Some(scalar()?),
                     "reason" => entry.reason = Some(scalar()?),
                     "generated_by" => entry.generated_by = Some(scalar()?),
-                    "covered_by" | "covered_by_unix" | "covered_by_windows" => {
+                    "covered_by" | "covered_by_unix" | "covered_by_windows"
+                    | "covered_by_linux" | "covered_by_macos" => {
                         let array_error = || {
                             format!(
                                 "{path}:{field_line} non-Rust allowlist `{key}` requires a string array"
@@ -21880,6 +21934,8 @@ fn parse_file_policy_allowlist(path: &str) -> Result<Vec<FilePolicyAllowEntry>, 
                         match key {
                             "covered_by_unix" => entry.covered_by_unix = Some(commands),
                             "covered_by_windows" => entry.covered_by_windows = Some(commands),
+                            "covered_by_linux" => entry.covered_by_linux = Some(commands),
+                            "covered_by_macos" => entry.covered_by_macos = Some(commands),
                             _ => entry.covered_by = Some(commands),
                         }
                     }
@@ -21964,6 +22020,8 @@ fn validate_file_policy_allow_entry(
     for (field, commands) in [
         ("covered_by_unix", &entry.covered_by_unix),
         ("covered_by_windows", &entry.covered_by_windows),
+        ("covered_by_linux", &entry.covered_by_linux),
+        ("covered_by_macos", &entry.covered_by_macos),
     ] {
         if let Some(commands) = commands
             && (commands.is_empty() || commands.iter().any(|value| !is_cargo_test_command(value)))
