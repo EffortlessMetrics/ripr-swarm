@@ -363,11 +363,22 @@ Updated:
 ## Pending — owner_return_pin_single_file_raw_rename_shadow (29)
 
 Reason:
-RIPR-SPEC-0094: a related assertion comparing a value with a copy of itself is capped at weak unless the #6692 clone-field pin admits it (#13037)
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
 
 Command:
 `cargo xtask goldens bless owner_return_pin_single_file_raw_rename_shadow --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — owner_return_pin_single_file_raw_rename_shadow (30)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless owner_return_pin_single_file_raw_rename_shadow --reason "..."`
+
+Updated:
 - `expected/human-full.txt`
