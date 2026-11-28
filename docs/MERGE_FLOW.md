@@ -396,12 +396,16 @@ only a head that matches it:
   byte-identical to the base with relocated module bodies replaced by `;` (and,
   for a module whose name is neither `tests` nor `*_tests`, a
   `#[path = "<stem>/<name>_tests.rs"]` line relative to the owner's directory);
-- no owner is a file that another file loads through `#[path]` or `include!`
-  (listed in `policy/relocation-indirect-owners.txt`, read from the base and
-  kept current by `indirect-owners --check`, which also fails on any load form
-  it cannot resolve to one plain literal and on any unreviewed published-source
-  `macro_rules!` that shadows a comma-neutral macro), since its children
-  resolve from the loader;
+- an owner that another file loads through `#[path]` or `include!` (listed in
+  `policy/relocation-indirect-owners.txt`, read from the base and kept current
+  by `indirect-owners --check`, which also fails on any load form it cannot
+  resolve to one plain literal and on any unreviewed published-source
+  `macro_rules!` that shadows a comma-neutral macro) resolves plain `mod name;`
+  children from its loader, so each of its modules instead moves beside it
+  under `#[path = "<stem>_tests.rs"]` (`<stem>_<name>.rs` for a `*_tests` name,
+  `<stem>_<name>_tests.rs` otherwise): rustc resolves an out-of-line `#[path]`
+  relative to the directory of the file holding the attribute, however that
+  file was loaded;
 - each added file is the Rust-resolved file of one relocated module and carries
   its body token for token (multi-character operators are single tokens, doc
   comments stay in place as tokens, non-ASCII identifiers are single tokens and

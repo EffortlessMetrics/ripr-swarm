@@ -609,9 +609,20 @@ def is_test_name(name: str) -> bool:
     return name == "tests" or name.endswith("_tests")
 
 
-def target_for(owner: str, name: str) -> tuple[str, str | None]:
-    """(target file, `#[path]` value or None) for relocating module `name`."""
+def target_for(owner: str, name: str, indirect: bool = False) -> tuple[str, str | None]:
+    """(target file, `#[path]` value or None) for relocating module `name`.
+
+    An owner another file loads (`#[path]` or `include!`) resolves its plain
+    `mod name;` children from its loader, so its modules move beside it under
+    an explicit `#[path]`: rustc resolves an out-of-line `#[path]` relative
+    to the directory of the file that holds the attribute, whatever loaded
+    that file."""
     bare = name[2:] if name.startswith("r#") else name
+    if indirect:
+        d, f = posixpath.split(owner)
+        stem = f[:-3]
+        leaf = f"{stem}_tests.rs" if bare == "tests" else f"{stem}_{bare}.rs" if is_test_name(bare) else f"{stem}_{bare}_tests.rs"
+        return posixpath.join(d, leaf), leaf
     if is_test_name(bare):
         return posixpath.join(owner_base(owner), f"{bare}.rs"), None
     file = posixpath.join(owner_base(owner), f"{bare}_tests.rs")
@@ -725,7 +736,7 @@ def rewrite_includes(text: str, move: Move) -> str:
     return text
 
 
-def plan_moves(owner: str, text: str, names: Iterable[str] | None = None) -> list[Move]:
+def plan_moves(owner: str, text: str, names: Iterable[str] | None = None, indirect: bool = False) -> list[Move]:
     if not in_scope(owner):
         raise Refusal(f"{owner} is outside the published source roots")
     modules = top_level_test_modules(text)
@@ -741,20 +752,20 @@ def plan_moves(owner: str, text: str, names: Iterable[str] | None = None) -> lis
             continue
         if any(_bare(tok) == "path" for a in m.attrs for tok in raw_tokens(a)):
             raise Refusal(f"{owner}: `{m.name}` carries a `path` attribute, so it does not resolve where the transform places it")
-        target, path_attr = target_for(owner, m.name)
+        target, path_attr = target_for(owner, m.name, indirect)
         body = text[m.open_brace + 1 : m.close_brace]
         moves.append(Move(owner, m.name, target, path_attr, body, body.count("\n")))
     return moves
 
 
-def owner_after(text: str, owner: str, names: set[str]) -> str:
+def owner_after(text: str, owner: str, names: set[str], indirect: bool = False) -> str:
     """The owner with each named top-level test module's `{ BODY }` replaced
     by `;` (and a `#[path]` line added when the name needs one)."""
     modules = [m for m in top_level_test_modules(text) if m.name in names]
     if {m.name for m in modules} != names:
         raise Refusal(f"{owner}: no top-level inline test module named {sorted(names - {m.name for m in modules})}")
     for m in sorted(modules, key=lambda m: m.open_brace, reverse=True):
-        _, path_attr = target_for(owner, m.name)
+        _, path_attr = target_for(owner, m.name, indirect)
         head = text[: m.open_brace].rstrip(" ")
         text = head + ";" + text[m.close_brace + 1 :]
         if path_attr is not None:
@@ -943,8 +954,6 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
         head = read(owner, "head")
         if base is None or head is None:
             raise Refusal(f"{owner} is missing on one side")
-        if owner in indirect:
-            raise Refusal(f"{owner} is loaded through `#[path]` or `include!` elsewhere ({INDIRECT_OWNERS_PATH})")
         if "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
             raise Refusal(f"{owner} is a crate root the transform does not model")
         base_names = {m.name for m in top_level_test_modules(base)}
@@ -954,10 +963,11 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
         gone = base_names - head_names
         if not gone:
             raise Refusal(f"{owner} changed but relocated no inline test module")
-        if head != owner_after(base, owner, gone):
+        loaded = owner in indirect
+        if head != owner_after(base, owner, gone, loaded):
             raise Refusal(f"{owner} differs from the transform's owner beyond the relocated module bodies")
         owners_after[owner] = head
-        moves.extend(plan_moves(owner, base, gone))
+        moves.extend(plan_moves(owner, base, gone, loaded))
 
     targets = {m.target for m in moves}
     if len(targets) != len(moves):
@@ -1062,27 +1072,39 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True) -> list[Move]:
     indirect_file = repo / INDIRECT_OWNERS_PATH
     indirect = set(indirect_file.read_text(encoding="utf-8").split()) if indirect_file.exists() else set()
     for owner in owners:
-        if owner in indirect or "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
-            raise Refusal(f"{owner} is loaded indirectly or is an unmodelled crate root")
+        if "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
+            raise Refusal(f"{owner} is a crate root the transform does not model")
         path = repo / owner
         text = path.read_text(encoding="utf-8")
-        planned = plan_moves(owner, text)
+        planned = plan_moves(owner, text, indirect=owner in indirect)
         if not planned:
             raise Refusal(f"{owner} has no top-level inline test module")
         for m in planned:
             expected_body_tokens(m)  # refuses unreproducible bodies before writing
             if (repo / m.target).exists():
                 raise Refusal(f"{m.target} already exists")
-        writes.append((path, owner_after(text, owner, {m.name for m in planned})))
+        writes.append((path, owner_after(text, owner, {m.name for m in planned}, owner in indirect)))
         writes.extend((repo / m.target, target_text(m)) for m in planned)
         moves.extend(planned)
     if len({m.target for m in moves}) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
+    originals = {path: (path.read_text(encoding="utf-8") if path.exists() else None) for path, _ in writes}
     for path, text in writes:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     if rustfmt and moves:
         subprocess.run(["rustfmt", "--edition", "2024", *[str(repo / m.target) for m in moves]], check=True)
+        # rustfmt can change tokens (a dropped trailing comma); write nothing
+        # `verify` would refuse.
+        for m in moves:
+            text = (repo / m.target).read_text(encoding="utf-8")
+            if significant(text) != expected_body_tokens(m) or comment_texts(text) != comment_texts(m.body):
+                for path, before in originals.items():
+                    if before is None:
+                        path.unlink()
+                    else:
+                        path.write_text(before, encoding="utf-8")
+                raise Refusal(f"{m.target}: rustfmt output is not the token-identical body of {m.owner}::{m.name}")
     removed: dict[str, int] = {}
     for m in moves:
         removed[m.owner] = removed.get(m.owner, 0) + 1
@@ -1374,7 +1396,26 @@ def self_test() -> None:
         loaded_target: (None, head_target),
         BASELINE_PATH: (baseline.replace(owner, loaded), "# header\ncrates/ripr/src/a.rs|1\n"),
     }
-    refused(loaded_files, "is loaded through")
+    # An owner another file loads moves its module beside itself under an
+    # explicit `#[path]`; the plain child-directory target is refused.
+    refused(loaded_files, "differs from the transform's owner")
+    sibling, sibling_attr = target_for(loaded, "tests", indirect=True)
+    assert (sibling, sibling_attr) == ("crates/ripr/src/output/loaded_tests.rs", "loaded_tests.rs"), sibling
+    assert target_for(loaded, "unit_tests", indirect=True)[0] == "crates/ripr/src/output/loaded_unit_tests.rs"
+    assert target_for(loaded, "harness", indirect=True)[0] == "crates/ripr/src/output/loaded_harness_tests.rs"
+    loaded_move = plan_moves(loaded, base_owner, indirect=True)[0]
+    loaded_head = owner_after(base_owner, loaded, {"tests"}, indirect=True)
+    assert '#[cfg(test)]\n#[path = "loaded_tests.rs"]\nmod tests;\n' in loaded_head, loaded_head
+    loaded_indirect = INDIRECT_OWNERS_HEADER + loaded + "\n"
+    loaded_good = {
+        loaded: (base_owner, loaded_head),
+        sibling: (None, target_text(loaded_move)),
+        BASELINE_PATH: (baseline.replace(owner, loaded), "# header\ncrates/ripr/src/a.rs|1\n"),
+        INDIRECT_OWNERS_PATH: (loaded_indirect, indirect_after(loaded_indirect, [loaded_move])),
+    }
+    assert run(loaded_good).status == "validated", run(loaded_good).detail
+    misplaced = {k: v for k, v in loaded_good.items() if k != sibling}
+    refused({**misplaced, loaded_target: (None, target_text(loaded_move))}, "are not relocation targets")
     refused(good, "missing at the base", unchanged={INDIRECT_OWNERS_PATH: None})  # type: ignore[dict-item]
     assert indirect_loads(
         "crates/ripr/src/a.rs",
