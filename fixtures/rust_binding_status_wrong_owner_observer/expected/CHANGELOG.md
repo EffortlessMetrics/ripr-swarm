@@ -59,3 +59,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_binding_status_wrong_owner_observer (6)
+
+Reason:
+RIPR-SPEC-0108: #12010 one-oracle sink identity; a strong oracle related only by file or module proximity, with no reach evidence, cannot supply a Yes discriminator
+
+Command:
+`cargo xtask goldens bless rust_binding_status_wrong_owner_observer --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
