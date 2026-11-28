@@ -7240,8 +7240,13 @@ fn owner_result_field_read(
     })
 }
 
-/// Whether the latest `let [mut] receiver = ..` before the one occurrence
-/// of `assertion` in `body` binds from `owner_call`.
+/// Whether the latest `let receiver = ..` before the one occurrence of
+/// `assertion` in `body` binds from `owner_call` and is not `mut`. A
+/// `let mut` binding refuses: a reassignment (`p = Point { .. }`), a
+/// `std::mem::replace(&mut p, ..)` or a `&mut self` method can replace the
+/// owner's result without a `let` or a field write, and nothing here tracks
+/// those, so the short-field read fails closed instead. Comments and
+/// strings are masked.
 fn latest_binding_is_owner_call(
     body: &str,
     assertion: &str,
@@ -7252,8 +7257,31 @@ fn latest_binding_is_owner_call(
     let (Some(at), None) = (found.next(), found.next()) else {
         return false;
     };
-    super::reveal::owner_call_binding_let_initializer(&body[..at], receiver)
-        .is_some_and(|init| init.contains(owner_call))
+    let masked = crate::analysis::extract::mask_comments_and_strings(&body[..at]);
+    let mut latest = None;
+    for (start, _) in masked.match_indices("let ") {
+        if masked[..start]
+            .chars()
+            .next_back()
+            .is_some_and(is_ident_char)
+        {
+            continue;
+        }
+        let rest = masked[start + 4..].trim_start();
+        let (mutable, rest) = match rest.strip_prefix("mut ") {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, rest),
+        };
+        let Some(after) = rest.strip_prefix(receiver) else {
+            continue;
+        };
+        if after.chars().next().is_some_and(is_ident_char) {
+            continue;
+        }
+        let statement = after.split(';').next().unwrap_or_default();
+        latest = Some((mutable, statement.contains(owner_call)));
+    }
+    latest == Some((false, true))
 }
 
 /// Whether the owner's value of `field` no longer sits in `receiver` where
@@ -11902,6 +11930,20 @@ mod tests {
         ));
         assert!(reads(
             "let p = Point::default();\nlet p = origin_shift(3);",
+            "assert_eq!(p.y, 1);"
+        ));
+        // A `mut` receiver can be replaced without a `let` or a field write,
+        // so it refuses.
+        assert!(!reads(
+            "let mut p = origin_shift(3);\nassert_eq!(p.x, 3);\np = Point { x: 0, y: 1 };",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let mut p = origin_shift(3);\nlet _old = std::mem::replace(&mut p, Point { x: 0, y: 1 });",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let mut p = origin_shift(3);",
             "assert_eq!(p.y, 1);"
         ));
     }
