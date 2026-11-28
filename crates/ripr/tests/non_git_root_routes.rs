@@ -37,10 +37,13 @@ fn without_repository_env(mut command: Command) -> Command {
     command
 }
 
-/// A temp directory outside any Git work tree: a `TMPDIR` under the checkout
-/// (some runners set `TMPDIR=<repo>/target`) would make every "non-Git" root
-/// here a subdirectory of the repository running the tests.
-fn non_repository_temp_dir() -> PathBuf {
+/// A temp directory outside any Git work tree. The process temp directory
+/// can sit under the checkout (some runners set `TMPDIR=<repo>/target`, and
+/// the Windows advisory lane points `TEMP` there, #16322), which would make
+/// every "non-Git" root here a subdirectory of the repository running the
+/// tests. The first existing candidate outside a work tree is used; when
+/// there is none the test fails rather than exercise the wrong root.
+fn non_repository_temp_dir() -> Result<PathBuf, String> {
     let inside_repository = |dir: &Path| {
         without_repository_env(Command::new("git"))
             .current_dir(dir)
@@ -48,17 +51,37 @@ fn non_repository_temp_dir() -> PathBuf {
             .output()
             .is_ok_and(|output| output.status.success())
     };
-    let temp = std::env::temp_dir();
-    if inside_repository(&temp) && Path::new("/tmp").is_dir() {
-        PathBuf::from("/tmp")
-    } else {
-        temp
+    let from_env = |name: &str, child: &str| {
+        std::env::var_os(name).map(|value| PathBuf::from(value).join(child))
+    };
+    let candidates = [
+        Some(std::env::temp_dir()),
+        // GitHub runners: a per-job directory beside the checkout, not in it.
+        from_env("RUNNER_TEMP", ""),
+        // Windows: the user's own temp directory, whatever `TEMP` was set to.
+        from_env("LOCALAPPDATA", "Temp"),
+        Some(PathBuf::from("/tmp")),
+    ];
+    let mut refused = Vec::new();
+    for candidate in candidates.into_iter().flatten() {
+        if !candidate.is_dir() {
+            continue;
+        }
+        if inside_repository(&candidate) {
+            refused.push(candidate.display().to_string());
+            continue;
+        }
+        return Ok(candidate);
     }
+    Err(format!(
+        "no temp directory outside a Git work tree (inside one: {refused:?}); \
+         set RUNNER_TEMP to a directory outside the checkout"
+    ))
 }
 
 fn scratch(label: &str) -> Result<Scratch, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let root = non_repository_temp_dir().join(format!(
+    let root = non_repository_temp_dir()?.join(format!(
         "ripr-non-git-routes-{label}-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -119,6 +142,7 @@ fn text(output: &Output) -> String {
 /// Every line of `text` that names a runnable `ripr check --root` command,
 /// wherever on the line it appears (a bare command, `Next: ...`, a Markdown
 /// `Route:` bullet, or backticked prose).
+#[cfg(feature = "lang-typescript")]
 fn check_commands(text: &str) -> Vec<&str> {
     text.lines()
         .map(str::trim)
@@ -128,6 +152,7 @@ fn check_commands(text: &str) -> Vec<&str> {
 
 /// `routes` holds only commands that cannot run into the refusal: each one
 /// reads a saved patch.
+#[cfg(feature = "lang-typescript")]
 fn assert_no_refused_check(routes: &[&str], out: &str) {
     assert!(
         routes.iter().all(|line| line.contains("--diff")),
@@ -136,6 +161,7 @@ fn assert_no_refused_check(routes: &[&str], out: &str) {
 }
 
 /// The pilot JSON language routes, parsed.
+#[cfg(feature = "lang-typescript")]
 fn pilot_json_routes(root: &Path) -> Result<Vec<serde_json::Value>, String> {
     let output = ripr(root, &["pilot", "--root", ".", "--format", "json"])?;
     let json: serde_json::Value = serde_json::from_slice(&output.stdout)
@@ -146,6 +172,10 @@ fn pilot_json_routes(root: &Path) -> Result<Vec<serde_json::Value>, String> {
         .ok_or_else(|| format!("no language_routes.routes: {json}"))
 }
 
+// The four tests gated on `lang-typescript` read the TypeScript route of a
+// TypeScript-only fixture. A Rust-only build reports that language as not
+// compiled in and offers no such route, so they do not apply there (#16322).
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn pilot_in_a_non_git_root_never_routes_back_to_a_refused_check() -> Result<(), String> {
     let dir = ts_project("pilot-nogit")?;
@@ -191,6 +221,7 @@ fn pilot_in_a_non_git_root_never_routes_back_to_a_refused_check() -> Result<(), 
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn pilot_in_a_bare_repository_names_a_work_tree() -> Result<(), String> {
     let dir = ts_project("pilot-bare")?;
@@ -712,6 +743,7 @@ fn run_printed_work_tree_route(
     Ok((work_tree, command.to_owned()))
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn pilot_in_a_work_tree_keeps_its_check_route() -> Result<(), String> {
     let dir = ts_project("pilot-git")?;
@@ -791,6 +823,7 @@ fn init_in_a_work_tree_still_writes_its_config() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn doctor_agrees_with_itself_about_a_detected_but_disabled_language() -> Result<(), String> {
     let dir = ts_project("doctor-nogit")?;
