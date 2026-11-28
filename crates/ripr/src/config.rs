@@ -413,6 +413,23 @@ pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
         })
 }
 
+/// Whether the loaded `ripr.toml` writes a `[languages]` table: an explicit
+/// `enabled` list, or the bare `[languages]` header with other content. A
+/// second `[languages]` header in that file is invalid TOML, so an edit hint
+/// must name a line to set rather than a block to add (#15989). A file that
+/// reaches the table only through a `[languages.<name>]` header has no
+/// `[languages]` header of its own and may still gain one.
+pub(crate) fn languages_table_is_written(config: &RiprConfig) -> bool {
+    languages_enabled_is_explicit(config)
+        || config.source_text().is_some_and(|text| {
+            text.lines().any(|line| {
+                line.split('#')
+                    .next()
+                    .is_some_and(|code| code.trim() == "[languages]")
+            })
+        })
+}
+
 pub(crate) fn load_for_root(root: &Path) -> Result<RiprConfig, String> {
     load_for_root_failure(root).map_err(|failure| failure.human_display(root, cfg!(windows)))
 }

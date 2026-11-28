@@ -89,8 +89,9 @@ enabled = ["rust", "python"]
 ```
 
 Python and TypeScript support is a preview that a repository opts into. The
-note prints the exact `ripr.toml` block for your repository. Add it and run
-`ripr check` again. Results from a preview language are advisory. See
+note prints the exact `ripr.toml` edit for your repository: a `[languages]`
+block to add, or, when the file already has an `enabled` list, the line to set
+under `[languages]`. Apply it and run `ripr check` again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).
 
 ### Rust is switched off in `ripr.toml`

@@ -8437,6 +8437,9 @@ name = "preview-language disclosure"
 spec = "docs/specs/RIPR-SPEC-0082-preview-language-disclosure.md"
 tests = [
   "crates/ripr/tests/check_not_analyzed_note_pointer.rs::the_snippet_starts_from_an_explicit_language_list",
+  "crates/ripr/tests/check_not_analyzed_note_pointer.rs::the_hint_for_an_existing_list_applies_as_printed",
+  "crates/ripr/tests/check_not_analyzed_note_pointer.rs::the_hint_without_a_list_is_a_block_to_add",
+  "crates/ripr/tests/check_not_analyzed_note_pointer.rs::the_hint_for_a_table_without_a_list_is_a_line_to_set",
   "crates/ripr/tests/check_not_analyzed_note_pointer.rs::a_candidate_tree_snippet_starts_from_the_candidate_list",
   "crates/ripr/tests/cli_smoke/partial_preview_disclosure.rs::python_partial_preview_claims_follow_selected_files",
   "crates/ripr/tests/cli_smoke/partial_preview_disclosure.rs::typescript_partial_preview_claims_follow_selected_files",
