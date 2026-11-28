@@ -4806,8 +4806,9 @@ when the selected finding is withheld by `#[mutants::skip]`. It is not a
 `pilot_repair_start_state` values (`pilot-summary.json`
 `next.repair_start_premise.state`, #16409):
 
-- `clean`
+- `no_known_block`
 - `commit_required`
+- `staged_target_differs`
 - `start_withheld`
 - `premise_unknown`
 - `not_observed`
@@ -19338,10 +19339,11 @@ stdout and suppresses the human terminal. Packet files are still written under
     "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
     "outcome_command": "ripr outcome --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json",
     "repair_start_premise": {
-      "state": "clean",
+      "state": "no_known_block",
       "files": [],
       "commit_prerequisite_command": null,
       "advisory": null,
+      "inspect_command": null,
       "withheld_repair_command": null
     },
     "repair_command": "ripr agent repair --root . --seam-id 67fc764ba37d77bd --phase before"
@@ -19359,6 +19361,7 @@ the start (#16409):
     "files": ["src/lib.rs"],
     "commit_prerequisite_command": "git -C /work/repo --literal-pathspecs commit -m \"<message>\" -- src/lib.rs",
     "advisory": null,
+    "inspect_command": null,
     "withheld_repair_command": "ripr agent repair --root /work/repo --seam-id 67fc764ba37d77bd --phase before"
   },
   "repair_command": null
@@ -19730,25 +19733,39 @@ Field contract:
   Fields: `state`, `files` (the paths to commit, `commit_required` only,
   otherwise `[]`), `commit_prerequisite_command` (the shared `git -C <root>
   --literal-pathspecs commit -m "<message>" -- <files>` spelling `ripr check`
-  prints for the same state, or `null`), `advisory` (`ripr check`'s one-line
-  "no repair start offered" text for `start_withheld` and `premise_unknown`,
-  otherwise `null`), and `withheld_repair_command` (the start withheld from
-  `repair_command`, or `null` when `repair_command` carries it). States:
-  - `clean` — the preflight names no file and no held inline target differs
-    from HEAD; `repair_command` carries the start. A dirty test file the
-    refusal allows stays `clean`.
+  prints for the same state, or `null`), `advisory` (the one-line "no repair
+  start offered" text the terminal and Markdown print for `start_withheld`,
+  `premise_unknown` and `staged_target_differs`, otherwise `null`),
+  `inspect_command` (`staged_target_differs` only: the read-only `git -C
+  <root> --literal-pathspecs diff --cached -- <target>`, otherwise `null`),
+  and `withheld_repair_command` (the start withheld from `repair_command`, or
+  `null` when `repair_command` carries it). States:
+  - `no_known_block` — the preflight names no file and no held inline target
+    differs from HEAD; `repair_command` carries the start. This is not a
+    clean claim: the preflight defers dirty test-surface files (the selected
+    external test file and other test files), symlinks, oversized and
+    unreadable files to the start's exact check, which can still refuse
+    them.
   - `commit_required` — the start refuses until `files` are committed: every
     file the preflight names (staged or unstaged tracked production files,
     deleted files, dirty files carrying another inline `#[cfg(test)]`
     module), then a held inline target that differs from HEAD in the index or
     the worktree, each once. A held target alone is enough. `repair_command` is
     `null`; run `commit_prerequisite_command`, then `withheld_repair_command`.
+  - `staged_target_differs` — the held inline target's staged copy differs
+    from its worktree copy and from HEAD (`git status` `MM`, including an
+    index-only change whose worktree copy matches HEAD). `git commit --
+    <target>` records the worktree copy, so it would replace the staged
+    work, or commit nothing; no commit and no start are offered (`files` is
+    `[]`, `commit_prerequisite_command` and `repair_command` are `null`), and
+    `inspect_command` shows the staged change. Pilot writes nothing to the
+    index.
   - `start_withheld` — the start refuses whatever is committed here (a root
     that is not the exact Git top-level, #15488), or its prerequisite cannot
     be printed as one command; `repair_command` is `null`.
   - `premise_unknown` — the preflight could not be read, so whether the start
     begins is not established; `repair_command` is `null` and the state is
-    never reported as `clean`.
+    never reported as `no_known_block`.
   - `not_observed` — the summary was rendered without observing the
     premise (library renders only; the `ripr pilot` command always
     observes it); `repair_command` keeps the start, and this is not a clean

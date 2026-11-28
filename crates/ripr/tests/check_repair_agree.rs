@@ -124,13 +124,18 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> Result<(), String> {
+        self.git_stdout(args).map(|_| ())
+    }
+
+    /// A successful git command's stdout.
+    fn git_stdout(&self, args: &[&str]) -> Result<String, String> {
         let output = Command::new("git")
             .current_dir(&self.0)
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;
         if output.status.success() {
-            Ok(())
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
             Err(format!(
                 "git {args:?}: {}",
@@ -2754,18 +2759,27 @@ fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), Strin
             .ok_or_else(|| format!("{case}: the terminal prints the start:\n{}", human.terminal))?;
         match blocked_files {
             None => {
-                assert_eq!(premise["state"], "clean", "{case}: {json}");
+                // No known block is not a clean claim: the preflight defers
+                // dirty test-surface files to the start's exact check.
+                assert_eq!(premise["state"], "no_known_block", "{case}: {json}");
                 assert_eq!(
                     next["repair_command"].as_str(),
                     Some(start.as_str()),
-                    "{case}: a clean premise keeps the runnable start: {json}"
+                    "{case}: an unblocked premise keeps the runnable start: {json}"
                 );
                 assert!(
                     premise["withheld_repair_command"].is_null()
                         && premise["commit_prerequisite_command"].is_null()
+                        && premise["inspect_command"].is_null()
                         && premise["files"] == serde_json::json!([]),
-                    "{case}: a clean premise names no prerequisite: {json}"
+                    "{case}: an unblocked premise names no prerequisite: {json}"
                 );
+                if case == "clean" {
+                    // The committed control's start really begins.
+                    let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+                    let (code, started) = repo.ripr_status(&args)?;
+                    assert_eq!(code, Some(0), "{case}: the start begins:\n{started}");
+                }
                 assert!(
                     !human.terminal.contains("--literal-pathspecs commit")
                         && !human.terminal.contains("commit or stash them"),
@@ -2856,5 +2870,114 @@ fn pilot_json_never_calls_an_unreadable_premise_clean() -> Result<(), String> {
                 .is_some_and(|start| start.contains("--phase before")),
         "{json}"
     );
+    Ok(())
+}
+
+/// #16409 review: `git commit -- <target>` records the worktree copy. When
+/// the selected inline target's staged copy differs from its worktree copy
+/// and from HEAD, a path commit naming it would replace the staged work with
+/// the worktree copy, or (index-only, worktree at HEAD) commit nothing. Pilot
+/// then prints no commit and no runnable start on any surface, names a
+/// read-only staged diff instead, and leaves the staged blob untouched.
+#[test]
+fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), String> {
+    const INLINE_OLD: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty > limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    const INLINE_NEW: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    // The staged copy: the change plus a staged-only test edit.
+    const INLINE_STAGED: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n        assert_eq!(discount(1, 10), 0);\n    }\n}\n";
+    const EXTRA: &str = "pub fn extra() -> u8 {\n    1\n}\n";
+    // HEAD has `INLINE_OLD` (or `INLINE_NEW` when `committed`), the index
+    // `INLINE_STAGED`, the worktree `INLINE_NEW`; `other` also dirties
+    // `src/extra.rs` in the worktree.
+    let build = |committed: bool, other: bool| -> Result<Repo, String> {
+        let repo = Repo::create_with_base_files(
+            INLINE_OLD,
+            INLINE_NEW,
+            "#[test]\nfn unrelated() {}\n",
+            committed,
+            &[("src/extra.rs", EXTRA)],
+        )?;
+        repo.git(&["rm", "-q", "tests/t.rs"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "inline tests only"])?;
+        repo.write("src/lib.rs", INLINE_STAGED)?;
+        repo.git(&["add", "src/lib.rs"])?;
+        repo.write("src/lib.rs", INLINE_NEW)?;
+        if other {
+            repo.write("src/extra.rs", "pub fn extra() -> u8 {\n    2\n}\n")?;
+        }
+        Ok(repo)
+    };
+    for (case, committed, other) in [
+        ("staged apart, target alone", false, false),
+        ("staged apart, another dirty file", false, true),
+        ("index only, target alone", true, false),
+        ("index only, another dirty file", true, true),
+    ] {
+        let repo = build(committed, other)?;
+        let staged_blob = repo.git_stdout(&["rev-parse", ":src/lib.rs"])?;
+        let status = repo.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+        assert!(
+            status.starts_with("MM "),
+            "{case}: precondition, the target is staged apart: {status:?}"
+        );
+        let human = human_pilot(&repo)?;
+        let json = pilot_json(&repo)?;
+        assert_eq!(
+            human.json["next"], json["next"],
+            "{case}: the human run and the JSON run save the same next block"
+        );
+        let next = &json["next"];
+        let premise = &next["repair_start_premise"];
+        assert_eq!(premise["state"], "staged_target_differs", "{case}: {json}");
+        assert!(
+            next["repair_command"].is_null()
+                && premise["commit_prerequisite_command"].is_null()
+                && premise["files"] == serde_json::json!([]),
+            "{case}: no runnable start and no commit: {json}"
+        );
+        let inspect = premise["inspect_command"]
+            .as_str()
+            .ok_or_else(|| format!("{case}: a read-only inspect command: {json}"))?;
+        assert_eq!(
+            inspect,
+            format!(
+                "git -C {} --literal-pathspecs diff --cached -- src/lib.rs",
+                repo.canonical_root()?
+            ),
+            "{case}: {json}"
+        );
+        let advisory = premise["advisory"]
+            .as_str()
+            .ok_or_else(|| format!("{case}: an advisory: {json}"))?;
+        for (surface, text) in [("terminal", &human.terminal), ("markdown", &human.markdown)] {
+            assert!(
+                !text.contains("--literal-pathspecs commit"),
+                "{case}: the {surface} prints no commit:\n{text}"
+            );
+            assert!(
+                text.contains(inspect),
+                "{case}: the {surface} names the staged diff:\n{text}"
+            );
+        }
+        assert!(
+            human.terminal.contains(advisory)
+                && !human.terminal.contains("1. ripr agent repair")
+                && !human
+                    .terminal
+                    .contains("repair this gap: ripr agent repair"),
+            "{case}: the terminal withholds the start with the same advisory:\n{}",
+            human.terminal
+        );
+        assert!(
+            !human.markdown.contains("ripr agent repair --root"),
+            "{case}: the Markdown withholds the start:\n{}",
+            human.markdown
+        );
+        assert_eq!(
+            repo.git_stdout(&["rev-parse", ":src/lib.rs"])?,
+            staged_blob,
+            "{case}: producing the output leaves the staged blob untouched"
+        );
+    }
     Ok(())
 }

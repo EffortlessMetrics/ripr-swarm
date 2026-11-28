@@ -321,8 +321,11 @@ fn render_pilot_summary_json_with_start(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PilotRepairStartState {
     /// Observed: the preflight names no file and no held inline target
-    /// differs from HEAD; `repair_command` carries the start.
-    Clean,
+    /// differs from HEAD; `repair_command` carries the start. Not a clean
+    /// claim: the preflight defers dirty test-surface files (including the
+    /// selected external test file), symlinks, oversized and unreadable
+    /// files to the start's exact check, which can still refuse.
+    NoKnownBlock,
     /// Observed: the start refuses until the named files are committed.
     CommitRequired,
     /// Observed: the start refuses whatever is committed here (for example a
@@ -332,6 +335,10 @@ pub enum PilotRepairStartState {
     /// The preflight could not be read; whether the start begins is not
     /// established, so it is not offered.
     PremiseUnknown,
+    /// Observed: the held inline target's staged copy differs from its
+    /// worktree copy and from HEAD, so no path commit naming it is safe;
+    /// neither a commit nor the start is offered, only a read-only diff.
+    StagedTargetDiffers,
     /// This render did not observe the premise; `repair_command` is kept and
     /// is not a clean premise claim.
     NotObserved,
@@ -340,10 +347,11 @@ pub enum PilotRepairStartState {
 impl PilotRepairStartState {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Clean => "clean",
+            Self::NoKnownBlock => "no_known_block",
             Self::CommitRequired => "commit_required",
             Self::StartWithheld => "start_withheld",
             Self::PremiseUnknown => "premise_unknown",
+            Self::StagedTargetDiffers => "staged_target_differs",
             Self::NotObserved => "not_observed",
         }
     }
@@ -359,8 +367,11 @@ struct RepairStartGate {
     /// The shared `commit_prerequisite_command` over `files`, or `None` when
     /// it cannot be spelled.
     commit: Option<String>,
-    /// `ripr check`'s advisory, `start_withheld` and `premise_unknown` only.
+    /// `ripr check`'s advisory for `start_withheld` and `premise_unknown`,
+    /// or pilot's own for `staged_target_differs`.
     advisory: Option<String>,
+    /// The read-only staged-diff command, `staged_target_differs` only.
+    inspect: Option<String>,
 }
 
 impl RepairStartGate {
@@ -370,6 +381,7 @@ impl RepairStartGate {
             files,
             commit,
             advisory,
+            inspect: None,
         };
         let Some(premise) = observation.premise.as_ref() else {
             return gate(PilotRepairStartState::NotObserved, Vec::new(), None, None);
@@ -393,7 +405,18 @@ impl RepairStartGate {
             }
             crate::app::SeamStartPremise::Dirty(files) => files,
         };
+        let target = observation
+            .target
+            .as_ref()
+            .map(|target| target.path.as_str());
         match observation.step.as_ref() {
+            Some(StartStep::StagedTarget { advisory, inspect }) => Self {
+                state: PilotRepairStartState::StagedTargetDiffers,
+                files: Vec::new(),
+                commit: None,
+                advisory: Some(advisory.clone()),
+                inspect: Some(inspect.clone()),
+            },
             Some(StartStep::Withheld(advisory)) => gate(
                 PilotRepairStartState::StartWithheld,
                 Vec::new(),
@@ -402,7 +425,7 @@ impl RepairStartGate {
             ),
             Some(StartStep::Commit(commit)) => gate(
                 PilotRepairStartState::CommitRequired,
-                merged_commit_files(files, observation.target.as_deref()),
+                merged_commit_files(files, target),
                 Some(commit.clone()),
                 None,
             ),
@@ -410,9 +433,9 @@ impl RepairStartGate {
                 // An empty premise with a held inline target that differs
                 // from HEAD: the start refuses that target (#9553), and the
                 // same shared commit clears it.
-                let files = merged_commit_files(files, observation.target.as_deref());
+                let files = merged_commit_files(files, target);
                 if files.is_empty() {
-                    return gate(PilotRepairStartState::Clean, files, None, None);
+                    return gate(PilotRepairStartState::NoKnownBlock, files, None, None);
                 }
                 let commit = commit_step_command(root, &files);
                 gate(PilotRepairStartState::CommitRequired, files, commit, None)
@@ -420,12 +443,12 @@ impl RepairStartGate {
         }
     }
 
-    /// Whether `next.repair_command` is withheld: only a clean or an
-    /// unobserved premise keeps the start.
+    /// Whether `next.repair_command` is withheld: only a premise with no
+    /// known block, or an unobserved one, keeps the start.
     fn withholds_start(&self) -> bool {
         !matches!(
             self.state,
-            PilotRepairStartState::Clean | PilotRepairStartState::NotObserved
+            PilotRepairStartState::NoKnownBlock | PilotRepairStartState::NotObserved
         )
     }
 }
@@ -452,6 +475,10 @@ fn push_repair_start_premise_json(out: &mut String, gate: &RepairStartGate, comm
     out.push_str(&format!(
         "      \"advisory\": {},\n",
         text(gate.advisory.as_deref())
+    ));
+    out.push_str(&format!(
+        "      \"inspect_command\": {},\n",
+        text(gate.inspect.as_deref())
     ));
     out.push_str(&format!(
         "      \"withheld_repair_command\": {}\n",
@@ -495,7 +522,7 @@ pub(crate) fn render_pilot_human_summaries_with_premise(
 /// observed), and the step the human surfaces print ahead of the start.
 #[derive(Default)]
 struct RepairStartObservation {
-    target: Option<String>,
+    target: Option<HeldInlineTarget>,
     premise: Option<crate::app::SeamStartPremise>,
     step: Option<StartStep>,
 }
@@ -510,9 +537,11 @@ fn observe_repair_start(
         return RepairStartObservation::default();
     };
     let target = uncommitted_inline_target(context.root, entry);
-    let premise = (observe_premise && repair_start_command(context.root, entry).is_some())
-        .then(|| crate::app::seam_start_premise(context.root, target.as_deref()));
-    let step = repair_start_prerequisite(context.root, entry, premise.as_ref(), target.as_deref());
+    let premise =
+        (observe_premise && repair_start_command(context.root, entry).is_some()).then(|| {
+            crate::app::seam_start_premise(context.root, target.as_ref().map(|t| t.path.as_str()))
+        });
+    let step = repair_start_prerequisite(context.root, entry, premise.as_ref(), target.as_ref());
     RepairStartObservation {
         target,
         premise,
@@ -529,7 +558,10 @@ fn render_pilot_human_summaries_from(
     let terminal_top = &top[..top.len().min(1)];
     let markdown_top = &top[..top.len().min(context.max_seams)];
     let prerequisite = RepairPrerequisite {
-        inline_target: observation.target.as_deref(),
+        inline_target: observation
+            .target
+            .as_ref()
+            .map(|target| target.path.as_str()),
         start_step: observation.step.as_ref(),
     };
     (
@@ -562,7 +594,8 @@ impl RepairPrerequisite<'_> {
     /// `ripr check`'s advisory when no start may be printed at all.
     fn withheld(&self) -> Option<&str> {
         match self.start_step {
-            Some(StartStep::Withheld(advisory)) => Some(advisory),
+            Some(StartStep::Withheld(advisory))
+            | Some(StartStep::StagedTarget { advisory, .. }) => Some(advisory),
             _ => None,
         }
     }
@@ -576,6 +609,12 @@ enum StartStep {
     Commit(String),
     /// No start is printed; `ripr check`'s advisory for the same state.
     Withheld(String),
+    /// No start and no commit are printed (#16409): the held inline target's
+    /// staged copy differs from its worktree copy and from HEAD, so a path
+    /// commit naming it would replace the staged work with the worktree
+    /// copy (or fail when the worktree matches HEAD). `advisory` names the
+    /// read-only `inspect` command that shows the staged change.
+    StagedTarget { advisory: String, inspect: String },
 }
 
 /// The step that must precede the top seam's repair start (#16381): `ripr
@@ -594,8 +633,10 @@ fn repair_start_prerequisite(
     root: &std::path::Path,
     entry: &ClassifiedSeam,
     premise: Option<&crate::app::SeamStartPremise>,
-    inline_target: Option<&str>,
+    inline_target: Option<&HeldInlineTarget>,
 ) -> Option<StartStep> {
+    let held = inline_target;
+    let inline_target = held.map(|target| target.path.as_str());
     repair_start_command(root, entry)?;
     let premise = match premise? {
         crate::app::SeamStartPremise::Withheld(advisory)
@@ -615,14 +656,42 @@ fn repair_start_prerequisite(
             .advisory(""),
         ));
     }
+    // #16409: `git commit -- <target>` records the worktree copy, so a
+    // staged copy that differs from it (and from HEAD) would be lost, and an
+    // index-only change would not commit at all. No commit naming the target
+    // and no start are printed; the staged change is shown read-only.
+    if let Some(target) = held.filter(|target| target.path_commit_unsafe) {
+        return Some(staged_target_step(root, &target.path));
+    }
     if premise.is_empty() {
         return None;
     }
-    let files = merged_commit_files(premise, inline_target);
-    if files.iter().any(|file| is_outside_root(file)) {
-        return None;
-    }
-    commit_step_command(root, &files).map(StartStep::Commit)
+    commit_step_command(root, &merged_commit_files(premise, inline_target)).map(StartStep::Commit)
+}
+
+/// The held inline target that differs from HEAD (#9553), with whether a
+/// path commit of it is unsafe (#16409), observed once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HeldInlineTarget {
+    path: String,
+    path_commit_unsafe: bool,
+}
+
+/// [`StartStep::StagedTarget`] for `target` at `root`: the read-only
+/// `git -C <root> --literal-pathspecs diff --cached -- <target>`.
+fn staged_target_step(root: &std::path::Path, target: &str) -> StartStep {
+    let root_display = crate::agent::loop_commands::bound_root(
+        &crate::agent::loop_commands::root_path_display(root),
+    );
+    let inspect = format!(
+        "git -C {} --literal-pathspecs diff --cached -- {}",
+        crate::agent::loop_commands::shell_arg(&root_display),
+        crate::agent::loop_commands::shell_arg(target)
+    );
+    let advisory = format!(
+        "no repair start offered: `{target}` has staged changes that differ from its working copy, and a commit naming it would replace them with the working copy; inspect them with `{inspect}`, then commit or unstage them yourself and rerun `ripr pilot`"
+    );
+    StartStep::StagedTarget { advisory, inspect }
 }
 
 /// The shared `commit_prerequisite_command` over `files` at the bound root,
@@ -664,7 +733,8 @@ pub(crate) fn render_pilot_summary_md(
     let top = ranked_top(classified, context.max_seams, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry));
+        .and_then(|entry| uncommitted_inline_target(context.root, entry))
+        .map(|target| target.path);
     render_pilot_summary_md_with_target(
         classified,
         context,
@@ -1134,7 +1204,8 @@ pub(crate) fn render_pilot_terminal(
     let top = ranked_top(classified, 1, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry));
+        .and_then(|entry| uncommitted_inline_target(context.root, entry))
+        .map(|target| target.path);
     render_pilot_terminal_with_target(
         classified,
         context,
@@ -1320,7 +1391,7 @@ fn render_pilot_terminal_unescaped(
                         out.push_str(&format!("  (PowerShell) {form}\n"));
                     }
                 }
-                Some(StartStep::Withheld(_)) | None => {}
+                Some(StartStep::Withheld(_) | StartStep::StagedTarget { .. }) | None => {}
             }
             out.push_str(&format!("  repair this gap: {command}\n"));
             if let Some(form) = crate::output::markdown::powershell_text_variant(command) {
@@ -1598,10 +1669,17 @@ fn render_pilot_terminal_unescaped(
 /// the same one the repair start's baseline capture enforces, so a staged-only
 /// difference is named too and pilot does not fork its own check. The predicate
 /// fails open (`None`) whenever the answer is not positively established.
-fn uncommitted_inline_target(root: &std::path::Path, entry: &ClassifiedSeam) -> Option<String> {
+fn uncommitted_inline_target(
+    root: &std::path::Path,
+    entry: &ClassifiedSeam,
+) -> Option<HeldInlineTarget> {
     repair_start_command(root, entry)?;
-    repair_inline_target_file(entry)
-        .filter(|file| crate::edit_cage::inline_target_is_uncommitted(root, file))
+    let path = repair_inline_target_file(entry)?;
+    let held = crate::edit_cage::inline_target_uncommitted(root, &path)?;
+    Some(HeldInlineTarget {
+        path,
+        path_commit_unsafe: held.path_commit_unsafe,
+    })
 }
 
 /// Precondition printed ahead of the repair steps when `file`, the inline test
@@ -3068,7 +3146,8 @@ mod start_step_tests {
     }
 
     /// #16409: each observation maps to one JSON premise state, and only a
-    /// clean or an unobserved premise keeps `next.repair_command`. An
+    /// premise with no known block or an unobserved one keeps
+    /// `next.repair_command`. An
     /// unreadable premise is `premise_unknown`, never `clean`; a held inline
     /// target that differs from HEAD blocks the start even when the premise
     /// names no file.
@@ -3083,7 +3162,10 @@ mod start_step_tests {
             RepairStartGate::from_observation(
                 root,
                 &RepairStartObservation {
-                    target: target.map(str::to_string),
+                    target: target.map(|path| super::HeldInlineTarget {
+                        path: path.to_string(),
+                        path_commit_unsafe: false,
+                    }),
                     premise,
                     step,
                 },
@@ -3102,7 +3184,7 @@ mod start_step_tests {
         );
 
         let clean = gate(None, Some(Premise::Dirty(Vec::new())), None);
-        assert_eq!(clean.state, State::Clean);
+        assert_eq!(clean.state, State::NoKnownBlock);
         assert!(!clean.withholds_start() && clean.files.is_empty() && clean.commit.is_none());
 
         let dirty = gate(
@@ -3143,5 +3225,21 @@ mod start_step_tests {
         );
         assert_eq!(line_break.state, State::StartWithheld);
         assert!(line_break.withholds_start() && line_break.commit.is_none());
+
+        // #16409: a staged target a path commit would clobber offers neither
+        // a commit nor the start, only the read-only staged diff.
+        let staged = gate(
+            Some("src/lib.rs"),
+            Some(Premise::Dirty(vec!["src/other.rs".to_string()])),
+            Some(super::staged_target_step(root, "src/lib.rs")),
+        );
+        assert_eq!(staged.state, State::StagedTargetDiffers);
+        assert!(staged.withholds_start() && staged.commit.is_none() && staged.files.is_empty());
+        assert!(
+            staged.inspect.as_deref().is_some_and(
+                |inspect| inspect.ends_with(" --literal-pathspecs diff --cached -- src/lib.rs")
+            ),
+            "{staged:?}"
+        );
     }
 }

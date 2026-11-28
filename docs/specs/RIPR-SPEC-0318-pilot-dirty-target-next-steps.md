@@ -153,8 +153,11 @@ nested Cargo project keeps the start, as check does, although the attempt
 still refuses it there; that check-side policy is tracked separately
 (#16428).
 
-A committed change, and a dirty test-surface file (the refusal's own
-allowance), add no step. Pilot names every production file the preflight
+A committed change adds no step. A dirty test-surface file adds none
+either, because the preflight defers it to the start's exact check; that
+check can still refuse it (the selected external test file, #15265, or a
+test file outside the packet's surface), so pilot makes no claim that the
+start begins (#16409). Pilot names every production file the preflight
 reports, including one it did not rank (a dirty `Cargo.toml` inside the
 root), because the start refuses over each of them. The refusal itself is unchanged; Rule 4 states what the
 pilot summary JSON carries for the same observation.
@@ -181,20 +184,25 @@ that one answer. `--format json` prints the same document the run saves.
 When the top seam has a repair start, `next.repair_start_premise` is written
 ahead of `next.repair_command`:
 
-- `clean`: the preflight names no file and no held inline target differs
-  from HEAD. `repair_command` carries the start, as before. A dirty test file
-  the refusal allows is clean.
+- `no_known_block`: the preflight names no file and no held inline target
+  differs from HEAD. `repair_command` carries the start, as before. This is
+  not a clean claim. The preflight defers dirty test-surface files (the
+  selected external test file and others), symlinks, oversized and
+  unreadable files to the start's exact check, which can still refuse.
 - `commit_required`: the start refuses until `files` are committed. These
   are the Rule 3 files, then a held inline target that differs from HEAD
   (staged or unstaged), each once; a held target alone is enough.
   `commit_prerequisite_command` is the shared commit the human surfaces
   print for Rule 3 (spelled the same way for a target alone),
   `withheld_repair_command` is the start, and `repair_command` is `null`.
+- `staged_target_differs`: Rule 5. `files` is `[]`, there is no commit,
+  `repair_command` is `null`, `advisory` is the line the human surfaces
+  print and `inspect_command` is the read-only staged diff.
 - `start_withheld`: Rule 3 cases 2 and 4 and a line-breaking held target,
   where no printed commit clears the refusal. `advisory` is the line the
   human surfaces print, and `repair_command` is `null`.
 - `premise_unknown`: Rule 3 case 1 (the preflight could not be read). It is
-  never reported as `clean`; `advisory` carries check's advisory and
+  never reported as `no_known_block`; `advisory` carries check's advisory and
   `repair_command` is `null`.
 - `not_observed`: a library render that did not ask the premise. The start
   stays in `repair_command`, and the state makes no clean claim. The
@@ -204,6 +212,28 @@ A top seam with no repair start writes no `repair_start_premise`, and the
 partial (timeout) summary is unchanged. `ripr agent status` repeats a
 withheld start from `withheld_repair_command`, because the premise is
 state-dependent and the start re-checks it (`RepairStartGate`).
+
+### Rule 5: a staged inline target is never committed over
+
+`git commit -- <paths>` records each listed path's worktree copy. When the
+held inline target's staged copy differs from its worktree copy and from
+HEAD (`git status` `MM`), a path commit naming it would replace the staged
+work with the worktree copy; when the worktree copy matches HEAD (an
+index-only change) it commits nothing for that path. The edit cage's
+`inline_target_uncommitted` reports that as `path_commit_unsafe`, from the
+same probes as `inline_target_is_uncommitted`; a target HEAD does not
+carry, or a deleted worktree copy whose index cannot be read, is unsafe as
+well. In that state, whatever other file is dirty, no surface prints a
+commit naming the target or a runnable start. The terminal (`repair this
+gap:` and the only `Next:` line) and Markdown print
+
+```text
+no repair start offered: `<target>` has staged changes that differ from its working copy, and a commit naming it would replace them with the working copy; inspect them with `git -C <root> --literal-pathspecs diff --cached -- <target>`, then commit or unstage them yourself and rerun `ripr pilot`
+```
+
+and the JSON reads `staged_target_differs`. Pilot never writes the index. A
+target whose staged copy equals its worktree copy, or whose index still
+equals HEAD (an unstaged edit), keeps the Rule 1 and Rule 3 behaviour.
 
 ## Required Evidence
 
@@ -252,13 +282,21 @@ state-dependent and the start re-checks it (`RepairStartGate`).
 - `pilot_json_withholds_a_repair_start_its_premise_refuses`
   (`crates/ripr/tests/check_repair_agree.rs`) runs the built binary on a
   committed control, a dirty test file only, an unstaged and a staged
-  production edit, and a staged-only selected inline target with an empty
-  preflight. In each case JSON stdout equals the saved `pilot-summary.json`
-  and the human run saves the same `next` block. Clean cases keep the
-  terminal's start in `repair_command`. Blocked cases give a `null`
+  production edit, and a staged selected inline target (index equal to the
+  worktree) with an empty preflight. In each case JSON stdout equals the
+  saved `pilot-summary.json` and the human run saves the same `next` block.
+  The committed control and the test-file case read `no_known_block` and keep
+  the terminal's start in `repair_command`; the committed control's start
+  begins. Blocked cases give a `null`
   `repair_command`, the terminal's start as `withheld_repair_command`, and
   the files and `-C` root of the commit the human surfaces print. That start
   refuses, and after running the JSON's commit it begins.
+- `pilot_never_prints_a_commit_over_a_staged_inline_target` covers an `MM`
+  inline target alone and beside another dirty file, and an index-only
+  target alone and beside another dirty file. Each reads
+  `staged_target_differs` with no commit and no runnable start on any
+  surface, the terminal and Markdown name the same staged diff and advisory,
+  and `git rev-parse :<target>` is unchanged after both runs.
 - `pilot_json_never_calls_an_unreadable_premise_clean` (Unix) gives a
   dirty file name that breaks lines: `premise_unknown`, a `null`
   `repair_command`, and the advisory the terminal prints.
@@ -293,6 +331,8 @@ state-dependent and the start re-checks it (`RepairStartGate`).
 8. `ripr pilot --format json` with an uncommitted production file: `null`
    `next.repair_command`, and `next.repair_start_premise` with state
    `commit_required`, the commit and the withheld start.
+9. A selected inline target with a staged change its worktree copy does not
+   carry: no commit and no start on any surface, only the staged diff.
 
 ## Test Mapping
 
@@ -304,7 +344,8 @@ state-dependent and the start re-checks it (`RepairStartGate`).
   `pilot_at_a_subdirectory_root_prints_no_commit_step_and_no_runnable_start`,
   `commit_step_names_deleted_and_inline_test_files_the_start_refuses_over`,
   `pilot_json_withholds_a_repair_start_its_premise_refuses`,
-  `pilot_json_never_calls_an_unreadable_premise_clean`.
+  `pilot_json_never_calls_an_unreadable_premise_clean`,
+  `pilot_never_prints_a_commit_over_a_staged_inline_target`.
 - `crates/ripr/src/output/pilot/tests.rs`:
   `pilot_premise_probe_runs_only_when_a_repair_start_is_printed`.
 - `crates/ripr/src/output/pilot/render/complete.rs`:
@@ -318,6 +359,7 @@ state-dependent and the start re-checks it (`RepairStartGate`).
   `render_pilot_summary_md_with_target`,
   `render_pilot_summaries`, `observe_repair_start`, `RepairStartGate`,
   `PilotRepairStartState`, `push_repair_start_premise_json`,
+  `HeldInlineTarget`, `staged_target_step`,
   `repair_start_prerequisite`, `commit_step_command`,
   `merged_commit_files`, `is_outside_root`,
   `uncommitted_inline_target`, `dirty_target_precondition`.
@@ -326,7 +368,9 @@ state-dependent and the start re-checks it (`RepairStartGate`).
 - `crates/ripr/src/app/navigation.rs`: `SeamStartPremise`,
   `seam_start_premise`, `commit_prerequisite_command`.
 - `crates/ripr/src/output/pilot/commands.rs`: `repair_inline_target_file`.
-- `crates/ripr/src/edit_cage/mod.rs`: `inline_target_is_uncommitted`.
+- `crates/ripr/src/edit_cage/mod.rs`: `inline_target_is_uncommitted`,
+  `inline_target_uncommitted`, `UncommittedInlineTarget`,
+  `path_commit_unsafe`.
 - `crates/ripr/src/app/repair_attempt/mod.rs`: `seam_start_dirty_premise`.
 - `crates/ripr/src/app/agent_status.rs`: `pilot_repair_command` reads a
   withheld start.

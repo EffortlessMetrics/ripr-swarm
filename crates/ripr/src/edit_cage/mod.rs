@@ -815,7 +815,30 @@ fn inline_target_copies_at_head(
 /// would resolve from the top-level rather than `root`), HEAD is unborn, or
 /// any git command fails for a reason other than the file being absent.
 pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
-    target_is_uncommitted(root, path, true)
+    inline_target_uncommitted(root, path).is_some()
+}
+
+/// An inline target [`inline_target_is_uncommitted`] establishes as differing
+/// from HEAD, with what a path-limited commit of it would do (#16409).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UncommittedInlineTarget {
+    /// `git commit -- <path>` records the worktree copy, so it would replace
+    /// a staged copy that differs from both the worktree and HEAD (the staged
+    /// work is lost from the index), and it fails when the worktree already
+    /// matches HEAD or the path is untracked. Set when the index copy differs
+    /// from the worktree copy and from HEAD, or is missing for a file HEAD
+    /// does not carry; no printed path commit is then safe for this target.
+    pub(crate) path_commit_unsafe: bool,
+}
+
+/// [`inline_target_is_uncommitted`]'s answer with the
+/// [`UncommittedInlineTarget`] facts, from the same probes. `None` when the
+/// target is at HEAD or the answer is not positively established.
+pub(crate) fn inline_target_uncommitted(
+    root: &Path,
+    path: &str,
+) -> Option<UncommittedInlineTarget> {
+    target_uncommitted(root, path, true)
 }
 
 /// Whether `ripr repair` would refuse `path` as a selected external test
@@ -824,63 +847,88 @@ pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
 /// carries; a file HEAD does not carry stays with the attempt, which admits a
 /// new external test only when its absence is established.
 pub(crate) fn external_test_target_is_uncommitted(root: &Path, path: &str) -> bool {
-    target_is_uncommitted(root, path, false)
+    target_uncommitted(root, path, false).is_some()
 }
 
-fn target_is_uncommitted(root: &Path, path: &str, absent_at_head: bool) -> bool {
-    let Ok(root) = canonical_repository_root(root) else {
-        return false;
-    };
-    let Some(head) = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+fn target_uncommitted(
+    root: &Path,
+    path: &str,
+    absent_at_head: bool,
+) -> Option<UncommittedInlineTarget> {
+    let root = canonical_repository_root(root).ok()?;
+    let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
         .ok()
-        .filter(|head| !head.is_empty())
-    else {
-        return false;
-    };
+        .filter(|head| !head.is_empty())?;
     // `ls-tree` succeeds with empty output for a path HEAD does not carry,
     // so that case stays distinct from a git failure.
-    let Ok(listing) = git_text(
+    let listing = git_text(
         &root,
         &["--literal-pathspecs", "ls-tree", &head, "--", path],
-    ) else {
-        return false;
-    };
+    )
+    .ok()?;
     if listing.is_empty() {
         // HEAD exists but does not carry the file: the attempt refuses an
         // inline target too, and judges a new external test file itself.
-        return absent_at_head;
+        // Whether a path commit could record it is not probed here, so it
+        // is not offered as safe (#16409).
+        return absent_at_head.then_some(UncommittedInlineTarget {
+            path_commit_unsafe: true,
+        });
     }
     // Only a regular-file blob is comparable with `hash-object`; a symlink,
     // directory or submodule entry defers to the attempt.
     let mut fields = listing.split_ascii_whitespace();
     let (Some(mode), Some("blob"), Some(committed)) = (fields.next(), fields.next(), fields.next())
     else {
-        return false;
+        return None;
     };
     if mode == "120000" {
-        return false;
+        return None;
     }
     let committed = committed.to_string();
     let worktree = match fs::symlink_metadata(root.join(path)) {
         // Deleted from the worktree: differs from HEAD, and the attempt
         // refuses it as well.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-        Ok(_) => match git_text(&root, &["hash-object", "--", path]) {
-            Ok(object) => object,
-            Err(_) => return false,
-        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+        Ok(_) => Some(git_text(&root, &["hash-object", "--", path]).ok()?),
     };
     // Empty output means the path is not in the index (a staged deletion):
     // that differs from HEAD. A git failure is not an answer: defer.
-    let Ok(entry) = git_text(
+    let entry = match git_text(
         &root,
         &["--literal-pathspecs", "ls-files", "--stage", "--", path],
-    ) else {
-        return false;
+    ) {
+        Ok(entry) => entry,
+        // A worktree deletion differs from HEAD whatever the index says; the
+        // index is unknown, so no path commit is offered as safe.
+        Err(_) if worktree.is_none() => {
+            return Some(UncommittedInlineTarget {
+                path_commit_unsafe: true,
+            });
+        }
+        Err(_) => return None,
     };
     let staged = entry.split_ascii_whitespace().nth(1);
-    !inline_target_copies_at_head(Some(&committed), Some(&worktree), staged)
+    if inline_target_copies_at_head(Some(&committed), worktree.as_deref(), staged) {
+        return None;
+    }
+    Some(UncommittedInlineTarget {
+        path_commit_unsafe: path_commit_unsafe(Some(&committed), worktree.as_deref(), staged),
+    })
+}
+
+/// Whether `git commit -- <path>` would lose or fail to record the staged
+/// copy (#16409): it records the worktree copy, so a staged copy that
+/// differs from the worktree is safe only when it still equals HEAD (there
+/// is no staged work to lose), and a path in neither HEAD nor the index is
+/// unknown to Git.
+fn path_commit_unsafe(
+    committed: Option<&str>,
+    worktree: Option<&str>,
+    index: Option<&str>,
+) -> bool {
+    index != worktree && (index != committed || index.is_none())
 }
 
 /// Observe the confined selected target: the worktree bytes go through the
@@ -4545,6 +4593,26 @@ mod tests {
             "{verdict:?}"
         );
         Ok(())
+    }
+
+    /// #16409: a path commit records the worktree copy, so it is unsafe for
+    /// a staged copy that differs from the worktree and from HEAD (the
+    /// staged work would be replaced, or an index-only change not
+    /// committed), and safe when the staged copy equals the worktree or
+    /// still equals HEAD.
+    #[test]
+    fn path_commit_is_unsafe_only_over_staged_work_the_worktree_lacks() {
+        let (head, edit, staged) = (Some("h"), Some("w"), Some("s"));
+        assert!(!path_commit_unsafe(head, edit, edit), "staged == worktree");
+        assert!(!path_commit_unsafe(head, edit, head), "unstaged edit only");
+        assert!(path_commit_unsafe(head, edit, staged), "staged apart (MM)");
+        assert!(path_commit_unsafe(head, head, staged), "index-only change");
+        assert!(path_commit_unsafe(head, edit, None), "staged deletion");
+        assert!(
+            !path_commit_unsafe(head, None, head),
+            "worktree deletion only"
+        );
+        assert!(path_commit_unsafe(None, edit, None), "untracked file");
     }
 
     #[test]
