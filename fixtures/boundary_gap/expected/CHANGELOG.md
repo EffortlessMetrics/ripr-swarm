@@ -1,6 +1,6 @@
 # Golden Output Changes
 
-## Pending — corpus cache generation 1.227 for qualified pins and peeled bool payloads (#16400)
+## Pending — corpus cache generation 1.230 for qualified pins and peeled bool payloads (#16400)
 
 A path-qualified pin such as `mycrate::fee(4)` is now read as unpinned, and a
 bool payload peeled from `Some`, `Ok` or `Err` is now compared, which changes
@@ -17,17 +17,6 @@ regenerated.
 Repo field discrimination now reuses the bounded whole-value field pin beside
 legacy token matching, which bumps the analyzer cache schema to 1.228. Move the
 portable unchanged-attempt snapshots to 1.228, recompute the
-`raw_json_placeholder_v1` artifact content commitment, then the dependent
-verify commitments and receipt byte hashes. Weak grip, unchanged movement,
-historical currentness, incomplete receipt status and fail-closed first-action
-routing remain the same. No other fixture output is regenerated.
-
-## Pending — corpus cache generation 1.230 for both readings on one base (#16400, #7894)
-
-Merging main's whole-value repo field grip (#7894) onto the path-qualified pin
-and peeled bool payload reading (#16400) composes the two semantic changes, so
-the analyzer cache schema takes 1.230 (sharded and compact 0.232). Move the
-portable unchanged-attempt snapshots to 1.230, recompute the
 `raw_json_placeholder_v1` artifact content commitment, then the dependent
 verify commitments and receipt byte hashes. Weak grip, unchanged movement,
 historical currentness, incomplete receipt status and fail-closed first-action
