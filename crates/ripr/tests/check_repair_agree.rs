@@ -152,12 +152,7 @@ impl Repo {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> Result<(Option<i32>, String), String> {
-        let output: Output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&self.0)
-            .args(args)
-            .envs(env.iter().copied())
-            .output()
-            .map_err(|e| e.to_string())?;
+        let output = self.ripr_output(args, env)?;
         Ok((
             output.status.code(),
             format!(
@@ -166,6 +161,18 @@ impl Repo {
                 String::from_utf8_lossy(&output.stderr)
             ),
         ))
+    }
+}
+
+impl Repo {
+    /// The built `ripr` run in this repository, stdout and stderr apart.
+    fn ripr_output(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Output, String> {
+        Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .args(args)
+            .envs(env.iter().copied())
+            .output()
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -2654,11 +2661,10 @@ fn a_line_break_name_in_an_unanalyzed_language_listing_stays_on_one_check_line()
 /// `ripr pilot --root . --format json`'s stdout, and the `pilot-summary.json`
 /// that same run saved, which must be byte-identical.
 fn pilot_json(repo: &Repo) -> Result<serde_json::Value, String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(&repo.0)
-        .args(["pilot", "--root", ".", "--format", "json", "--quiet"])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let output = repo.ripr_output(
+        &["pilot", "--root", ".", "--format", "json", "--quiet"],
+        &[],
+    )?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.code() != Some(0) {
         return Err(format!(
