@@ -35,17 +35,17 @@
         "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `size`"},
         "infect": {"state":"no","confidence":"low","summary":"No related test call enters `Array.isArray(x)`: observed `size` calls: `(5)`."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
-        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"no","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `size`", "infection no: No related test call enters `Array.isArray(x)`: observed `size` calls: `(5)`.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704).", "local flow reaches returned value: return 99; (line 3)", "related test test/size.test.ts:3 size of a number uses strong exact value oracle: expect(...).toBe(...)"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `size`", "infection no: No related test call enters `Array.isArray(x)`: observed `size` calls: `(5)`.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704).", "local flow reaches returned value: return 99; (line 3)", "related test test/size.test.ts:3 size of a number uses strong exact value oracle: expect(...).toBe(...)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return 99;","line":3}
       ],
