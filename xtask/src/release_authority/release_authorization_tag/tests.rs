@@ -115,6 +115,9 @@ fn release_authorization_tag_object_is_derived_and_has_one_winner() -> Result<()
     let sandbox = sandbox("release-authority-tag-winner")?;
     let tag = derived(sandbox.packet(Kind::StableGithub)?)?;
     let planned = sandbox.git.hash_tag(&tag.bytes, false)?;
+    if sandbox.git.tree_of(&sandbox.tree)?.is_some() {
+        return Err("a tree id passed as the candidate commit".to_string());
+    }
     if sandbox.git.remote_tag(&sandbox.remote(), &tag.full_ref) != RemoteTag::Absent {
         return Err("the sandbox remote already holds the tag".to_string());
     }
@@ -171,6 +174,7 @@ fn release_authorization_tag_push_is_one_exact_no_force_refspec() -> Result<(), 
         "core.hooksPath=/dev/null",
         "push",
         "--porcelain",
+        "--no-signed",
         "--no-follow-tags",
         "--no-recurse-submodules",
         "origin",

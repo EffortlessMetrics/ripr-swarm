@@ -205,22 +205,32 @@ pub(super) fn prepare_tag(args: &[String]) -> Result<(), String> {
     // one push, and only if the hash of what was written is the planned id.
     let pusher = |oid: &str, full_ref: &str| match &seen.tag_bytes {
         Some(bytes) => match git.hash_tag(bytes, true) {
-            Ok(written) if written == oid => git.push_exact(remote, oid, full_ref),
+            // A push that did not report success may still have landed.
+            Ok(written) if written == oid => match git.push_exact(remote, oid, full_ref) {
+                PushResult::Refused(reason) => match git.remote_tag(remote, full_ref) {
+                    RemoteTag::Present(seen) if seen == oid => PushResult::AlreadyExact,
+                    RemoteTag::Absent => PushResult::Refused(reason),
+                    _ => PushResult::Refused(format!("{reason}; the ref could not be re-read")),
+                },
+                done => done,
+            },
             Ok(_) => PushResult::Refused("the written tag object is not the planned one".into()),
             Err(error) => PushResult::Refused(error),
         },
         None => PushResult::Refused("no tag object was derived".to_string()),
     };
+    // The receipt of a push must be writable before anything is pushed.
+    let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let receipt = decide_tag(&observed, push.then_some(&pusher));
     println!(
         "{}",
         if receipt.pushed {
             "Pushed exactly one tag with a no-force refspec."
         } else {
-            "Nothing was pushed."
+            "This run created no tag; the receipt states what the remote holds."
         }
     );
-    let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
     finish(
         &out,
         "pre-event-receipt.json",

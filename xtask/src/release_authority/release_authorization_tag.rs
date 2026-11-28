@@ -82,6 +82,7 @@ pub(crate) fn push_argv(remote: &str, oid: &str, full_ref: &str) -> Result<Vec<S
         "core.hooksPath=/dev/null",
         "push",
         "--porcelain",
+        "--no-signed",
         "--no-follow-tags",
         "--no-recurse-submodules",
         remote,
@@ -161,7 +162,9 @@ impl Git {
     }
 
     pub(crate) fn tree_of(&self, commit: &str) -> Result<Option<String>, String> {
-        if !is_git_object(commit) {
+        // The tag declares its object a commit; a tree or tag id is not one.
+        let kind = self.text(&["cat-file", "-t", commit], None)?;
+        if !is_git_object(commit) || kind.as_deref() != Some("commit") {
             return Ok(None);
         }
         self.text(

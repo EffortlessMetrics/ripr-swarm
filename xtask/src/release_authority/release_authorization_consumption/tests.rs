@@ -776,7 +776,7 @@ fn release_authorization_consumption_only_the_canonical_closed_record_parses() -
         })?;
         refused(label, ConsumptionRecord::parse(bytes.as_bytes()), needle)?;
     }
-    let closed: [(&str, EditRecord, &str); 6] = [
+    let closed: [(&str, EditRecord, &str); 7] = [
         (
             "extra field",
             |r| r["note"] = json!("x"),
@@ -803,6 +803,11 @@ fn release_authorization_consumption_only_the_canonical_closed_record_parses() -
             "repeated channel",
             |r| r["channels"] = json!([r["channels"][0].clone(), r["channels"][0].clone()]),
             "one entry per channel, ascending",
+        ),
+        (
+            "completed state with a failed result",
+            |r| r["aggregate"] = json!("failed_terminal"),
+            "completed_exact is claimed",
         ),
         (
             "pending result",

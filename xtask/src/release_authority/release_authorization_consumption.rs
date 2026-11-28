@@ -170,6 +170,13 @@ impl ConsumptionRecord {
         if (state == State::ExecutionStarted) != (aggregate == PENDING) {
             return Err("aggregate: pending exactly while the state is execution_started".into());
         }
+        // Checked here, not only against a packet, so a draft cannot render.
+        if state == State::CompletedExact && aggregate != COMPLETED {
+            return Err("completed_exact is claimed without a completed result".to_string());
+        }
+        if state == State::FailedTerminal && aggregate == COMPLETED {
+            return Err("failed_terminal is claimed although the result is completed".to_string());
+        }
         if credentials_used && !credentials_requested {
             return Err("credentials: used without being requested".to_string());
         }
@@ -231,13 +238,6 @@ impl ConsumptionRecord {
         if !self.channels.is_empty() && (self.aggregate == COMPLETED) != all_completed {
             return Err("aggregate disagrees with the per-channel results".to_string());
         }
-        let completed = self.aggregate == COMPLETED;
-        if self.state == State::CompletedExact && !completed {
-            return Err("completed_exact is claimed without a completed result".to_string());
-        }
-        if self.state == State::FailedTerminal && completed {
-            return Err("failed_terminal is claimed although the result is completed".to_string());
-        }
         if packet.profile == Profile::ReservedProbe {
             if self.publication_performed || self.credentials_requested || self.credentials_used {
                 return Err("a probe record reports publication or credential use".to_string());
@@ -254,7 +254,7 @@ impl ConsumptionRecord {
             if self.probe_tag_deleted.is_some() {
                 return Err("probe_tag_deleted: only a probe record carries it".to_string());
             }
-            if self.state == State::Consumed && !completed {
+            if self.state == State::Consumed && self.aggregate != COMPLETED {
                 return Err("consumed is claimed without every channel completed".to_string());
             }
             if self.state == State::CleanupPending {
