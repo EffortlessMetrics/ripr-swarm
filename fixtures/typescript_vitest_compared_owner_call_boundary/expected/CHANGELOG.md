@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_vitest_compared_owner_call_boundary (2)
+
+Reason:
+RIPR-SPEC-0087: the repair shape no longer copies the commented compound assertion; discount(50) misses the boundary, so the packet fails closed (#16502)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_compared_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
