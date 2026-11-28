@@ -892,6 +892,64 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
 }
 
+/// A copy of a committed fixture under its own configuration boundary.
+/// `.cargo/config.toml` pins TMPDIR inside this checkout, and the root
+/// `ripr.toml` (#16130) would otherwise become the fixture's policy: config
+/// discovery walks ancestors until a `.git` entry. The copy keeps the
+/// fixture's relative path so CLI arguments and goldens stay unchanged.
+struct IsolatedFixtureWorkspace(PathBuf);
+
+impl IsolatedFixtureWorkspace {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for IsolatedFixtureWorkspace {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("cleanup isolated fixture {}: {error}", self.0.display());
+        }
+    }
+}
+
+fn isolated_fixture_workspace(
+    label: &str,
+    fixture: &str,
+) -> Result<IsolatedFixtureWorkspace, String> {
+    fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let target = destination.join(entry.file_name());
+            if kind.is_dir() {
+                // Generated output from earlier in-place runs is not fixture input.
+                if entry.file_name() != "target" {
+                    copy_tree(&entry.path(), &target)?;
+                }
+            } else if kind.is_file() {
+                std::fs::copy(entry.path(), target)?;
+            } else {
+                return Err(std::io::Error::other("unsupported fixture entry type"));
+            }
+        }
+        Ok(())
+    }
+
+    let path = unique_temp_workspace(label);
+    std::fs::create_dir_all(&path).map_err(|error| format!("create isolated fixture: {error}"))?;
+    let isolated = IsolatedFixtureWorkspace(path);
+    std::fs::create_dir(isolated.path().join(".git"))
+        .map_err(|error| format!("create fixture configuration boundary: {error}"))?;
+    copy_tree(
+        &workspace_root().join(fixture),
+        &isolated.path().join(fixture),
+    )
+    .map_err(|error| format!("copy fixture {fixture}: {error}"))?;
+    Ok(isolated)
+}
+
 /// How ripr prints an absolute path: on Windows a canonical `\\?\<drive>:`
 /// root folds to its drive spelling with `/` separators, the form a shell or
 /// editor accepts (#9660). Elsewhere the path text is printed as is.
@@ -1517,8 +1575,8 @@ fn receipt_fixture_normalization_preserves_missing_outcome_guidance()
 
 fn normalize_unchanged_repo_exposure_producer_fixture(
     mut value: serde_json::Value,
+    fixture_root: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let fixture_root = workspace_root().join("fixtures/boundary_gap/input");
     let canonical_root = printed_path(&fixture_root.canonicalize()?);
     let produced_root = json_pointer_str(&value, "/artifact/repository/root")?;
     assert_ne!(
@@ -9509,16 +9567,25 @@ fn first_useful_action_corpus_pins_routing_cases() -> Result<(), Box<dyn std::er
             )?)?;
             let before_bytes = std::fs::read(workspace_root().join(before_artifact))?;
             let after_bytes = std::fs::read(workspace_root().join(after_artifact))?;
-            let produced = run_ripr_in_workspace(&[
-                "check",
-                "--root",
-                "fixtures/boundary_gap/input",
-                "--format",
-                "repo-exposure-json",
-            ])?;
+            let isolated =
+                isolated_fixture_workspace("first-action-producer", "fixtures/boundary_gap/input")?;
+            let produced = run_command(
+                env!("CARGO_BIN_EXE_ripr"),
+                Some(isolated.path()),
+                &[
+                    "check",
+                    "--root",
+                    "fixtures/boundary_gap/input",
+                    "--format",
+                    "repo-exposure-json",
+                ],
+            )?;
             assert_success(&produced);
             let produced: serde_json::Value = serde_json::from_slice(&produced.stdout)?;
-            let normalized_produced = normalize_unchanged_repo_exposure_producer_fixture(produced)?;
+            let normalized_produced = normalize_unchanged_repo_exposure_producer_fixture(
+                produced,
+                &isolated.path().join("fixtures/boundary_gap/input"),
+            )?;
             assert_eq!(
                 before, normalized_produced,
                 "before snapshot must be the portable normalization of production output"
@@ -14772,6 +14839,9 @@ fn doctor_json_from_cargo_build_output_suppresses_path_mismatch_warning() -> Res
 #[test]
 fn doctor_reports_missing_config_defaults() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
+    // TMPDIR sits inside this checkout; stop discovery before its ripr.toml.
+    std::fs::create_dir(workspace.join(".git"))
+        .map_err(|error| format!("create fixture configuration boundary: {error}"))?;
     let root = workspace.display().to_string();
     let output = run_ripr(&["doctor", "--root", &root]);
     assert_success(&output);
@@ -15179,6 +15249,8 @@ fn config_validate_does_not_consume_root_flag_as_a_path() -> Result<(), String> 
     // A real directory makes the old parser falsely report success instead of
     // merely producing a misleading filesystem error for the missing value.
     std::fs::create_dir_all(workspace.join("--root")).map_err(|error| error.to_string())?;
+    // TMPDIR sits inside this checkout; stop discovery before its ripr.toml.
+    std::fs::create_dir(workspace.join(".git")).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(workspace.join("--workspace")).map_err(|error| error.to_string())?;
     let result = (|| {
         for args in [
@@ -18073,6 +18145,9 @@ fn check_without_git_omitted_base_names_path_not_unresolvable_base() -> Result<(
 #[test]
 fn doctor_without_git_names_the_fix_and_recommends_the_diff_route() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
+    // TMPDIR sits inside this checkout; stop discovery before its ripr.toml.
+    std::fs::create_dir(workspace.join(".git"))
+        .map_err(|error| format!("create fixture configuration boundary: {error}"))?;
     let root = workspace.display().to_string();
     let output = run_ripr_without_git(&["doctor", "--root", &root]);
     assert_failure(&output);
