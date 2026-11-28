@@ -614,7 +614,7 @@ fn return_value_sink(
 
 /// #15274: whether `returned` is one `if`/`else` (no `else if`) whose
 /// then-arm or else-arm block holds only `arm` as its value.
-pub(super) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> bool {
+pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> bool {
     use crate::analysis::syntax::parse_clean_source_file;
     use ra_ap_syntax::{AstNode, ast};
 
