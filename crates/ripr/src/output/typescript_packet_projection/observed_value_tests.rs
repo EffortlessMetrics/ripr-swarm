@@ -41,8 +41,6 @@ fn an_operator_around_the_owner_call_gives_the_owner_call() {
         ("discount(50) + 40", "discount(50)"),
         ("!discount(100)", "discount(100)"),
         ("typeof discount(100)", "discount(100)"),
-        ("discount(100) as number > 0", "discount(100) as number"),
-        ("(await discount(100)) > 0", "(await discount(100))"),
         ("d.discount(100) > 0", "d.discount(100)"),
         ("Math.max(discount(100), 100)", "discount(100)"),
     ] {
@@ -57,6 +55,15 @@ fn comments_are_never_kept() {
         ("discount(/* 100 */ 50)", "discount(50)"),
         ("discount(50) // discount(100)\n", "discount(50)"),
         ("result /* note */", "result"),
+        // A line break that ends a statement survives the comment.
+        (
+            "discount(100, () => { const tier = 'VIP' // active tier\n return tier })",
+            "discount(100, () => { const tier = 'VIP'\nreturn tier })",
+        ),
+        (
+            "discount(100, () => { const tier = 'VIP' /* a\nb */ return tier })",
+            "discount(100, () => { const tier = 'VIP'\nreturn tier })",
+        ),
     ] {
         assert_eq!(value(observed), text(clean), "{observed}");
     }
@@ -69,6 +76,15 @@ fn other_values_that_call_the_owner_are_refused() {
         "`${discount(100)}`",
         "discount(100) + discount(50)",
         "Math.round(discount(100) + 1)",
+        // Two owner calls are never narrowed to the first (review of #16508).
+        "Math.max(discount(100), discount(50))",
+        "Math.max(/* primary */ discount(100), discount(50))",
+        // `await` and a thunk are not dropped from an operand.
+        "await discount(100) > 0",
+        "() => discount(100) || 0",
+        // A wrapped operand would hide its arguments from the reach verdict.
+        "discount(50) as number > 0",
+        "(discount(50)) > 0",
         "discount(100) ?? 0 > discount(1)",
         "discount(100) /* note */ / 2",
         "discount(100) /* unterminated",
@@ -135,7 +151,12 @@ mod projected_shape {
 
     #[test]
     fn a_value_that_is_not_the_owner_result_offers_no_concrete_shape() {
-        for observed in ["discount(100).toFixed(2)", "`${discount(100)}`"] {
+        for observed in [
+            "discount(100).toFixed(2)",
+            "`${discount(100)}`",
+            "discount(50) as number > 0",
+            "await discount(100) > 0",
+        ] {
             let projected = shape(observed);
             assert_eq!(
                 projected,

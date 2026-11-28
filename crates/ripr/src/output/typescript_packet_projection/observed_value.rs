@@ -38,9 +38,6 @@ pub(super) fn observed_owner_value(observed: &str, owner_name: Option<&str>) -> 
     let Some(owner) = owner else {
         return ObservedOwnerValue::Text(clean);
     };
-    // #16458: a non-owner call wrapping one direct owner call
-    // (`Math.max(owner(100), 100)`) gives that owner call.
-    let clean = wrapped_owner_call_argument(&clean, Some(owner)).unwrap_or(clean);
     if !mentions_owner_call(&clean, owner) {
         return ObservedOwnerValue::Text(clean);
     }
@@ -51,6 +48,22 @@ pub(super) fn observed_owner_value(observed: &str, owner_name: Option<&str>) -> 
     if is_owner_call(core, owner) {
         return ObservedOwnerValue::Text(clean);
     }
+    // Past this point only one owner call is read out of a larger value, so
+    // a second owner call is never discarded: the value is refused.
+    if owner_call_mentions(&clean, owner) != 1 {
+        return ObservedOwnerValue::NotWholeOwnerCall;
+    }
+    // #16458: a non-owner call wrapping the owner call
+    // (`Math.max(owner(100), 100)`) gives that owner call.
+    if let Some(call) = wrapped_owner_call_argument(&clean, Some(owner)) {
+        return ObservedOwnerValue::Text(call);
+    }
+    // An operand is read only from the value as written. Under `await` or a
+    // thunk, the bare call would assert a promise or throw before the
+    // matcher runs, so a layered value is refused.
+    if core.len() != clean.trim().len() {
+        return ObservedOwnerValue::NotWholeOwnerCall;
+    }
     let Some(operands) = top_level_operands(core) else {
         return ObservedOwnerValue::NotWholeOwnerCall;
     };
@@ -60,11 +73,21 @@ pub(super) fn observed_owner_value(observed: &str, owner_name: Option<&str>) -> 
     let (Some(operand), None) = (calling.next(), calling.next()) else {
         return ObservedOwnerValue::NotWholeOwnerCall;
     };
-    let operand = without_unary_prefix(operand);
-    if !value_preserving_core(operand).is_some_and(|call| is_owner_call(call, owner)) {
+    // The operand must be the bare call, so the boundary-reach verdict reads
+    // its arguments. A wrapped operand (`(owner(50))`, `owner(50) as T`) is
+    // refused rather than shown unchecked.
+    let call = without_unary_prefix(operand);
+    if !is_owner_call(call, owner) {
         return ObservedOwnerValue::NotWholeOwnerCall;
     }
-    ObservedOwnerValue::Text(operand.to_string())
+    ObservedOwnerValue::Text(call.to_string())
+}
+
+/// How many owner calls `text` spells.
+fn owner_call_mentions(text: &str, owner: &str) -> usize {
+    text.match_indices(owner)
+        .filter(|(start, _)| is_owner_call_at(text, *start, owner))
+        .count()
 }
 
 fn is_owner_call(text: &str, owner: &str) -> bool {
@@ -114,15 +137,20 @@ fn without_comments(observed: &str) -> Option<String> {
                 saw_comment = true;
                 let close = (i + 2..chars.len().saturating_sub(1))
                     .find(|&j| chars[j] == '*' && chars[j + 1] == '/')?;
-                out.push(' ');
+                // A line break inside the comment still ends a statement.
+                out.push(if chars[i..close].contains(&'\n') {
+                    '\n'
+                } else {
+                    ' '
+                });
                 i = close + 2;
             }
             ('/', Some('/')) => {
                 saw_comment = true;
+                // The line break that ends the comment is kept.
                 while i < chars.len() && chars[i] != '\n' {
                     i += 1;
                 }
-                out.push(' ');
             }
             ('/', _) => {
                 saw_other_slash = true;
@@ -144,13 +172,14 @@ fn without_comments(observed: &str) -> Option<String> {
     Some(tidy_whitespace(&out))
 }
 
-/// Collapse whitespace runs outside strings to one space, and drop the space
-/// a removed comment leaves next to a bracket or a comma.
+/// Collapse each whitespace run outside strings to one space, or to one
+/// line break when the run holds one (a line break can end a statement), and
+/// drop a run next to a bracket or before a comma.
 fn tidy_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut quote: Option<char> = None;
     let mut escaped = false;
-    let mut pending_space = false;
+    let mut pending: Option<char> = None;
     for ch in text.trim().chars() {
         if let Some(open) = quote {
             if escaped {
@@ -164,13 +193,19 @@ fn tidy_whitespace(text: &str) -> String {
             continue;
         }
         if ch.is_whitespace() {
-            pending_space = true;
+            pending = Some(if ch == '\n' || pending == Some('\n') {
+                '\n'
+            } else {
+                ' '
+            });
             continue;
         }
-        if pending_space && !matches!(ch, ')' | ']' | ',') && !out.ends_with(['(', '[']) {
-            out.push(' ');
+        if let Some(space) = pending.take()
+            && !matches!(ch, ')' | ']' | ',')
+            && !out.ends_with(['(', '['])
+        {
+            out.push(space);
         }
-        pending_space = false;
         if matches!(ch, '\'' | '"' | '`') {
             quote = Some(ch);
         }
@@ -181,12 +216,13 @@ fn tidy_whitespace(text: &str) -> String {
 
 /// Whether `text` spells a call of `owner` (`owner(`, `ns.owner (`).
 fn mentions_owner_call(text: &str, owner: &str) -> bool {
-    text.match_indices(owner).any(|(start, _)| {
-        let before = text[..start].chars().next_back();
-        let after = text[start + owner.len()..].trim_start();
-        !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-            && after.starts_with('(')
-    })
+    owner_call_mentions(text, owner) > 0
+}
+
+fn is_owner_call_at(text: &str, start: usize, owner: &str) -> bool {
+    let before = text[..start].chars().next_back();
+    let after = text[start + owner.len()..].trim_start();
+    !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$')) && after.starts_with('(')
 }
 
 /// `text` without the value-preserving layers around it: parentheses,
