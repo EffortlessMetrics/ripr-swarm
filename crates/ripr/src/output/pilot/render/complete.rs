@@ -69,9 +69,46 @@ const PYTHON_PREVIEW_DEFERRED_FEATURES: &[&str] = &[
     "generated_tests",
 ];
 
+/// `pilot-summary.json` with no repair-start observation: a top seam's
+/// start keeps `next.repair_command`, and its premise reads `not_observed`.
+#[cfg(test)]
 pub(crate) fn render_pilot_summary_json(
     classified: &[ClassifiedSeam],
     context: PilotSummaryContext<'_>,
+) -> String {
+    render_pilot_summary_json_with_start(classified, context, &RepairStartObservation::default())
+}
+
+/// Every complete pilot surface, rendered from one observation of the top
+/// seam's repair-start premise (#16409): `pilot-summary.json` (also printed
+/// as JSON stdout), `pilot-summary.md`, and the terminal summary.
+pub(crate) struct PilotSummaries {
+    pub(crate) json: String,
+    pub(crate) markdown: String,
+    pub(crate) terminal: String,
+}
+
+/// Render [`PilotSummaries`] from one [`observe_repair_start`] call, so the
+/// JSON, the Markdown and the terminal agree on whether the printed start
+/// can begin. The CLI passes `observe_premise: true`.
+pub(crate) fn render_pilot_summaries(
+    classified: &[ClassifiedSeam],
+    context: PilotSummaryContext<'_>,
+    observe_premise: bool,
+) -> PilotSummaries {
+    let observation = observe_repair_start(classified, context, observe_premise);
+    let (markdown, terminal) = render_pilot_human_summaries_from(classified, context, &observation);
+    PilotSummaries {
+        json: render_pilot_summary_json_with_start(classified, context, &observation),
+        markdown,
+        terminal,
+    }
+}
+
+fn render_pilot_summary_json_with_start(
+    classified: &[ClassifiedSeam],
+    context: PilotSummaryContext<'_>,
+    observation: &RepairStartObservation,
 ) -> String {
     let actionable_total = actionable_total(classified);
     let top = ranked_top(classified, context.max_seams, context);
@@ -257,15 +294,170 @@ pub(crate) fn render_pilot_summary_json(
         .first()
         .and_then(|entry| repair_start_command(context.root, entry))
     {
-        Some(command) => out.push_str(&format!(
-            "    \"repair_command\": \"{}\"\n",
-            json_escape(&command)
-        )),
+        Some(command) => {
+            // #16409: the start's premise, from the observation the human
+            // surfaces print; a start known to refuse (or not known to
+            // begin) is withheld from `repair_command`.
+            let gate = RepairStartGate::from_observation(context.root, observation);
+            push_repair_start_premise_json(&mut out, &gate, &command);
+            if gate.withholds_start() {
+                out.push_str("    \"repair_command\": null\n");
+            } else {
+                out.push_str(&format!(
+                    "    \"repair_command\": \"{}\"\n",
+                    json_escape(&command)
+                ));
+            }
+        }
         None => out.push_str("    \"repair_command\": null\n"),
     }
     out.push_str("  }\n");
     out.push_str("}\n");
     out
+}
+
+/// `next.repair_start_premise.state` (#16409): what the before phase's
+/// dirty-premise preflight says about the top seam's repair start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PilotRepairStartState {
+    /// Observed: the preflight names no file and no held inline target
+    /// differs from HEAD; `repair_command` carries the start.
+    Clean,
+    /// Observed: the start refuses until the named files are committed.
+    CommitRequired,
+    /// Observed: the start refuses whatever is committed here (for example a
+    /// root that is not the exact Git top-level), or its prerequisite cannot
+    /// be printed as one command.
+    StartWithheld,
+    /// The preflight could not be read; whether the start begins is not
+    /// established, so it is not offered.
+    PremiseUnknown,
+    /// This render did not observe the premise; `repair_command` is kept and
+    /// is not a clean premise claim.
+    NotObserved,
+}
+
+impl PilotRepairStartState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::CommitRequired => "commit_required",
+            Self::StartWithheld => "start_withheld",
+            Self::PremiseUnknown => "premise_unknown",
+            Self::NotObserved => "not_observed",
+        }
+    }
+}
+
+/// The JSON reading of one [`RepairStartObservation`] (#16409).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RepairStartGate {
+    state: PilotRepairStartState,
+    /// The files to commit, `commit_required` only: the preflight's files
+    /// then a held inline target, each once.
+    files: Vec<String>,
+    /// The shared `commit_prerequisite_command` over `files`, or `None` when
+    /// it cannot be spelled.
+    commit: Option<String>,
+    /// `ripr check`'s advisory, `start_withheld` and `premise_unknown` only.
+    advisory: Option<String>,
+}
+
+impl RepairStartGate {
+    fn from_observation(root: &std::path::Path, observation: &RepairStartObservation) -> Self {
+        let gate = |state, files, commit, advisory| Self {
+            state,
+            files,
+            commit,
+            advisory,
+        };
+        let Some(premise) = observation.premise.as_ref() else {
+            return gate(PilotRepairStartState::NotObserved, Vec::new(), None, None);
+        };
+        let files = match premise {
+            crate::app::SeamStartPremise::Unreadable(advisory) => {
+                return gate(
+                    PilotRepairStartState::PremiseUnknown,
+                    Vec::new(),
+                    None,
+                    Some(advisory.clone()),
+                );
+            }
+            crate::app::SeamStartPremise::Withheld(advisory) => {
+                return gate(
+                    PilotRepairStartState::StartWithheld,
+                    Vec::new(),
+                    None,
+                    Some(advisory.clone()),
+                );
+            }
+            crate::app::SeamStartPremise::Dirty(files) => files,
+        };
+        match observation.step.as_ref() {
+            Some(StartStep::Withheld(advisory)) => gate(
+                PilotRepairStartState::StartWithheld,
+                Vec::new(),
+                None,
+                Some(advisory.clone()),
+            ),
+            Some(StartStep::Commit(commit)) => gate(
+                PilotRepairStartState::CommitRequired,
+                merged_commit_files(files, observation.target.as_deref()),
+                Some(commit.clone()),
+                None,
+            ),
+            None => {
+                // An empty premise with a held inline target that differs
+                // from HEAD: the start refuses that target (#9553), and the
+                // same shared commit clears it.
+                let files = merged_commit_files(files, observation.target.as_deref());
+                if files.is_empty() {
+                    return gate(PilotRepairStartState::Clean, files, None, None);
+                }
+                let commit = commit_step_command(root, &files);
+                gate(PilotRepairStartState::CommitRequired, files, commit, None)
+            }
+        }
+    }
+
+    /// Whether `next.repair_command` is withheld: only a clean or an
+    /// unobserved premise keeps the start.
+    fn withholds_start(&self) -> bool {
+        !matches!(
+            self.state,
+            PilotRepairStartState::Clean | PilotRepairStartState::NotObserved
+        )
+    }
+}
+
+/// `next.repair_start_premise`, written ahead of `next.repair_command`.
+fn push_repair_start_premise_json(out: &mut String, gate: &RepairStartGate, command: &str) {
+    let text = |value: Option<&str>| match value {
+        Some(value) => format!("\"{}\"", json_escape(value)),
+        None => "null".to_string(),
+    };
+    let files = gate
+        .files
+        .iter()
+        .map(|file| format!("\"{}\"", json_escape(file)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str("    \"repair_start_premise\": {\n");
+    out.push_str(&format!("      \"state\": \"{}\",\n", gate.state.as_str()));
+    out.push_str(&format!("      \"files\": [{files}],\n"));
+    out.push_str(&format!(
+        "      \"commit_prerequisite_command\": {},\n",
+        text(gate.commit.as_deref())
+    ));
+    out.push_str(&format!(
+        "      \"advisory\": {},\n",
+        text(gate.advisory.as_deref())
+    ));
+    out.push_str(&format!(
+        "      \"withheld_repair_command\": {}\n",
+        text(gate.withholds_start().then_some(command))
+    ));
+    out.push_str("    },\n");
 }
 
 /// Render both human surfaces from one observation of the inline target,
@@ -287,27 +479,58 @@ pub(crate) fn render_pilot_human_summaries(
 /// only when the top seam's repair start will be printed, once, and the one
 /// answer is shared by both surfaces; a run that prints no start spawns no
 /// probe. The CLI passes `true`; unit renders pass `false`.
+#[cfg(test)]
 pub(crate) fn render_pilot_human_summaries_with_premise(
     classified: &[ClassifiedSeam],
     context: PilotSummaryContext<'_>,
     observe_premise: bool,
 ) -> (String, String) {
+    let observation = observe_repair_start(classified, context, observe_premise);
+    render_pilot_human_summaries_from(classified, context, &observation)
+}
+
+/// One observation of the top seam's repair-start prerequisites, shared by
+/// every pilot surface (#10037, #16381, #16409): the held inline target that
+/// differs from HEAD, the before phase's dirty premise (`None` when not
+/// observed), and the step the human surfaces print ahead of the start.
+#[derive(Default)]
+struct RepairStartObservation {
+    target: Option<String>,
+    premise: Option<crate::app::SeamStartPremise>,
+    step: Option<StartStep>,
+}
+
+fn observe_repair_start(
+    classified: &[ClassifiedSeam],
+    context: PilotSummaryContext<'_>,
+    observe_premise: bool,
+) -> RepairStartObservation {
+    let top = ranked_top(classified, context.max_seams.max(1), context);
+    let Some(entry) = top.first().copied() else {
+        return RepairStartObservation::default();
+    };
+    let target = uncommitted_inline_target(context.root, entry);
+    let premise = (observe_premise && repair_start_command(context.root, entry).is_some())
+        .then(|| crate::app::seam_start_premise(context.root, target.as_deref()));
+    let step = repair_start_prerequisite(context.root, entry, premise.as_ref(), target.as_deref());
+    RepairStartObservation {
+        target,
+        premise,
+        step,
+    }
+}
+
+fn render_pilot_human_summaries_from(
+    classified: &[ClassifiedSeam],
+    context: PilotSummaryContext<'_>,
+    observation: &RepairStartObservation,
+) -> (String, String) {
     let top = ranked_top(classified, context.max_seams.max(1), context);
     let terminal_top = &top[..top.len().min(1)];
     let markdown_top = &top[..top.len().min(context.max_seams)];
-    let target = terminal_top
-        .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry));
-    let premise = terminal_top
-        .first()
-        .filter(|entry| observe_premise && repair_start_command(context.root, entry).is_some())
-        .map(|_| crate::app::seam_start_premise(context.root, target.as_deref()));
-    let step = terminal_top.first().and_then(|entry| {
-        repair_start_prerequisite(context.root, entry, premise.as_ref(), target.as_deref())
-    });
     let prerequisite = RepairPrerequisite {
-        inline_target: target.as_deref(),
-        start_step: step.as_ref(),
+        inline_target: observation.target.as_deref(),
+        start_step: observation.step.as_ref(),
     };
     (
         render_pilot_summary_md_with_target(classified, context, markdown_top, prerequisite),
@@ -375,7 +598,8 @@ fn repair_start_prerequisite(
 ) -> Option<StartStep> {
     repair_start_command(root, entry)?;
     let premise = match premise? {
-        crate::app::SeamStartPremise::Withheld(advisory) => {
+        crate::app::SeamStartPremise::Withheld(advisory)
+        | crate::app::SeamStartPremise::Unreadable(advisory) => {
             return Some(StartStep::Withheld(advisory.clone()));
         }
         crate::app::SeamStartPremise::Dirty(files) => files,
@@ -398,10 +622,19 @@ fn repair_start_prerequisite(
     if files.iter().any(|file| is_outside_root(file)) {
         return None;
     }
+    commit_step_command(root, &files).map(StartStep::Commit)
+}
+
+/// The shared `commit_prerequisite_command` over `files` at the bound root,
+/// or `None` when it cannot be spelled (no file, or one outside the root).
+fn commit_step_command(root: &std::path::Path, files: &[String]) -> Option<String> {
+    if files.iter().any(|file| is_outside_root(file)) {
+        return None;
+    }
     let root_display = crate::agent::loop_commands::bound_root(
         &crate::agent::loop_commands::root_path_display(root),
     );
-    crate::app::commit_prerequisite_command(&root_display, &files).map(StartStep::Commit)
+    crate::app::commit_prerequisite_command(&root_display, files)
 }
 
 /// The premise files plus a held inline target, each once, in that order.
@@ -2832,5 +3065,83 @@ mod start_step_tests {
         assert!(is_outside_root(".."));
         assert!(!is_outside_root("..hidden/lib.rs"));
         assert!(!is_outside_root("src/lib.rs"));
+    }
+
+    /// #16409: each observation maps to one JSON premise state, and only a
+    /// clean or an unobserved premise keeps `next.repair_command`. An
+    /// unreadable premise is `premise_unknown`, never `clean`; a held inline
+    /// target that differs from HEAD blocks the start even when the premise
+    /// names no file.
+    #[test]
+    fn repair_start_gate_reads_each_observation_without_calling_unknown_clean() {
+        use super::{
+            PilotRepairStartState as State, RepairStartGate, RepairStartObservation, StartStep,
+        };
+        use crate::app::SeamStartPremise as Premise;
+        let root = std::path::Path::new(".");
+        let gate = |target: Option<&str>, premise: Option<Premise>, step: Option<StartStep>| {
+            RepairStartGate::from_observation(
+                root,
+                &RepairStartObservation {
+                    target: target.map(str::to_string),
+                    premise,
+                    step,
+                },
+            )
+        };
+        let commit = "git -C . --literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
+
+        let unobserved = gate(None, None, None);
+        assert_eq!(unobserved.state, State::NotObserved);
+        assert!(!unobserved.withholds_start());
+        // Not observed stays not observed even with a dirty inline target:
+        // the premise itself was never asked.
+        assert_eq!(
+            gate(Some("src/lib.rs"), None, None).state,
+            State::NotObserved
+        );
+
+        let clean = gate(None, Some(Premise::Dirty(Vec::new())), None);
+        assert_eq!(clean.state, State::Clean);
+        assert!(!clean.withholds_start() && clean.files.is_empty() && clean.commit.is_none());
+
+        let dirty = gate(
+            None,
+            Some(Premise::Dirty(vec!["src/lib.rs".to_string()])),
+            Some(StartStep::Commit(commit.to_string())),
+        );
+        assert_eq!(dirty.state, State::CommitRequired);
+        assert!(dirty.withholds_start());
+        assert_eq!(dirty.files, ["src/lib.rs"]);
+        assert_eq!(dirty.commit.as_deref(), Some(commit));
+
+        let target_only = gate(Some("src/lib.rs"), Some(Premise::Dirty(Vec::new())), None);
+        assert_eq!(target_only.state, State::CommitRequired);
+        assert!(target_only.withholds_start());
+        assert_eq!(target_only.files, ["src/lib.rs"]);
+        let shared = super::commit_step_command(root, &target_only.files);
+        assert!(shared.is_some());
+        assert_eq!(target_only.commit, shared);
+
+        let unknown = gate(
+            None,
+            Some(Premise::Unreadable("could not".to_string())),
+            None,
+        );
+        assert_eq!(unknown.state, State::PremiseUnknown);
+        assert!(unknown.withholds_start());
+        assert_eq!(unknown.advisory.as_deref(), Some("could not"));
+
+        let withheld = gate(None, Some(Premise::Withheld("top-level".to_string())), None);
+        assert_eq!(withheld.state, State::StartWithheld);
+        assert!(withheld.withholds_start());
+
+        let line_break = gate(
+            Some("src/a\nb.rs"),
+            Some(Premise::Dirty(Vec::new())),
+            Some(StartStep::Withheld("could not".to_string())),
+        );
+        assert_eq!(line_break.state, State::StartWithheld);
+        assert!(line_break.withholds_start() && line_break.commit.is_none());
     }
 }

@@ -596,14 +596,17 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         ),
     )?;
 
-    let summary_json = output::pilot::render_pilot_summary_json(&classified, context);
-    // #16381: observe the before phase's own dirty-premise preflight (in
-    // `ripr check`'s order) for both human surfaces, so a printed repair
+    // #16381/#16409: observe the before phase's own dirty-premise preflight
+    // (in `ripr check`'s order) once, for every surface, so a printed repair
     // start is preceded by the commit it needs, or withheld with check's
-    // advisory where no commit can clear it. The renderer asks it once, and
-    // only when a start will be printed.
-    let (summary_md, terminal) =
-        output::pilot::render_pilot_human_summaries_with_premise(&classified, context, true);
+    // advisory where no commit can clear it, and the JSON (stdout and the
+    // saved summary alike) withholds `next.repair_command` from the same
+    // answer. The renderer asks it only when a start will be printed.
+    let output::pilot::PilotSummaries {
+        json: summary_json,
+        markdown: summary_md,
+        terminal,
+    } = output::pilot::render_pilot_summaries(&classified, context, true);
     write_pilot_file(&artifacts.pilot_summary_json, &summary_json)?;
     write_pilot_file(&artifacts.pilot_summary_md, summary_md)?;
     timings.record("write_artifacts", write_started, Some(classified.len()));

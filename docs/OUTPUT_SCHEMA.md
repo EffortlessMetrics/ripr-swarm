@@ -4801,6 +4801,15 @@ when the selected finding is withheld by `#[mutants::skip]`. It is not a
 - `flags`
 - `none`
 
+`pilot_repair_start_state` values (`pilot-summary.json`
+`next.repair_start_premise.state`, #16409):
+
+- `clean`
+- `commit_required`
+- `start_withheld`
+- `premise_unknown`
+- `not_observed`
+
 ## Badge Output
 
 Badge-native JSON is a separate output contract from `ripr check --json`.
@@ -19326,8 +19335,31 @@ stdout and suppresses the human terminal. Packet files are still written under
     "inspect_packet": "target/ripr/pilot/agent-seam-packets.json",
     "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
     "outcome_command": "ripr outcome --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json",
+    "repair_start_premise": {
+      "state": "clean",
+      "files": [],
+      "commit_prerequisite_command": null,
+      "advisory": null,
+      "withheld_repair_command": null
+    },
     "repair_command": "ripr agent repair --root . --seam-id 67fc764ba37d77bd --phase before"
   }
+}
+```
+
+With an uncommitted tracked production file, the same `next` block withholds
+the start (#16409):
+
+```json
+{
+  "repair_start_premise": {
+    "state": "commit_required",
+    "files": ["src/lib.rs"],
+    "commit_prerequisite_command": "git -C /work/repo --literal-pathspecs commit -m \"<message>\" -- src/lib.rs",
+    "advisory": null,
+    "withheld_repair_command": "ripr agent repair --root /work/repo --seam-id 67fc764ba37d77bd --phase before"
+  },
+  "repair_command": null
 }
 ```
 
@@ -19685,7 +19717,43 @@ Field contract:
 - `next` — advisory follow-up commands. Complete summaries include the public
   `ripr outcome` before/after receipt command, and `repair_command`: the
   `ripr agent repair --seam-id <id> --phase before` command for the top seam
-  when its repair-packet eligibility flip holds, otherwise `null` (#3906).
+  when its repair-packet eligibility flip holds and its start premise does
+  not block it (below), otherwise `null` (#3906).
+- `next.repair_start_premise` — additive, present only when the top seam has
+  a repair start (no-route and partial summaries omit it, so they are
+  byte-identical). It is the before phase's dirty-premise preflight
+  (`seam_start_premise`), observed once per run and shared with the terminal
+  and Markdown summaries (RIPR-SPEC-0318, #16409); JSON stdout under
+  `--format json` is the same document as the saved `pilot-summary.json`.
+  Fields: `state`, `files` (the paths to commit, `commit_required` only,
+  otherwise `[]`), `commit_prerequisite_command` (the shared `git -C <root>
+  --literal-pathspecs commit -m "<message>" -- <files>` spelling `ripr check`
+  prints for the same state, or `null`), `advisory` (`ripr check`'s one-line
+  "no repair start offered" text for `start_withheld` and `premise_unknown`,
+  otherwise `null`), and `withheld_repair_command` (the start withheld from
+  `repair_command`, or `null` when `repair_command` carries it). States:
+  - `clean` — the preflight names no file and no held inline target differs
+    from HEAD; `repair_command` carries the start. A dirty test file the
+    refusal allows stays `clean`.
+  - `commit_required` — the start refuses until `files` are committed: every
+    file the preflight names (staged or unstaged tracked production files,
+    deleted files, dirty files carrying another inline `#[cfg(test)]`
+    module), then a held inline target that differs from HEAD in the index or
+    the worktree, each once. A held target alone is enough. `repair_command` is
+    `null`; run `commit_prerequisite_command`, then `withheld_repair_command`.
+  - `start_withheld` — the start refuses whatever is committed here (a root
+    that is not the exact Git top-level, #15488), or its prerequisite cannot
+    be printed as one command; `repair_command` is `null`.
+  - `premise_unknown` — the preflight could not be read, so whether the start
+    begins is not established; `repair_command` is `null` and the state is
+    never reported as `clean`.
+  - `not_observed` — the summary was rendered without observing the
+    premise (library renders only; the `ripr pilot` command always
+    observes it); `repair_command` keeps the start, and this is not a clean
+    claim.
+  `ripr agent status` reads a withheld start from `withheld_repair_command`,
+  because the premise is state-dependent and the start re-checks it. The
+  schema version stays `0.4`.
   When `language_routes.state` is `unanalyzed_only`, when
   `rust_excluded_from_scope` is present, or when nothing ranked because every
   seam was withheld (`withheld_static_limitations_total` > 0) and no Python

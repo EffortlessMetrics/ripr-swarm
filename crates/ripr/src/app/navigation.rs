@@ -123,10 +123,13 @@ pub(crate) enum SeamStartPremise {
     /// it names none; that does not promise the start begins (a dirty test
     /// file outside the packet's surface can still refuse).
     Dirty(Vec<String>),
-    /// No start may be printed: `ripr check`'s one-line advisory for the same
-    /// state (an unreadable premise, or a root whose start refuses whatever
-    /// is committed, #15488).
+    /// No start may be printed: `ripr check`'s one-line advisory for a root
+    /// whose start refuses whatever is committed (#15488).
     Withheld(String),
+    /// The preflight could not be read, so whether the start begins is not
+    /// established; no start may be printed, and `ripr check`'s one-line
+    /// advisory for the same state is shown. Never read as clean (#16409).
+    Unreadable(String),
 }
 
 /// The [`SeamStartPremise`] at `root` for a seam whose dirty held inline
@@ -139,7 +142,7 @@ pub(crate) enum SeamStartPremise {
 /// premise is returned as is.
 pub(crate) fn seam_start_premise(root: &Path, held_target: Option<&str>) -> SeamStartPremise {
     let Ok(files) = super::repair_attempt::seam_start_dirty_premise(root, held_target) else {
-        return SeamStartPremise::Withheld(
+        return SeamStartPremise::Unreadable(
             RepairRouteRefusal::SeamRouteUnavailable {
                 reason: "could not validate the prerequisites for the repair start",
             }

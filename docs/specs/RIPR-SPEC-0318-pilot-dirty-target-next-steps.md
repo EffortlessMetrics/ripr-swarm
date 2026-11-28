@@ -24,6 +24,7 @@ Linked issues:
 - #9553 (an index-only difference needs the same precondition)
 - #10037 (share the target observation across human summaries)
 - #16381 (a dirty production premise makes the printed start refuse)
+- #16409 (pilot JSON withholds a start its premise refuses)
 
 Linked PRs:
 
@@ -39,8 +40,12 @@ Support-tier impact:
 Policy impact:
 
 - Register this spec in `.ripr/traceability.toml`.
-- No schema version bump. The pilot summary JSON is unchanged; only terminal
-  and Markdown next-step prose changes.
+- No schema version bump. Rules 1 to 3 change terminal and Markdown
+  next-step prose only. Rule 4 adds the `next.repair_start_premise` object
+  to the pilot summary JSON and makes `next.repair_command` `null` when that
+  premise blocks the start; the field is additive and the schema version
+  stays `0.4`. Its `state` values are registered in
+  `policy/output_contracts.txt` (`pilot_repair_start_state`).
 
 ## Problem
 
@@ -151,8 +156,8 @@ still refuses it there; that check-side policy is tracked separately
 A committed change, and a dirty test-surface file (the refusal's own
 allowance), add no step. Pilot names every production file the preflight
 reports, including one it did not rank (a dirty `Cargo.toml` inside the
-root), because the start refuses over each of them. The refusal itself and the pilot summary JSON are
-unchanged.
+root), because the start refuses over each of them. The refusal itself is unchanged; Rule 4 states what the
+pilot summary JSON carries for the same observation.
 
 The premise names every dirty production file the start refuses over
 (#16408): a deleted tracked file outside the test surface, and a dirty file
@@ -166,6 +171,39 @@ exact check, so a start run before the commit can name only part of the set.
 Symlinks, oversized and unreadable files still defer, and a dirty test file
 outside the packet's surface can still refuse; that refusal stays
 authoritative.
+
+### Rule 4: the pilot summary JSON reads the same premise
+
+`render_pilot_summaries` observes the premise once
+(`observe_repair_start`: the held inline target, then the Rule 3 preflight)
+and renders `pilot-summary.json`, `pilot-summary.md` and the terminal from
+that one answer. `--format json` prints the same document the run saves.
+When the top seam has a repair start, `next.repair_start_premise` is written
+ahead of `next.repair_command`:
+
+- `clean`: the preflight names no file and no held inline target differs
+  from HEAD. `repair_command` carries the start, as before. A dirty test file
+  the refusal allows is clean.
+- `commit_required`: the start refuses until `files` are committed. These
+  are the Rule 3 files, then a held inline target that differs from HEAD
+  (staged or unstaged), each once; a held target alone is enough.
+  `commit_prerequisite_command` is the shared commit the human surfaces
+  print for Rule 3 (spelled the same way for a target alone),
+  `withheld_repair_command` is the start, and `repair_command` is `null`.
+- `start_withheld`: Rule 3 cases 2 and 4 and a line-breaking held target,
+  where no printed commit clears the refusal. `advisory` is the line the
+  human surfaces print, and `repair_command` is `null`.
+- `premise_unknown`: Rule 3 case 1 (the preflight could not be read). It is
+  never reported as `clean`; `advisory` carries check's advisory and
+  `repair_command` is `null`.
+- `not_observed`: a library render that did not ask the premise. The start
+  stays in `repair_command`, and the state makes no clean claim. The
+  `ripr pilot` command always observes.
+
+A top seam with no repair start writes no `repair_start_premise`, and the
+partial (timeout) summary is unchanged. `ripr agent status` repeats a
+withheld start from `withheld_repair_command`, because the premise is
+state-dependent and the start re-checks it (`RepairStartGate`).
 
 ## Required Evidence
 
@@ -211,6 +249,22 @@ authoritative.
   (`crates/ripr/src/output/pilot/tests.rs`) counts Git spawns. A seam with no
   start keeps zero spawns with the probe enabled; a seam with a start pays
   for exactly one probe, shared by both surfaces.
+- `pilot_json_withholds_a_repair_start_its_premise_refuses`
+  (`crates/ripr/tests/check_repair_agree.rs`) runs the built binary on a
+  committed control, a dirty test file only, an unstaged and a staged
+  production edit, and a staged-only selected inline target with an empty
+  preflight. In each case JSON stdout equals the saved `pilot-summary.json`
+  and the human run saves the same `next` block. Clean cases keep the
+  terminal's start in `repair_command`. Blocked cases give a `null`
+  `repair_command`, the terminal's start as `withheld_repair_command`, and
+  the files and `-C` root of the commit the human surfaces print. That start
+  refuses, and after running the JSON's commit it begins.
+- `pilot_json_never_calls_an_unreadable_premise_clean` (Unix) gives a
+  dirty file name that breaks lines: `premise_unknown`, a `null`
+  `repair_command`, and the advisory the terminal prints.
+- `repair_start_gate_reads_each_observation_without_calling_unknown_clean`
+  (`crates/ripr/src/output/pilot/render/complete.rs`) maps every
+  observation, including `not_observed`, to its state.
 - `merged_commit_files_adds_the_inline_target_once` and
   `is_outside_root_reads_only_parent_spellings`
   (`crates/ripr/src/output/pilot/render/complete.rs`) pin the merge, its
@@ -218,8 +272,8 @@ authoritative.
 
 ## Non-Goals
 
-- Changing pilot's current-change detection or the pilot summary JSON, which
-  stay unchanged.
+- Changing pilot's current-change detection.
+- Changing the pilot summary JSON beyond Rule 4.
 - Changing the repair start's refusal or the `--edit-authorized` flow.
 
 ## Acceptance Examples
@@ -236,6 +290,9 @@ authoritative.
 6. A dirty file outside a nested standalone project root: no copyable
    command and no runnable start; check's subdirectory advisory instead.
 7. A dirty file only inside a nested standalone project root: the same.
+8. `ripr pilot --format json` with an uncommitted production file: `null`
+   `next.repair_command`, and `next.repair_start_premise` with state
+   `commit_required`, the commit and the withheld start.
 
 ## Test Mapping
 
@@ -245,18 +302,23 @@ authoritative.
   `pilot_names_the_commit_step_before_a_repair_start_that_would_refuse`,
   `pilot_commit_step_merges_the_dirty_inline_target`,
   `pilot_at_a_subdirectory_root_prints_no_commit_step_and_no_runnable_start`,
-  `commit_step_names_deleted_and_inline_test_files_the_start_refuses_over`.
+  `commit_step_names_deleted_and_inline_test_files_the_start_refuses_over`,
+  `pilot_json_withholds_a_repair_start_its_premise_refuses`,
+  `pilot_json_never_calls_an_unreadable_premise_clean`.
 - `crates/ripr/src/output/pilot/tests.rs`:
   `pilot_premise_probe_runs_only_when_a_repair_start_is_printed`.
 - `crates/ripr/src/output/pilot/render/complete.rs`:
   `merged_commit_files_adds_the_inline_target_once`,
-  `is_outside_root_reads_only_parent_spellings`.
+  `is_outside_root_reads_only_parent_spellings`,
+  `repair_start_gate_reads_each_observation_without_calling_unknown_clean`.
 
 ## Implementation Mapping
 
 - `crates/ripr/src/output/pilot/render/complete.rs`: `render_pilot_terminal_with_target`,
   `render_pilot_summary_md_with_target`,
-  `render_pilot_human_summaries_with_premise`, `repair_start_prerequisite`,
+  `render_pilot_summaries`, `observe_repair_start`, `RepairStartGate`,
+  `PilotRepairStartState`, `push_repair_start_premise_json`,
+  `repair_start_prerequisite`, `commit_step_command`,
   `merged_commit_files`, `is_outside_root`,
   `uncommitted_inline_target`, `dirty_target_precondition`.
 - `crates/ripr/src/cli/commands/pilot.rs`: the complete pilot summary writes,
@@ -266,6 +328,8 @@ authoritative.
 - `crates/ripr/src/output/pilot/commands.rs`: `repair_inline_target_file`.
 - `crates/ripr/src/edit_cage/mod.rs`: `inline_target_is_uncommitted`.
 - `crates/ripr/src/app/repair_attempt/mod.rs`: `seam_start_dirty_premise`.
+- `crates/ripr/src/app/agent_status.rs`: `pilot_repair_command` reads a
+  withheld start.
 - `crates/ripr/src/edit_cage/mod.rs`: `enclosing_git_top_level_above`,
   `exact_git_top_level_above`.
 

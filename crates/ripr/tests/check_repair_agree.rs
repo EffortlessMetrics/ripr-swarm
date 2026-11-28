@@ -2650,3 +2650,205 @@ fn a_line_break_name_in_an_unanalyzed_language_listing_stays_on_one_check_line()
     );
     Ok(())
 }
+
+/// `ripr pilot --root . --format json`'s stdout, and the `pilot-summary.json`
+/// that same run saved, which must be byte-identical.
+fn pilot_json(repo: &Repo) -> Result<serde_json::Value, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.0)
+        .args(["pilot", "--root", ".", "--format", "json", "--quiet"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.code() != Some(0) {
+        return Err(format!(
+            "pilot --format json failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let saved = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.json"))
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        stdout, saved,
+        "JSON stdout and the saved pilot-summary.json must be the same document"
+    );
+    serde_json::from_str(&stdout).map_err(|e| format!("{e}\n{stdout}"))
+}
+
+/// One human pilot run's terminal, saved Markdown and saved JSON.
+struct HumanPilot {
+    terminal: String,
+    markdown: String,
+    json: serde_json::Value,
+}
+
+fn human_pilot(repo: &Repo) -> Result<HumanPilot, String> {
+    let terminal = repo.ripr(&["pilot", "--root", "."])?;
+    let read = |name: &str| {
+        std::fs::read_to_string(repo.0.join("target/ripr/pilot").join(name))
+            .map_err(|e| format!("{name}: {e}\n{terminal}"))
+    };
+    let markdown = read("pilot-summary.md")?;
+    let json = serde_json::from_str(&read("pilot-summary.json")?).map_err(|e| e.to_string())?;
+    Ok(HumanPilot {
+        terminal,
+        markdown,
+        json,
+    })
+}
+
+/// The terminal's step-1 repair start, when it prints one.
+fn printed_start(terminal: &str) -> Option<String> {
+    terminal
+        .split_once("\n  1. ripr agent repair ")
+        .and_then(|(_, rest)| rest.lines().next())
+        .map(|rest| format!("ripr agent repair {rest}"))
+}
+
+/// #16409: `pilot-summary.json` (JSON stdout and the saved file alike) reads
+/// the repair start's dirty premise from the same observation the terminal
+/// and the Markdown summary print. A start known to refuse is withheld from
+/// `next.repair_command`, and `next.repair_start_premise` names the state, the
+/// files, the shared commit and the withheld start; a clean premise keeps the
+/// start, and a premise that could not be read is never called clean.
+#[test]
+fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), String> {
+    const INLINE_OLD: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty > limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    const INLINE_NEW: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+
+    let clean = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let tests_only = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    tests_only.write("tests/t.rs", &format!("{CONST_TEST}\n// still editing\n"))?;
+    let unstaged = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let staged = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    staged.git(&["add", "src/lib.rs"])?;
+    // Only the selected inline target differs from HEAD, and only in the
+    // index: the preflight's production list is empty.
+    let inline = Repo::create_uncommitted(INLINE_OLD, INLINE_NEW, "#[test]\nfn unrelated() {}\n")?;
+    inline.git(&["rm", "-q", "tests/t.rs"])?;
+    inline.git(&["commit", "-q", "--no-gpg-sign", "-m", "inline tests only"])?;
+    inline.git(&["add", "src/lib.rs"])?;
+
+    for (case, repo, blocked_files) in [
+        ("clean", &clean, None),
+        ("tests-only", &tests_only, None),
+        ("unstaged", &unstaged, Some(vec!["src/lib.rs"])),
+        ("staged", &staged, Some(vec!["src/lib.rs"])),
+        ("staged inline target", &inline, Some(vec!["src/lib.rs"])),
+    ] {
+        let human = human_pilot(repo)?;
+        let json = pilot_json(repo)?;
+        assert_eq!(
+            human.json["next"], json["next"],
+            "{case}: the human run and the JSON run save the same next block"
+        );
+        let next = &json["next"];
+        let premise = &next["repair_start_premise"];
+        let start = printed_start(&human.terminal)
+            .ok_or_else(|| format!("{case}: the terminal prints the start:\n{}", human.terminal))?;
+        match blocked_files {
+            None => {
+                assert_eq!(premise["state"], "clean", "{case}: {json}");
+                assert_eq!(
+                    next["repair_command"].as_str(),
+                    Some(start.as_str()),
+                    "{case}: a clean premise keeps the runnable start: {json}"
+                );
+                assert!(
+                    premise["withheld_repair_command"].is_null()
+                        && premise["commit_prerequisite_command"].is_null()
+                        && premise["files"] == serde_json::json!([]),
+                    "{case}: a clean premise names no prerequisite: {json}"
+                );
+                assert!(
+                    !human.terminal.contains("--literal-pathspecs commit")
+                        && !human.terminal.contains("commit or stash them"),
+                    "{case}: the terminal agrees nothing precedes the start:\n{}",
+                    human.terminal
+                );
+            }
+            Some(files) => {
+                assert_eq!(premise["state"], "commit_required", "{case}: {json}");
+                assert!(
+                    next["repair_command"].is_null(),
+                    "{case}: a start known to refuse is not runnable JSON: {json}"
+                );
+                assert_eq!(
+                    premise["withheld_repair_command"].as_str(),
+                    Some(start.as_str()),
+                    "{case}: the withheld start is the one the terminal prints: {json}"
+                );
+                assert_eq!(premise["files"], serde_json::json!(files), "{case}: {json}");
+                let commit = premise["commit_prerequisite_command"]
+                    .as_str()
+                    .ok_or_else(|| format!("{case}: the commit is named: {json}"))?;
+                let (commit_root, commit_files) = printed_commit(commit)?;
+                assert_eq!(commit_root, repo.canonical_root()?, "{case}: {commit}");
+                assert_eq!(commit_files, files, "{case}: {commit}");
+                if case == "staged inline target" {
+                    assert!(
+                        human.terminal.contains("commit or stash them"),
+                        "{case}: the terminal names the held target first:\n{}",
+                        human.terminal
+                    );
+                } else {
+                    for (surface, text) in
+                        [("terminal", &human.terminal), ("markdown", &human.markdown)]
+                    {
+                        assert!(
+                            text.contains(commit),
+                            "{case}: the {surface} prints the same commit:\n{text}"
+                        );
+                    }
+                }
+                // The withheld start refuses today; after the JSON's commit it begins.
+                let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+                let (code, refused) = repo.ripr_status(&args)?;
+                assert_eq!(code, Some(2), "{case}: the start refuses:\n{refused}");
+                run_printed_commit(repo, &commit_root, &commit_files)?;
+                let (code, started) = repo.ripr_status(&args)?;
+                assert_eq!(
+                    code,
+                    Some(0),
+                    "{case}: after the JSON's commit the start begins:\n{started}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #16409: a premise that could not be validated (here a dirty file name
+/// with a line break) is `premise_unknown` in the JSON, never `clean`, with
+/// `ripr check`'s advisory, and no runnable start, as on the terminal.
+#[cfg(unix)]
+#[test]
+fn pilot_json_never_calls_an_unreadable_premise_clean() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let name = "src/x\n```\necho forged\n.rs";
+    repo.write(name, "pub fn extra() -> u8 {\n    1\n}\n")?;
+    repo.git(&["add", "--", name])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "extra"])?;
+    repo.write(name, "pub fn extra() -> u8 {\n    2\n}\n")?;
+    let human = human_pilot(&repo)?;
+    let json = pilot_json(&repo)?;
+    assert_eq!(human.json["next"], json["next"]);
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "premise_unknown", "{json}");
+    assert!(json["next"]["repair_command"].is_null(), "{json}");
+    assert!(
+        premise["advisory"].as_str().is_some_and(|advisory| advisory
+            .contains("could not validate the prerequisites for the repair start")
+            && human.terminal.contains(advisory)),
+        "the JSON carries the advisory the terminal prints: {json}\n{}",
+        human.terminal
+    );
+    assert!(
+        premise["commit_prerequisite_command"].is_null()
+            && premise["withheld_repair_command"]
+                .as_str()
+                .is_some_and(|start| start.contains("--phase before")),
+        "{json}"
+    );
+    Ok(())
+}

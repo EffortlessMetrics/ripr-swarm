@@ -1633,12 +1633,21 @@ pub(crate) fn pilot_select_command(root: &str) -> String {
 /// verbatim. Pilot fills `next.repair_command` only past the repair-packet
 /// flip, so status repeats that decision instead of re-deriving it. A missing,
 /// unreadable, `null`, or non-repair value leaves status on `select_seam`.
+/// A start pilot withheld from `next.repair_command` over its dirty premise
+/// (#16409) is still that seam's start: the premise is state-dependent and
+/// the start re-checks it, as [`RepairStartGate`] leaves it to, so status
+/// reads it from `next.repair_start_premise.withheld_repair_command`.
 fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
     let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let command = summary
         .pointer("/next/repair_command")
         .and_then(Value::as_str)
+        .or_else(|| {
+            summary
+                .pointer("/next/repair_start_premise/withheld_repair_command")
+                .and_then(Value::as_str)
+        })
         .filter(|command| command.starts_with("ripr agent repair "))
         .map(str::to_string)?;
     // Pilot records `next.repair_command` for its first ranked seam, so that
@@ -7217,6 +7226,27 @@ mod tests {
         assert_eq!(next.step, "repair_attempt_before");
         assert_eq!(next.command, command);
         assert_eq!(next.artifact, PILOT_SUMMARY_ARTIFACT);
+
+        // #16409: a start pilot withheld over its dirty premise is still the
+        // seam's start; status keeps repeating it, as before the field.
+        write_file(
+            &root.join(PILOT_SUMMARY_ARTIFACT),
+            &serde_json::json!({"next": {
+                "repair_start_premise": {
+                    "state": "commit_required",
+                    "withheld_repair_command": command,
+                },
+                "repair_command": null,
+            }})
+            .to_string(),
+        )?;
+        let report = build_agent_status_report(&root, Path::new("."));
+        let next = report
+            .next_command
+            .as_ref()
+            .ok_or_else(|| "expected a next command".to_string())?;
+        assert_eq!(next.step, "repair_attempt_before");
+        assert_eq!(next.command, command);
 
         write_file(
             &root.join(PILOT_SUMMARY_ARTIFACT),
