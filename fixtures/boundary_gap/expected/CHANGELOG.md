@@ -11,6 +11,20 @@ verify commitments and receipt byte hashes. Weak grip, unchanged movement,
 historical currentness, incomplete receipt status and fail-closed first-action
 routing remain the same. No other fixture output is regenerated.
 
+## Pending — corpus cache generation 1.229 for manifest-named crate roots in macro visibility (#10298)
+
+Macro visibility now reads a target a manifest names with `path`
+(`[[test]]`, `[[bin]]`, `[[bench]]`, `[[example]]`, `[lib]`) as a crate
+root, so a test-table generator such a root imports with
+`#[macro_use] mod common;` reaches its rows, which bumps the analyzer cache
+schema to 1.229 (1.227 is claimed in flight). Move the portable
+unchanged-attempt snapshots to 1.229, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
 ## Pending — corpus cache generation 1.228 for whole-value repo field grip (#7894)
 
 Repo field discrimination now reuses the bounded whole-value field pin beside

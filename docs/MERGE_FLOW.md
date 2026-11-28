@@ -205,6 +205,42 @@ exact reviewed head immediately before issuing it:
    review, so it does not satisfy this condition.
 3. The head is unchanged since that review, the PR has no conflict, and no
    review thread or material finding is open.
+4. When the PR adds or changes a file under `fixtures/*/expected/`, its
+   qualification is still current against the rendered wording on `main`. A
+   clean merge state does not show this. Every human golden carries the shared
+   legend and state lines, so a wording change that lands on `main` after the
+   PR's `Merge-ready request` run leaves the PR's new goldens out of date
+   while the PR still reads green and mergeable. Such a PR is ejected in the
+   queue at `Golden and fixture contracts`, and the ejection rebuilds every
+   entry behind it. Compare the two times:
+
+   ```bash
+   gh api "repos/EffortlessMetrics/ripr-swarm/commits?sha=main&path=crates/ripr/src/output&per_page=1" --jq '.[0].commit.committer.date'
+   gh api "repos/EffortlessMetrics/ripr-swarm/actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=<full reviewed head sha>&per_page=100" --jq '[.workflow_runs[] | select(.display_title | startswith("Merge-ready request "))] | max_by(.created_at) | .created_at'
+   ```
+
+   The second read is scoped to the routed workflow and the head, so other
+   workflows' runs cannot push the request off the page. An empty answer means
+   no qualification was read, which is not a pass.
+
+   The comparison only rejects. A run that is later than the commit is
+   necessary and proves nothing about the tree that run checked: the gates
+   job's `Prepare fresh base merge for goldens` step re-merges onto the current
+   base, but it falls back to the original checkout with a warning when the
+   fetch or the merge preview is unavailable. Read that step in the run before
+   relying on it. The comparison also sees only `main`. A PR that is already
+   in the queue ahead and changes `crates/ripr/src/output` (#16468 on November
+   28, 2026) is not on `main` yet, and the group composes it under yours: when
+   one is queued, wait for it to land and compare again.
+
+   If the commit is later than the run, do not enqueue. Dispatch the hosted
+   formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
+   `pr`), or merge `main` and re-bless locally. When that produces a new head,
+   review and qualify it. When it finds no drift it pushes nothing, and the
+   older run still does not cover the newer wording: remove and reapply
+   `merge-ready` for a fresh run on the unchanged head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
+   about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
+   from before them, and six groups of one wave reported its drift.
 
 With every requirement already met, GitHub places the PR in the queue at once.
 Do not issue the call while a required result is pending so that the PR lands
