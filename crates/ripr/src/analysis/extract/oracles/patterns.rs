@@ -77,10 +77,7 @@ fn contains_member_access(text: &str) -> bool {
 }
 
 pub(super) fn is_snapshot_assertion(line: &str) -> bool {
-    let expect_test_comparison = (line.contains("expect![[") || line.contains("expect_file!["))
-        && (line.contains(".assert_eq(")
-            || line.contains(".assert_debug_eq(")
-            || line.contains(".assert_json_eq("));
+    let expect_test_comparison = crate::analysis::syntax::ra::is_expect_test_comparison_line(line);
     let known_snapshot_macros = [
         "assert_snapshot!",
         "assert_yaml_snapshot!",
@@ -1149,9 +1146,10 @@ fn resolve_pattern_comparison(left: &str, right: &str, not_equal: bool) -> Patte
 
 /// How many negations (`!` prefixes and `.not()` calls) wrap one complete
 /// `matches!` or `assert_matches!` operand, or `None` when the operand is not
-/// such a pattern.
+/// such a pattern. Comments, grouping parentheses and a block holding only the
+/// operand are transparent (`(matches!(..)) /* note */`, `{ matches!(..) }`).
 pub(super) fn pattern_operand_negations(operand: &str) -> Option<usize> {
-    let mut text = unwrap_parentheses(operand.trim());
+    let mut text = transparent_operand(operand);
     let mut negations = 0;
     loop {
         if is_complete_macro_invocation(text, "matches!")
@@ -1160,9 +1158,38 @@ pub(super) fn pattern_operand_negations(operand: &str) -> Option<usize> {
             return Some(negations);
         }
         let rest = text.strip_prefix('!').or_else(|| strip_not_call(text))?;
-        text = unwrap_parentheses(rest.trim());
+        text = transparent_operand(rest);
         negations += 1;
     }
+}
+
+/// `operand` without the comments around it, the parentheses that group it,
+/// or a block that holds only it, repeated until none is left
+/// (`{ (matches!(..)) /* note */ }` is `matches!(..)`; #16290).
+pub(super) fn transparent_operand(operand: &str) -> &str {
+    let mut text = operand.trim();
+    loop {
+        let unwrapped = unwrap_parentheses(without_edge_comments(text));
+        let next = super::bool_operands::unwrap_block(unwrapped).unwrap_or(unwrapped);
+        if next.len() == text.len() {
+            return text;
+        }
+        text = next;
+    }
+}
+
+/// `text` without comments before its first or after its last code byte.
+fn without_edge_comments(text: &str) -> &str {
+    let masked = mask_comments_and_strings(text);
+    let bytes = masked.as_bytes();
+    let Some(start) = bytes.iter().position(|byte| !byte.is_ascii_whitespace()) else {
+        return text.trim();
+    };
+    let end = bytes
+        .iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())
+        .map_or(start, |last| last + 1);
+    text.get(start..end).unwrap_or(text).trim()
 }
 
 /// The receiver of a trailing `.not()` call (`std::ops::Not`).
@@ -3074,6 +3101,22 @@ mod issue_12359_tests {
             r#"assert_eq!(Some(Err(E::Bad)).unwrap().unwrap_err(), E::Bad);"#,
         ] {
             assert!(!is_exact_error_variant_assertion(line), "{line}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod issue_7878_tests {
+    use super::is_snapshot_assertion;
+
+    #[test]
+    fn single_bracket_expect_test_comparison_is_a_snapshot_assertion() {
+        for line in [
+            r#"expect!["w12"].assert_eq(&render(4));"#,
+            r#"expect! [["w12"]].assert_eq (&render(4));"#,
+            r#"expect_file!["w.txt"].assert_eq(&render(4));"#,
+        ] {
+            assert!(is_snapshot_assertion(line), "{line}");
         }
     }
 }
