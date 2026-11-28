@@ -1,4 +1,5 @@
 use super::super::owner_call_is_direct;
+use super::{ReceiverKind, receiver_kind};
 use crate::analysis::RustIndex;
 use crate::analysis::facts::{FunctionContainer, FunctionFact};
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
@@ -210,6 +211,8 @@ fn an_owned_receiver_runs_an_inherent_by_value_twin_first() -> Result<(), String
         "let mut s = Square(3); s.0 = 4; assert_eq!(s.area(), 9);",
         "assert_eq!(Square::area(Square(3)), 9);",
         "assert_eq!(Square(3).area(), 9); let s = Square(4); assert_eq!(s.area(), 9);",
+        "assert_eq!((Square(3)).area(), 9);",
+        "assert_eq!(( Square(3) ).area(), 9);",
     ] {
         assert!(!direct(&production, TRAIT_AREA, body)?, "{body}");
     }
@@ -218,9 +221,9 @@ fn an_owned_receiver_runs_an_inherent_by_value_twin_first() -> Result<(), String
 
 /// A borrowed receiver starts probing at `&Square`, where the trait's
 /// `&self` method is a by-value match and comes before the inherent
-/// `area(self)`. A parenthesised receiver is not read as owned and keeps
-/// the relation too, and so does a test where one call of several may run
-/// the trait impl.
+/// `area(self)`. A borrow inside grouping parentheses, a parenthesised
+/// tuple, and a test where one call of several may run the trait impl keep
+/// the relation too.
 #[test]
 fn a_receiver_not_established_as_owned_keeps_the_relation() -> Result<(), String> {
     let production = by_value_twin();
@@ -228,7 +231,7 @@ fn a_receiver_not_established_as_owned_keeps_the_relation() -> Result<(), String
         "assert_eq!((&Square(3)).area(), 9);",
         "let s = &Square(3); assert_eq!(s.area(), 9);",
         "let s: &Square = &Square(3); assert_eq!(s.area(), 9);",
-        "assert_eq!((Square(3)).area(), 9);",
+        "assert_eq!((&Square(3)).area(), 9); assert_eq!((&(Square(3))).area(), 9);",
         "assert_eq!(Square(3).area(), 9); let s = &Square(4); assert_eq!(s.area(), 9);",
     ] {
         assert!(direct(&production, TRAIT_AREA, body)?, "{body}");
@@ -423,5 +426,161 @@ fn an_enclosing_gate_or_private_twin_keeps_the_relation() -> Result<(), String> 
             "{production}"
         );
     }
+    Ok(())
+}
+
+/// The earlier-step refusal takes only a twin every module can call: a
+/// restricted `pub(crate)` by-value twin may be invisible where the test
+/// calls, so the relation stays, while the plain `pub` twin refuses it.
+#[test]
+fn a_restricted_earlier_step_twin_keeps_the_relation() -> Result<(), String> {
+    let body = "assert_eq!(Square(3).area(), 9);";
+    let restricted = by_value_twin().replace("pub fn area(self)", "pub(crate) fn area(self)");
+    assert!(direct(&restricted, TRAIT_AREA, body)?);
+    assert!(!direct(&by_value_twin(), TRAIT_AREA, body)?);
+    Ok(())
+}
+
+/// With no indexed `default` on the type, `Square::default()` is read as the
+/// standard trait's owned `Self` only when no workspace trait provides an
+/// associated function of that name, which could return a borrow.
+#[test]
+fn a_workspace_trait_providing_the_constructor_keeps_the_relation() -> Result<(), String> {
+    let body = "assert_eq!(Square::default().area(), 9);";
+    let provided = format!(
+        "{}pub trait Make {{\n    fn default() -> &'static Square {{ &Square(3) }}\n}}\nimpl Make for Square {{}}\n",
+        by_value_twin()
+    );
+    assert!(direct(&provided, TRAIT_AREA, body)?);
+    assert!(!direct(&by_value_twin(), TRAIT_AREA, body)?);
+    Ok(())
+}
+
+/// #16352: a typed `self: &Self`, `self: &mut Self` or `self: Self` is the
+/// same receiver as `&self`, `&mut self` or `self`, and a generic bound's
+/// `FnMut(&u32) -> u32` is not the parameter list. The shorthand spellings
+/// read as before.
+#[test]
+fn the_receiver_is_read_from_the_parameter_list() {
+    for (signature, kind) in [
+        ("fn area(self) -> u32 {}", ReceiverKind::Value),
+        ("fn area(mut self) -> u32 {}", ReceiverKind::Value),
+        ("fn area(&self) -> u32 {}", ReceiverKind::Shared),
+        ("fn area<'a>(&'a self) -> u32 {}", ReceiverKind::Shared),
+        (
+            "fn area<'a>(&'a mut self) -> u32 {}",
+            ReceiverKind::Exclusive,
+        ),
+        ("fn into_iter(self: &Self) -> u32 {}", ReceiverKind::Shared),
+        (
+            "fn into_iter<'a>(self: &'a Self) -> u32 {}",
+            ReceiverKind::Shared,
+        ),
+        (
+            "fn into_iter(self: &mut Self) -> u32 {}",
+            ReceiverKind::Exclusive,
+        ),
+        (
+            "fn into_iter(self: &'a mut Self) {}",
+            ReceiverKind::Exclusive,
+        ),
+        ("fn into_iter(self: Self) -> u32 {}", ReceiverKind::Value),
+        (
+            "fn into_iter(mut self: Self) -> u32 {}",
+            ReceiverKind::Value,
+        ),
+        (
+            "fn map<F: FnMut(&u32) -> u32>(&self, f: F) {}",
+            ReceiverKind::Shared,
+        ),
+        (
+            "fn map<F: FnMut(&u32) -> u32>(&mut self, f: F) {}",
+            ReceiverKind::Exclusive,
+        ),
+        (
+            "fn map<F: FnOnce(Self) -> Vec<u8>>(self, f: F) {}",
+            ReceiverKind::Value,
+        ),
+        (
+            "fn map<const N: usize = { 1 > 0 } >(&self) {}",
+            ReceiverKind::Shared,
+        ),
+        ("fn r#type(&self) {}", ReceiverKind::Shared),
+        // A comment between the signature's tokens hides nothing (#16419).
+        (
+            "fn area /* units */ (&self) -> u32 {}",
+            ReceiverKind::Shared,
+        ),
+        ("fn /* note */ area(&mut self) {}", ReceiverKind::Exclusive),
+        ("fn area // units\n(self) {}", ReceiverKind::Value),
+        (
+            "fn map<F /* f */: FnMut(&u32) -> u32>(/* recv */ &self) {}",
+            ReceiverKind::Shared,
+        ),
+        // A name with a combining mark is read whole.
+        ("fn cafe\u{301}(&self) {}", ReceiverKind::Shared),
+        // A char literal's bracket closes nothing; a lifetime stays code
+        // (#16419 review).
+        (
+            "fn area<T: Marker<'>'>>(&self, value: T) {}",
+            ReceiverKind::Shared,
+        ),
+        (
+            "fn area<T: Marker<'\\''>, 'a>(&'a self, value: T) {}",
+            ReceiverKind::Shared,
+        ),
+        (
+            "fn area<T: Marker<'\\u{3e}'>>(&mut self, value: T) {}",
+            ReceiverKind::Exclusive,
+        ),
+        (
+            "fn area<'a, T: 'a>(&'a self, value: T) {}",
+            ReceiverKind::Shared,
+        ),
+    ] {
+        assert_eq!(receiver_kind(signature), Some(kind), "{signature}");
+    }
+}
+
+/// A smart-pointer receiver is none of the three probing steps, and a
+/// signature this cannot read (unbalanced generics, no parameter list, a
+/// non-`self` first parameter) reads as no receiver.
+#[test]
+fn a_smart_pointer_or_unreadable_receiver_is_not_read() {
+    for signature in [
+        "fn into_iter(self: Box<Self>) {}",
+        "fn into_iter(self: Rc<Self>) {}",
+        "fn into_iter(self: Arc<Self>) {}",
+        "fn into_iter(self: Pin<&mut Self>) {}",
+        "fn into_iter(self: &Box<Self>) {}",
+        "fn map<F: FnMut(&u32) -> u32(&self) {}",
+        "fn map<F: FnMut(&u32) -> u32>(f: F) {}",
+        "fn area() -> u32 {}",
+        "fn area(other: &Self) -> u32 {}",
+        "struct Area(u32);",
+        "fn area /* unterminated (&self) {}",
+    ] {
+        assert_eq!(receiver_kind(signature), None, "{signature}");
+    }
+}
+
+/// #16352 on the owner-call path: an inherent twin spelled `self: &Self`
+/// takes `Square(3).area()` like `&self` does, and one behind a generic
+/// bound's parentheses does too; a `self: Box<Self>` twin keeps the
+/// relation.
+#[test]
+fn a_typed_or_generic_twin_receiver_is_read_on_the_owner_call_path() -> Result<(), String> {
+    let body = "assert_eq!(Square(3).area(), 9);";
+    for twin in [
+        "pub fn area(self: &Self)",
+        "pub fn area<F: FnMut(&u32) -> u32>(&self)",
+    ] {
+        let production = SHAPE.replace("pub fn area(&self)", twin);
+        assert!(production.contains(twin), "{twin}");
+        assert!(!direct(&production, TRAIT_AREA, body)?, "{twin}");
+    }
+    let boxed = SHAPE.replace("pub fn area(&self)", "pub fn area(self: Box<Self>)");
+    assert!(boxed.contains("self: Box<Self>"));
+    assert!(direct(&boxed, TRAIT_AREA, body)?);
     Ok(())
 }

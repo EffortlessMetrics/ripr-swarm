@@ -3,6 +3,7 @@ use super::action_contract::{
     action_data, disabled_reason_emittable, parse_validated_action_data,
 };
 use super::client_features::ClientFeatureProfile;
+use super::component_outcome::{AnalysisComponent, ComponentState};
 use super::fix_instruction_authority;
 use super::gap_artifacts::{
     ValidatedGapArtifact, bind_portable_command, editor_command_is_safe, workspace_path_is_safe,
@@ -85,6 +86,18 @@ pub(super) fn code_action_response(
             diagnostic,
             snapshot,
         ));
+        // #13636: with no spot inventory (deferred by a quick save, or not
+        // built in this configuration) the finding has no seam-bound start.
+        // A disabled-capable client sees the start inert with the blocker
+        // and next step named; other clients keep the legacy omission. A
+        // gap record in the same request carries its own repair-packet
+        // actions, so no inert finding start is added beside them.
+        if client_features.code_action_disabled
+            && !params.context.diagnostics.iter().any(is_gap_diagnostic)
+            && let Some(action) = finding_start_blocked_action(diagnostic, snapshot)
+        {
+            actions.push(action);
+        }
     }
     actions.push(CodeActionOrCommand::CodeAction(CodeAction {
         title: REFRESH_ANALYSIS_TITLE.to_string(),
@@ -533,16 +546,35 @@ fn cross_language_disabled_action(
     Some(action)
 }
 
-/// The commit step a seam repair start needs before it can begin (#13636):
-/// `Some(git ... commit ...)` when the shared before-phase preflight
-/// (`app::repair_attempt::seam_start_dirty_premise`) names dirty production
-/// files under `snapshot_root`, spelled with the `root_display` the start
-/// command binds. `None` on a clean premise. An unreadable premise is also
-/// `None`: the start keeps its legacy form and its own before phase stays the
-/// final authority that refuses.
-pub(super) fn seam_start_commit_step(snapshot_root: &Path, root_display: &str) -> Option<String> {
-    let files = seam_start_dirty_files(snapshot_root).ok()?;
-    crate::app::commit_prerequisite_command(root_display, &files)
+/// What the editor may show for a seam repair start (#13636, #16381).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SeamStartStep {
+    /// The start runs as printed, or the premise could not be read and the
+    /// start's own before phase stays the final authority.
+    Runnable,
+    /// The start refuses until this commit runs.
+    Commit(String),
+    /// The start refuses until a dirty file whose name breaks a line is
+    /// committed, and no printed commit can name it: offer no start.
+    Withheld,
+}
+
+/// The [`SeamStartStep`] at `snapshot_root`: the shared before-phase
+/// preflight (`app::repair_attempt::seam_start_dirty_premise`) names dirty
+/// production files under `snapshot_root`, and the commit is spelled with the
+/// `root_display` the start command binds. An unreadable premise is
+/// `Runnable`: the start keeps its legacy form and its own before phase stays
+/// the final authority that refuses. The line-break refusal is matched by
+/// containment, so context a caller adds to the error keeps it `Withheld`.
+pub(super) fn seam_start_step(snapshot_root: &Path, root_display: &str) -> SeamStartStep {
+    match seam_start_dirty_files(snapshot_root) {
+        Ok(files) => crate::app::commit_prerequisite_command(root_display, &files)
+            .map_or(SeamStartStep::Runnable, SeamStartStep::Commit),
+        Err(error) if error.contains(crate::app::repair_attempt::LINE_BREAK_PREMISE) => {
+            SeamStartStep::Withheld
+        }
+        Err(_) => SeamStartStep::Runnable,
+    }
 }
 
 fn seam_start_dirty_files(snapshot_root: &Path) -> Result<Vec<String>, String> {
@@ -577,7 +609,9 @@ mod recent_premise {
         {
             return Ok(files.clone());
         }
-        let files = crate::app::repair_attempt::seam_start_dirty_premise(root)?;
+        // No held target is excluded: the editor reports none separately,
+        // and a dirty inline target refuses the start too (#16408).
+        let files = crate::app::repair_attempt::seam_start_dirty_premise(root, None)?;
         if let Ok(mut guard) = RECENT.lock() {
             *guard = Some((root.to_path_buf(), Instant::now(), files.clone()));
         }
@@ -631,6 +665,57 @@ pub(super) mod test_premise {
         let _restore = Restore(PINNED.with(|pinned| pinned.replace(Some(files))));
         body()
     }
+}
+
+/// The inert "Start repair" action for a gap-class finding that has no
+/// seam-bound start because the snapshot carries no spot inventory (#13636).
+/// The cited finding must be a candidate-current actionable Rust gap with no
+/// static limit: an exposed or base-side finding has no start to explain, and
+/// a preview, non-Rust or static-limited finding gets no spot start in any
+/// configuration. The reason names the real blocker:
+/// - `seam_inventory_not_enabled` when even a full refresh builds no spots
+///   under the snapshot's configuration (the default actionable profile, or
+///   spot diagnostics off), naming the setting;
+/// - `seam_evidence_deferred` when an interactive refresh deferred the
+///   inventory a full refresh would build, naming that refresh.
+///
+/// `None` for a full snapshot whose configuration builds spots: the seam
+/// diagnostics carry their own start.
+fn finding_start_blocked_action(
+    diagnostic: &Diagnostic,
+    snapshot: Option<&AnalysisSnapshot>,
+) -> Option<CodeActionOrCommand> {
+    let snapshot = snapshot?;
+    let reason = if !snapshot.seam_inventory_on_full_refresh {
+        ActionDisabledReason::SeamInventoryNotEnabled
+    } else if snapshot.seams_deferred {
+        ActionDisabledReason::SeamEvidenceDeferred
+    } else {
+        return None;
+    };
+    let finding_id = diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| data.get("finding_id"))
+        .and_then(Value::as_str)?;
+    snapshot.findings.iter().find(|finding| {
+        finding.id == finding_id
+            && super::diagnostics::finding_is_withheld_gap(finding)
+            && finding.language_status != Some(crate::domain::LanguageStatus::Preview)
+            && finding
+                .language
+                .is_none_or(|language| language == crate::domain::LanguageId::Rust)
+            && finding.static_limit_kind.is_none()
+    })?;
+    disabled_action(
+        AGENT_REPAIR_COMMAND_TITLE,
+        "quickfix.ripr.inspect",
+        "copy_agent_repair_command",
+        COPY_AGENT_REPAIR_COMMAND,
+        diagnostic,
+        Some(snapshot),
+        reason,
+    )
 }
 
 /// The inert "Start repair" action for a seam whose start the dirty-premise
@@ -817,6 +902,36 @@ fn gap_identities_overlap(left: &Value, right: &Value) -> bool {
     false
 }
 
+/// A saved-workspace finding may withhold a start the classified seam could
+/// otherwise format. This ceiling leaves the packet and card readable and
+/// lets code actions, hover, and the standard context packet agree.
+pub(super) fn seam_repair_start_command(
+    entry: &ClassifiedSeam,
+    snapshot: &AnalysisSnapshot,
+    root: &str,
+) -> Option<String> {
+    // Retained diagnostics still support inspection after truncation, but
+    // a partial inventory cannot promise a Start. An absent card witness
+    // without a recorded inventory limit keeps the ordinary seam route.
+    if snapshot.component_outcomes.iter().any(|outcome| {
+        outcome.component == AnalysisComponent::SeamInventory
+            && outcome.state == ComponentState::Limited
+    }) {
+        return None;
+    }
+    if let Some(candidate_seams) = snapshot.repair_card_candidate_seams.as_deref()
+        && crate::app::repair_card_handoff::bound_no_path_start_refusal(
+            &snapshot.findings,
+            entry,
+            candidate_seams,
+        )
+        .is_some()
+    {
+        return None;
+    }
+    repair_start_command_for(entry, root)
+}
+
 fn push_seam_actions(
     actions: &mut CodeActionResponse,
     params: &CodeActionParams,
@@ -899,7 +1014,7 @@ fn push_seam_actions(
     // payload's `root` field stays the portable role (`COMMAND_ROOT`).
     let root = loop_commands::bound_root(&context.snapshot.root.to_string_lossy());
     if !instruction_blocks_repair
-        && let Some(command) = repair_start_command_for(context.seam, &root)
+        && let Some(command) = seam_repair_start_command(context.seam, context.snapshot, &root)
     {
         // #13636: `ripr agent repair` refuses a dirty production premise
         // ("commit first ... Nothing was started"). Ask its own preflight so
@@ -908,14 +1023,15 @@ fn push_seam_actions(
         // the snapshot, so committing re-enables the start without a
         // refresh. A client without disabled support keeps the legacy
         // omission.
-        if let Some(commit) = seam_start_commit_step(&context.snapshot.root, &root) {
+        let step = seam_start_step(&context.snapshot.root, &root);
+        if let SeamStartStep::Commit(commit) = &step {
             if client_features.code_action_disabled
                 && let Some(action) =
-                    uncommitted_start_disabled_action(&commit, context.diagnostic, context.snapshot)
+                    uncommitted_start_disabled_action(commit, context.diagnostic, context.snapshot)
             {
                 actions.push(action);
             }
-        } else {
+        } else if step == SeamStartStep::Runnable {
             actions.push(copy_agent_loop_command_action(
                 AGENT_REPAIR_COMMAND_TITLE,
                 COPY_AGENT_REPAIR_COMMAND,
@@ -3605,6 +3721,7 @@ mod tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,

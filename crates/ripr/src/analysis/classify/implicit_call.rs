@@ -1399,6 +1399,12 @@ pub(super) struct HiddenImpls {
     /// are read without scope, so a self-type name found here may stand for
     /// another type even when a `struct` of that name exists in some module.
     renamed_types: std::collections::BTreeSet<String>,
+    /// How many workspace traits declare each trait name. Names are read
+    /// without paths, so `Measure` and `other::Measure` share one count.
+    trait_declarations: std::collections::BTreeMap<String, usize>,
+    /// Names of workspace traits that declare type or const parameters
+    /// (`trait Measure<T = u8>`); an impl may name one without arguments.
+    generic_traits: std::collections::BTreeSet<String>,
 }
 
 /// What one macro definition's own text can put into its expansion.
@@ -1597,7 +1603,19 @@ impl HiddenImpls {
                         .name()
                         .map(|name| name.text().to_string())
                         .unwrap_or_default();
-                    self.read_assoc_macro_calls(it.assoc_item_list(), String::new(), trait_name);
+                    // `r#Measure` and `Measure` name one trait.
+                    *self
+                        .trait_declarations
+                        .entry(plain_name(&trait_name))
+                        .or_default() += 1;
+                    if it.generic_param_list().is_some_and(|params| {
+                        params
+                            .generic_params()
+                            .any(|param| !matches!(param, ast::GenericParam::LifetimeParam(_)))
+                    }) {
+                        self.generic_traits.insert(plain_name(&trait_name));
+                    }
+                    self.read_assoc_macro_calls(it.assoc_item_list(), "", &trait_name);
                 }
                 ast::Item::MacroCall(call) => {
                     // Expression and statement macros (`assert_eq!`) are not items.
@@ -1747,6 +1765,11 @@ impl HiddenImpls {
         self.declared_types.contains(name) && !self.renamed_types.contains(name)
     }
 
+    /// Whether an alias or renamed import takes `name`.
+    fn renames(&self, name: &str) -> bool {
+        self.renamed_types.contains(name)
+    }
+
     /// Macro calls that write associated items of an impl. The arguments need
     /// not name the type: the impl block supplies it.
     fn read_impl_macro_calls(&mut self, imp: &ast::Impl) {
@@ -1758,14 +1781,14 @@ impl HiddenImpls {
             .trait_()
             .and_then(|t| referent_trait_name(&t))
             .unwrap_or_default();
-        self.read_assoc_macro_calls(imp.assoc_item_list(), self_type, trait_name);
+        self.read_assoc_macro_calls(imp.assoc_item_list(), &self_type, &trait_name);
     }
 
     fn read_assoc_macro_calls(
         &mut self,
         items: Option<ast::AssocItemList>,
-        self_type: String,
-        trait_name: String,
+        self_type: &str,
+        trait_name: &str,
     ) {
         let Some(items) = items else {
             return;
@@ -1778,8 +1801,8 @@ impl HiddenImpls {
                     .map(|text| words_of(&text).into_iter().map(String::from).collect())
                     .unwrap_or_default();
                 self.impl_macro_calls.push((
-                    self_type.clone(),
-                    trait_name.clone(),
+                    self_type.to_string(),
+                    trait_name.to_string(),
                     macro_call_name(&call).unwrap_or_default(),
                     words,
                 ));
@@ -1873,13 +1896,21 @@ impl HiddenImpls {
     ///
     /// Every other source answers as in [`Self::may_define`].
     fn may_define_method(&self, self_type: &str, name: &str, owner_trait: &str) -> bool {
+        // A trait name stands for the owner's trait only when no other
+        // workspace trait shares it: `other::Measure` records `Measure` too.
+        // A raw identifier (`r#Measure`) names the same trait as the plain one.
+        let owner_trait = plain_name(owner_trait);
+        let is_the_owner_trait = |recorded: &str| {
+            plain_name(recorded) == owner_trait
+                && self.trait_declarations.get(&owner_trait).copied() == Some(1)
+        };
         self.unreadable_source
             || self.blanket_methods.contains(name)
             || self
                 .blanket_macro_calls
                 .iter()
                 .any(|(blanket, macro_name, words)| {
-                    blanket != owner_trait
+                    !is_the_owner_trait(blanket)
                         && (words.contains(name)
                             || self.macro_may_write_fn(
                                 macro_name,
@@ -1902,7 +1933,7 @@ impl HiddenImpls {
                     // overrides its provided method, so its other impls and
                     // its own body write nothing this receiver runs.
                     (impl_type == self_type
-                        || (in_trait != owner_trait
+                        || (!is_the_owner_trait(in_trait)
                             && (impl_type.is_empty()
                                 || !self.names_only_a_declared_type(impl_type))))
                         && (words.contains(name)
@@ -1915,21 +1946,28 @@ impl HiddenImpls {
     }
 
     /// Whether a macro whose definition or item-level invocation names
-    /// `self_type` can write a `fn name`.
+    /// `self_type`, or a name some alias or renamed import gives a type, can
+    /// write a `fn name`. `type Tile = Square;` lets `impl Tile { .. }`
+    /// written by a macro add methods to `Square` without naming it, and the
+    /// alias's target is not read, so every aliased name counts.
     fn macro_naming_type_may_write_fn(&self, self_type: &str, name: &str) -> bool {
+        let names_the_type = |words: &std::collections::BTreeSet<String>| {
+            words.contains(self_type)
+                || self.renamed_types.iter().any(|alias| words.contains(alias))
+        };
         let defined_with_type = self
             .macro_definitions
             .iter()
             .filter(|(_, definitions)| {
                 definitions
                     .iter()
-                    .any(|definition| definition.words.contains(self_type))
+                    .any(|definition| names_the_type(&definition.words))
             })
             .map(|(macro_name, _)| macro_name.as_str());
         let invoked_with_type = self
             .item_macro_invocations
             .iter()
-            .filter(|(_, words)| words.contains(self_type))
+            .filter(|(_, words)| names_the_type(words))
             .map(|(macro_name, _)| macro_name.as_str());
         let mut seen = std::collections::BTreeSet::new();
         defined_with_type
@@ -2130,6 +2168,24 @@ pub(super) fn workspace_declares_type(name: &str, index: &RustIndex) -> bool {
         .call_identity_memos
         .hidden_impls(index)
         .names_only_a_declared_type(name)
+}
+
+/// Whether a type alias or renamed import in the workspace takes this name.
+/// An impl written for such a name may be an impl for any type, including a
+/// generic type's other instantiation (`type Tile = Square<u16>;`).
+pub(super) fn workspace_renames_type(name: &str, index: &RustIndex) -> bool {
+    index.call_identity_memos.hidden_impls(index).renames(name)
+}
+
+/// Whether a workspace trait of this name declares a type or const
+/// parameter. A default (`trait Measure<T = u8>`) lets an impl name the
+/// trait with no arguments while a sibling impl names other ones.
+pub(super) fn workspace_trait_is_generic(name: &str, index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .hidden_impls(index)
+        .generic_traits
+        .contains(&plain_name(name))
 }
 
 /// An identifier without a raw `r#` prefix.

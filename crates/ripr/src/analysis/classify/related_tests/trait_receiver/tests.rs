@@ -236,7 +236,7 @@ fn a_generic_type_with_one_impl_reaches_it() -> Result<(), String> {
         impl BufMut for Limit {\n    fn advance_mut(&mut self, cnt: usize) { self.left -= cnt; }\n}\n\
         pub struct Chain<T, U> { a: T, b: U }\n\
         impl<T, U> Chain<T, U> {\n    pub fn pair(a: T, b: U) -> Chain<T, U> { Chain { a, b } }\n}\n\
-        impl<T: BufMut, U: BufMut> BufMut for Chain<T, U> {\n    fn advance_mut(&mut self, cnt: usize) { self.a.advance_mut(cnt); self.b.advance_mut(cnt); }\n}\n";
+        impl<T, U> BufMut for Chain<T, U> {\n    fn advance_mut(&mut self, cnt: usize) { let _ = (cnt, &self.a, &self.b); }\n}\n";
     let owner = "impl BufMut for Chain<T, U>::advance_mut";
     assert!(direct(
         chain,
@@ -328,6 +328,11 @@ fn a_macro_that_may_write_the_method_withholds_the_relation() -> Result<(), Stri
             "foreign::implement!(Other for BytesMut);\n",
         ),
         (
+            "a trait-body macro of a namesake trait",
+            "pub mod other {\n    pub trait BufMut {\n        forward!();\n    }\n}\n\
+             macro_rules! forward {\n    () => {\n        fn advance_mut(self, _cnt: usize) {}\n    };\n}\n",
+        ),
+        (
             "a macro-written blanket impl of another trait",
             "macro_rules! forward {\n    () => {\n        fn advance_mut(&mut self, _cnt: usize) {}\n    };\n}\n\
              impl<T: BufMut> Other for T {\n    forward!();\n}\n",
@@ -337,6 +342,29 @@ fn a_macro_that_may_write_the_method_withholds_the_relation() -> Result<(), Stri
         assert!(
             !direct(&production, BYTES_MUT_ADVANCE, TYPED_CALL)?,
             "{case}"
+        );
+    }
+    Ok(())
+}
+
+/// A raw-identifier declaration (`pub trait r#BufMut`) and a nested plain
+/// namesake (`other::BufMut`) are two traits of one name, so the namesake's
+/// trait-body macro that may write `advance_mut` withholds the relation, with
+/// no other rival in the workspace (#16338). The raw declaration alone keeps
+/// it.
+#[test]
+fn a_raw_trait_declaration_counts_with_its_plain_namesake() -> Result<(), String> {
+    let raw = BUF.replacen("pub trait BufMut", "pub trait r#BufMut", 1);
+    assert_ne!(raw, BUF, "the fixture must declare the raw trait");
+    // `forward!` is defined before its use and writes a default that
+    // compiles in a trait body, so the namesake could really supply one.
+    let namesake = "macro_rules! forward {\n    () => {\n        fn advance_mut(&mut self, _cnt: usize) {}\n    };\n}\n\
+        pub mod other {\n    pub trait BufMut {\n        forward!();\n    }\n}\n";
+    assert!(direct(&raw, BYTES_MUT_ADVANCE, TYPED_CALL)?);
+    for root in [BUF, raw.as_str()] {
+        assert!(
+            !direct(&format!("{root}{namesake}"), BYTES_MUT_ADVANCE, TYPED_CALL)?,
+            "{root}"
         );
     }
     Ok(())
@@ -358,7 +386,16 @@ fn a_standard_trait_method_of_the_name_withholds_the_relation() -> Result<(), St
              impl Stock for Shelf {{\n    fn {method}(&self) -> usize {{ if self.left > 3 {{ 1 }} else {{ 0 }} }}\n}}\n"
         )
     };
-    for method in ["count", "into_iter", "into", "to_string", "last"] {
+    for method in [
+        "count",
+        "into_iter",
+        "into",
+        "to_string",
+        "last",
+        "contains",
+        "read_exact_at",
+        "seek_read",
+    ] {
         let body = format!("let _ = Shelf::stocked(5).{method}();");
         assert!(
             !direct(
@@ -401,5 +438,332 @@ fn a_rival_on_another_type_and_an_unrelated_impl_macro_leave_the_relation() -> R
             "{addition}"
         );
     }
+    Ok(())
+}
+
+/// A generic trait can be implemented for the type again under other
+/// arguments (`impl Measure<u16> for Square {}` inherits the default), and
+/// the call's argument types pick the impl, so the relation is withheld,
+/// also when a defaulted parameter (`trait Measure<T = u8>`) lets the owner's
+/// impl name the trait bare. The same impl of a trait without parameters
+/// keeps it.
+#[test]
+fn a_generic_trait_withholds_the_typed_receiver() -> Result<(), String> {
+    let plain = "pub trait Measure {\n    fn area(&self, x: u8) -> u32 { 0 }\n}\n\
+        pub struct Square(pub u32);\n\
+        impl Square {\n    pub fn with_side(side: u32) -> Square { Square(side) }\n}\n\
+        impl Measure for Square {\n    fn area(&self, _x: u8) -> u32 { 9 }\n}\n";
+    let generic = "pub trait Measure<T> {\n    fn area(&self, x: T) -> u32 { 0 }\n}\n\
+        pub struct Square(pub u32);\n\
+        impl Square {\n    pub fn with_side(side: u32) -> Square { Square(side) }\n}\n\
+        impl Measure<u8> for Square {\n    fn area(&self, _x: u8) -> u32 { 9 }\n}\n\
+        impl Measure<u16> for Square {}\n";
+    let defaulted = "pub trait Measure<T = u8> {\n    fn area(&self, x: T) -> u32 { 0 }\n}\n\
+        pub struct Square(pub u32);\n\
+        impl Square {\n    pub fn with_side(side: u32) -> Square { Square(side) }\n}\n\
+        impl Measure for Square {\n    fn area(&self, _x: u8) -> u32 { 9 }\n}\n\
+        impl Measure<u16> for Square {}\n";
+    let body = "let _ = Square::with_side(3).area(0);";
+    assert!(direct(plain, "for Square::area", body)?);
+    assert!(!direct(generic, "for Square::area", body)?);
+    assert!(!direct(
+        defaulted,
+        "for Square::area",
+        "let _ = Square::with_side(3).area(0u16);"
+    )?);
+    // A raw identifier declares the same trait the plain impl names.
+    assert!(!direct(
+        &defaulted.replacen("pub trait Measure", "pub trait r#Measure", 1),
+        "for Square::area",
+        "let _ = Square::with_side(3).area(0u16);"
+    )?);
+    Ok(())
+}
+
+/// An impl of the owner's trait under an alias may be for another
+/// instantiation of the receiver's type, which the name-typed receiver cannot
+/// tell apart, so the relation is withheld. The same impl under another
+/// declared type's name leaves it.
+#[test]
+fn a_same_trait_impl_under_an_alias_withholds_the_relation() -> Result<(), String> {
+    let other = "pub struct Other;\n\
+        impl BufMut for Other {\n    fn advance_mut(&mut self, _cnt: usize) {}\n}\n";
+    let aliased = "pub struct Other;\npub type Tail = Other;\n\
+        impl BufMut for Tail {\n    fn advance_mut(&mut self, _cnt: usize) {}\n}\n";
+    assert!(direct(
+        &format!("{BUF}{other}"),
+        BYTES_MUT_ADVANCE,
+        TYPED_CALL
+    )?);
+    assert!(!direct(
+        &format!("{BUF}{aliased}"),
+        BYTES_MUT_ADVANCE,
+        TYPED_CALL
+    )?);
+    Ok(())
+}
+
+/// A specialization of a generic type (`impl Shape for Square<u32>`) beside
+/// a sibling impl that lists no method inherits the trait's default for
+/// `Square<u8>`, which the name-typed receiver cannot tell apart, so the
+/// relation is withheld. Without a default, every sibling impl lists the
+/// method and the one specialization keeps it.
+#[test]
+fn a_specialization_beside_an_inheriting_sibling_is_withheld() -> Result<(), String> {
+    let square = |declaration: &str, sibling: &str| {
+        format!(
+            "pub trait Shape {{\n    {declaration}\n}}\n\
+             pub struct Square<T>(pub T);\n\
+             impl<T> Square<T> {{\n    pub fn with_side(side: T) -> Square<T> {{ Square(side) }}\n}}\n\
+             impl Shape for Square<u32> {{\n    fn area(&self) -> u32 {{ self.0 * self.0 }}\n}}\n\
+             {sibling}"
+        )
+    };
+    let owner = "impl Shape for Square<u32>::area";
+    let body = "let _ = Square::with_side(3u32).area();";
+    assert!(!direct(
+        &square(
+            "fn area(&self) -> u32 { 0 }",
+            "impl Shape for Square<u8> {}\n"
+        ),
+        owner,
+        body
+    )?);
+    assert!(direct(&square("fn area(&self) -> u32;", ""), owner, body)?);
+    Ok(())
+}
+
+/// A type that dereferences to another type can run the target's method of
+/// the name when the test does not have the owner's trait in scope, which
+/// this does not read, so the relation is withheld.
+#[test]
+fn a_type_that_dereferences_withholds_the_relation() -> Result<(), String> {
+    let production = format!(
+        "{BUF}static EMPTY: Limit = Limit {{ left: 0 }};\n\
+         impl std::ops::Deref for BytesMut {{\n    type Target = Limit;\n    fn deref(&self) -> &Limit {{ &EMPTY }}\n}}\n"
+    );
+    assert!(!direct(&production, BYTES_MUT_ADVANCE, TYPED_CALL)?);
+    let through_an_alias = format!(
+        "{BUF}static EMPTY: Limit = Limit {{ left: 0 }};\n\
+         pub type View = BytesMut;\n\
+         impl std::ops::Deref for View {{\n    type Target = Limit;\n    fn deref(&self) -> &Limit {{ &EMPTY }}\n}}\n"
+    );
+    assert!(!direct(&through_an_alias, BYTES_MUT_ADVANCE, TYPED_CALL)?);
+    assert!(direct(BUF, BYTES_MUT_ADVANCE, TYPED_CALL)?);
+    Ok(())
+}
+
+/// An owner taking `self` by value called on a receiver written as a borrow
+/// starts probing at the borrow, where an impl for `&mut T` would take the
+/// call first, so the relation is withheld, whatever whitespace or comment
+/// sits between the tokens; the owned call keeps it.
+#[test]
+fn a_borrowed_receiver_of_a_by_value_owner_is_withheld() -> Result<(), String> {
+    let production = "pub trait Shape {\n    fn area(self) -> u32;\n}\n\
+        pub struct Square(pub u32);\n\
+        impl Square {\n    pub fn with_side(side: u32) -> Square { Square(side) }\n}\n\
+        impl Shape for Square {\n    fn area(self) -> u32 { self.0 * self.0 }\n}\n";
+    let owner = "impl Shape for Square::area";
+    assert!(!direct(
+        production,
+        owner,
+        "let _ = (&mut Square::with_side(3)).area();"
+    )?);
+    assert!(!direct(
+        production,
+        owner,
+        "let _ = (&mut Square::with_side(3))\n        . area ();"
+    )?);
+    assert!(!direct(
+        production,
+        owner,
+        "let _ = (&mut Square::with_side(3)) /* the borrow */ .area();"
+    )?);
+    assert!(!direct(
+        production,
+        owner,
+        "let _ = (&mut Square::with_side(3)). // the borrow\n        area();"
+    )?);
+    assert!(!direct(
+        production,
+        owner,
+        "let _ = (( &mut Square::with_side(3) )).area();"
+    )?);
+    assert!(direct(
+        production,
+        owner,
+        "let _ = Square::with_side(3).area();"
+    )?);
+    Ok(())
+}
+
+/// An impl covers every specialization of a generic type only when its
+/// header lists distinct, unbounded parameters. `impl<T> BufMut for
+/// Chain<T, T>` leaves `Chain<u8, u16>` to an impl that may list no method
+/// and inherit the default, and a bound or `where` clause narrows the same
+/// way, so each withholds the relation the unbounded header keeps.
+#[test]
+fn only_distinct_unbounded_parameters_cover_the_type() -> Result<(), String> {
+    let chain = |header: &str| {
+        format!(
+            "pub trait BufMut {{\n    fn advance_mut(&mut self, _cnt: usize) {{}}\n}}\n\
+             pub struct Chain<T, U> {{ a: T, b: U }}\n\
+             impl<T, U> Chain<T, U> {{\n    pub fn pair(a: T, b: U) -> Chain<T, U> {{ Chain {{ a, b }} }}\n}}\n\
+             {header} {{\n    fn advance_mut(&mut self, cnt: usize) {{ let _ = (cnt, &self.a, &self.b); }}\n}}\n"
+        )
+    };
+    let body = "let mut c = Chain::pair(1u8, 2u16); c.advance_mut(1);";
+    for (header, owner) in [
+        (
+            "impl<T> BufMut for Chain<T, T>",
+            "impl BufMut for Chain<T, T>::advance_mut",
+        ),
+        (
+            "impl<T: Copy, U> BufMut for Chain<T, U>",
+            "impl BufMut for Chain<T, U>::advance_mut",
+        ),
+        (
+            "impl<T, U> BufMut for Chain<T, U> where T: Copy",
+            "impl BufMut for Chain<T, U>::advance_mut",
+        ),
+    ] {
+        assert!(!direct(&chain(header), owner, body)?, "{header}");
+    }
+    assert!(direct(
+        &chain("impl<T, U> BufMut for Chain<T, U>"),
+        "impl BufMut for Chain<T, U>::advance_mut",
+        body
+    )?);
+    // A bounded owner impl followed on the same line by an unbounded impl of
+    // another trait: only the owner's own header is read.
+    let same_line = "pub trait BufMut {\n    fn advance_mut(&mut self, _cnt: usize) {}\n}\n\
+        pub trait Marker {}\n\
+        pub struct Chain<T, U> { a: T, b: U }\n\
+        impl<T, U> Chain<T, U> {\n    pub fn pair(a: T, b: U) -> Chain<T, U> { Chain { a, b } }\n}\n\
+        impl<T: Copy, U> BufMut for Chain<T, U> { fn advance_mut(&mut self, cnt: usize) { let _ = (cnt, &self.a, &self.b); } } impl<T, U> Marker for Chain<T, U> {}\n";
+    assert!(!direct(
+        same_line,
+        "impl BufMut for Chain<T, U>::advance_mut",
+        body
+    )?);
+    Ok(())
+}
+
+/// A capitalised path segment on the impl's type counts as a variant
+/// constructor for the typed trait receiver only when an `enum` of that name
+/// declares the variant at variant position. `Tile::Make(3)` names no
+/// variant of `Tile`, so it may be an associated function returning another
+/// type, and the typed route withholds; a name used only as a field type
+/// declares nothing. The guard is read directly: the older text receiver
+/// route reads every capitalised segment as a variant on its own (#16040).
+#[test]
+fn a_variant_shaped_call_needs_a_declared_variant() -> Result<(), String> {
+    let production = "pub trait Measure {\n    fn area(&self) -> u32;\n}\n\
+        pub struct Make(pub u32);\n\
+        pub enum Tile { Square(u32), Round(Make) }\n\
+        impl Measure for Tile {\n    fn area(&self) -> u32 { match self { Tile::Square(s) => s * s, Tile::Round(m) => m.0 } }\n}\n";
+    let provided = format!(
+        "{production}pub struct Other(pub u32);\n\
+         impl Measure for Other {{\n    fn area(&self) -> u32 {{ self.0 }}\n}}\n\
+         pub trait Build {{\n    fn Make(n: u32) -> Other {{ Other(n) }}\n}}\n\
+         impl Build for Tile {{}}\n"
+    );
+    let withheld = |production: &str, body: &str| -> Result<bool, String> {
+        let index = parsed_index(production, body)?;
+        let tests = index.tests();
+        let Some(test) = tests.iter().next() else {
+            return Err("the test is indexed".to_string());
+        };
+        Ok(super::a_variant_shaped_path_names_no_declared_variant(
+            test, "Tile", &index,
+        ))
+    };
+    assert!(!withheld(production, "let _ = Tile::Square(3).area();")?);
+    assert!(!withheld(
+        production,
+        "let _ = Tile::Round(Make(3)).area();"
+    )?);
+    assert!(withheld(production, "let _ = Tile::Make(3).area();")?);
+    assert!(withheld(&provided, "let _ = Tile::Make(3).area();")?);
+    assert!(withheld(
+        production,
+        "let _ = Tile::Square(3).area(); let _ = Tile::Make(3).area();"
+    )?);
+    Ok(())
+}
+
+/// A changed-files index can leave out the module that declares a rival
+/// method of the name, so the typed trait receiver reading credits a call
+/// only over a complete index. The same index read as partial keeps the
+/// name-only relation.
+#[test]
+fn a_partial_index_withholds_the_typed_trait_receiver() -> Result<(), String> {
+    let index = parsed_index(BUF, TYPED_CALL)?;
+    let functions = index.functions();
+    let Some(owner) = functions
+        .iter()
+        .find(|function| function.id.0.ends_with(BYTES_MUT_ADVANCE))
+    else {
+        return Err("the owner is indexed".to_string());
+    };
+    let Some(test) = index.tests().iter().next() else {
+        return Err("the test is indexed".to_string());
+    };
+    let same_name_ids: Vec<&str> = functions
+        .iter()
+        .filter(|function| function.name == owner.name)
+        .map(|function| function.id.0.as_str())
+        .collect();
+    let source = index
+        .files()
+        .get(&test.file)
+        .map(|facts| facts.data().source.clone());
+    let relation = |workspace_complete| {
+        super::super::owner_call_relation_reason_gated(
+            test,
+            Some(owner),
+            &owner.name,
+            &same_name_ids,
+            source.as_deref(),
+            &index,
+            false,
+            false,
+            workspace_complete,
+        )
+    };
+    assert_eq!(
+        relation(true),
+        super::super::RelationReason::DirectOwnerCall
+    );
+    assert_eq!(
+        relation(false),
+        super::super::RelationReason::WeakTokenSubstring
+    );
+    Ok(())
+}
+
+/// A macro whose expansion writes `impl Tile { .. }` for `type Tile =
+/// BytesMut;` adds a method to `BytesMut` without naming it. When that
+/// expansion can hold the owner's name, the relation is withheld; a macro
+/// writing only another name leaves it.
+#[test]
+fn a_macro_writing_through_an_alias_withholds_the_relation() -> Result<(), String> {
+    let production = |method: &str| {
+        format!(
+            "{BUF}pub type Tile = BytesMut;\n\
+             macro_rules! add_method {{\n    () => {{\n        impl Tile {{\n            pub fn {method}(&mut self, _cnt: usize) {{}}\n        }}\n    }};\n}}\n\
+             add_method!();\n"
+        )
+    };
+    assert!(!direct(
+        &production("advance_mut"),
+        BYTES_MUT_ADVANCE,
+        TYPED_CALL
+    )?);
+    assert!(direct(
+        &production("reserve"),
+        BYTES_MUT_ADVANCE,
+        TYPED_CALL
+    )?);
     Ok(())
 }
