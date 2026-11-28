@@ -1144,9 +1144,7 @@ fn owner_binding_visible_at(
                         // reveal-side owner-binding facts skip it, so the
                         // same-named test-local refusal could not hold for it;
                         // decline rather than credit it (#16162 review).
-                        if binding.initializer().is_none() {
-                            return None;
-                        }
+                        binding.initializer()?;
                         local = true;
                     }
                     ast::Stmt::ExprStmt(_) => {}
