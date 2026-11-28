@@ -3169,7 +3169,7 @@ fn analyze_related_assertions(
                 && !test_is_should_panic(test)
                 && match_context.owner_callee.is_some_and(|owner| {
                     short_record_fields.iter().any(|field| {
-                        super::activation::reads_owner_result_field(
+                        super::activation::reads_owner_result_field_value(
                             &test.body,
                             &assertion.text,
                             &format!(".{field}"),

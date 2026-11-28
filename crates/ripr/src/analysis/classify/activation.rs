@@ -7106,11 +7106,30 @@ fn is_ident_char(ch: char) -> bool {
 /// block or closure body too: that fails closed to a gap. So does a read in
 /// an `assert_eq!`/`assert_ne!` operand whose other operand is the whole
 /// result (`assert_eq!(c, Config::new(c.retries))`).
-pub(super) fn reads_owner_result_field(
+fn reads_owner_result_field(body: &str, assertion: &str, read: &str, owner: &str) -> bool {
+    owner_result_field_read(body, assertion, read, owner, false)
+}
+
+/// [`reads_owner_result_field`] that also refuses a method call of the
+/// field's name (`.y()`, `.y::<T>()`), for a changed field too short to
+/// tokenize (#15274). Nothing reads that method's body here, so a `y()`
+/// returning a constant would confirm a field it never reads; a getter of a
+/// short field stays unconfirmed, which fails closed.
+pub(super) fn reads_owner_result_field_value(
     body: &str,
     assertion: &str,
     read: &str,
     owner: &str,
+) -> bool {
+    owner_result_field_read(body, assertion, read, owner, true)
+}
+
+fn owner_result_field_read(
+    body: &str,
+    assertion: &str,
+    read: &str,
+    owner: &str,
+    refuse_method_call: bool,
 ) -> bool {
     let is_ident = is_ident_char;
     let owner_call = format!("{owner}(");
@@ -7122,11 +7141,12 @@ pub(super) fn reads_owner_result_field(
         {
             return false;
         }
-        if assertion[start + matched.len()..]
-            .chars()
-            .next()
-            .is_some_and(is_ident)
-        {
+        let after = &assertion[start + matched.len()..];
+        if after.chars().next().is_some_and(is_ident) {
+            return false;
+        }
+        let after = after.trim_start();
+        if refuse_method_call && (after.starts_with('(') || after.starts_with("::")) {
             return false;
         }
         let before = &assertion[..start];
@@ -11741,7 +11761,7 @@ mod tests {
     #[test]
     fn a_one_letter_field_read_holds_to_the_owner_result() {
         let reads = |body: &str, assertion: &str| {
-            reads_owner_result_field(body, assertion, ".y", "origin_shift")
+            reads_owner_result_field_value(body, assertion, ".y", "origin_shift")
         };
         assert!(reads("", "assert_eq!(origin_shift(3).y, 1);"));
         assert!(reads("let p = origin_shift(3);", "assert_eq!(p.y, 1);"));
@@ -11749,6 +11769,13 @@ mod tests {
         // unrelated value's `y` are not the changed field.
         assert!(!reads("", "assert_eq!(origin_shift(3).x, 3);"));
         assert!(!reads("", "assert_eq!(origin_shift(3).yaw, 1);"));
+        // A method of the field's name is not the field.
+        assert!(!reads("", "assert_eq!(origin_shift(3).y(), 7);"));
+        assert!(!reads("", "assert_eq!(origin_shift(3).y (), 7);"));
+        assert!(!reads(
+            "let p = origin_shift(3);",
+            "assert_eq!(p.y::<i32>(), 7);"
+        ));
         assert!(!reads(
             "let q = Point { x: 0, y: 1 };",
             "assert_eq!(q.y, 1);"
