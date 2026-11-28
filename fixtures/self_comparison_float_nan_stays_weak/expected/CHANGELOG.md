@@ -37,3 +37,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — self_comparison_float_nan_stays_weak (4)
+
+Reason:
+RIPR-SPEC-0122: merge of main, adopt main's weak legend gloss wording in this PR's new fixture; no class, strength or row change
+
+Command:
+`cargo xtask goldens bless self_comparison_float_nan_stays_weak --reason "..."`
+
+Updated:
+- `expected/human.txt`
