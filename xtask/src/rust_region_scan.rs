@@ -174,6 +174,10 @@ pub(crate) struct DeclaredModuleFiles {
     pub(crate) test_gated: Vec<(String, Option<String>)>,
     /// Candidate files of every other `mod name;` declaration.
     pub(crate) ordinary: Vec<String>,
+    /// An ungated `include!` whose target is not one plain string literal
+    /// (`concat!`, `env!`, a macro body): its target is unknown, so a
+    /// production file holding one disables every exemption.
+    pub(crate) unresolved_include: bool,
 }
 
 /// Resolves the top-level `mod name;` declarations of `file` (a
@@ -239,6 +243,11 @@ pub(crate) fn declared_module_files(file: &str, source: &str) -> DeclaredModuleF
             if !module_is_test_gated(&module) {
                 let mut dirs = vec![join(&base, &name)];
                 dirs.extend(explicit_path.map(|path| normalize_relative(&join(dir, &path))));
+                dirs.extend(
+                    cfg_attr_path_targets(&module)
+                        .into_iter()
+                        .map(|path| normalize_relative(&join(dir, &path))),
+                );
                 nested_ordinary_targets(&items, &dirs, &mut declared.ordinary);
             }
             continue;
@@ -263,25 +272,34 @@ pub(crate) fn declared_module_files(file: &str, source: &str) -> DeclaredModuleF
     }
     // `include!("..")` splices a file into this one, so an ungated literal
     // target is production-reachable whatever module declares it.
+    let (includes, unresolved) = ungated_include_targets(&parse.tree());
     declared.ordinary.extend(
-        ungated_include_targets(&parse.tree())
+        includes
             .into_iter()
             .map(|path| normalize_relative(&join(dir, &path))),
     );
+    declared.unresolved_include = unresolved;
     declared
 }
 
-/// Literal `include!("..")` targets outside any `#[cfg(test)]`-gated item.
-fn ungated_include_targets(tree: &SourceFile) -> Vec<String> {
+/// Targets of ungated `include!` invocations, and whether any had a target
+/// that is not one plain string literal. Token-level, so an invocation in a
+/// `macro_rules!` body or another macro's arguments counts, and so does a
+/// qualified `std::include!`; string and comment text never matches.
+fn ungated_include_targets(tree: &SourceFile) -> (Vec<String>, bool) {
     let mut targets = Vec::new();
-    for call in tree.syntax().descendants().filter_map(ast::MacroCall::cast) {
-        let is_include = call
-            .path()
-            .is_some_and(|path| path.syntax().text().to_string().trim() == "include");
-        if !is_include {
+    let mut unresolved = false;
+    let tokens: Vec<_> = tree
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.text() != "include" || tokens.get(index + 1).map(|t| t.text()) != Some("!") {
             continue;
         }
-        let gated = call.syntax().ancestors().any(|node| {
+        let gated = token.parent_ancestors().any(|node| {
             ast::AnyHasAttrs::cast(node).is_some_and(|item| {
                 item.attrs()
                     .any(|attr| attribute_text_requires_test(&attr.syntax().text().to_string()))
@@ -290,17 +308,19 @@ fn ungated_include_targets(tree: &SourceFile) -> Vec<String> {
         if gated {
             continue;
         }
-        let literal = call.token_tree().and_then(|tree| {
-            tree.syntax()
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .find_map(ast::String::cast)
-        });
-        if let Some(value) = literal.and_then(|text| text.value().ok().map(|v| v.to_string())) {
-            targets.push(value);
+        let opener = tokens.get(index + 2).map(|t| t.text().to_string());
+        let literal = tokens.get(index + 3).cloned().and_then(ast::String::cast);
+        let closer = tokens.get(index + 4).map(|t| t.text().to_string());
+        let plain = matches!(
+            (opener.as_deref(), closer.as_deref()),
+            (Some("("), Some(")")) | (Some("["), Some("]")) | (Some("{"), Some("}"))
+        );
+        match literal.and_then(|text| text.value().ok().map(|v| v.to_string())) {
+            Some(value) if plain => targets.push(value),
+            _ => unresolved = true,
         }
     }
-    targets
+    (targets, unresolved)
 }
 
 /// Literal `path = ".."` targets inside the module's `cfg_attr(..)` attributes.
@@ -398,6 +418,13 @@ fn nested_ordinary_targets(items: &ast::ItemList, dirs: &[String], out: &mut Vec
                 }
                 None => {}
             }
+            if module.item_list().is_some() {
+                inner_dirs.extend(
+                    cfg_attr_paths
+                        .iter()
+                        .map(|path| normalize_relative(&format!("{dir}/{path}"))),
+                );
+            }
             inner_dirs.push(children);
         }
         if let Some(inner) = module.item_list() {
@@ -436,8 +463,12 @@ pub(crate) fn out_of_line_test_exemptions(
     let tracked: std::collections::BTreeSet<&str> = tracked.iter().map(String::as_str).collect();
     let mut gated: Vec<(String, Option<String>)> = Vec::new();
     let mut ordinary: Vec<(&str, String)> = Vec::new();
+    let mut unresolved: Vec<&str> = Vec::new();
     for (file, source) in sources {
         let declared = declared_module_files(file, source);
+        if declared.unresolved_include {
+            unresolved.push(file.as_str());
+        }
         gated.extend(declared.test_gated);
         ordinary.extend(
             declared
@@ -479,6 +510,17 @@ pub(crate) fn out_of_line_test_exemptions(
                     .iter()
                     .any(|target| target.starts_with(dir.as_str()))
         });
+        // A production file with an `include!` of unknown target could
+        // reach any file: fail closed and exempt nothing.
+        let unresolved_in_production = unresolved.iter().any(|declarer| {
+            !exempt_files.contains(*declarer)
+                && !owned_dirs
+                    .iter()
+                    .any(|(_, dir)| declarer.starts_with(dir.as_str()))
+        });
+        if unresolved_in_production {
+            return (std::collections::BTreeSet::new(), Vec::new());
+        }
         if (exempt_files.len(), owned_dirs.len()) == before {
             break;
         }
@@ -1027,6 +1069,18 @@ mod cfg_test_spelling_tests {
                 (
                     "#[cfg(test)]\nmod t {\n    include!(\"a/tests.rs\");\n}\n",
                     true,
+                ),
+                ("fn f() { std::include!(\"a/tests.rs\"); }\n", false),
+                (
+                    "macro_rules! m { () => { include!(\"a/tests.rs\"); } }\n",
+                    false,
+                ),
+                // An unknown target fails closed: nothing is exempt.
+                ("include!(concat!(\"a/\", \"tests.rs\"));\n", false),
+                ("const S: &str = \"include!(x)\";\n// include!(y)\n", true),
+                (
+                    "#[cfg_attr(unix, path = \"a\")]\nmod m {\n    mod tests;\n}\n",
+                    false,
                 ),
             ] {
                 let (files, _) = super::super::out_of_line_test_exemptions(
