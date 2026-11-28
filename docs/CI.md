@@ -872,7 +872,7 @@ printed commands, so macOS-only dead code behind `cfg(target_os = "linux")`
 gating (#8055, #8060), `/var` -> `/private/var` temp paths and APFS case or
 normalization behavior surfaced only on a maintainer's local run.
 
-- **What runs.** On `macos-15`, three jobs under the same 40-minute limit:
+- **What runs.** On `macos-15`, three jobs (40-minute limit, 70 for the build):
   `macos-advisory-clippy` (`cargo clippy -p ripr -p xtask --all-targets -- -D
   warnings`), `macos-advisory-lib-build` (`cargo test -p ripr --lib --no-run`,
   which hands the test executable over as an artifact) and
@@ -881,8 +881,10 @@ normalization behavior surfaced only on a maintainer's local run.
   from 2026-11-12, and the library tests did not fit a job of their own
   either: the `ripr` test build takes 24 to 36 minutes (one `rustc` that
   needs about 14 GB on a 7 GB runner) and the tests about 9 (#8391). Clippy
-  takes 18 to over 34. The clippy and build steps may each run for 37
-  minutes; a slower night fails that job as missing evidence. The integration suites are not part of this lane.
+  takes 18 to over 34 and may run for 37 minutes. The build is one compiler
+  process and cannot be split, and cold builds on non-main refs passed 37
+  minutes three times out of four (#16149), so that job alone has a
+  70-minute limit and its step 65. A slower run fails as missing evidence. The integration suites are not part of this lane.
 - **Contract.** Clippy and test outcomes are advisory and appear in the job
   summary. A missing log or exit status, a missing test executable, or a
   library run whose last result line does not account for every test it
