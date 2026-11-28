@@ -334,3 +334,26 @@ fn a_numeric_literal_tail_keeps_its_owner_bound_token_credit() -> Result<(), Str
     assert_eq!(found.class, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn a_deferred_local_tail_is_not_credited_by_a_same_named_test_binding() -> Result<(), String> {
+    // `let fallback;` assigned later: the call takes the member branch, so
+    // the test's own `fallback` must not confirm the changed `else` tail.
+    let source = "pub fn discounted(amount: u32, member: bool) -> u32 {
+    let fallback;
+    fallback = amount / 10;
+    if member {
+        amount - 10
+    } else {
+        fallback
+    }
+}";
+    let found = finding(
+        source,
+        "amount + 5",
+        "fallback",
+        "let fallback = discounted(100, true);\n        assert_eq!(fallback, 90);",
+    )?;
+    assert_ne!(found.class, ExposureClass::Exposed, "{found:?}");
+    Ok(())
+}

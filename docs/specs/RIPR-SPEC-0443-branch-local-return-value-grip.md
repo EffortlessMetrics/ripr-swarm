@@ -369,7 +369,13 @@ tail, or else a parameter, that names the identifier. A `let` in a disjoint
 scope, such as the other `if` branch, does not count. The reader declines
 when it sees an item declared in an enclosing block that mentions the name,
 or a preceding `let .. else` that names it (a refutable pattern, where a
-bare name may be a constant pattern).
+bare name may be a constant pattern). It also declines a deferred
+`let name;` assigned later: the reveal side's owner-binding facts skip an
+initializer-less `let`, so the same-named test-local refusal below could not
+hold for it.
+
+A numeric literal tail (`105`) is not a name, so it keeps the owner-bound
+token credit it had before (#5830).
 
 This is not name resolution. Syntax alone cannot tell a binding from a path
 pattern: `let Fallback = x;` is a unit-struct pattern when
@@ -453,6 +459,8 @@ pin both sides in the evidence-promotion honesty corpus.
 - `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_bare_name_in_a_preceding_let_else_is_not_read_as_a_local`
 - `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_name_spelled_like_an_item_is_not_read_as_a_local`
 - `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::an_item_in_an_enclosing_block_shadows_an_outer_local`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_numeric_literal_tail_keeps_its_owner_bound_token_credit`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_deferred_local_tail_is_not_credited_by_a_same_named_test_binding`
 
 ## Implementation Mapping
 

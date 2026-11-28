@@ -13,6 +13,8 @@ tests = [
   "crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_bare_name_in_a_preceding_let_else_is_not_read_as_a_local",
   "crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_name_spelled_like_an_item_is_not_read_as_a_local",
   "crates/ripr/tests/computed_return_tail/bare_name_tail.rs::an_item_in_an_enclosing_block_shadows_an_outer_local",
+  "crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_numeric_literal_tail_keeps_its_owner_bound_token_credit",
+  "crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_deferred_local_tail_is_not_credited_by_a_same_named_test_binding",
 ]
 fixtures = [
   "fixtures/rust_bare_name_return_tail_reached",

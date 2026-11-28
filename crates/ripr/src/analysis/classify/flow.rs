@@ -1093,7 +1093,8 @@ fn bare_name_returned_tail(
 /// `use`, `const` or `static` there may be what the name resolves to), or
 /// when a preceding `let .. else` names it (a refutable pattern, where a
 /// bare name may be a constant pattern), so the reader declines rather than
-/// guess (#16162 review). A `let` in a
+/// guess (#16162 review). An initializer-less `let name;` declines too. A
+/// `let` in a
 /// disjoint scope, such as the other branch of an `if`, does not count.
 fn owner_binding_visible_at(
     function: &ra_ap_syntax::ast::Fn,
@@ -1137,6 +1138,13 @@ fn owner_binding_visible_at(
                         // in it may be a constant pattern rather than a new
                         // binding; syntax alone cannot tell, so decline.
                         if binding.let_else().is_some() {
+                            return None;
+                        }
+                        // A deferred `let name;` is assigned later, and the
+                        // reveal-side owner-binding facts skip it, so the
+                        // same-named test-local refusal could not hold for it;
+                        // decline rather than credit it (#16162 review).
+                        if binding.initializer().is_none() {
                             return None;
                         }
                         local = true;
