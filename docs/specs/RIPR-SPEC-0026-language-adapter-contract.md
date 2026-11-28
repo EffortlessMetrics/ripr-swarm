@@ -187,7 +187,10 @@ that way selects it too, which is how a JavaScript-only workspace is selected
 of these inputs appears or disappears, below the root as well as at it
 (#15988): the path rule beside the detector
 (`nested_typescript_detection_input`) names the nested inputs, and the
-watcher registers globs for them. Beside a `Cargo.toml`, only the root and `src/` count, since
+watcher registers globs for them anchored at the workspace root, since a
+client may match an unanchored glob against the absolute path. A `Cargo.toml`
+appearing or disappearing beside a package-led manifest, and a deleted folder
+that could have held these inputs, ask for the same reload. Beside a `Cargo.toml`, only the root and `src/` count, since
 Rust `tests/` hold integration tests and fixtures (#11418). A binary built without
 `lang-typescript` ignores the detector silently. A
 `--languages rust,typescript` CLI flag overrides config when needed.

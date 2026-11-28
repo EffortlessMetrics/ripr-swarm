@@ -143,8 +143,8 @@ use tower_lsp_server::ls_types::{
     Diagnostic, DidChangeConfigurationParams, DidChangeTextDocumentParams,
     DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
-    DocumentDiagnosticReport, DocumentDiagnosticReportResult, ExecuteCommandParams, FileEvent,
-    Hover, HoverParams, InitializeParams, InitializeResult, InitializedParams, LSPAny,
+    DocumentDiagnosticReport, DocumentDiagnosticReportResult, ExecuteCommandParams, FileChangeType,
+    FileEvent, Hover, HoverParams, InitializeParams, InitializeResult, InitializedParams, LSPAny,
     LogTraceParams, MessageType, PositionEncodingKind, Registration,
     RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
     ShowMessageParams, TraceValue, UnchangedDocumentDiagnosticReport, Unregistration, Uri,
@@ -1979,6 +1979,11 @@ impl Backend {
         if root_uri.is_some() || !relative_pattern_support {
             let absolute = crate::output::path::path_display_lossy(&root);
             watchers.extend(super::watched_source_drift::committed_source_watchers(
+                root_uri.as_ref(),
+                absolute.trim_end_matches('/'),
+            ));
+            // #15988: the detection inputs of packages below the root.
+            watchers.extend(nested_package_watchers(
                 root_uri.as_ref(),
                 absolute.trim_end_matches('/'),
             ));
@@ -4061,6 +4066,15 @@ impl Backend {
             kinds.diagnostics_input_changed |= kind == WorkspaceInputKind::DiagnosticsInput;
         }
         kinds.diagnostics_input_changed |= self.watched_events_drift_committed_sources(changes);
+        if !kinds.config_changed
+            && let Some(root) = self.effective_root()
+        {
+            kinds.config_changed = changes.iter().any(|event| {
+                path_from_file_uri(&event.uri).is_some_and(|path| {
+                    event_may_change_detection_unclassified(&root, &path, event.typ)
+                })
+            });
+        }
         kinds
     }
 
@@ -5365,11 +5379,6 @@ fn workspace_input_watchers() -> Vec<LSPAny> {
             serde_json::json!({"globPattern": *manifest})
         }))
         .chain(javascript_led_source_globs())
-        .chain(
-            nested_package_globs()
-                .into_iter()
-                .map(|glob| serde_json::json!({"globPattern": glob})),
-        )
         .collect()
 }
 
@@ -5378,6 +5387,7 @@ fn workspace_input_watchers() -> Vec<LSPAny> {
 /// directory one level down, and in a workspace container's packages that
 /// plus the package-led JavaScript manifest and source. Project markers are
 /// already watched recursively. Empty when the adapter is compiled out.
+/// Root-relative: [`nested_package_watchers`] anchors them.
 fn nested_package_globs() -> Vec<String> {
     if TYPESCRIPT_WORKSPACE_CONTAINERS.is_empty() {
         return Vec::new();
@@ -5403,6 +5413,60 @@ fn nested_package_globs() -> Vec<String> {
         globs.push(format!("{containers}/{dir}/**/*.{{{package_source}}}"));
     }
     globs
+}
+
+/// [`nested_package_globs`] anchored at the root, registered with the root
+/// diagnostics inputs so they follow root transitions. A client such as VS
+/// Code matches a string glob against the absolute path, so a bare relative
+/// string never reports a created file; `root_uri` anchors a
+/// `RelativePattern`, and without it `absolute_root` (glob-safe, validated by
+/// the caller) prefixes each pattern.
+fn nested_package_watchers(root_uri: Option<&Uri>, absolute_root: &str) -> Vec<LSPAny> {
+    nested_package_globs()
+        .into_iter()
+        .map(|pattern| match root_uri {
+            Some(base) => serde_json::json!({
+                "globPattern": {"baseUri": base.as_str(), "pattern": pattern}
+            }),
+            None => serde_json::json!({"globPattern": format!("{absolute_root}/{pattern}")}),
+        })
+        .collect()
+}
+
+/// Whether a watched event that no input kind names can still change
+/// no-config detection (#15988), so the configuration reload should run and
+/// its comparison decide. Two shapes, both read through
+/// [`workspace_input_kind`] so they follow the detector:
+///
+/// - a `Cargo.toml` created or deleted beside a package-led manifest: with a
+///   Cargo manifest only `src` counts as the package's JavaScript source
+///   (#11418);
+/// - a deleted path that could be a folder holding detection inputs. A folder
+///   removed as one entry is reported as the folder, not as the files it
+///   held, so the test is whether a project marker or a source file directly
+///   inside it would be an input.
+///
+/// A content-only change is never one of these.
+fn event_may_change_detection_unclassified(root: &Path, path: &Path, typ: FileChangeType) -> bool {
+    if typ == FileChangeType::CHANGED || !path_is_within_root(root, path) {
+        return false;
+    }
+    let reloads = |candidate: &Path| {
+        workspace_input_kind(root, candidate)
+            .is_some_and(WorkspaceInputKind::reloads_repository_config)
+    };
+    if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+        return JAVASCRIPT_LED_MANIFESTS
+            .iter()
+            .any(|manifest| reloads(&path.with_file_name(manifest)));
+    }
+    typ == FileChangeType::DELETED
+        && workspace_input_kind(root, path).is_none()
+        && TYPESCRIPT_PROJECT_MARKERS
+            .iter()
+            .copied()
+            .chain(["index.ts", "index.js"])
+            .any(|inside| reloads(&path.join(inside)))
 }
 
 /// Root-scoped globs for the package-led JavaScript source files: direct
@@ -5677,6 +5741,119 @@ mod workspace_input_tests {
         }
     }
 
+    /// #15988: the nested globs are pinned literally, anchored at the root
+    /// in both client forms, and each matches the path class it is for.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn nested_package_watchers_are_root_anchored_literal_globs() -> Result<(), String> {
+        let expected = [
+            "*/src/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts}",
+            "*/tests/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/package.json",
+            "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+        ];
+        assert_eq!(nested_package_globs(), expected);
+
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let base = file_uri_for_path(&root).map_err(|err| format!("root URI failed: {err}"))?;
+        let anchored = nested_package_watchers(Some(&base), "unused");
+        let expected_anchored = expected
+            .iter()
+            .map(|pattern| {
+                serde_json::json!({
+                    "globPattern": {"baseUri": base.as_str(), "pattern": pattern}
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(anchored, expected_anchored);
+
+        let absolute = nested_package_watchers(None, "/work/repo");
+        let expected_absolute = expected
+            .iter()
+            .map(|pattern| serde_json::json!({"globPattern": format!("/work/repo/{pattern}")}))
+            .collect::<Vec<_>>();
+        assert_eq!(absolute, expected_absolute);
+
+        // The unanchored once-per-session set carries none of them.
+        let unanchored = workspace_input_watchers();
+        for pattern in expected {
+            assert!(
+                !unanchored.iter().any(|watcher| watcher
+                    .get("globPattern")
+                    .and_then(|glob| glob.as_str())
+                    == Some(pattern)),
+                "{pattern}"
+            );
+        }
+        Ok(())
+    }
+
+    /// #15988: events no input kind names that still ask for the reload, and
+    /// their nearest look-alikes that do not.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn unclassified_events_that_can_change_detection_ask_for_the_reload() {
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let asks = |relative: &str, typ| {
+            event_may_change_detection_unclassified(&root, &root.join(relative), typ)
+        };
+
+        // A Cargo manifest beside a package-led manifest, at the root or in a
+        // workspace container's package.
+        for manifest in [
+            "Cargo.toml",
+            "packages/app/Cargo.toml",
+            "libs/core/Cargo.toml",
+        ] {
+            assert!(asks(manifest, FileChangeType::CREATED), "{manifest}");
+            assert!(asks(manifest, FileChangeType::DELETED), "{manifest}");
+            assert!(!asks(manifest, FileChangeType::CHANGED), "{manifest}");
+        }
+        for manifest in ["website/Cargo.toml", "packages/app/src/Cargo.toml"] {
+            assert!(!asks(manifest, FileChangeType::CREATED), "{manifest}");
+        }
+
+        // A deleted folder that could hold detection inputs.
+        for folder in [
+            "library",
+            "packages",
+            "packages/app",
+            "packages/app/src",
+            "packages/app/src/deep",
+            "library/src",
+            "library/tests/deep",
+            "src",
+            "src/deep",
+        ] {
+            assert!(asks(folder, FileChangeType::DELETED), "{folder}");
+            assert!(!asks(folder, FileChangeType::CREATED), "{folder}");
+            assert!(!asks(folder, FileChangeType::CHANGED), "{folder}");
+        }
+        for elsewhere in [
+            "packages/app/docs",
+            "library/docs/deep",
+            "website/lib/deep",
+            "node_modules/pkg",
+            ".cache/pkg",
+            "tools/a/b",
+        ] {
+            assert!(!asks(elsewhere, FileChangeType::DELETED), "{elsewhere}");
+        }
+        // A classified input keeps its own kind and is not counted twice.
+        assert!(!asks("packages/app/tsconfig.json", FileChangeType::DELETED));
+        // Outside the root.
+        assert!(!event_may_change_detection_unclassified(
+            &root,
+            &root.with_file_name("other").join("packages/app"),
+            FileChangeType::DELETED
+        ));
+    }
+
     /// #15988: the inputs `detect_nested_typescript_package` reads below the
     /// root. A directory one level down is a TypeScript package root; a
     /// workspace container's child is that and a package-led JavaScript root.
@@ -5922,7 +6099,6 @@ mod workspace_input_tests {
                     .iter()
                     .map(|dir| format!("{dir}/**/*.{{ts,tsx,mts,cts,js,jsx,mjs,cjs}}")),
             )
-            .chain(nested_package_globs())
             .collect::<BTreeSet<_>>();
 
         // Diagnostics and flat Python presence follow root transitions, so they
