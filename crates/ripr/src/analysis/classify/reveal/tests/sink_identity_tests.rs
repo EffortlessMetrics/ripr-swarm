@@ -63,7 +63,7 @@ fn sink_identity_equal_strength_bound_oracle_wins_in_either_order() {
 /// assertion on the owner's result that names no changed token carries
 /// identity and strength without a change reference; an assertion that
 /// quotes the changed token on another value carries a change reference
-/// without identity (here, a same-file test with no reach evidence). Neither
+/// without identity (here, a test related only by import-path affinity). Neither
 /// would notice the change alone, so together they must withhold in either
 /// order. An oracle that binds all three keeps its credit beside either half.
 /// This separates the rule from a variant that keeps either property once any
@@ -101,7 +101,7 @@ fn sink_identity_split_across_oracles_cannot_combine_identity_and_change_referen
     let change = test_with_assertions("label_text", vec![change_oracle()]);
     let bound = test_with_assertions("description_text", vec![bound_oracle()]);
     let reason = RelationReason::DirectOwnerCall;
-    let near = RelationReason::SameTestFile;
+    let near = RelationReason::ImportPathAffinity;
 
     // Each half alone withholds, for its own reason.
     let (_, alone, _) = reveal_evidence(&probe, &[(&identity, reason)]);

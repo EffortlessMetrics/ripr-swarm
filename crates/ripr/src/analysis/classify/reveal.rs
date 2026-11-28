@@ -9338,9 +9338,9 @@ mod tests {
                 ],
                 &|_| true,
             );
-            if discriminate.state != StageState::Weak {
+            if discriminate.state != StageState::Yes {
                 return Err(format!(
-                    "{proximity:?} test acquired sink identity from possible reach alone: {discriminate:?}"
+                    "{proximity:?} test lost its oracle credit: {discriminate:?}"
                 ));
             }
         }
@@ -12702,7 +12702,7 @@ return Err(\"typed pin\".into());
             for (text, expected) in [
                 (
                     "assert_eq!(persist_audit(record), expected);",
-                    StageState::Weak,
+                    StageState::Yes,
                 ),
                 ("assert_eq!(parsed, expected);", StageState::Weak),
             ] {
@@ -12885,7 +12885,9 @@ return Err(\"typed pin\".into());
                 ],
                 &|_| true,
             );
-            assert_eq!(confirmed.state, StageState::Weak);
+            // A sibling the index shows may run the owner keeps its
+            // RIPR-SPEC-0094 identity (#12010 adaptation).
+            assert_eq!(confirmed.state, StageState::Yes);
             // Opaque macro reach alone cannot establish sink identity either.
             let mut opaque = sibling.clone();
             opaque.body = "fixture_setup!();".into();
@@ -13166,10 +13168,10 @@ return Err(\"typed pin\".into());
         assert_eq!(may_reach.state, StageState::Weak, "{}", may_reach.summary);
         assert_eq!(may_reach.summary, PROXIMITY_CONFIRMATION_WITHHELD);
 
-        // Without the pin, possible reach still does not establish sink identity.
+        // Without the pin the unindexed-call allowance still confirms.
         let (_, unpinned, _) =
             reveal_evidence_proximity_reach_pinning(&probe, &related, &|_| true, &|_, _| false);
-        assert_eq!(unpinned.state, StageState::Weak, "{}", unpinned.summary);
+        assert_eq!(unpinned.state, StageState::Yes, "{}", unpinned.summary);
     }
 
     /// #6297: a same-file test that names the arm's variant through another
@@ -13251,7 +13253,7 @@ return Err(\"typed pin\".into());
         );
 
         // A same-file test that may run the owner (it calls a public wrapper
-        // of `seconds`) still lacks an admitted sink-identity witness.
+        // of `seconds`) keeps confirming beside the reaching test.
         let (_, may_reach, _, _) = reveal_evidence_with_expression(
             &probe,
             &probe.expression,
@@ -13297,7 +13299,7 @@ return Err(\"typed pin\".into());
             },
             None,
         );
-        assert_eq!(may_reach.state, StageState::Weak, "{}", may_reach.summary);
+        assert_eq!(may_reach.state, StageState::Yes, "{}", may_reach.summary);
     }
 
     /// #7063: an exact error variant is shared by every function returning
@@ -13413,7 +13415,7 @@ return Err(\"typed pin\".into());
             );
             assert_eq!(
                 may_reach.state,
-                StageState::Weak,
+                StageState::Yes,
                 "{expression}: {}",
                 may_reach.summary
             );
@@ -13497,8 +13499,9 @@ return Err(\"typed pin\".into());
             PROXIMITY_VARIANT_CONFIRMATION_WITHHELD
         );
 
-        // A return value that names no error variant still needs sink identity;
-        // possible reach through a same-file sibling cannot supply it (#12010).
+        // A return value that names no error variant keeps the #4486
+        // same-file credit beside a reaching test: the index shows the
+        // sibling may run the owner (RIPR-SPEC-0094 identity, #12010).
         let ok_probe = probe(ProbeFamily::ReturnValue, "return Ok(amount + 1);");
         let same_file_ok = test_with_assertions(
             "refund_adds_one",
@@ -13517,7 +13520,7 @@ return Err(\"typed pin\".into());
             &|_| true,
         );
         assert_ne!(ok_beside.summary, PROXIMITY_VARIANT_CONFIRMATION_WITHHELD);
-        assert_eq!(ok_beside.state, StageState::Weak, "{}", ok_beside.summary);
+        assert_eq!(ok_beside.state, StageState::Yes, "{}", ok_beside.summary);
     }
 
     /// #9167: beside a test that calls the owner, a same-file test that cannot
