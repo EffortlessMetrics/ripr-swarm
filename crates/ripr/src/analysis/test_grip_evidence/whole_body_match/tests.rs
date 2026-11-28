@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::analysis::test_grip_evidence::same_literal_value;
 use proptest::prelude::*;
