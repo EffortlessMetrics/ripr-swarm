@@ -104,8 +104,8 @@ pub(in crate::analysis) use activation::{
     literal_operand_value, local_boundary, macro_names_rebound, owner_plain_written_value,
     owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
     pushed_collection_compared_whole, pushed_collection_compared_whole_with_getter,
-    pushed_literal_path, repo_seam_arm_selected, repo_seam_unselected_arm,
-    signature_parameters, test_binds_owner_type, unresolved_guard_error_edge,
+    pushed_literal_path, repo_seam_arm_selected, repo_seam_unselected_arm, signature_parameters,
+    test_binds_owner_type, unresolved_guard_error_edge,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,

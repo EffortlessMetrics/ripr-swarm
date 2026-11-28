@@ -3951,7 +3951,11 @@ fn bound_result_identity(test: &TestSummary, assertion: &OracleFact, owner: &str
         return false;
     };
     let mut operands: Vec<String> = assertion_comparison_operands(&assertion.text)
-        .map(|pair| pair.iter().map(|operand| operand.trim().to_string()).collect())
+        .map(|pair| {
+            pair.iter()
+                .map(|operand| operand.trim().to_string())
+                .collect()
+        })
         .unwrap_or_default();
     if let Some(observed) = crate::analysis::extract::assertion_observed_operand(&assertion.text) {
         operands.push(observed.trim().to_string());
