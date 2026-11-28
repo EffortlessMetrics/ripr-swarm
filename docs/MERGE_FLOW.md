@@ -441,8 +441,9 @@ macro name, a `macro_rules!` of a comma-neutral name, a non-test cfg, and in
 the owner a location construct after the first relocated module (every later
 line moves up). Residual the verifier cannot see: a macro defined in another
 file (or a glob-imported dependency macro) that expands to `line!()` or shadows
-a comma-neutral name, and a `#[path]` inside a doubly nested inline module of
-another file (the scan resolves one inline level); the required run still
+a comma-neutral name (a `#[path]` inside inline modules resolves under every
+prefix of their names, and one on an inline module itself fails
+`indirect-owners`); the required run still
 builds and runs every test. A
 validated relocation that would exceed the ordinary caps trades them for the
 relocation ceiling of 400 files / 40,000 changed lines, and nothing else (a

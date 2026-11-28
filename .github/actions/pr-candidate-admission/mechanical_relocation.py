@@ -1063,7 +1063,7 @@ def git_changed(repo: Path, base: str, head: str) -> list[dict[str, str]]:
     ]
 
 
-def apply(repo: Path, owners: list[str], rustfmt: bool = True) -> list[Move]:
+def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[str] | None = None) -> list[Move]:
     """Relocate every top-level inline test module of each owner. Every owner
     is planned and checked before anything is written, so a refusal leaves the
     checkout untouched."""
@@ -1089,22 +1089,34 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True) -> list[Move]:
     if len({m.target for m in moves}) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
     originals = {path: (path.read_text(encoding="utf-8") if path.exists() else None) for path, _ in writes}
-    for path, text in writes:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    if rustfmt and moves:
-        subprocess.run(["rustfmt", "--edition", "2024", *[str(repo / m.target) for m in moves]], check=True)
-        # rustfmt can change tokens (a dropped trailing comma); write nothing
-        # `verify` would refuse.
-        for m in moves:
-            text = (repo / m.target).read_text(encoding="utf-8")
-            if significant(text) != expected_body_tokens(m) or comment_texts(text) != comment_texts(m.body):
-                for path, before in originals.items():
-                    if before is None:
-                        path.unlink()
-                    else:
-                        path.write_text(before, encoding="utf-8")
-                raise Refusal(f"{m.target}: rustfmt output is not the token-identical body of {m.owner}::{m.name}")
+    created_dirs: list[Path] = []
+    try:
+        for path, text in writes:
+            missing = [d for d in [path.parent, *path.parent.parents] if not d.exists()]
+            created_dirs.extend(reversed(missing))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        if rustfmt and moves:
+            command = formatter or ["rustfmt", "--edition", "2024"]
+            subprocess.run([*command, *[str(repo / m.target) for m in moves]], check=True)
+            # rustfmt can change tokens (a dropped trailing comma); write
+            # nothing `verify` would refuse.
+            for m in moves:
+                text = (repo / m.target).read_text(encoding="utf-8")
+                if significant(text) != expected_body_tokens(m) or comment_texts(text) != comment_texts(m.body):
+                    raise Refusal(f"{m.target}: rustfmt output is not the token-identical body of {m.owner}::{m.name}")
+    except BaseException:
+        for path, before in originals.items():
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(before, encoding="utf-8")
+        for d in reversed(created_dirs):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        raise
     removed: dict[str, int] = {}
     for m in moves:
         removed[m.owner] = removed.get(m.owner, 0) + 1
@@ -1138,6 +1150,34 @@ def _literal_value(tok: str) -> str | None:
     return m.group(2) if m else None
 
 
+def _attributes_an_inline_module(raw: list[str], j: int) -> bool:
+    """Whether the item after the attribute that is open at `raw[j]` (and any
+    attributes and visibility after it) is an inline `mod NAME { .. }`."""
+    level = 1  # inside the open attribute's brackets
+    while j < len(raw) and level:
+        level += raw[j] == "["
+        level -= raw[j] == "]"
+        j += 1
+    while j < len(raw):
+        if raw[j] == "#" and j + 1 < len(raw) and raw[j + 1] == "[":
+            level, j = 0, j + 1
+            while j < len(raw):
+                level += raw[j] == "["
+                level -= raw[j] == "]"
+                j += 1
+                if level == 0:
+                    break
+        elif raw[j] == "pub":
+            j += 1
+            if j < len(raw) and raw[j] == "(":
+                while j < len(raw) and raw[j] != ")":
+                    j += 1
+                j += 1
+        else:
+            break
+    return j + 2 < len(raw) and raw[j] == "mod" and _is_name(_bare(raw[j + 1])) and raw[j + 2] == "{"
+
+
 def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list[str]]:
     """Files `path` loads other than by ordinary `mod name;` resolution, and
     the load forms it could not resolve. Loads: each `path = "<lit>"` (any
@@ -1157,7 +1197,18 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
     unresolved: list[str] = []
     attr_depth: list[int] = []  # bracket depths at which an attribute opened
     depth = 0
+    # Enclosing inline modules: (name, brace depth inside its body).
+    inline: list[tuple[str, int]] = []
+    braces = 0
     for k, tok in enumerate(raw):
+        if tok == "{":
+            braces += 1
+            if k >= 2 and raw[k - 2] == "mod" and _is_name(_bare(raw[k - 1])):
+                inline.append((_bare(raw[k - 1]), braces))
+        elif tok == "}":
+            if inline and inline[-1][1] == braces:
+                inline.pop()
+            braces -= 1
         if tok == "[":
             if k > 0 and (raw[k - 1] == "#" or (raw[k - 1] == "!" and k > 1 and raw[k - 2] == "#")):
                 attr_depth.append(depth)
@@ -1168,8 +1219,16 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
                 attr_depth.pop()
         if _bare(tok) == "path" and k + 2 < len(raw) and raw[k + 1] == "=":
             value = _literal_value(raw[k + 2])
-            if value is not None:
-                found.update(posixpath.normpath(posixpath.join(d, value)) for d in (here, child))
+            if value is not None and attr_depth and _attributes_an_inline_module(raw, k + 3):
+                # Its children then resolve under that path; not modelled.
+                unresolved.append(f"{path}: `path = {raw[k + 2]}` on an inline module")
+            elif value is not None:
+                # Inside inline modules the path resolves under their names
+                # (from the child directory); every prefix is listed.
+                names = [name for name, _ in inline]
+                for d in (here, child):
+                    for n in range(len(names) + 1):
+                        found.add(posixpath.normpath(posixpath.join(d, *names[:n], value)))
             elif attr_depth:
                 unresolved.append(f"{path}: `path = {raw[k + 2]}`")
         if _bare(tok) == "include" and k + 3 < len(raw) and raw[k + 1] == "!" and raw[k + 2] in ("(", "[", "{"):
@@ -1251,7 +1310,43 @@ INDIRECT_OWNERS_HEADER = (
 # Self-test: every refusal branch has a discriminating fixture.
 
 
+def _self_test_apply() -> None:
+    """`apply` on a scratch checkout: an indirect owner moves beside itself, and
+    a formatter that changes tokens or fails leaves the checkout untouched."""
+    import tempfile
+
+    owner = "crates/ripr/src/output/deep.rs"
+    text = "pub fn f() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn one() {\n        assert_eq!(f(), 1);\n    }\n}\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        (repo / owner).parent.mkdir(parents=True)
+        (repo / owner).write_text(text, encoding="utf-8")
+        (repo / INDIRECT_OWNERS_PATH).parent.mkdir(parents=True)
+        (repo / INDIRECT_OWNERS_PATH).write_text(INDIRECT_OWNERS_HEADER + owner + "\n", encoding="utf-8")
+        moves = apply(repo, [owner], rustfmt=False)
+        assert [m.target for m in moves] == ["crates/ripr/src/output/deep_tests.rs"], moves
+        assert '#[path = "deep_tests.rs"]\nmod tests;\n' in (repo / owner).read_text(encoding="utf-8")
+        assert (repo / "crates/ripr/src/output/deep_tests.rs").exists()
+    for formatter, needle in (
+        ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]: open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
+        ([sys.executable, "-I", "-c", "raise SystemExit(3)"], "returned non-zero"),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / owner).parent.mkdir(parents=True)
+            (repo / owner).write_text(text, encoding="utf-8")
+            try:
+                apply(repo, [owner], rustfmt=True, formatter=formatter)
+            except (Refusal, subprocess.CalledProcessError) as why:
+                assert needle in str(why), why
+            else:
+                raise AssertionError(f"{formatter} did not refuse")
+            assert (repo / owner).read_text(encoding="utf-8") == text, "owner restored"
+            assert not (repo / "crates/ripr/src/output/deep").exists(), "created directory removed"
+
+
 def self_test() -> None:
+    _self_test_apply()
     owner = "crates/ripr/src/output/foo.rs"
     base_owner = (
         "pub fn shown() -> u32 {\n    1\n}\n\n"
@@ -1422,6 +1517,15 @@ def self_test() -> None:
         '#[cfg_attr(unix, path = "x.rs")]\nmod x;\ninclude!("y.rs");\nconst S: &str = include_str!("z.rs");\nlet path = p;\n',
         "crates/ripr",
     ) == ({"crates/ripr/src/x.rs", "crates/ripr/src/a/x.rs", "crates/ripr/src/y.rs"}, [])
+    # A `#[path]` inside inline modules resolves under their names.
+    loads, missed = indirect_loads("crates/ripr/src/lib.rs", 'mod a {\n    #[path = "x.rs"]\n    mod x;\n}\n', "crates/ripr")
+    assert "crates/ripr/src/a/x.rs" in loads and not missed, (loads, missed)
+    loads, _ = indirect_loads("crates/ripr/src/b.rs", 'mod a { mod r#c { #[path = "x.rs"] mod x; } }', "crates/ripr")
+    assert "crates/ripr/src/b/a/c/x.rs" in loads, loads
+    # ...and a `#[path]` on an inline module itself is not modelled.
+    for text in ('#[path = "p"]\nmod a {\n    mod x;\n}\n', '#[cfg_attr(unix, path = "p")]\n#[allow(dead_code)]\npub(crate) mod a { mod x; }'):
+        _, missed = indirect_loads("crates/ripr/src/lib.rs", text, "crates/ripr")
+        assert len(missed) == 1 and "on an inline module" in missed[0], (text, missed)
     # Load forms the scan cannot resolve are reported, never skipped.
     for text, needle in (
         ("macro_rules! m { ($p:literal) => { #[path = $p] mod x; } }", "path = $"),
