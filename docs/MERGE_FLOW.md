@@ -216,13 +216,19 @@ exact reviewed head immediately before issuing it:
 
    ```bash
    gh api "repos/EffortlessMetrics/ripr-swarm/commits?sha=main&path=crates/ripr/src/output&per_page=1" --jq '.[0].commit.committer.date'
-   gh api "repos/EffortlessMetrics/ripr-swarm/actions/runs?head_sha=<full reviewed head sha>&per_page=20" --jq '[.workflow_runs[] | select(.name | startswith("Merge-ready request"))][0].created_at'
+   gh api "repos/EffortlessMetrics/ripr-swarm/actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=<full reviewed head sha>&per_page=100" --jq '[.workflow_runs[] | select(.display_title | startswith("Merge-ready request "))] | max_by(.created_at) | .created_at'
    ```
+
+   The second read is scoped to the routed workflow and the head, so other
+   workflows' runs cannot push the request off the page. An empty answer means
+   no qualification was read, which is not a pass.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
-   `pr`), or merge `main` and re-bless locally, then review and qualify the new
-   head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
+   `pr`), or merge `main` and re-bless locally. When that produces a new head,
+   review and qualify it. When it finds no drift it pushes nothing, and the
+   older run still does not cover the newer wording: remove and reapply
+   `merge-ready` for a fresh run on the unchanged head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
    about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
    from before them, and six groups of one wave reported its drift.
 
