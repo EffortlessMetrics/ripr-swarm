@@ -911,13 +911,6 @@ fn snapshot_readers_accept_powershell_encodings() -> Result<(), String> {
             ],
         ));
         let text = read_text(&root.join(case.source))?;
-        let (observed, said) = run_case(&root, case, &powershell_redirect(&text))?;
-        if observed.exit == Some(0) || !said.contains(crlf_refusal) {
-            failures.push(format!(
-                "{} [UTF-16LE redirect]: expected the CRLF rewrite to be refused with `{crlf_refusal}`\n{said}",
-                case.name
-            ));
-        }
         // The refusal names the route that keeps ripr's bytes, for the
         // redirect's file and for a UTF-8 file whose line ends alone changed.
         let crlf_utf8 = text.replace('\n', "\r\n").into_bytes();
@@ -932,7 +925,7 @@ fn snapshot_readers_accept_powershell_encodings() -> Result<(), String> {
                 || !said.contains("docs/WINDOWS.md")
             {
                 failures.push(format!(
-                    "{} [{spelling}]: expected the CRLF refusal to name `{CRLF_NEXT_STEP}` and docs/WINDOWS.md\n{said}",
+                    "{} [{spelling}]: expected the CRLF rewrite to be refused with `{crlf_refusal}`, naming `{CRLF_NEXT_STEP}` and docs/WINDOWS.md\n{said}",
                     case.name
                 ));
             }

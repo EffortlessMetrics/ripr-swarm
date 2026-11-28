@@ -2479,13 +2479,11 @@ fn content_sha256_with_placeholder(raw: &str) -> Result<String, ContentCommitmen
     content_sha256_for_commitment_span(raw, span)
 }
 
-/// Commitment recomputation over bytes already shown well-formed by a typed
-/// parse (#5301 item 7): skips the discarded full-`Value` well-formedness
-/// parse. All other behavior, including every rejection, is identical.
 /// Next step for an artifact whose only difference from what ripr wrote is
-/// CRLF line ends. Windows PowerShell 5.1 `>` does that rewrite; `cmd /c`
-/// keeps the producer's bytes (docs/WINDOWS.md).
-pub(crate) const CRLF_REWRITE_NEXT_STEP: &str = "the file matches what ripr wrote except that its line ends are CRLF, which a Windows PowerShell 5.1 `>` redirect produces; write it with `cmd /c \"ripr ... > FILE\"` so ripr's bytes are kept (docs/WINDOWS.md)";
+/// CRLF line ends. It names the general repair first, because a Git checkout
+/// or an editor converts line ends on any host, then the Windows
+/// PowerShell 5.1 `>` case and the `cmd /c` route (docs/WINDOWS.md).
+pub(crate) const CRLF_REWRITE_NEXT_STEP: &str = "the file matches what ripr wrote except that its line ends are CRLF; regenerate it and keep ripr's bytes unchanged (a Windows PowerShell 5.1 `>` redirect converts line ends, `cmd /c \"ripr ... > FILE\"` does not; docs/WINDOWS.md)";
 
 /// True when `raw` carries CRLF line ends and the same text with LF line ends
 /// satisfies the declared content commitment.
@@ -2495,6 +2493,9 @@ fn crlf_rewrite_explains_mismatch(raw: &str, declared: &str) -> bool {
             .is_ok_and(|recomputed| recomputed == declared)
 }
 
+/// Commitment recomputation over bytes already shown well-formed by a typed
+/// parse (#5301 item 7): skips the discarded full-`Value` well-formedness
+/// parse. All other behavior, including every rejection, is identical.
 fn content_sha256_with_placeholder_preparsed(
     raw: &str,
 ) -> Result<String, ContentCommitmentRejection> {
