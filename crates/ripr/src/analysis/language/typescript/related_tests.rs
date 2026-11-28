@@ -630,6 +630,7 @@ impl ReExportIndex {
                             chain_names: names.iter().cloned().collect(),
                         }),
                         closure: frame.closure,
+                        commonjs_whole: false,
                     };
                     best.insert(key, entry.clone());
                     if best.len() > MAX_CROSS_MODULE_ENTRIES {
@@ -787,6 +788,7 @@ impl ReExportIndex {
                             chain_names: Vec::new(),
                         }),
                         closure: false,
+                        commonjs_whole: false,
                     });
                 }
                 frontier.push_back(SubclassFrame {
@@ -2825,11 +2827,14 @@ pub(crate) fn related_test_candidates<'a>(
 ) -> Vec<TypeScriptRelatedCandidate<'a>> {
     #[cfg(test)]
     RELATED_CANDIDATE_SCANS.with(|count| count.set(count.get() + 1));
-    // A later same-key member replaced this body, or a same-key field
-    // shadows it: no test call runs it.
+    // A later same-key member replaced this body, a same-key field shadows
+    // it, or an assignment replaces it: no test call runs it.
     if matches!(
         owner.method_kind,
-        TypeScriptMethodKind::Overwritten | TypeScriptMethodKind::FieldShadowed
+        TypeScriptMethodKind::Overwritten
+            | TypeScriptMethodKind::FieldShadowed
+            | TypeScriptMethodKind::ReplacedInConstructor
+            | TypeScriptMethodKind::ReplacedByAssignment
     ) {
         return Vec::new();
     }
@@ -3160,46 +3165,9 @@ pub(crate) fn owner_call_relation(
     // (fail-closed). The index also carries the owner file's OWN rename exports
     // (`export { ownerName as alias }`), so `import { alias } from
     // './owner-file'` resolves back to the owner name (#4104-B).
-    if test.imports_in_file.iter().any(|import| {
-        if import.namespace {
-            return false; // namespace imports don't map cleanly to a single exported name
-        }
-        let Some(imported_name) = import.imported.as_deref() else {
-            return false;
-        };
-        if imported_name == "default"
-            && (!owner.exported_as_default || owner.commonjs_default_export)
-        {
-            return false;
-        }
-        // The local alias in the test is what gets called; check the call site.
-        let local = &import.local;
-        if !contains_call_name(&test.body_text, local) {
-            return false;
-        }
-        // Shadow guard (#4102): a test-body declaration of the local name
-        // reaches the shadow, not the re-exported owner.
-        if local_identifier_declared_in_test_body(&test.body_text, local)
-            || (imported_name == "default"
-                && (local_destructured_in_test_body(&test.body_text, local)
-                    || body_declares_class_named(&test.body_text, local)))
-        {
-            return false;
-        }
-        // An enclosing `describe`/`beforeEach` binding of the local name
-        // shadows the import for every test in that scope.
-        if enclosing_scope_shadows(test, local) {
-            return false;
-        }
-        reexport_index.resolve_to_owner(
-            test,
-            &import.source,
-            imported_name,
-            owner,
-            alias_map,
-            workspace_root,
-        )
-    }) {
+    if !reexport_owner_call_locals(test, owner, reexport_index, alias_map, workspace_root)
+        .is_empty()
+    {
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     // ES namespace import of a barrel, `lib.owner(...)` (#15923).
@@ -3223,6 +3191,68 @@ pub(crate) fn owner_call_relation(
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     None
+}
+
+/// The locals of every named or default import that reaches `owner` through a
+/// bounded re-export chain (RIPR-SPEC-0095): a barrel (`export { owner } from`,
+/// `export * from`, a directory `index`), a renamed re-export (`export { owner
+/// as alias } from`), or the owner file's own rename export. Each local is
+/// called as `local(` in the body and not shadowed. These calls give the test
+/// its `ReExportChainFollowed` relation, and the predicate boundary witness
+/// reads the same locals as owner spellings (#16470): one binding rule.
+pub(crate) fn reexport_owner_call_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<&'t str> {
+    test.imports_in_file
+        .iter()
+        .filter(|import| {
+            if import.namespace {
+                return false; // namespace imports don't map cleanly to a single exported name
+            }
+            let Some(imported_name) = import.imported.as_deref() else {
+                return false;
+            };
+            if imported_name == "default"
+                && (!owner.exported_as_default || owner.commonjs_default_export)
+            {
+                return false;
+            }
+            // The local alias in the test is what gets called; check the call site.
+            let local = &import.local;
+            if !contains_call_name(&test.body_text, local) {
+                return false;
+            }
+            // Shadow guard (#4102): a test-body declaration of the local name
+            // reaches the shadow, not the re-exported owner.
+            // A body-local destructuring that names the local (`const { d }
+            // = helpers`) shadows it too, for a named import as for a default
+            // one (#16470).
+            if local_identifier_declared_in_test_body(&test.body_text, local)
+                || local_destructured_in_test_body(&test.body_text, local)
+                || (imported_name == "default" && body_declares_class_named(&test.body_text, local))
+            {
+                return false;
+            }
+            // An enclosing `describe`/`beforeEach` binding of the local name
+            // shadows the import for every test in that scope.
+            if enclosing_scope_shadows(test, local) {
+                return false;
+            }
+            reexport_index.resolve_to_owner(
+                test,
+                &import.source,
+                imported_name,
+                owner,
+                alias_map,
+                workspace_root,
+            )
+        })
+        .map(|import| import.local.as_str())
+        .collect()
 }
 
 /// Whether the test calls an exported name of the owner's module that reaches
@@ -3521,8 +3551,9 @@ pub(crate) fn module_entry_owner(
         class_default_export: false,
         default_object_member: false,
         default_object_unsafe_siblings: Vec::new(),
-        commonjs_default_export: false,
-        commonjs_whole_function: false,
+        // A CommonJS whole export is bound by `require(...)` itself (#16369).
+        commonjs_default_export: entry.commonjs_whole,
+        commonjs_whole_function: entry.commonjs_whole,
         constructor_callback: false,
         method_kind: TypeScriptMethodKind::Ordinary,
         module_entries: Vec::new(),
@@ -3769,22 +3800,7 @@ pub(crate) fn receiver_owner_call_relation(
     {
         return false;
     }
-    let mut receiver_names = unrebound_constructed_receivers(&test.body_text, &constructor_names);
-    // A receiver built in the enclosing scope (`const cart = new Cart()` in a
-    // `describe`, `cart = new Cart()` in a `beforeEach`) is the object the
-    // body calls, unless the body declares or reassigns that name itself.
-    for binding in test.scope_bindings.iter() {
-        let body = binding_scan_body(test, binding);
-        if binding
-            .constructed_by
-            .as_ref()
-            .is_some_and(|constructor| constructor_names.contains(constructor))
-            && !local_identifier_declared_in_test_body(body, &binding.name)
-            && !super::tests_extract::identifier_written_in(body, &binding.name)
-        {
-            push_unique_string(&mut receiver_names, binding.name.clone());
-        }
-    }
+    let receiver_names = constructed_method_receivers(test, &constructor_names);
     // A spied, mocked or replaced accessor (`vi.spyOn(Url.prototype,
     // "origin", "get").mockReturnValue(...)`) is not the getter as written,
     // so neither reading nor calling through it can notice a mutation of the
@@ -3810,6 +3826,7 @@ pub(crate) fn receiver_owner_call_relation(
         return receiver_names
             .iter()
             .any(|receiver| contains_member_read_name(&test.body_text, receiver, &owner.name))
+            || contains_inline_new_member_read(&test.body_text, &constructor_names, &owner.name)
             || receiver_matcher_key_getter_read(
                 test,
                 &receiver_names,
@@ -3819,6 +3836,195 @@ pub(crate) fn receiver_owner_call_relation(
             || factory_built_getter_read(test, owner, alias_map, workspace_root);
     }
     factory_built_method_call(test, owner, alias_map, workspace_root)
+}
+
+/// Locals that hold an instance built by one of `constructor_names`: a
+/// body `const cart = new Cart()` that is never rebound, or a receiver built
+/// in the enclosing scope (`const cart = new Cart()` in a `describe`, `cart =
+/// new Cart()` in a `beforeEach`) that the body neither declares nor
+/// reassigns.
+fn constructed_method_receivers(
+    test: &TypeScriptTest,
+    constructor_names: &[String],
+) -> Vec<String> {
+    let mut receiver_names = unrebound_constructed_receivers(&test.body_text, constructor_names);
+    for binding in test.scope_bindings.iter() {
+        let body = binding_scan_body(test, binding);
+        if binding
+            .constructed_by
+            .as_ref()
+            .is_some_and(|constructor| constructor_names.contains(constructor))
+            && !local_identifier_declared_in_test_body(body, &binding.name)
+            && !super::tests_extract::identifier_written_in(body, &binding.name)
+        {
+            push_unique_string(&mut receiver_names, binding.name.clone());
+        }
+    }
+    receiver_names
+}
+
+/// Receivers through which a test calls a changed method (#16482).
+pub(crate) struct MethodCallReceivers {
+    /// Names a call `name.method(...)` goes through: a local bound to `new
+    /// C()` for an instance method, the class binding for a static method.
+    pub(crate) bound: Vec<String>,
+    /// Class bindings an inline `new C(...).method(...)` constructs.
+    pub(crate) constructors: Vec<String>,
+}
+
+/// The receivers by which `test` calls the ordinary instance or static
+/// method `owner`, read by the same identity, shadow, rebinding, mock and
+/// replacement gates that give the test its `ReceiverOwnerCall` or
+/// `ClassMethodCall` relation. `None` for any other owner, and for a test
+/// that mocks the owner's module or replaces the method: those relations
+/// credit no call, so no receiver may witness one.
+pub(crate) fn method_call_receivers(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<MethodCallReceivers> {
+    if owner.method_kind != TypeScriptMethodKind::Ordinary
+        || test_mocks_owner_module(test, owner, alias_map, workspace_root)
+        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+    {
+        return None;
+    }
+    match owner.owner_kind {
+        OwnerKind::Method => {
+            let constructors =
+                constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
+            // A name declared more than once in the body (`const cart = new
+            // Cart()`, then `{ const cart = new Other(); ... }`) may name a
+            // different object at the asserted call, so it witnesses nothing.
+            // A body declaration witnesses only when its whole initializer is
+            // one `new C(...)`: `(new Cart(), new Other())` holds an `Other`.
+            // A receiver bound outside the body keeps the relation's reading.
+            let mut bound = constructed_method_receivers(test, &constructors);
+            bound.retain(|name| match body_declaration_count(&test.body_text, name) {
+                0 => true,
+                1 => declared_by_direct_construction(&test.body_text, name, &constructors),
+                _ => false,
+            });
+            Some(MethodCallReceivers {
+                bound,
+                constructors,
+            })
+        }
+        OwnerKind::ClassMethod => Some(MethodCallReceivers {
+            bound: class_names_for_class_method_owner(test, owner, alias_map, workspace_root),
+            constructors: Vec::new(),
+        }),
+        _ => None,
+    }
+}
+
+/// `true` when the body's one declaration of `name` (`const name = ...`,
+/// also with a type annotation) has an initializer that is exactly one
+/// `new C(<args>)` for a constructor in `constructors`, followed by the end of
+/// the statement. Anything else, such as a comma expression, a conditional or
+/// a chained call, withholds the witness.
+fn declared_by_direct_construction(body: &str, name: &str, constructors: &[String]) -> bool {
+    ["const", "let", "var"].iter().any(|keyword| {
+        body.match_indices(keyword).any(|(at, _)| {
+            let rest = &body[at + keyword.len()..];
+            let Some(after_name) = rest.trim_start().strip_prefix(name) else {
+                return false;
+            };
+            if body[..at]
+                .chars()
+                .next_back()
+                .is_some_and(is_javascript_identifier_char)
+                || after_name
+                    .chars()
+                    .next()
+                    .is_some_and(is_javascript_identifier_char)
+            {
+                return false;
+            }
+            let Some((_, initializer)) = after_name.split_once('=') else {
+                return false;
+            };
+            let Some(after_new) = initializer.trim_start().strip_prefix("new") else {
+                return false;
+            };
+            let after_new_trimmed = after_new.trim_start();
+            if after_new_trimmed.len() == after_new.len() {
+                return false;
+            }
+            constructors.iter().any(|constructor| {
+                let Some(arguments) = after_new_trimmed
+                    .strip_prefix(constructor.as_str())
+                    .and_then(|rest| rest.trim_start().strip_prefix('('))
+                else {
+                    return false;
+                };
+                super::classifier::balanced_close_offset(arguments).is_some_and(|close| {
+                    let tail = arguments[close + 1..].trim_start_matches([' ', '\t']);
+                    if tail.is_empty() || tail.starts_with(';') {
+                        return true;
+                    }
+                    if !(tail.starts_with('\n') || tail.starts_with("\r\n")) {
+                        return false;
+                    }
+                    // A newline ends the statement only when the next line
+                    // cannot continue the expression (`new Cart()\n  .other`).
+                    next_line_starts_a_statement(tail.trim_start())
+                })
+            })
+        })
+    })
+}
+
+/// `true` when `rest`, the text after a line break that follows a complete
+/// initializer, starts a new statement rather than continuing the expression:
+/// the end of the body, a `;` or `}`, or a word that is not an infix keyword.
+/// A member access, call, index, operator, template or anything else on the
+/// next line reads as a continuation, which can only withhold a witness.
+fn next_line_starts_a_statement(rest: &str) -> bool {
+    let Some(first) = rest.chars().next() else {
+        return true;
+    };
+    if first == ';' || first == '}' {
+        return true;
+    }
+    if !(first.is_alphabetic() || first == '_' || first == '$') {
+        return false;
+    }
+    let word: String = rest
+        .chars()
+        .take_while(|ch| is_javascript_identifier_char(*ch))
+        .collect();
+    !matches!(word.as_str(), "instanceof" | "in" | "as" | "satisfies")
+}
+
+/// How many `const`, `let` or `var` declarations of `name` the body text
+/// spells. Comments and strings are not masked, so a spelling there only
+/// raises the count, which can only withhold a witness.
+fn body_declaration_count(body: &str, name: &str) -> usize {
+    ["const", "let", "var"]
+        .iter()
+        .map(|keyword| {
+            body.match_indices(keyword)
+                .filter(|(at, _)| {
+                    let starts_word = body[..*at]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|ch| !is_javascript_identifier_char(ch));
+                    let rest = &body[at + keyword.len()..];
+                    let declared = rest.trim_start();
+                    starts_word
+                        && declared.len() < rest.len()
+                        && declared.strip_prefix(name).is_some_and(|after| {
+                            after
+                                .chars()
+                                .next()
+                                .is_none_or(|ch| !is_javascript_identifier_char(ch))
+                        })
+                })
+                .count()
+        })
+        .sum()
 }
 
 /// Getter owner (#13592-B4) observed only as a literal key of a property
@@ -4124,7 +4330,49 @@ fn getter_replaced_in_test(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bo
         .any(|n| n == super::tests_extract::MEMBER_REPLACEMENT_ANY || n == &owner.name)
         || test_spies_owner_with_fabrication_for_owner(test, &owner.name, false)
         || class_entries::assigns_member_named(&masked, &owner.name)
+        || deletes_member_named(&masked, &owner.name)
         || spies_on_member_named(&test.body_text, &owner.name)
+}
+
+/// `true` when `text` (literals and comments masked) has a `delete` whose
+/// operand ends in `.name`: `delete cart.total`, `delete new Cart(1).total`.
+/// A `delete` of a member does not run its getter, and it may remove an own
+/// property that shadowed it, so a getter test that deletes the member is not
+/// the getter as written (review of #16360). The operand runs to the first
+/// `;`, `,`, newline or unbalanced closing bracket.
+fn deletes_member_named(text: &str, name: &str) -> bool {
+    if !is_safe_javascript_identifier(name) {
+        return false;
+    }
+    let member = format!(".{name}");
+    text.match_indices("delete").any(|(idx, keyword)| {
+        let starts_clean = text[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
+        let rest = &text[idx + keyword.len()..];
+        if !starts_clean || !rest.starts_with(|ch: char| ch.is_whitespace() || ch == '(') {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut end = rest.len();
+        for (offset, ch) in rest.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => {
+                    end = offset;
+                    break;
+                }
+                ')' | ']' | '}' => depth -= 1,
+                ';' | ',' | '\n' if depth == 0 => {
+                    end = offset;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        rest[..end].trim_end().ends_with(&member)
+    })
 }
 
 /// Getter owner reached through an exported factory that returns a fresh
@@ -4991,6 +5239,37 @@ fn contains_inline_new_member_call(
     constructor_names: &[String],
     method_name: &str,
 ) -> bool {
+    inline_new_member_access(body_text, constructor_names, method_name, |after| {
+        after.starts_with('(')
+    })
+}
+
+/// Getter owner (#16353) read straight off a fresh instance:
+/// `expect(new Cart(50).total).toBe(45)` runs the `get total()` body like a
+/// read through a named receiver. The property must not be extended into a
+/// longer identifier and must not be called (the call needle covers a call).
+fn contains_inline_new_member_read(
+    body_text: &str,
+    constructor_names: &[String],
+    getter_name: &str,
+) -> bool {
+    inline_new_member_access(body_text, constructor_names, getter_name, |after| {
+        after
+            .chars()
+            .next()
+            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '(')
+    })
+}
+
+/// `true` when `body_text` accesses `member_name` directly on a `new C(...)`
+/// expression for one of `constructor_names`, and the text after the member
+/// name satisfies `tail_ok`.
+fn inline_new_member_access(
+    body_text: &str,
+    constructor_names: &[String],
+    method_name: &str,
+    tail_ok: impl Fn(&str) -> bool,
+) -> bool {
     if !is_safe_javascript_identifier(method_name) {
         return false;
     }
@@ -5020,7 +5299,7 @@ fn contains_inline_new_member_call(
             let rest = body_text[args_start + close + 1..].trim_start();
             let rest = rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.'));
             rest.and_then(|rest| rest.strip_prefix(method_name))
-                .is_some_and(|after| after.starts_with('('))
+                .is_some_and(&tail_ok)
         })
     })
 }
@@ -5599,7 +5878,8 @@ pub(crate) fn import_alias_owner_locals<'t>(
 /// `const { a: cost } = h`, `let [cost] = fns`) names `local` anywhere in
 /// its pattern, read from the opening bracket to its match so a pattern
 /// spread over several lines or holding a default initializer
-/// (`const { cost = fallback } = h`) is read whole. Any mention counts as a shadow: a renamed import local
+/// (`const { cost = fallback } = h`) is read whole, in every declarator of
+/// the statement. Any mention counts as a shadow: a renamed import local
 /// (`import { owner as local }`, `import local from`) has no destructuring
 /// that could re-anchor it to the owner, so this reads more widely than the
 /// owner-name check and fails closed.
@@ -5607,32 +5887,88 @@ fn local_destructured_in_test_body(body: &str, local: &str) -> bool {
     let masked = ts_mask_literals_and_comments(body);
     ["const", "let", "var"].into_iter().any(|keyword| {
         identifier_offsets(&masked, keyword).into_iter().any(|at| {
-            let after_keyword = &masked[at + keyword.len()..];
-            let pattern = after_keyword.trim_start();
-            // The binding pattern runs from its opening `{` or `[` to the
-            // matching close, across lines, so a default initializer
-            // (`{ cost = fallback }`) and a multi-line pattern stay inside it.
-            if !pattern.starts_with(['{', '[']) {
-                return false;
-            }
-            let mut depth = 0usize;
-            let mut end = pattern.len();
-            for (offset, c) in pattern.char_indices() {
-                match c {
-                    '{' | '[' | '(' => depth += 1,
-                    '}' | ']' | ')' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            end = offset + 1;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ts_references_identifier(&pattern[..end], local)
+            declarator_patterns(&masked[at + keyword.len()..])
+                .any(|pattern| ts_references_identifier(pattern, local))
         })
     })
+}
+
+/// The destructuring patterns of one declaration statement, read from the
+/// text after its `const`/`let`/`var` keyword: every declarator that opens
+/// with `{` or `[`, not only the first, so `const h = make(), { d } = h`
+/// yields `{ d }` (#16470). Each pattern runs from its opening bracket to the
+/// matching close, across lines, so a default initializer (`{ cost =
+/// fallback }`) and a multi-line pattern stay inside it. A comma inside a
+/// type annotation's `<...>` does not start a declarator. The statement ends
+/// at a top-level `;`, at a closing bracket of the enclosing block, or at a
+/// top-level line break that follows none of `,`, `=` or `:`.
+fn declarator_patterns(declaration: &str) -> impl Iterator<Item = &str> {
+    let mut patterns = Vec::new();
+    let mut depth = 0usize;
+    // A type annotation (`: Map<string, { d: number }>`) runs from a
+    // top-level `:` to the declarator's `=`; its `<...>` commas never start
+    // a declarator.
+    let mut in_type = false;
+    let mut angle_depth = 0usize;
+    let mut declarator_start = true;
+    let mut last_significant = ' ';
+    for (offset, c) in declaration.char_indices() {
+        if depth == 0 && declarator_start && !c.is_whitespace() {
+            declarator_start = false;
+            if matches!(c, '{' | '[') {
+                patterns.push(balanced_pattern(&declaration[offset..]));
+            }
+        }
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            ':' if depth == 0 && !in_type => in_type = true,
+            '<' if depth == 0 && in_type => angle_depth += 1,
+            '>' if depth == 0 && in_type => angle_depth = angle_depth.saturating_sub(1),
+            '=' if depth == 0 && angle_depth == 0 => in_type = false,
+            ',' if depth == 0 && angle_depth == 0 => {
+                declarator_start = true;
+                in_type = false;
+            }
+            ';' if depth == 0 => break,
+            '\n' if depth == 0
+                && !declarator_start
+                && angle_depth == 0
+                && !matches!(last_significant, ',' | '=' | ':') =>
+            {
+                break;
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last_significant = c;
+        }
+    }
+    patterns.into_iter()
+}
+
+/// `text` from its opening `{` or `[` to the matching close (the whole rest
+/// when unbalanced).
+fn balanced_pattern(text: &str) -> &str {
+    let mut depth = 0usize;
+    for (offset, c) in text.char_indices() {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return &text[..offset + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    text
 }
 
 /// The locals of every default import (`import local from "./owner"`) of

@@ -813,7 +813,41 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.207`: a trait impl method on a receiver built by an indexed constructor
 /// relates by `direct_owner_call` unless another method of the name may take
 /// the call, and an inherent by-value twin withholds it (#15956, #15428).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.207";
+/// `1.208`: a helper wrapper that builds a value through an
+/// audited `anyhow::anyhow!` or `serde_json::json!` forwards (#10357).
+/// `1.209`: a `&self` or `&mut self` trait impl method is name-only when a
+/// standard trait's method of the name comes at an earlier probing step
+/// (#16040).
+/// `1.210`: a helper wrapper that calls `json!` imported by a
+/// verified `use serde_json::json;` forwards (#10357).
+/// `1.211`: a helper wrapper that calls `anyhow!` imported by a
+/// verified `use anyhow::anyhow;` forwards (#10357).
+/// `1.212`: a comma-less match block arm that only reads a helper
+/// wrapper parameter no longer reads as rebinding it (#10357).
+/// `1.213`: a helper whose every call to a name is qualified by its own type
+/// parameter no longer credits the same-spelled module function (#12891).
+/// `1.214`: a bare leveled logging macro behind a verified
+/// `use tracing::info;` or `use log::warn;` is transparent (#16420).
+/// `1.215`: an item macro naming `serde_json` refuses
+/// bare `json!` forwarding credit (#16388).
+/// `1.216`: source-bound failed property verification is an opaque repo limit,
+/// with distinct typed failure outcomes in the provider identity (#10864).
+/// `1.217`: a rootless grouped drop-in import is verified by its own
+/// root, and body-scoped macro names join the scan only when invoked bare (#16388).
+/// `1.218`: an owner's receiver kind is read from its parameter list after
+/// the generics, including typed `self: &Self` receivers (#16352).
+/// `1.219`: the transparent rebinding scan reads every transparent
+/// name as its standard macro unless an indexed file binds it (#16462).
+/// `1.220`: a match arm whose selecting input no visible test passes reads
+/// activation unknown instead of strongly gripped (#15359).
+/// `1.224`: expect-test fallback comparisons require their macro receiver (#7878).
+/// `1.225`: repo-seam reach stages carry the producer-owned typed
+/// `unresolved_reach_limit` through classified-seam cache round trips (#5492).
+/// `1.226`:
+/// a `src/bin/<name>.rs` file is a crate root for macro visibility (#10298).
+/// `1.228`: repo field discrimination reuses the bounded whole-value field
+/// pin beside legacy token matching (#7894).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.228";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1057,7 +1091,25 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.207";
 /// `0.207`: same compared-bool-local oracle reading as full `1.205` (#16296).
 /// `0.208`: same audited logging-wrapper forwarding as full `1.206` (#10357).
 /// `0.209`: same constructed trait receiver reading as full `1.207` (#15956).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.209";
+/// `0.210`: same audited value-macro wrapper forwarding as full `1.208` (#10357).
+/// `0.211`: same standard trait rival reading as full `1.209` (#16040).
+/// `0.212`: same imported json! wrapper forwarding as full `1.210` (#10357).
+/// `0.213`: same imported anyhow! wrapper forwarding as full `1.211` (#10357).
+/// `0.214`: same block-arm parameter reading as full `1.212` (#10357).
+/// `0.215`: same type-parameter-shadowed helper reading as full `1.213` (#12891).
+/// `0.216`: same bare logging import route as full `1.214` (#16420).
+/// `0.217`: same json item-macro refusal as full `1.215` (#16388).
+/// `0.218`: same provider-failure limitation as full `1.216` (#10864).
+/// `0.219`: same rootless-group and body-scope reading as full `1.217` (#16388).
+/// `0.220`: same receiver kind reading after generics as full `1.218` (#16352).
+/// `0.221`: same transparent-context scan as full `1.219` (#16462).
+/// `0.222`: same unselected match-arm activation reading as full `1.220`
+/// (#15359).
+/// `0.226`: same expect-test fallback classification as full `1.224` (#7878).
+/// `0.227`: same producer-owned reach `unresolved_reach_limit` as full `1.225` (#5492).
+/// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
+/// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.230";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1303,7 +1355,25 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.209";
 /// `0.207`: same compared-bool-local oracle reading as full `1.205` (#16296).
 /// `0.208`: same audited logging-wrapper forwarding as full `1.206` (#10357).
 /// `0.209`: same constructed trait receiver reading as full `1.207` (#15956).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.209";
+/// `0.210`: same audited value-macro wrapper forwarding as full `1.208` (#10357).
+/// `0.211`: same standard trait rival reading as full `1.209` (#16040).
+/// `0.212`: same imported json! wrapper forwarding as full `1.210` (#10357).
+/// `0.213`: same imported anyhow! wrapper forwarding as full `1.211` (#10357).
+/// `0.214`: same block-arm parameter reading as full `1.212` (#10357).
+/// `0.215`: same type-parameter-shadowed helper reading as full `1.213` (#12891).
+/// `0.216`: same bare logging import route as full `1.214` (#16420).
+/// `0.217`: same json item-macro refusal as full `1.215` (#16388).
+/// `0.218`: same provider-failure limitation as full `1.216` (#10864).
+/// `0.219`: same rootless-group and body-scope reading as full `1.217` (#16388).
+/// `0.220`: same receiver kind reading after generics as full `1.218` (#16352).
+/// `0.221`: same transparent-context scan as full `1.219` (#16462).
+/// `0.222`: same unselected match-arm activation reading as full `1.220`
+/// (#15359).
+/// `0.226`: same expect-test fallback classification as full `1.224` (#7878).
+/// `0.227`: same producer-owned reach `unresolved_reach_limit` as full `1.225` (#5492).
+/// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
+/// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.230";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1535,7 +1605,22 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `macro_rules! include_str` from the binding scan.
 /// `1.66`: an item-position `include!` makes a file's binding candidates
 /// `Any` (#16060); earlier candidates let the binding scan skip such a file.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.66";
+/// `1.67`: a grouped `self` import that binds `serde_json` from another
+/// path (`use other::serde_json::{self};`) is a `json` binding candidate
+/// (#10357); earlier candidates let the binding scan skip such a file. The
+/// bare crate name (`use serde_json::{self, json};`) is not (#16350).
+/// `1.68`: candidates record `anyhow` imports and `anyhow` crate-namespace
+/// rebindings (#10357); earlier candidates let the binding scan skip such a
+/// file.
+/// `1.69`: an item-position macro call whose tokens name `serde_json` is a
+/// `json` binding candidate (#16388); earlier candidates let the binding
+/// scan skip a file whose macro may alias the root.
+/// `1.70`: unresolved property macro facts record `binding_only_identifiers`
+/// (#10864); earlier entries read an empty set and keep over-withholding.
+/// `1.71`: stored test assertions admit single-bracket and spaced expect-test
+/// comparisons only with their parsed macro receiver, outside closures (#7878);
+/// `1.70` facts keep the old snapshot oracle kinds.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -2185,11 +2270,10 @@ impl WorkspaceKeyContext<'_> {
         };
         let workspace_manifests_hash =
             if super::workspace::eligible_proptest_root(self.workspace_root) {
-                let identity = super::workspace::verified_proptest_identity(self.workspace_root)
-                    .map_or_else(
-                        || "unverified".to_string(),
-                        |receipt| receipt.validation_digest,
-                    );
+                let identity = proptest_cache_identity(
+                    super::workspace::verified_proptest_identity_result(self.workspace_root)
+                        .map(|identity| identity.map(|receipt| receipt.validation_digest)),
+                );
                 hash_str(&format!(
                     "{workspace_manifests_hash}:proptest-1.11-singleton:{identity}"
                 ))
@@ -5295,6 +5379,18 @@ fn ignore_remove_dir_all(path: &std::path::Path) {
     if let Ok(()) = std::fs::remove_dir_all(path) {}
 }
 
+/// Operationally different provider refusals require different classified
+/// evidence: a capture failure must not retain missing-input recovery advice.
+fn proptest_cache_identity(
+    identity: Result<Option<String>, super::workspace::MetadataProbeFailure>,
+) -> String {
+    match identity {
+        Ok(Some(digest)) => digest,
+        Ok(None) => "unverified".to_string(),
+        Err(failure) => format!("unverified:{failure:?}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5305,6 +5401,26 @@ mod tests {
     use crate::analysis::test_grip_evidence::TestGripEvidence;
     use crate::domain::{Confidence, StageEvidence, StageState};
     use std::path::PathBuf;
+
+    #[test]
+    fn property_cache_identity_separates_operational_failure_recovery() {
+        use crate::analysis::workspace::MetadataProbeFailure;
+        let missing =
+            proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
+        let capture = proptest_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
+            std::io::ErrorKind::NotFound,
+        )));
+        assert_ne!(missing, capture);
+        assert_ne!(missing, proptest_cache_identity(Ok(None)));
+        assert_ne!(
+            missing,
+            proptest_cache_identity(Ok(Some("verified-generation".into())))
+        );
+        assert_eq!(
+            missing,
+            proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
+        );
+    }
 
     #[test]
     fn folding_file_fact_key_digests_matches_folding_bytes() {
@@ -5689,7 +5805,12 @@ mod tests {
         // 1.63 -> 1.64: `env`/`option_env` binding candidates (#14116).
         // 1.64 -> 1.65: `include_bytes`/`include_str` binding candidates (#14116).
         // 1.65 -> 1.66: item-position `include!` binds any name (#16060).
-        assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.66");
+        // 1.66 -> 1.67: grouped `self` import binding `serde_json` (#10357).
+        // 1.67 -> 1.68: `anyhow` binding candidates (#10357).
+        // 1.68 -> 1.69: item macros naming `serde_json` (#16388).
+        // 1.69 -> 1.70: property macro binding-only identifiers (#10864).
+        // 1.70 -> 1.71: expect-test fallback assertions require their receiver (#7878).
+        assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.71");
         // 1.4 -> 1.5: metadata-sourced harness validation (#3634) flips
         // verdicts for workspaces the manifest emulation approximated.
         // 1.5 -> 1.6: the #3636 reachability authority excludes
@@ -5921,7 +6042,24 @@ mod tests {
         // 1.204 -> 1.205: a compared bool local follows its initializer (#16296).
         // 1.205 -> 1.206: an audited qualified logging macro is transparent (#10357).
         // 1.206 -> 1.207: constructed trait receivers and by-value twins (#15956, #15428).
-        assert_eq!(CACHE_SCHEMA_VERSION, "1.207");
+        // 1.207 -> 1.208: an audited qualified value macro is transparent (#10357).
+        // 1.208 -> 1.209: a standard trait method at an earlier probing step (#16040).
+        // 1.209 -> 1.210: an imported serde_json json! is transparent (#10357).
+        // 1.210 -> 1.211: an imported anyhow! is transparent (#10357).
+        // 1.211 -> 1.212: block arms that read a parameter do not rebind it (#10357).
+        // 1.212 -> 1.213: a type parameter shadows a same-spelled module helper (#12891).
+        // 1.213 -> 1.214: bare imported logging macros forward (#16420).
+        // 1.214 -> 1.215: item macros naming serde_json refuse json! credit (#16388).
+        // 1.215 -> 1.216: source-bound failed property verification is an opaque repo limit (#10864).
+        // 1.216 -> 1.217: rootless groups and bare-invocation body scoping (#16388).
+        // 1.217 -> 1.218: receiver kinds read after generics (#16352).
+        // 1.218 -> 1.219: verified calls of unrequested names stay known (#16462).
+        // 1.219 -> 1.220: an unselected match arm reads activation unknown (#15359).
+        // 1.223 -> 1.224: expect-test fallback comparisons require their macro receiver (#7878).
+        // 1.224 -> 1.225: producer-owned reach limit survives cache round trip (#5492).
+        // 1.225 -> 1.226: src/bin files are macro-visibility crate roots (#10298).
+        // 1.226 -> 1.228: repo field seams credit bounded whole-value pins (#7894).
+        assert_eq!(CACHE_SCHEMA_VERSION, "1.228");
         // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
         // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
         // #3731 semantic transition as the outer classified-seam cache,
@@ -6105,8 +6243,25 @@ mod tests {
         // 0.206 -> 0.207: same compared-bool-local oracle reading as full 1.205 (#16296).
         // 0.207 -> 0.208: same audited logging-wrapper forwarding as full 1.206 (#10357).
         // 0.208 -> 0.209: same constructed trait receiver reading as full 1.207 (#15956).
-        assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.209");
-        assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.209");
+        // 0.209 -> 0.210: same audited value-macro wrapper forwarding as full 1.208 (#10357).
+        // 0.210 -> 0.211: same standard trait rival reading as full 1.209 (#16040).
+        // 0.211 -> 0.212: same imported json! wrapper forwarding as full 1.210 (#10357).
+        // 0.212 -> 0.213: same imported anyhow! wrapper forwarding as full 1.211 (#10357).
+        // 0.213 -> 0.214: same block-arm parameter reading as full 1.212 (#10357).
+        // 0.214 -> 0.215: same type-parameter-shadowed helper reading as full 1.213 (#12891).
+        // 0.215 -> 0.216: same bare logging import route as full 1.214 (#16420).
+        // 0.216 -> 0.217: same json item-macro refusal as full 1.215 (#16388).
+        // 0.217 -> 0.218: same provider-failure limitation as full 1.216 (#10864).
+        // 0.218 -> 0.219: same rootless-group and body-scope reading as full 1.217 (#16388).
+        // 0.219 -> 0.220: same receiver kind reading after generics as full 1.218 (#16352).
+        // 0.220 -> 0.221: same transparent-context scan as full 1.219 (#16462).
+        // 0.221 -> 0.222: same unselected match-arm reading as full 1.220 (#15359).
+        // 0.225 -> 0.226: same expect-test fallback classification as full 1.224 (#7878).
+        // 0.226 -> 0.227: same producer-owned reach limit as full 1.225 (#5492).
+        // 0.227 -> 0.228: same binary-root macro visibility as full 1.226 (#10298).
+        // 0.228 -> 0.230: same whole-value repo field rule as full 1.228 (#7894).
+        assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.230");
+        assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.230");
         // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
     }
 
@@ -7008,6 +7163,7 @@ mod tests {
             seam_id: seam.id().clone(),
             related_tests: Vec::new(),
             reach: StageEvidence::new(StageState::Yes, Confidence::High, "reach"),
+            unresolved_reach_limit: None,
             activate: StageEvidence::new(StageState::Unknown, Confidence::Medium, "activate"),
             propagate: StageEvidence::new(StageState::Unknown, Confidence::Medium, "propagate"),
             observe: StageEvidence::new(StageState::Weak, Confidence::Low, "observe"),
@@ -7745,6 +7901,136 @@ mod tests {
                 CacheLoad::CorruptIgnored { reason } => {
                     let bounded_reason: String = reason.chars().take(512).collect();
                     return Err(format!("large warm envelope was corrupt: {bounded_reason}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One minor generation before `current` (`"1.225"` -> `"1.224"`): a
+    /// schema string an older producer wrote, never equal to `current`.
+    fn earlier_cache_generation(current: &str) -> Result<String, String> {
+        let (major, minor) = current
+            .split_once('.')
+            .ok_or_else(|| format!("cache generation `{current}` has no minor part"))?;
+        let minor: u32 = minor
+            .parse()
+            .map_err(|err| format!("cache generation `{current}` minor: {err}"))?;
+        let earlier = minor
+            .checked_sub(1)
+            .ok_or_else(|| format!("cache generation `{current}` has no earlier minor"))?;
+        Ok(format!("{major}.{earlier}"))
+    }
+
+    #[test]
+    fn typed_reach_limit_survives_cold_then_warm_and_previous_generation_is_a_miss()
+    -> Result<(), String> {
+        // #5492: the producer-owned `unresolved_reach_limit` is replayed on a
+        // warm hit (full and compact envelopes), and an entry an older
+        // producer wrote without it, under the generation before the field,
+        // is never reused by the current generation's key. The earlier
+        // generation is derived from the current one so a later bump cannot
+        // leave this literal stale.
+        for (compact, current) in [
+            (false, CACHE_SCHEMA_VERSION),
+            (true, COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION),
+        ] {
+            let previous = earlier_cache_generation(current)?;
+            let scratch = integrity_scratch(if compact {
+                "typed-reach-compact"
+            } else {
+                "typed-reach-full"
+            })?;
+            let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+            let mut key = empty_state().cache_key();
+            key.schema_version = current.to_owned();
+            let mut limited = sample_classified();
+            limited.evidence.reach = StageEvidence::new(
+                StageState::Opaque,
+                Confidence::Low,
+                "Reach unresolved (rust_trait_dispatch_unresolved): `fmt` is a trait method",
+            );
+            limited.evidence.unresolved_reach_limit =
+                Some(crate::domain::StaticLimitKind::RustTraitDispatchUnresolved);
+            let plain = sample_classified();
+            let seams = vec![limited.clone(), plain];
+
+            // Cold run stores; the warm run loads the same identity.
+            cache.store_classified_seams_with_limit(
+                &key,
+                &seams,
+                None,
+                CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
+            )?;
+            let warm = match cache.load_classified_seams_with_fallback(&key) {
+                CacheLoad::Hit((loaded, None, _)) => loaded,
+                other => {
+                    return Err(format!(
+                        "compact={compact}: expected warm Hit, got {other:?}"
+                    ));
+                }
+            };
+            let limits: Vec<_> = warm
+                .iter()
+                .map(|seam| seam.evidence.unresolved_reach_limit)
+                .collect();
+            if limits
+                != [
+                    Some(crate::domain::StaticLimitKind::RustTraitDispatchUnresolved),
+                    None,
+                ]
+            {
+                return Err(format!(
+                    "compact={compact}: warm limits differ from cold: {limits:?}"
+                ));
+            }
+            if !warm[0]
+                .evidence
+                .names_static_limit(crate::domain::StaticLimitKind::RustTraitDispatchUnresolved)
+            {
+                return Err(format!(
+                    "compact={compact}: warm evidence lost the typed reach limit"
+                ));
+            }
+
+            // An older producer's entry: same identity, no typed limit.
+            let mut previous_key = key.clone();
+            previous_key.schema_version = previous.to_owned();
+            let mut stale = limited;
+            stale.evidence.unresolved_reach_limit = None;
+            cache.store_classified_seams_with_limit(
+                &previous_key,
+                &[stale],
+                None,
+                CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
+            )?;
+            match cache.load_classified_seams_with_fallback(&previous_key) {
+                CacheLoad::Hit((loaded, _, _))
+                    if loaded[0].evidence.unresolved_reach_limit.is_none() => {}
+                other => {
+                    return Err(format!(
+                        "compact={compact}: seed sanity, previous key should read its own entry, got {other:?}"
+                    ));
+                }
+            }
+            let fresh_dir = integrity_scratch(if compact {
+                "typed-reach-compact-fresh"
+            } else {
+                "typed-reach-full-fresh"
+            })?;
+            let fresh = RepoSeamFactCache::at_dir(fresh_dir.0.clone());
+            fresh.store_classified_seams_with_limit(
+                &previous_key,
+                &[sample_classified()],
+                None,
+                CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
+            )?;
+            match fresh.load_classified_seams_with_fallback(&key) {
+                CacheLoad::Miss => {}
+                other => {
+                    return Err(format!(
+                        "compact={compact}: previous-generation entry was reused: {other:?}"
+                    ));
                 }
             }
         }

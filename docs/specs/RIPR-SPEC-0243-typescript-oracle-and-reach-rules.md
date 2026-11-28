@@ -40,7 +40,16 @@ Linked issues:
 - #16252 (inline class expression as a CommonJS module's whole export)
 - #16261 (class method overwritten by a later same-key member; rule 26)
 - #16275 (class expression as a CommonJS named export; rule 27)
+- #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
+- #16314 (class method replaced by an assignment; rule 29)
+- #16349 (methods of an anonymous default-exported class; rule 19)
+- #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
+- #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
+- #16369 (a CommonJS export reaches the private helper it calls; rule 19)
+- #16370 (runner loaded with TypeScript `import x = require()`)
+- #16431 (a `tape`, `ava` or `node:test` default bound under another name)
+- #16436 (the same default bound under a suite spelling)
 - #9435 (exact oracle ignored on five changed-line shapes)
 - #9497 (skipped or unexercised tests credited as exposed; rules 17 and 18)
 - #11196 (start rate: a conditional assertion in an unconsulted test no longer
@@ -340,7 +349,11 @@ initializer: no assignment, update, `for` target or redeclaration, and no
 call, so a parenthesised, non-null, cast or destructuring assignment target,
 a `function`/`class` re-declaration and a `globalThis`/`this` member write all
 refuse. A nested-scope shadow such as a `test` parameter is refused too,
-fail-closed) and
+fail-closed; a value TypeScript `import x = require('<literal>')` is such a
+declaration too, because it compiles to a `const` binding TypeScript refuses
+to write, and it also declares a namespace that `const { test } = x` or
+`const test = x.test` picks from, #16370, while `import type x = require()`
+binds no value) and
 either ambient `require` syntax or an immutable loader created by a locally
 imported `node:module`/`module` `createRequire(import.meta.url)`. Mutable loaders
 or runner bindings and same-spelled helper factories remain uncredited.
@@ -931,8 +944,11 @@ Candidates come from the first non-empty tier:
      `expect(...)` actual, same file or through an import of the owner
      module;
    - method: `ReceiverOwnerCall`, a receiver bound by `new Class(...)` in
-     the body or in describe or `beforeEach` scope, a getter read, or a
-     constructor call;
+     the body or in describe or `beforeEach` scope, a getter read (on such a
+     receiver, or straight off `new Class(...)`, as in `expect(new
+     Cart(100).total)`, since #16353; like the inline call, a parenthesized
+     `(new Cart(100)).total` or an explicit `new Cart<T>(...)` is not read), or
+     a constructor call;
    - static method: `ClassMethodCall` through the class name or an import;
    - function, arrow or component, in order: an owner-module mock or a
      spy fabrication blocks every relation; then `DirectOwnerCall` (a
@@ -1404,7 +1420,12 @@ the relation, since it could reach the sibling outside `local.member(` calls
 (`u2.extend()`, `ns.default.extend()`, `extend()`); this is a blanket
 fail-closed rule, not a check of which names the second binding uses (#13750).
 Known limits: a second binding whose source the import resolver cannot match
-to the owner module, and a sibling that reaches the module only through a
+to the owner module (for example a named import through a barrel,
+`import { extend } from '../src/index'` where the index has
+`export * from './utils'`, which resolves to the barrel and not to the owner's
+module), an inline loader call such as
+`createRequire(import.meta.url)('../src/utils')` (only the callees `import`,
+`require`, `requireActual` and `importActual` are read as loads), and a sibling that reaches the module only through a
 path alias such as `@/utils` (only sources starting with `.` count as possibly
 self-reachable), are not covered. The test file must use `local` for nothing but direct
 calls `local.member(` (any number of distinct members, each credited only to
@@ -1489,6 +1510,34 @@ method has its own no-reach cause, a test importing a same-named package symbol
 does not replace this guidance with an unresolved-alias disclosure; the same
 holds for an overwritten method (rule 26). Sibling reach already treated such a
 field as shadowing.
+
+**Rule 29. A class method that an assignment replaces relates to no test
+(#16314).** An unconditional `this.NAME = ...` statement at the top level of a
+class's constructor, before any statement that can `return` from it, defines
+`NAME` on each instance; an unconditional top-level `Class.prototype.NAME =
+...` statement of the same file overwrites the method on the prototype; and a
+top-level `Class.NAME = ...` replaces a static method. In each case
+`new Class().NAME()` (or `Class.NAME()`) runs the assigned value. The receiver
+is read through parentheses and TypeScript casts (`(Cart.prototype as
+any).total = ...`, `(this as any).total = ...`), and a top-level assignment
+counts only for a class a top-level declaration binds in module scope (the
+class name of an inline `exports.Cart = class {}` is an export property, not a
+binding), and only for a method of that declaration itself, not of an
+inline `exports.Cart = class {}` sharing its name, even on the same line. Such an ordinary method (not a getter, setter or constructor) stays
+an owner (a changed line is still reported) but relates to no test, so it
+reads `no_static_path`, and its guidance names the assignment it found. Not a
+replacement: any read of the same member in the same scope (the constructor
+body and its parameter initializers, or the file's top level) outside the assignment's own target, dotted or
+bracketed with a string key (`this.total = this.total.bind(this)`,
+`this['total'].bind(this)`, `Class.prototype.total =
+wrap(Class.prototype.total)`, `const original = Class.prototype.total;`),
+since the replacement may still call the method; an assignment nested in a
+condition, loop or callback, or after a possible `return`; an assignment of
+the other placement (`Class.total = ...` beside an instance method,
+`Class.prototype.total = ...` beside a static method); and an assignment to
+an accessor, which calls its setter. As for rules 26 and 28, a same-named
+package import in a test does not replace this guidance with an
+unresolved-alias disclosure.
 
 ### Observation guard
 
@@ -1891,10 +1940,75 @@ or declared) relates through the whole-module `require` binding
 (`Local.method()`), never through a named binding, which reads a static
 property of the class. An instance field of an inline class shadows the
 prototype method of the same name for sibling calls, as for a declared class.
-An anonymous `module.exports = class { ... }` yields
-owners that stay unrelated, as `export default class {}` does. Named property
+Amended 2026-11-26 (#16349): an anonymous `module.exports = class { ... }`
+and an anonymous ES `export default class { ... }` are default exports like
+their named twins, reached under any local name, so a missing class name is
+no reason to withhold the relation. Their members carry the class name
+`default` (the ES class's runtime name; a reserved word, so no same-file
+construction or static call can spell it) and relate through the whole-module
+`require` or the default import respectively; their instance fields are keyed by
+the same name, so a field (a computed one included) still shadows a method a
+sibling calls, and two anonymous default classes in one file repeat it. Every
+other gate above is unchanged (a named import or `require`, a default-named `require` of the
+CommonJS form, and a named export beside the inline class stay unrelated).
+Before, both read `no_static_path`. Named property
 exports of a class expression (`exports.Name = class ...`) and `const Name =
 class ...; module.exports = Name;` are not read.
+Amended 2026-11-26 (#16365): TypeScript's CommonJS syntax reads as its
+compiled twin. `export = Name;` is `module.exports = Name;`: one such
+statement naming an identifier, with no ES export statement beside it, is the
+whole-export target, and every gate above applies unchanged except that the
+file must hold no `module.exports =` write (a file with both forms is
+refused). In a test, a value `import x = require("<literal>")` is `const x =
+require("<literal>")`: the same default-named namespace binding, under the
+same ambient-`require` and member-mutation gates, so a whole-export function
+or class relates through the local and a member is read off it
+(`x.name(...)`, `new x.Name()`). A type-only `import type x = require(...)`
+and the entity-name forms (`import x = Ns.y`) load nothing and record no
+import. An ES `import Name from` of an `export =` class stays refused, as for
+its `module.exports` twin. A CommonJS barrel (#15284) reads both forms the same
+way: `export = require('./x')`, or `export = local` of an `import local =
+require('./x')` or `const local = require('./x')`, forwards the whole module,
+and an `export =` beside a `module.exports =` write is a second whole write,
+which refuses every edge from that barrel. Before, both sides read `no_static_path`. An
+inline `export = class { ... }` or `export = function ...`, and a class
+merged with a same-named `namespace` (two file-level declarations of the
+name), are not read.
+Amended 2026-11-26 (#16366): when the whole export is one identifier
+(`module.exports = name;` or `export = name;`) and the file gate holds, every
+other top-level function of the file is no property of it unless the file
+adds one, so a named binding (`const { f } = require(...)`, `require(...).f`)
+or a namespace member (`lib.f`) of such a sibling reads `undefined` and is not
+related, as for a member of the export itself. The sibling keeps the named
+reading when the file may add the property: any `exports.` or `exports[`
+spelling, any ES export statement, a member written onto the export name or
+an `Object.assign` / `defineProperty` onto it, a second file-level
+declaration of the name (a merged `namespace`), any use of the name other than
+its declaration, a call or construction and the whole-export write (an alias
+may add the property), or an export that is not a declared function or a
+declared class without heritage, static member or static block (`const api =
+{ total }; module.exports = api;` carries the sibling from the start). Before,
+such a binding related as `exposed`.
+Amended 2026-11-27 (#16369): CommonJS export writes are same-module entries,
+as ES export statements are, so a test of an export that calls a private
+helper relates to the changed helper (`module_entry_call`, never more than
+`static_unknown`). An identifier-valued property of an object whole export
+(`module.exports = { other, run: other }`) is a named entry under its key;
+`exports.NAME = local` and `module.exports.NAME = local` are named entries
+when no whole write replaces the export, and `module.exports.NAME` written
+after the one whole write adds a property to it; `module.exports = local`,
+`export = local` and an inline `module.exports = function NAME() {}` or
+arrow are a whole-export entry, bound by `const x = require(...)`, kept only
+when the owner side proved that function is the whole export. A file with an
+ES export statement, more than one whole write, a `module.exports =` write
+the top-level statements do not account for, a computed `exports[key]` write,
+a spread or computed key in the object export, or the export object passed to
+a call (`Object.assign(exports, ...)`) has no CommonJS entries; a property
+written more than once (`exports.run = a; exports.run = b;`) and a local the
+file rebinds are no entry. A CommonJS export's own calls of imported bindings
+are never outbound edges of the cross-module graph, while a barrel that
+re-exports the module continues its entries as it does an ES module's. A
+method of a whole-export class is not an entry, as for an exported ES class.
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
@@ -3014,7 +3128,7 @@ keys); do not take the next number.
   whole-module `require` under any local name as related, beside the controls
   that stay unrelated: named, default-named and ES imports, another module, a
   named export beside the class, an ambiguous whole export, a rebound or
-  shadowed require local, and an anonymous class. End-to-end `analyze_diff`
+  shadowed require local (an anonymous class relates since #16349). End-to-end `analyze_diff`
   cases pin that a changed method yields a finding, a static method relates
   only through the whole-module binding, and an instance field shadows a
   sibling-called method.
@@ -3042,6 +3156,16 @@ keys); do not take the next number.
   property, a changed `#private` method of either CommonJS class shape yields a
   finding, and the field and repeated-name guards key the class by the
   property.
+- #16353 (getter read off a fresh instance):
+  `crates/ripr/src/analysis/language/typescript/tests/inline_new_getter_read_tests.rs`
+  runs `analyze_diff` on a changed getter read as `new Cart(100).total`, through
+  `?.`, wrapped across lines and chained (`.total.toFixed(0)`): each relates,
+  as does the named-receiver control. A longer property (`.totalPrice`),
+  another class's same-named getter, the read inside a comment or string, a
+  spied getter, an assignment through the fresh instance and a `delete` of the
+  member (fresh instance or receiver; a `delete` does not run the getter) stay
+  unrelated, and so does a bare read of an ordinary method, which does not run
+  it.
 - #16306 (rule 28, field-shadowed class method):
   `crates/ripr/src/analysis/language/typescript/tests/field_shadowed_method_tests.rs`
   runs `analyze_diff` on a method shadowed by an instance field before or after
@@ -3054,6 +3178,103 @@ keys); do not take the next number.
   same-named package symbol keeps the field guidance. Each test body asserts
   the runtime value (the field's for a shadowed case, the method's for a
   control).
+- #16314 (rule 29, replaced class method):
+  `crates/ripr/src/analysis/language/typescript/tests/replaced_method_tests.rs`
+  runs `analyze_diff` on a method replaced by a constructor `this.total = ...`
+  (an arrow, or a read of another object's member), a top-level
+  `Cart.prototype.total = ...`, a static `Cart.total = ...` and a constructor
+  replacement in an ES-exported class, plus the three receivers behind a
+  TypeScript `as any` cast in a `.ts` file: each relates to no test, and the guidance
+  names the assignment and keeps the method through the same receiver
+  (`this.total = this.total.bind(this)`, `Cart.prototype.total =
+  wrap(Cart.prototype.total)`). A wrapper that
+  calls a different saved method still replaces. Controls that keep their
+  relation: no assignment, a constructor self-bind (dotted or bracketed), a
+  saved original in the constructor, a constructor parameter default
+  (`constructor(original = this.total)`) or at the top level, a prototype or static
+  wrap of the same member, a conditional constructor assignment, one after an
+  early `return`, assignments of another name, assignments of the other
+  placement, and a write to a local named like an inline
+  `exports.Cart = class {}`, including one beside a declared `class Cart`
+  whose own method the write does replace. The owner is marked `Replaced`, while a
+  constructor assignment to an accessor leaves the setter and getter as they
+  are. Each test body asserts the runtime value.
+- #16349 (rule 19, anonymous default class):
+  `crates/ripr/src/analysis/language/typescript/tests/anonymous_default_class_tests.rs`
+  runs `analyze_diff` on a method of `export default class {}` (also
+  `extends Base`) and `module.exports = class {}`: a default import or
+  whole-module `require` under any local name relates, while a named import or
+  `require`, a default-named `require` and a named export beside the inline
+  class stay unrelated; owner extraction names the members `default` and leaves
+  a named or non-default anonymous class alone. A method the constructor
+  replaces stays unrelated (rule 29), and a computed instance field blocks the
+  edge from a sibling that calls the method, in both forms; the field inventory
+  keys such a class by `default`, and two anonymous default classes in one file
+  repeat that name. `commonjs_inline_class_tests.rs` now credits the anonymous
+  inline class through a whole-module `require`.
+- #16365 (rule 19, TypeScript `export =` and `import x = require()`):
+  `crates/ripr/src/analysis/language/typescript/tests/export_equals_tests.rs`
+  runs `analyze_diff` on a changed line of an `export = Cart;` class and an
+  `export = total;` function: `import x = require(...)` and `const x =
+  require(...)` relate (and an ES default import of the function), as do
+  members read off an `import lib = require(...)` namespace (`lib.total(...)`
+  of `export = { total }`, `new m.Cart()` of a named export). An ES default
+  import of the class, another function as the export, a `module.exports`
+  write beside `export =`, a class rewritten after the export, a type-only
+  import and an import spelled only in a comment stay unrelated. A parse test
+  pins that only one identifier `export =` with no ES export beside it is a
+  target. Through a TypeScript barrel, `export =` of an import-equals local,
+  of a `require()` local or of an inline `require()` forwards to the owner,
+  while a barrel that also writes `module.exports` (a forward TypeScript's
+  trailing `export =` overwrites) or forwards another module does not.
+- #16366 (rule 19, sibling of a whole export):
+  `crates/ripr/src/analysis/language/typescript/tests/commonjs_unexported_sibling_tests.rs`
+  runs `analyze_diff` on a function beside `module.exports = other;` (and a
+  class export, and TypeScript `export = other;`): a named, member or
+  namespace binding of it stays unrelated, while `module.exports.total =
+  total`, `other.total = total`, `Object.assign(other, { total })`, an
+  object whole export, an object bound to the export name, a static field, a
+  class with heritage and a write through an alias keep the relation. Owner extraction marks the sibling
+  only without a named export or ES export statement.
+- #16369 (rule 19, CommonJS entries):
+  `crates/ripr/src/analysis/language/typescript/tests/commonjs_helper_reach_tests.rs`
+  runs `analyze_diff` on a private helper called by the module's export: the
+  ESM reference, an object whole export (named, namespace member and renamed
+  key), `exports.other`, a property after a whole write, a declared, inline
+  function and inline arrow whole export and TypeScript `export =` each relate
+  by `helper_owner_call` at `static_unknown`. A helper the export does not
+  call or shadows, an old key name, two or nested whole writes, a detached
+  `exports` write, a property replaced by a later whole write, a reassigned
+  whole export, a slot or object key written twice, a spread, an
+  `Object.assign` onto `exports`, a local rebound before its export and a
+  named binding of a whole function stay `no_static_path`. A parse test pins
+  which export shapes are read.
+- #16370 (runner bound by `import x = require()`):
+  `crates/ripr/src/analysis/language/typescript/tests/import_equals_runner_tests.rs`
+  runs `analyze_diff` on a TypeScript test file whose runner is
+  `import test = require('tape')`, or a `node:test` namespace bound by
+  `import runner = require('node:test')` and picked by destructuring or by
+  member: each reads `exposed` like its `const ... = require()` reference. A
+  file that declares its own `require`, a written namespace and an inactive
+  member pick stay `no_static_path`, and a renamed pick off a type-only
+  `import type runner = require()` registers nothing while its value twin
+  reads `exposed`.
+- #16436 (a default runner bound under a suite spelling; registration fact in
+  RIPR-SPEC-0027): `a_default_runner_named_like_a_suite_registers_its_tests`
+  in the same file reads `exposed` for `suite`/`describe` bindings of a tape
+  or `node:test` default (bare, `.only` or inside a `describe`) and for a
+  genuine Vitest `suite`, and `no_static_path` for mocha's default, `.skip`,
+  a suite-level shadowing local and `import { test as describe }`.
+- #16431 (renamed default runner binding; registration fact in
+  RIPR-SPEC-0027):
+  `crates/ripr/src/analysis/language/typescript/tests/renamed_default_runner_tests.rs`
+  runs `analyze_diff` on a test registered through `check`, a tape default
+  bound by `require()`, import-equals or an ES default import, and through
+  renamed ava and `node:test` default imports: each reads `exposed` like the
+  `test` reference, as do `import { default as check }` and a call inside a
+  suite. A written binding, a destructured CommonJS `default` (with or
+  without a fallback), a suite-level shadow, mocha's and node-tap's defaults,
+  a local module's default and `check.skip(...)` stay `no_static_path`.
 
 - #11196 (rule 11, object rows): `tests/object_row_tests.rs` pins the per-row
   literal assertions for the `for...of` and `test.each` object-row forms and
@@ -3238,6 +3459,20 @@ keys); do not take the next number.
   `switch_clauses_read_a_lone_case_label_and_nothing_else` pins the reader,
   and `a_switch_clause_no_test_input_selects_withdraws_exposed` and
   `a_switch_clause_some_test_input_can_select_keeps_exposed` are the
+  production-path positive and negative.
+- #16435: a test registered through a renamed root
+  (`import { test as t } from 'vitest'`) reads like its `test` spelling. The
+  outer registration callee is read as `test`, since extraction already proved
+  it is a known runner registration. A nested call through the alias inside the
+  test is still an unread call and keeps the ladder verdict. Every owner
+  reference in the masked test text must also be a call the reader parses
+  (`owner_reference_count`); a call it cannot read, such as one with a comment
+  before its `(`, keeps the ladder verdict instead of being dropped.
+  `only_the_outer_registration_root_reads_as_test` and
+  `owner_references_count_only_code_words` pin the reader, the fixture
+  `typescript_vitest_renamed_root_unentered_guard` is the honesty-corpus case, and
+  `a_renamed_registration_root_withdraws_exposed_like_its_test_spelling` and
+  `a_renamed_registration_root_keeps_exposed_when_entered_or_unread` are the
   production-path positive and negative.
 - #15306: a changed one-line `return <literal>` whose owner returns only
   distinct scalar literals (a switch or if-chain lookup) is credited only when

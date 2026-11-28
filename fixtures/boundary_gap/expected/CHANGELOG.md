@@ -1,5 +1,197 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.228 for whole-value repo field grip (#7894)
+
+Repo field discrimination now reuses the bounded whole-value field pin beside
+legacy token matching, which bumps the analyzer cache schema to 1.228. Move the
+portable unchanged-attempt snapshots to 1.228, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain the same. No other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.226 for binary crate roots in macro visibility (#10298)
+
+Macro visibility now reads a file directly in `src/bin/` as a binary crate
+root, so a test-table generator that `src/bin/<name>.rs` imports with
+`#[macro_use] mod common;` from `src/bin/common/mod.rs` reaches its rows,
+which bumps the analyzer cache schema to 1.226. Move the portable
+unchanged-attempt snapshots to 1.226, recompute
+the `raw_json_placeholder_v1` artifact content commitment, then the
+dependent verify commitments and receipt byte hashes. Weak grip, unchanged
+movement, historical currentness, incomplete receipt status and
+fail-closed first-action routing remain the same. No other fixture output
+is regenerated.
+
+## Pending — corpus cache generation 1.225 for the producer-owned reach limit (#5492)
+
+Repo-seam reach stages now carry a producer-owned typed
+`unresolved_reach_limit` through classified-seam cache round trips, which
+bumps the analyzer cache schema to 1.225. Move the portable
+unchanged-attempt snapshots to 1.225, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.224 for expect-test fallback receivers (#7878)
+
+Expect-test fallback comparisons now require their macro receiver, which bumps
+the analyzer cache schema to 1.224. Move the portable unchanged-attempt
+snapshots to 1.224, recompute the `raw_json_placeholder_v1` artifact content
+commitment, then the dependent verify commitments and receipt byte hashes. Weak
+grip, unchanged movement, historical currentness, incomplete receipt status and
+fail-closed first-action routing remain unchanged. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.220 for unselected match arms (#15359)
+
+A match arm whose selecting input no visible test passes now reads activation
+unknown instead of strongly gripped, which bumps the analyzer cache schema to
+1.220. Move the portable
+unchanged-attempt snapshots to 1.220, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain unchanged. No other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.219 for verified calls outside the rebinding query (#16462)
+
+The transparent-macro rebinding scan now reads a call of any transparent
+name as that standard macro unless the file or any other indexed file
+binds it (a parent module's `macro_rules!` reaches its out-of-line
+children), so a verified `anyhow!(format!(..))` elsewhere no longer reads
+as a `format` binding, which bumps the analyzer cache schema to 1.219. Move the portable
+unchanged-attempt snapshots to 1.219, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.218 for receiver kinds read after generics (#16352)
+
+An owner's receiver kind is now read from its parameter list after the
+generics, and typed `self: Self`, `self: &Self` and `self: &mut Self`
+receivers are read, which can move a relation from a direct owner call to a
+name-only match and bumps the analyzer cache schema to 1.218. Move the
+portable unchanged-attempt snapshots to 1.218, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.217 for rootless grouped imports and body-scoped macro names (#16388)
+
+A rootless grouped drop-in import (`use {anyhow::anyhow, ..};`) is now
+verified by its own root, and a body-scoped macro name joins the binding
+scan only when the wrapper invokes it bare, which bumps the analyzer cache
+schema to 1.217. Move the portable unchanged-attempt snapshots to 1.217,
+recompute the `raw_json_placeholder_v1` artifact content commitment, then
+the dependent verify commitments and receipt byte hashes. Weak grip,
+unchanged movement, historical currentness, incomplete receipt status and
+fail-closed first-action routing remain the same. No other fixture output
+is regenerated.
+
+## Pending — corpus cache generation 1.216 for source-bound provider failures (#10864)
+
+A property test whose provider verification failed is now an opaque repository
+limit with typed failure outcomes in the provider identity, which bumps the
+analyzer cache schema to 1.216. Move the portable unchanged-attempt snapshots to
+1.216, recompute the `raw_json_placeholder_v1` artifact content commitment, then
+the dependent verify commitments and receipt byte hashes. Weak grip, unchanged
+movement, historical currentness, incomplete receipt status and fail-closed
+first-action routing remain unchanged. No other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.215 for item macros naming serde_json (#16388)
+
+An item-position macro whose tokens name `serde_json` now refuses bare
+`json!` forwarding credit, which bumps the analyzer cache schema to 1.215.
+Move the portable unchanged-attempt snapshots to 1.215, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.214 for bare imported logging macros (#16420)
+
+A helper wrapper that logs through a bare leveled macro imported from an
+audited tracing or log release now forwards its helper result, which bumps
+the analyzer cache schema to 1.214. Move the portable unchanged-attempt
+snapshots to 1.214, recompute the `raw_json_placeholder_v1` artifact
+content commitment, then the dependent verify commitments and receipt byte
+hashes. Weak grip, unchanged movement, historical currentness, incomplete
+receipt status and fail-closed first-action routing remain the same. No
+other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.213 for type-parameter-shadowed helpers (#12891)
+
+A helper whose every call to a name is qualified by its own type parameter no
+longer credits the same-spelled module function, which bumps the analyzer cache
+schema to 1.213. Move the portable unchanged-attempt snapshots to 1.213,
+recompute the `raw_json_placeholder_v1` artifact content commitment, then the
+dependent verify commitments and receipt byte hashes. Weak grip, unchanged
+movement, historical currentness, incomplete receipt status and fail-closed
+first-action routing remain unchanged. No other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.212 for block arms that read a parameter (#10357)
+
+A comma-less match block arm in a helper wrapper that only reads the
+wrapper's parameter no longer reads as rebinding it, which bumps the
+analyzer cache schema to 1.212. Move the portable unchanged-attempt
+snapshots to 1.212, recompute the `raw_json_placeholder_v1` artifact
+content commitment, then the dependent verify commitments and receipt byte
+hashes. Weak grip, unchanged movement, historical currentness, incomplete
+receipt status and fail-closed first-action routing remain the same. No
+other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.211 for imported anyhow! wrappers (#10357)
+
+A helper wrapper that calls bare `anyhow!` imported by a verified, audited
+`use anyhow::anyhow;` now forwards its helper result, which bumps the
+analyzer cache schema to 1.211. Move the portable unchanged-attempt
+snapshots to 1.211, recompute the `raw_json_placeholder_v1` artifact
+content commitment, then the dependent verify commitments and receipt byte
+hashes. Weak grip, unchanged movement, historical currentness, incomplete
+receipt status and fail-closed first-action routing remain the same. No
+other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.210 for imported json! wrappers (#10357)
+
+A helper wrapper that calls bare `json!` imported by a verified, audited
+`use serde_json::json;` now forwards its helper result, which bumps the
+analyzer cache schema to 1.210. Move the portable unchanged-attempt
+snapshots to 1.210, recompute the `raw_json_placeholder_v1` artifact
+content commitment, then the dependent verify commitments and receipt byte
+hashes. Weak grip, unchanged movement, historical currentness, incomplete
+receipt status and fail-closed first-action routing remain the same. No
+other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.209 for standard trait rivals (#16040)
+
+A `&self` or `&mut self` trait impl method on the text receiver path is now
+name-only when a standard trait's method of the name comes at an earlier
+probing step, which bumps the analyzer cache schema to 1.209. Move the portable unchanged-attempt snapshots to 1.209,
+recompute the `raw_json_placeholder_v1` artifact content commitment, then the
+dependent verify commitments and receipt byte hashes. Weak grip, unchanged
+movement, historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.208 for audited value-macro wrappers (#10357)
+
+A helper wrapper that builds a value through a path-qualified
+`anyhow::anyhow!` or `serde_json::json!` of an audited release now forwards
+its helper result, which bumps the analyzer cache schema to 1.208. Move the
+portable unchanged-attempt snapshots to 1.208, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is regenerated.
+
 ## Pending — corpus cache generation 1.207 for constructed trait receivers (#15956, #15428)
 
 A trait impl method on a receiver built by an indexed constructor now relates
@@ -1856,3 +2048,25 @@ Command:
 
 Updated:
 - `expected/sarif.json`
+
+## Pending — boundary_gap (40)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — boundary_gap (41)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
