@@ -1473,9 +1473,15 @@ where
     let mut owners: BTreeMap<PathBuf, Option<PathBuf>> = BTreeMap::new();
     for file in files {
         let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        owners
-            .entry(directory)
-            .or_insert_with(|| owning_package_dir(workspace_root, &workspace_root.join(file)));
+        owners.entry(directory).or_insert_with(|| {
+            // A layout guess without a manifest (`engine/src/` with no
+            // `engine/Cargo.toml`) names no targets; the manifest that
+            // does is the nearest one above.
+            let anchored = workspace_root.join(file);
+            owning_package_dir(workspace_root, &anchored)
+                .filter(|dir| dir.join("Cargo.toml").is_file())
+                .or_else(|| nearest_manifest_dir(workspace_root, &anchored))
+        });
     }
     let packages: BTreeSet<PathBuf> = owners.into_values().flatten().collect();
     let mut roots = BTreeSet::new();

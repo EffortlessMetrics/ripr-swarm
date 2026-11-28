@@ -515,6 +515,12 @@ impl MacroVisibility {
     fn crate_root(&self, file: &Path) -> Option<PathBuf> {
         let mut current = file.to_path_buf();
         for _ in 0..=CRATE_ROOT_DEPTH {
+            // A manifest-named root is a crate of its own; one that a file
+            // may also declare as a module is compiled in two crates, whose
+            // macros differ, so its crate is unknown.
+            if self.declared_roots.contains(&current) {
+                return (!self.may_be_declared(&current)).then_some(current);
+            }
             // A declaration decides first: `src/commands/build.rs` declared
             // by `mod build;` is a module, not a crate root.
             match self.parent(&current) {
@@ -664,6 +670,12 @@ impl MacroVisibility {
         let Some((parent, offset)) = self.parent(file) else {
             return;
         };
+        // A manifest-named root that a module also declares sees the
+        // parent's macros only in that other crate.
+        if self.declared_roots.contains(file) {
+            walk.refused = true;
+            return;
+        }
         if depth >= MAX_DEPTH {
             walk.refused = true;
             return;
@@ -822,12 +834,13 @@ impl MacroVisibility {
     /// so the answer never recurses through `child_file`. Only `false`
     /// confirms a root-directory file as a crate root.
     fn may_be_declared(&self, file: &Path) -> bool {
-        // `src/bin/build.rs` or `src/bin/main.rs` has no module identity of
-        // its own, but a sibling's `mod build;` can still name it.
+        // `src/bin/build.rs` or `src/bin/main.rs`, or a manifest-named
+        // `lib.rs`/`main.rs`, has no module identity of its own, but a
+        // sibling's `mod build;` or a `#[path]` can still name it.
         let Some((name, location)) = module_identity(file).or_else(|| {
-            let directory = file
-                .parent()
-                .filter(|directory| is_root_directory(directory))?;
+            let directory = file.parent().filter(|directory| {
+                is_root_directory(directory) || self.declared_roots.contains(file)
+            })?;
             let stem = file.file_stem()?.to_str()?;
             Some((stem.to_string(), directory.to_path_buf()))
         }) else {

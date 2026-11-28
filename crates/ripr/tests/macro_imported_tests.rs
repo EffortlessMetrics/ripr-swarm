@@ -664,6 +664,18 @@ fn a_table_in_a_manifest_named_root_reads_like_the_hand_written_test() -> Result
             ],
         ),
         (
+            // `engine/src/` has no manifest of its own: the root one names it.
+            "test target under a nested src",
+            vec![
+                ("engine/src/suite.rs", rows.clone()),
+                ("engine/src/common.rs", TABLE.to_string()),
+                (
+                    "Cargo.toml",
+                    manifest("test", "suite", "engine/src/suite.rs"),
+                ),
+            ],
+        ),
+        (
             "binary target",
             vec![
                 ("tools/gen.rs", tool_rows.clone()),
@@ -687,41 +699,70 @@ fn a_table_in_a_manifest_named_root_reads_like_the_hand_written_test() -> Result
 
     // The path route needs the named root to be its own crate: the export
     // in `integration/common.rs` is `crate::gate_table` there.
-    let path_files = |extra: Vec<(&'static str, String)>| {
+    let path_files = |root: &'static str, manifest: String, extra: Vec<(&'static str, String)>| {
         let mut files = vec![
-            (
-                "integration/suite.rs",
-                "mod common;\nmod cases;\n".to_string(),
-            ),
+            (root, "mod common;\nmod cases;\n".to_string()),
             ("integration/common.rs", exported_table()),
             (
                 "integration/cases.rs",
                 format!("{USE_GATE}use crate::gate_table;\n{BOUNDARY_ROWS}"),
             ),
-            ("Cargo.toml", suite.clone()),
+            ("Cargo.toml", manifest),
         ];
         files.extend(extra);
         files
     };
-    let by_path = TempRepo::create(&path_files(Vec::new()))?.predicate()?;
-    assert_eq!(by_path.class, ExposureClass::Exposed, "{by_path:?}");
-    // Another file declaring it as a module, or mounting it with `#[path]`,
-    // leaves its crate unknown.
-    for (label, extra) in [
+    let main_suite = manifest("test", "suite", "integration/main.rs");
+    for (root, manifest) in [
+        ("integration/suite.rs", suite.clone()),
+        ("integration/main.rs", main_suite.clone()),
+    ] {
+        let by_path = TempRepo::create(&path_files(root, manifest, Vec::new()))?.predicate()?;
+        assert_eq!(by_path.class, ExposureClass::Exposed, "{root}: {by_path:?}");
+    }
+    // Another file declaring it as a module, also another named root, or
+    // mounting it with `#[path]`, leaves its crate unknown. A named
+    // `main.rs` has no module name, yet a `#[path]` can still mount it.
+    let two_targets =
+        format!("{suite}\n[[bin]]\nname = \"driver\"\npath = \"integration/driver.rs\"\n");
+    for (label, root, manifest, extra) in [
         (
             "declared as a module",
+            "integration/suite.rs",
+            suite.clone(),
             ("integration/mod.rs", "mod suite;\n"),
         ),
         (
+            "declared by another named root",
+            "integration/suite.rs",
+            two_targets.clone(),
+            ("integration/driver.rs", "mod suite;\nfn main() {}\n"),
+        ),
+        (
             "mounted by path",
+            "integration/suite.rs",
+            suite.clone(),
             (
                 "tests/other.rs",
                 "#[path = \"../integration/suite.rs\"]\nmod mounted;\n",
             ),
         ),
+        (
+            "named main.rs mounted by path",
+            "integration/main.rs",
+            main_suite.clone(),
+            (
+                "tests/other.rs",
+                "#[path = \"../integration/main.rs\"]\nmod mounted;\n",
+            ),
+        ),
     ] {
-        let refused =
-            TempRepo::create(&path_files(vec![(extra.0, extra.1.to_string())]))?.predicate()?;
+        let refused = TempRepo::create(&path_files(
+            root,
+            manifest,
+            vec![(extra.0, extra.1.to_string())],
+        ))?
+        .predicate()?;
         assert!(refused.related_tests.is_empty(), "{label}: {refused:?}");
         assert_ne!(
             refused.class,
