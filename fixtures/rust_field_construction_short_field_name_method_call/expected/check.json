@@ -48,12 +48,12 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_reports_y", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: y: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches constructed field: y: 1 (line 14)", "related test src/lib.rs:22 shift_reports_y uses strong exact value oracle: assert_eq!(origin_shift(3).y(), 7);", "source assertion argument value 7 at line 23", "source function argument value dx = 3 at line 23", "missing discriminator y: 1: No field-value assertion observes the constructed field: y: 1"],
+      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_reports_y", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: y: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches constructed field: y: 1 (line 14)", "related test src/lib.rs:22 shift_reports_y uses strong exact value oracle: assert_eq!(origin_shift(3).y(), 7);", "source assertion argument value 7 at line 23", "source function argument value dx = 3 at line 23"],
       "flow_sinks": [
         {"kind":"struct_field","text":"y: 1","line":14}
       ],
       "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: y: 1", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach origin_shift: shift_reports_y"],
-      "missing": ["Missing check value: y: 1", "No strong discriminator was detected"],
+      "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
         "23": "assert_eq!(origin_shift(3).y(), 7);"
       },
@@ -71,11 +71,6 @@
           }
         ],
         "missing_discriminators": [
-          {
-            "value": "y: 1",
-            "reason": "No field-value assertion observes the constructed field: y: 1",
-            "flow_sink": {"kind":"struct_field","text":"y: 1","line":14}
-          }
         ]
       },
       "observed_values": [
@@ -91,11 +86,6 @@
         }
       ],
       "missing_discriminators": [
-        {
-          "value": "y: 1",
-          "reason": "No field-value assertion observes the constructed field: y: 1",
-          "flow_sink": {"kind":"struct_field","text":"y: 1","line":14}
-        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -108,15 +98,15 @@
           "oracle": "assert_eq!(origin_shift(3).y(), 7);",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
-          "miss": "missing_exact_assertion",
-          "why": "no assertion pins `y: 1`"
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "Strengthen the related assertion so it discriminates the changed behavior.",
-      "suggested_next_action": "Strengthen the related assertion so it discriminates the changed behavior.",
+      "recommended_next_step": "The related test `shift_reports_y` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts includes the changed field. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert that field's exact value.",
+      "suggested_next_action": "The related test `shift_reports_y` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts includes the changed field. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert that field's exact value.",
       "language": "rust",
       "source_currentness": "candidate_current"
     },

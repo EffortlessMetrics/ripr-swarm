@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_field_construction_short_field_name_method_call (2)
+
+Reason:
+RIPR-SPEC-0001: re-bless #15274 fixture after merging main's summary wording; method_call reading scoped to the short-field path
+
+Command:
+`cargo xtask goldens bless rust_field_construction_short_field_name_method_call --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
