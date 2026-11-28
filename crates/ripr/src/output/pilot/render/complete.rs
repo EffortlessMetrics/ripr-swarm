@@ -76,7 +76,13 @@ pub(crate) fn render_pilot_summary_json(
     classified: &[ClassifiedSeam],
     context: PilotSummaryContext<'_>,
 ) -> String {
-    render_pilot_summary_json_with_start(classified, context, &RepairStartObservation::default())
+    let ranked = ranked_top(classified, context.max_seams.max(1), context);
+    render_pilot_summary_json_with_start(
+        classified,
+        context,
+        &ranked,
+        &RepairStartObservation::default(),
+    )
 }
 
 /// Every complete pilot surface, rendered from one observation of the top
@@ -96,10 +102,14 @@ pub(crate) fn render_pilot_summaries(
     context: PilotSummaryContext<'_>,
     observe_premise: bool,
 ) -> PilotSummaries {
-    let observation = observe_repair_start(classified, context, observe_premise);
-    let (markdown, terminal) = render_pilot_human_summaries_from(classified, context, &observation);
+    // One ranking for every surface: `top_actionable_seams` truncates after
+    // it sorts, so each surface's shorter list is a prefix of this one.
+    let ranked = ranked_top(classified, context.max_seams.max(1), context);
+    let observation = observe_repair_start(&ranked, context, observe_premise);
+    let (markdown, terminal) =
+        render_pilot_human_summaries_from(classified, context, &ranked, &observation);
     PilotSummaries {
-        json: render_pilot_summary_json_with_start(classified, context, &observation),
+        json: render_pilot_summary_json_with_start(classified, context, &ranked, &observation),
         markdown,
         terminal,
     }
@@ -108,10 +118,11 @@ pub(crate) fn render_pilot_summaries(
 fn render_pilot_summary_json_with_start(
     classified: &[ClassifiedSeam],
     context: PilotSummaryContext<'_>,
+    ranked: &[&ClassifiedSeam],
     observation: &RepairStartObservation,
 ) -> String {
     let actionable_total = actionable_total(classified);
-    let top = ranked_top(classified, context.max_seams, context);
+    let top = &ranked[..ranked.len().min(context.max_seams)];
     let commands = PilotCommands::new(context);
 
     let mut out = String::new();
@@ -519,8 +530,9 @@ pub(crate) fn render_pilot_human_summaries_with_premise(
     context: PilotSummaryContext<'_>,
     observe_premise: bool,
 ) -> (String, String) {
-    let observation = observe_repair_start(classified, context, observe_premise);
-    render_pilot_human_summaries_from(classified, context, &observation)
+    let ranked = ranked_top(classified, context.max_seams.max(1), context);
+    let observation = observe_repair_start(&ranked, context, observe_premise);
+    render_pilot_human_summaries_from(classified, context, &ranked, &observation)
 }
 
 /// One observation of the top seam's repair-start prerequisites, shared by
@@ -535,12 +547,11 @@ struct RepairStartObservation {
 }
 
 fn observe_repair_start(
-    classified: &[ClassifiedSeam],
+    ranked: &[&ClassifiedSeam],
     context: PilotSummaryContext<'_>,
     observe_premise: bool,
 ) -> RepairStartObservation {
-    let top = ranked_top(classified, context.max_seams.max(1), context);
-    let Some(entry) = top.first().copied() else {
+    let Some(entry) = ranked.first().copied() else {
         return RepairStartObservation::default();
     };
     let target = uncommitted_inline_target(context.root, entry);
@@ -559,9 +570,9 @@ fn observe_repair_start(
 fn render_pilot_human_summaries_from(
     classified: &[ClassifiedSeam],
     context: PilotSummaryContext<'_>,
+    top: &[&ClassifiedSeam],
     observation: &RepairStartObservation,
 ) -> (String, String) {
-    let top = ranked_top(classified, context.max_seams.max(1), context);
     let terminal_top = &top[..top.len().min(1)];
     let markdown_top = &top[..top.len().min(context.max_seams)];
     let prerequisite = RepairPrerequisite {
@@ -729,9 +740,18 @@ fn unsafe_commit_step(
         .map(|(file, _)| file.as_str())
         .collect();
     let all: Vec<&str> = hazards.iter().map(|(file, _)| file.as_str()).collect();
+    // Each form is read-only. Untracked files appear in no cached diff, so a
+    // mix of untracked and staged files reads `status -v`, which prints the
+    // staged diff and names the untracked files in one command.
     let inspect = if staged.is_empty() {
         format!(
             "git -C {} --literal-pathspecs status --short -- {}",
+            shell_arg(&root_display),
+            quoted(&all)
+        )
+    } else if staged.len() != all.len() {
+        format!(
+            "git -C {} --literal-pathspecs status -v -- {}",
             shell_arg(&root_display),
             quoted(&all)
         )
@@ -3336,5 +3356,22 @@ mod start_step_tests {
         assert!(inspect.ends_with(" --literal-pathspecs status --short -- src/new.rs"));
         assert!(advisory.contains("`src/new.rs` is untracked"), "{advisory}");
         assert!(!advisory.contains("staged changes"), "{advisory}");
+        // A mix inspects every unsafe file in one read-only command: the
+        // cached diff alone would leave the untracked file out.
+        let mixed = super::unsafe_commit_step(
+            root,
+            &[
+                ("src/lib.rs".to_string(), Hazard::StagedDiffers),
+                ("src/new.rs".to_string(), Hazard::Untracked),
+            ],
+        );
+        let inspect = match &mixed {
+            StartStep::UnsafeCommit { inspect, .. } => inspect.as_str(),
+            _ => "",
+        };
+        assert!(
+            inspect.ends_with(" --literal-pathspecs status -v -- src/lib.rs src/new.rs"),
+            "{inspect}"
+        );
     }
 }

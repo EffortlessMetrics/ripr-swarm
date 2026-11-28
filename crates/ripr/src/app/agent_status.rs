@@ -1633,21 +1633,15 @@ pub(crate) fn pilot_select_command(root: &str) -> String {
 /// verbatim. Pilot fills `next.repair_command` only past the repair-packet
 /// flip, so status repeats that decision instead of re-deriving it. A missing,
 /// unreadable, `null`, or non-repair value leaves status on `select_seam`.
-/// A start pilot withheld from `next.repair_command` over its dirty premise
-/// (#16409) is still that seam's start: the premise is state-dependent and
-/// the start re-checks it, as [`RepairStartGate`] leaves it to, so status
-/// reads it from `next.repair_start_premise.withheld_repair_command`.
+/// A start pilot withheld over its dirty premise (#16409) is never read here:
+/// pilot's own gate refused it, so status does not offer it as runnable
+/// ([`pilot_withheld_repair_start`] names why instead).
 fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
     let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let command = summary
         .pointer("/next/repair_command")
         .and_then(Value::as_str)
-        .or_else(|| {
-            summary
-                .pointer("/next/repair_start_premise/withheld_repair_command")
-                .and_then(Value::as_str)
-        })
         .filter(|command| command.starts_with("ripr agent repair "))
         .map(str::to_string)?;
     // Pilot records `next.repair_command` for its first ranked seam, so that
@@ -1657,6 +1651,47 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
         .and_then(Value::as_str)
         .map(str::to_string);
     Some(PilotRepairStart { command, seam_id })
+}
+
+/// The warning for a repair start the last `ripr pilot` run withheld over its
+/// dirty premise (#16409): `next.repair_command` is `null` and
+/// `next.repair_start_premise.state` withholds the start. Status repeats
+/// pilot's decision and never the withheld start. For `commit_required` it
+/// names the commit prerequisite pilot printed, then a pilot rerun, which
+/// records the start once the premise is clean. `None` for any other summary,
+/// including `no_known_block` and `not_observed`, whose start stays in
+/// `next.repair_command`.
+fn pilot_withheld_repair_start(root: &Path) -> Option<AgentStatusWarning> {
+    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let summary = serde_json::from_str::<Value>(&text).ok()?;
+    if !summary
+        .pointer("/next/repair_command")
+        .is_some_and(Value::is_null)
+    {
+        return None;
+    }
+    let premise = summary.pointer("/next/repair_start_premise")?;
+    let text_field = |name: &str| premise.get(name).and_then(Value::as_str);
+    let state = text_field("state")?;
+    let message = match state {
+        "commit_required" => {
+            let commit = text_field("commit_prerequisite_command")
+                .filter(|commit| commit.starts_with("git -C "))?;
+            format!(
+                "the last `ripr pilot` run withheld its repair start until your uncommitted changes are committed: run `{commit}`, then rerun `ripr pilot` to record the start"
+            )
+        }
+        "path_commit_unsafe" | "start_withheld" | "premise_unknown" => {
+            let advisory = text_field("advisory")?;
+            format!("the last `ripr pilot` run withheld its repair start: {advisory}")
+        }
+        _ => return None,
+    };
+    Some(AgentStatusWarning {
+        kind: "pilot_repair_start_premise_withheld".to_string(),
+        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+        message,
+    })
 }
 
 /// The repair start `ripr pilot` recorded and the seam it was recorded for.
@@ -2357,6 +2392,10 @@ fn legacy_next_command(
                         .to_string(),
                 command,
             });
+        }
+        if let Some(withheld) = pilot_withheld_repair_start(root) {
+            warnings.push(withheld);
+            return None;
         }
         if pilot_found_no_repair_target(root) {
             warnings.push(AgentStatusWarning {
@@ -7227,16 +7266,78 @@ mod tests {
         assert_eq!(next.command, command);
         assert_eq!(next.artifact, PILOT_SUMMARY_ARTIFACT);
 
-        // #16409: a start pilot withheld over its dirty premise is still the
-        // seam's start; status keeps repeating it, as before the field.
+        // #16409: a start pilot withheld over its dirty premise is never
+        // offered as runnable; status names pilot's reason instead (and, for
+        // `commit_required`, the commit prerequisite), not "no repair target".
+        let commit = "git -C . --literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
+        let advisory = "no repair start offered: no commit ripr can print records your files as they are: `src/lib.rs` has staged changes that differ from its working copy";
+        for (state, prerequisite, expected) in [
+            ("commit_required", Some(commit), commit),
+            ("path_commit_unsafe", None, advisory),
+            ("start_withheld", None, advisory),
+            ("premise_unknown", None, advisory),
+        ] {
+            write_file(
+                &root.join(PILOT_SUMMARY_ARTIFACT),
+                &serde_json::json!({
+                    "status": "complete",
+                    "top_actionable_seams": [{"seam_id": "8f7fa8644fd12280"}],
+                    "next": {
+                        "repair_start_premise": {
+                            "state": state,
+                            "commit_prerequisite_command": prerequisite,
+                            "advisory": (state != "commit_required").then_some(advisory),
+                            "withheld_repair_command": command,
+                        },
+                        "repair_command": null,
+                    }
+                })
+                .to_string(),
+            )?;
+            let report = build_agent_status_report(&root, Path::new("."));
+            assert_eq!(
+                report.next_command, None,
+                "{state}: {:?}",
+                report.next_command
+            );
+            let warning = report
+                .warnings
+                .iter()
+                .find(|warning| warning.kind == "pilot_repair_start_premise_withheld")
+                .ok_or_else(|| {
+                    format!(
+                        "{state}: expected a withheld warning: {:?}",
+                        report.warnings
+                    )
+                })?;
+            assert!(
+                warning.message.contains(expected),
+                "{state}: {}",
+                warning.message
+            );
+            assert!(
+                !warning.message.contains("ripr agent repair"),
+                "{state}: the withheld start is not offered: {}",
+                warning.message
+            );
+            assert!(
+                !report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.kind == "pilot_found_no_repair_target"),
+                "{state}: {:?}",
+                report.warnings
+            );
+            let rendered = render_agent_status_markdown(&report);
+            assert!(!rendered.contains(command), "{state}: {rendered}");
+        }
+        // Negative: `no_known_block` keeps the start in `repair_command`, and
+        // status repeats it unchanged.
         write_file(
             &root.join(PILOT_SUMMARY_ARTIFACT),
             &serde_json::json!({"next": {
-                "repair_start_premise": {
-                    "state": "commit_required",
-                    "withheld_repair_command": command,
-                },
-                "repair_command": null,
+                "repair_start_premise": {"state": "no_known_block"},
+                "repair_command": command,
             }})
             .to_string(),
         )?;
@@ -7247,6 +7348,14 @@ mod tests {
             .ok_or_else(|| "expected a next command".to_string())?;
         assert_eq!(next.step, "repair_attempt_before");
         assert_eq!(next.command, command);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.kind == "pilot_repair_start_premise_withheld"),
+            "{:?}",
+            report.warnings
+        );
 
         write_file(
             &root.join(PILOT_SUMMARY_ARTIFACT),

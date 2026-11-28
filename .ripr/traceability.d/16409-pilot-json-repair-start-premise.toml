@@ -11,6 +11,8 @@ tests = [
   "crates/ripr/tests/check_repair_agree.rs::pilot_json_withholds_a_repair_start_its_premise_refuses",
   "crates/ripr/tests/check_repair_agree.rs::pilot_json_never_calls_an_unreadable_premise_clean",
   "crates/ripr/tests/check_repair_agree.rs::pilot_never_prints_a_commit_over_a_staged_inline_target",
+  "crates/ripr/tests/check_repair_agree.rs::pilot_reads_staged_modes_and_intent_to_add_before_printing_a_commit",
+  "crates/ripr/tests/check_repair_agree.rs::agent_status_never_offers_a_start_pilot_withheld",
   "crates/ripr/src/output/pilot/render/complete.rs::repair_start_gate_reads_each_observation_without_calling_unknown_clean",
 ]
 code = [

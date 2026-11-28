@@ -870,6 +870,28 @@ struct PathCopies {
     /// `None` for a path the index does not carry; `Err` when `ls-files`
     /// failed.
     index: Result<Option<String>, ()>,
+    /// The entry modes a path commit compares, or `Err` when Git could not
+    /// report them (#16409).
+    entry: Result<EntryFacts, ()>,
+}
+
+/// What Git keeps beside a path's blob ids that `git commit -- <path>` also
+/// replaces (#16409, checked with git 2.43): the entry modes, and whether
+/// the index entry is only an intent-to-add placeholder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EntryFacts {
+    /// HEAD's mode for the path (`100644`, `100755`).
+    committed_mode: Option<String>,
+    /// The index entry's mode.
+    index_mode: Option<String>,
+    /// The mode the path commit records: the worktree's executable bit when
+    /// `core.filemode` is true, else HEAD's mode (`100644` for a new path),
+    /// so a staged `--chmod` the worktree lacks is lost either way.
+    recorded_mode: Option<String>,
+    /// `git add -N`: the index carries the path with no staged content
+    /// (status `.A`), so the commit records the worktree copy and loses
+    /// nothing.
+    intent_to_add: bool,
 }
 
 /// Read `path`'s copies at the exact top-level `root` and `head`. `None` when
@@ -902,32 +924,137 @@ fn path_copies(root: &Path, head: &str, path: &str) -> Option<PathCopies> {
     };
     // Empty output means the path is not in the index (a staged deletion or
     // an untracked file).
-    let index = git_text(
+    let stage = git_text(
         root,
         &["--literal-pathspecs", "ls-files", "--stage", "--", path],
     )
-    .map(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string))
     .map_err(|_unreadable| ());
+    let index = stage
+        .clone()
+        .map(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string));
+    let index_mode = stage
+        .as_ref()
+        .ok()
+        .and_then(|entry| entry.split_ascii_whitespace().next().map(str::to_string));
+    let committed_mode = (!listing.is_empty())
+        .then(|| listing.split_ascii_whitespace().next().map(str::to_string))
+        .flatten();
+    let entry = entry_facts(root, path, committed_mode, index_mode);
     Some(PathCopies {
         committed,
         worktree,
         index,
+        entry,
+    })
+}
+
+/// Read [`EntryFacts`] for `path` from `git status --porcelain=v2` (which
+/// reports the worktree mode under `core.filemode` and marks an
+/// intent-to-add entry `.A`) and `core.filemode`. `--no-optional-locks`
+/// keeps the read from refreshing the index.
+fn entry_facts(
+    root: &Path,
+    path: &str,
+    committed_mode: Option<String>,
+    index_mode: Option<String>,
+) -> Result<EntryFacts, ()> {
+    let filemode = git_text(
+        root,
+        &[
+            "config",
+            "--type=bool",
+            "--default",
+            "true",
+            "--get",
+            "core.filemode",
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = git_bytes(
+        root,
+        &[
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=no",
+            "--",
+            path,
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = String::from_utf8(status).map_err(|_unreadable| ())?;
+    let mut intent_to_add = false;
+    let mut status_worktree_mode = None;
+    if let Some(record) = status.split('\0').find(|record| !record.is_empty()) {
+        let fields: Vec<&str> = record.splitn(9, ' ').collect();
+        match fields.first().copied() {
+            Some("1" | "2") => {
+                // `<kind> <XY> <sub> <mH> <mI> <mW> ...`
+                let (Some(xy), Some(mode)) = (fields.get(1), fields.get(5)) else {
+                    return Err(());
+                };
+                intent_to_add = *xy == ".A";
+                status_worktree_mode = Some((*mode).to_string());
+            }
+            Some("?") => {}
+            // Unmerged or unrecognised: no answer.
+            _ => return Err(()),
+        }
+    }
+    let recorded_mode = if filemode == "true" {
+        // No status line: the path is clean, so its worktree mode is the
+        // index mode.
+        status_worktree_mode.or_else(|| index_mode.clone())
+    } else {
+        Some(
+            committed_mode
+                .clone()
+                .unwrap_or_else(|| "100644".to_string()),
+        )
+    };
+    Ok(EntryFacts {
+        committed_mode,
+        index_mode,
+        recorded_mode,
+        intent_to_add,
     })
 }
 
 impl PathCopies {
     /// Why `git commit -- <path>` would not record these copies, if any.
     fn commit_hazard(&self) -> Option<PathCommitHazard> {
-        let Ok(index) = self.index.as_ref().map(Option::as_deref) else {
+        let (Ok(index), Ok(entry)) = (self.index.as_ref().map(Option::as_deref), &self.entry)
+        else {
             return Some(PathCommitHazard::Unverified);
         };
         let worktree = self.worktree.as_deref();
         let committed = self.committed.as_deref();
+        if entry.intent_to_add {
+            // Nothing is staged; the commit records the worktree copy.
+            return worktree.is_none().then_some(PathCommitHazard::Unverified);
+        }
         if index.is_none() && committed.is_none() {
             return worktree.map(|_| PathCommitHazard::Untracked);
         }
-        path_commit_unsafe(committed, worktree, index).then_some(PathCommitHazard::StagedDiffers)
+        // A copy is its mode with its blob: a staged `--chmod` is staged work.
+        path_commit_unsafe(
+            entry_copy(entry.committed_mode.as_deref(), committed),
+            entry_copy(entry.recorded_mode.as_deref(), worktree),
+            entry_copy(entry.index_mode.as_deref(), index),
+        )
+        .then_some(PathCommitHazard::StagedDiffers)
     }
+}
+
+/// One path copy as Git records it: its mode with its blob.
+fn entry_copy<'a>(
+    mode: Option<&'a str>,
+    blob: Option<&'a str>,
+) -> Option<(Option<&'a str>, &'a str)> {
+    blob.map(|blob| (mode, blob))
 }
 
 fn target_uncommitted(
@@ -1000,10 +1127,10 @@ pub(crate) fn path_commit_hazards(
 /// differs from the worktree is safe only when it still equals HEAD (there
 /// is no staged work to lose), and a path in neither HEAD nor the index is
 /// unknown to Git.
-fn path_commit_unsafe(
-    committed: Option<&str>,
-    worktree: Option<&str>,
-    index: Option<&str>,
+fn path_commit_unsafe<T: PartialEq>(
+    committed: Option<T>,
+    worktree: Option<T>,
+    index: Option<T>,
 ) -> bool {
     index != worktree && (index != committed || index.is_none())
 }
@@ -4701,6 +4828,7 @@ mod tests {
             committed: None,
             worktree: worktree.map(str::to_string),
             index: Ok(index.map(str::to_string)),
+            entry: Ok(EntryFacts::default()),
         };
         assert_eq!(copies(Some("w"), Some("w")).commit_hazard(), None, "A");
         assert_eq!(
@@ -4717,8 +4845,86 @@ mod tests {
             committed: Some("h".to_string()),
             worktree: Some("w".to_string()),
             index: Err(()),
+            entry: Ok(EntryFacts::default()),
         };
         assert_eq!(unread.commit_hazard(), Some(PathCommitHazard::Unverified));
+    }
+
+    /// #16409 (checked with git 2.43): a path commit records the mode Git
+    /// derives for the worktree, so a staged `--chmod` over the same bytes is
+    /// lost; an intent-to-add entry stages nothing, so its commit is safe.
+    #[test]
+    fn a_path_commit_hazard_reads_entry_modes_and_intent_to_add() {
+        let mode = |value: &str| Some(value.to_string());
+        let copies = |committed: Option<&str>, index: Option<&str>, entry: EntryFacts| PathCopies {
+            committed: committed.map(str::to_string),
+            worktree: Some("w".to_string()),
+            index: Ok(index.map(str::to_string)),
+            entry: Ok(entry),
+        };
+        let staged_chmod = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100755"),
+            recorded_mode: mode("100644"),
+            intent_to_add: false,
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), staged_chmod.clone()).commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "staged +x over the worktree's bytes"
+        );
+        let recorded = EntryFacts {
+            recorded_mode: mode("100755"),
+            ..staged_chmod
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), recorded).commit_hazard(),
+            None,
+            "the worktree carries the staged mode"
+        );
+        let worktree_chmod = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100644"),
+            recorded_mode: mode("100755"),
+            intent_to_add: false,
+        };
+        assert_eq!(
+            copies(Some("h"), Some("h"), worktree_chmod).commit_hazard(),
+            None,
+            "an unstaged chmod loses nothing staged"
+        );
+        let ita = EntryFacts {
+            index_mode: mode("100644"),
+            recorded_mode: mode("100644"),
+            intent_to_add: true,
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(None, Some("e69de"), ita.clone()).commit_hazard(),
+            None,
+            "intent-to-add"
+        );
+        assert_eq!(
+            copies(
+                None,
+                Some("e69de"),
+                EntryFacts {
+                    intent_to_add: false,
+                    ..ita
+                }
+            )
+            .commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "a staged empty file since edited (AM)"
+        );
+        let unread_entry = PathCopies {
+            entry: Err(()),
+            ..copies(Some("h"), Some("w"), EntryFacts::default())
+        };
+        assert_eq!(
+            unread_entry.commit_hazard(),
+            Some(PathCommitHazard::Unverified)
+        );
     }
 
     #[test]

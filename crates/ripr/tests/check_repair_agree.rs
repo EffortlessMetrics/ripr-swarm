@@ -3024,3 +3024,202 @@ fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #16409 (Devin on #16503, checked with git 2.43): a path commit records the
+/// mode Git derives for the worktree, so a staged `git add --chmod=+x` over the
+/// worktree's bytes would be lost, and pilot must not print that commit. An
+/// intent-to-add file (`git add -N`) stages nothing, so the commit naming it
+/// records it correctly and stays offered; a file staged empty and then
+/// edited (`AM`) stays unsafe.
+#[test]
+fn pilot_reads_staged_modes_and_intent_to_add_before_printing_a_commit() -> Result<(), String> {
+    const INLINE_OLD: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty > limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    const INLINE_NEW: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    const EXTRA: &str = "pub fn extra() -> u8 {\n    1\n}\n";
+    const HELPER: &str = "pub fn helper() -> u8 {\n    7\n}\n";
+    // HEAD has `INLINE_OLD` and `src/extra.rs`; the worktree carries the
+    // unstaged change to the inline target (a commit can record it).
+    let build = || -> Result<Repo, String> {
+        let repo = Repo::create_with_base_files(
+            INLINE_OLD,
+            INLINE_NEW,
+            "#[test]\nfn unrelated() {}\n",
+            false,
+            &[("src/extra.rs", EXTRA)],
+        )?;
+        repo.git(&["rm", "-q", "tests/t.rs"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "inline tests only"])?;
+        Ok(repo)
+    };
+
+    // A staged +x over edited bytes the worktree file carries without it.
+    let chmod = build()?;
+    chmod.write("src/extra.rs", "pub fn extra() -> u8 {\n    2\n}\n")?;
+    chmod.git(&["add", "--chmod=+x", "src/extra.rs"])?;
+    let stage = chmod.git_stdout(&["ls-files", "--stage", "--", "src/extra.rs"])?;
+    assert!(
+        stage.starts_with("100755 ")
+            && stage.contains(
+                chmod
+                    .git_stdout(&["hash-object", "--", "src/extra.rs"])?
+                    .trim()
+            ),
+        "precondition: only the mode is staged apart: {stage:?}"
+    );
+    let human = human_pilot(&chmod)?;
+    let json = pilot_json(&chmod)?;
+    assert_eq!(human.json["next"], json["next"], "chmod: one next block");
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "path_commit_unsafe", "chmod: {json}");
+    assert!(
+        json["next"]["repair_command"].is_null()
+            && premise["commit_prerequisite_command"].is_null()
+            && premise["files"] == serde_json::json!(["src/extra.rs"]),
+        "chmod: no commit and no start: {json}"
+    );
+    assert_eq!(
+        premise["inspect_command"],
+        format!(
+            "git -C {} --literal-pathspecs diff --cached -- src/extra.rs",
+            chmod.canonical_root()?
+        ),
+        "chmod: {json}"
+    );
+    for (surface, text) in [("terminal", &human.terminal), ("markdown", &human.markdown)] {
+        assert!(
+            !text.contains("--literal-pathspecs commit")
+                && !text.contains("ripr agent repair --root"),
+            "chmod: the {surface} prints no commit and no start:\n{text}"
+        );
+    }
+    assert_eq!(
+        chmod.git_stdout(&["ls-files", "--stage", "--", "src/extra.rs"])?,
+        stage,
+        "chmod: producing the output leaves the staged entry untouched"
+    );
+
+    // Intent-to-add: nothing is staged, so the commit stays offered.
+    let ita = build()?;
+    ita.write("src/helper.rs", HELPER)?;
+    ita.git(&["add", "-N", "src/helper.rs"])?;
+    let status = ita.git_stdout(&["status", "--porcelain=v2", "--", "src/helper.rs"])?;
+    assert!(
+        status.starts_with("1 .A "),
+        "precondition: intent-to-add: {status:?}"
+    );
+    let human = human_pilot(&ita)?;
+    let json = pilot_json(&ita)?;
+    assert_eq!(human.json["next"], json["next"], "ita: one next block");
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "commit_required", "ita: {json}");
+    let files = premise["files"]
+        .as_array()
+        .ok_or_else(|| format!("ita: files: {json}"))?;
+    assert!(
+        files.iter().any(|file| file == "src/helper.rs"),
+        "ita: the preflight names the intent-to-add file: {json}"
+    );
+    let commit = premise["commit_prerequisite_command"]
+        .as_str()
+        .ok_or_else(|| format!("ita: the shared commit is offered: {json}"))?;
+    assert!(commit.contains(" src/helper.rs"), "ita: {commit}");
+    assert!(
+        human.terminal.contains(commit) && human.markdown.contains(commit),
+        "ita: the human surfaces print the same commit:\n{}\n{}",
+        human.terminal,
+        human.markdown
+    );
+
+    // Control: a file staged empty and then edited (`AM`) loses the staged
+    // copy to a path commit.
+    let empty = build()?;
+    empty.write("src/helper.rs", "")?;
+    empty.git(&["add", "src/helper.rs"])?;
+    empty.write("src/helper.rs", HELPER)?;
+    let status = empty.git_stdout(&["status", "--porcelain", "--", "src/helper.rs"])?;
+    assert!(
+        status.starts_with("AM "),
+        "precondition: staged empty, then edited: {status:?}"
+    );
+    let json = pilot_json(&empty)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(
+        premise["state"], "path_commit_unsafe",
+        "staged empty: {json}"
+    );
+    assert_eq!(
+        premise["files"],
+        serde_json::json!(["src/helper.rs"]),
+        "staged empty: {json}"
+    );
+    Ok(())
+}
+
+/// #16409 (review 6100276783): `ripr agent status` repeats pilot's recorded
+/// start, never one pilot withheld over its dirty premise. A staged-apart
+/// production file (`path_commit_unsafe`) leaves status with no next command
+/// and pilot's own reason; once the change is committed (`no_known_block`)
+/// status offers the start pilot recorded.
+#[test]
+fn agent_status_never_offers_a_start_pilot_withheld() -> Result<(), String> {
+    let repo = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    repo.write("src/lib.rs", &format!("{CONST_NEW}// staged\n"))?;
+    repo.git(&["add", "src/lib.rs"])?;
+    repo.write("src/lib.rs", &format!("{CONST_NEW}// worktree\n"))?;
+    let status_json = || -> Result<serde_json::Value, String> {
+        let text = repo.ripr(&["agent", "status", "--root", ".", "--json"])?;
+        serde_json::from_str(&text).map_err(|e| format!("status json: {e}\n{text}"))
+    };
+
+    let json = pilot_json(&repo)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "path_commit_unsafe", "{json}");
+    let withheld = premise["withheld_repair_command"]
+        .as_str()
+        .ok_or_else(|| format!("pilot records the withheld start: {json}"))?
+        .to_string();
+    let advisory = premise["advisory"]
+        .as_str()
+        .ok_or_else(|| format!("an advisory: {json}"))?
+        .to_string();
+    let status = status_json()?;
+    assert!(status["next_command"].is_null(), "{status}");
+    let warnings = status["warnings"]
+        .as_array()
+        .ok_or_else(|| format!("warnings: {status}"))?;
+    let warning = warnings
+        .iter()
+        .find(|warning| warning["kind"] == "pilot_repair_start_premise_withheld")
+        .ok_or_else(|| format!("a withheld-premise warning: {status}"))?;
+    let message = warning["message"].as_str().unwrap_or_default();
+    assert!(message.contains(&advisory), "{message}");
+    assert!(
+        !status.to_string().contains(&withheld),
+        "status never offers the withheld start: {status}"
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| warning["kind"] == "pilot_found_no_repair_target"),
+        "{status}"
+    );
+
+    // Negative: committed, the premise names nothing and status repeats
+    // the start pilot recorded.
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "commit the change"])?;
+    let json = pilot_json(&repo)?;
+    assert_eq!(
+        json["next"]["repair_start_premise"]["state"], "no_known_block",
+        "{json}"
+    );
+    let start = json["next"]["repair_command"]
+        .as_str()
+        .ok_or_else(|| format!("a recorded start: {json}"))?;
+    let status = status_json()?;
+    assert_eq!(
+        status["next_command"]["step"], "repair_attempt_before",
+        "{status}"
+    );
+    assert_eq!(status["next_command"]["command"], start, "{status}");
+    Ok(())
+}

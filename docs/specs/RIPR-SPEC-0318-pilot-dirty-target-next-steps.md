@@ -211,9 +211,13 @@ ahead of `next.repair_command`:
   `ripr pilot` command always observes.
 
 A top seam with no repair start writes no `repair_start_premise`, and the
-partial (timeout) summary is unchanged. `ripr agent status` repeats a
-withheld start from `withheld_repair_command`, because the premise is
-state-dependent and the start re-checks it (`RepairStartGate`).
+partial (timeout) summary is unchanged. `ripr agent status` never offers
+`withheld_repair_command` as runnable. For a withholding state its
+`next_command` is `null`, and the `pilot_repair_start_premise_withheld`
+warning repeats pilot's reason. For `commit_required` that is the commit
+prerequisite, then a pilot rerun that records the start. `no_known_block`
+and `not_observed` keep the start in `repair_command`, which status repeats
+as before.
 
 ### Rule 5: a path commit never replaces staged work
 
@@ -223,10 +227,18 @@ from HEAD (`git status` `MM` or `AM`), the commit replaces the staged work
 with the worktree copy. When the worktree copy matches HEAD (an index-only
 change), it commits nothing for that path. For an untracked file it fails
 with "pathspec did not match". An added file whose staged copy equals its
-worktree copy (`A`) commits correctly.
+worktree copy (`A`) commits correctly. The entry mode is part of the copy:
+the commit records the worktree's executable bit when `core.filemode` is
+true and HEAD's mode (`100644` for a new file) when it is false, so a
+staged `git add --chmod=+x` over the worktree's bytes is lost (checked with
+git 2.43, both settings). An intent-to-add entry (`git add -N`, status
+`.A`) stages nothing; its commit records the worktree copy, so it is not a
+hazard. A file staged empty and then edited (`AM`) still is.
 
 The edit cage reads each path's HEAD, worktree and index copies once
-(`path_copies`) and reports a `PathCommitHazard`: `staged_differs`,
+(`path_copies`, with their modes and the intent-to-add flag from
+`git --no-optional-locks status --porcelain=v2` and `core.filemode`) and
+reports a `PathCommitHazard`: `staged_differs`,
 `untracked`, or `unverified` when the copies cannot be read. The held inline
 target uses `inline_target_uncommitted`, from the same probes as
 `inline_target_is_uncommitted`. Every premise file uses
@@ -240,8 +252,11 @@ no repair start offered: no commit ripr can print records your files as they are
 ```
 
 Each file gets its own reason. An untracked file "is untracked (a commit
-naming it would fail)", and when every file is untracked the inspect command
-is `git -C <root> --literal-pathspecs status --short -- <files>`. The JSON
+naming it would fail)". When every file is untracked the inspect command
+is `git -C <root> --literal-pathspecs status --short -- <files>`, and for a
+mix of untracked and staged files it is `git -C <root> --literal-pathspecs
+status -v -- <files>`, which prints the staged diff and names the untracked
+files. The JSON
 reads `path_commit_unsafe`. Pilot never writes the index. `ripr check` and
 the editor print the same shared commit without this check; that is tracked
 in #16518.
@@ -392,8 +407,9 @@ in #16518.
   `PathCommitHazard`, `path_copies`, `path_commit_hazards`,
   `path_commit_unsafe`.
 - `crates/ripr/src/app/repair_attempt/mod.rs`: `seam_start_dirty_premise`.
-- `crates/ripr/src/app/agent_status.rs`: `pilot_repair_command` reads a
-  withheld start.
+- `crates/ripr/src/app/agent_status.rs`: `pilot_withheld_repair_start`
+  (the withheld-premise warning; `pilot_repair_command` reads only
+  `next.repair_command`).
 - `crates/ripr/src/edit_cage/mod.rs`: `enclosing_git_top_level_above`,
   `exact_git_top_level_above`.
 

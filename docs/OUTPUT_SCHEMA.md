@@ -16722,6 +16722,10 @@ Field contract:
   `multiple_open_repair_seams`, `repair_attempt_head_unknown`,
   `repair_attempt_baseline_ambiguous`, `repair_attempt_baseline_unavailable`,
   `pilot_found_no_repair_target`,
+  `pilot_repair_start_premise_withheld` (a complete pilot summary whose
+  `next.repair_start_premise.state` withheld the start, #16409: it repeats
+  pilot's reason, and for `commit_required` names the commit prerequisite
+  and a pilot rerun; the withheld start is never offered),
   `pilot_withheld_static_limitations_no_repair_target`,
   `pilot_routed_to_check_no_repair_target`) then names the choices. A seam
   the repair eligibility gate refuses (or cannot verify) is not offered a
@@ -19738,9 +19742,11 @@ Field contract:
   start offered" text the terminal and Markdown print for `start_withheld`,
   `premise_unknown` and `path_commit_unsafe`, otherwise `null`),
   `inspect_command` (`path_commit_unsafe` only: the read-only `git -C <root>
-  --literal-pathspecs diff --cached -- <files>` over the files with staged
-  work, or `git -C <root> --literal-pathspecs status --short -- <files>`
-  when every listed file is untracked; otherwise `null`),
+  --literal-pathspecs diff --cached -- <files>` when every listed file has
+  staged work, `git -C <root> --literal-pathspecs status --short -- <files>`
+  when every listed file is untracked, or `git -C <root> --literal-pathspecs
+  status -v -- <files>` for a mix, which prints the staged diff and names
+  the untracked files; otherwise `null`),
   and `withheld_repair_command` (the start withheld from `repair_command`, or
   `null` when `repair_command` carries it). States:
   - `no_known_block` — the preflight names no file and no held inline target
@@ -19761,11 +19767,17 @@ Field contract:
   - `path_commit_unsafe` — `git commit -- <files>` records each listed
     path's worktree copy, and at least one file it would name (the held
     inline target or a premise file) would not be recorded as the user has
-    it: a staged copy that differs from the worktree copy and from HEAD
-    (`git status` `MM` or `AM`, including an index-only change whose
-    worktree copy matches HEAD), where the commit would replace the staged
-    work or commit nothing; an untracked new target, where the commit fails;
-    or copies that could not be read. No commit and no start are offered
+    it: a staged copy (its blob or its mode) that differs from the copy the
+    commit records and from HEAD (`git status` `MM` or `AM`, including an
+    index-only change whose worktree copy matches HEAD, and a staged
+    `git add --chmod` the worktree file lacks), where the commit would
+    replace the staged work or commit nothing; an untracked new file, where
+    the commit fails; or copies that could not be read. The commit records
+    the worktree's executable bit when `core.filemode` is true and HEAD's
+    mode (`100644` for a new file) when it is false, so a staged mode change
+    the worktree does not carry is lost either way. An intent-to-add entry
+    (`git add -N`, status `.A`) stages nothing, and its commit records the
+    worktree copy, so it stays `commit_required`. No commit and no start are offered
     (`commit_prerequisite_command` and `repair_command` are `null`), `files`
     names those files, `advisory` gives each file's reason, and
     `inspect_command` shows them read-only. Pilot writes nothing to the
@@ -19781,9 +19793,11 @@ Field contract:
     premise (library renders only; the `ripr pilot` command always
     observes it); `repair_command` keeps the start, and this is not a clean
     claim.
-  `ripr agent status` reads a withheld start from `withheld_repair_command`,
-  because the premise is state-dependent and the start re-checks it. The
-  schema version stays `0.4`.
+  `ripr agent status` never offers `withheld_repair_command`: for a
+  withholding state its `next_command` is `null` and the
+  `pilot_repair_start_premise_withheld` warning repeats pilot's reason (for
+  `commit_required`, the `commit_prerequisite_command` and then a pilot
+  rerun). The schema version stays `0.4`.
   When `language_routes.state` is `unanalyzed_only`, when
   `rust_excluded_from_scope` is present, or when nothing ranked because every
   seam was withheld (`withheld_static_limitations_total` > 0) and no Python
@@ -19795,10 +19809,16 @@ Field contract:
 
 The Markdown sibling prints the same summary, puts the top recommendation first,
 and includes the inspected seam, why it matters, the focused test to write, and
-the top seam's targeted test brief. Its Next Commands block offers one route:
-the repair transaction's `--phase before` command when `repair_command` is
-set, otherwise the before/after snapshot commands. The terminal closes the same
-way, with the repair command as step 1 of three. When `language_routes.state`
+the top seam's targeted test brief. Its Next Commands block offers one route,
+read from the same observation as `next.repair_start_premise`. When the top
+seam has a repair start, the block lists the repair transaction's `--phase
+before` command (`no_known_block`, `not_observed`), or
+`commit_prerequisite_command` followed by that start (`commit_required`),
+or only the `advisory` line with no command (`path_commit_unsafe`,
+`start_withheld`, `premise_unknown`). It offers the before/after snapshot
+commands only when the top seam has no repair start and no other route
+applies. The terminal closes the same way, with the repair command (or the
+commit) as step 1 of three. When `language_routes.state`
 is `required`, the terminal and Markdown replace the plain no-recommendation
 line with one saying pilot found no Rust seams, list each language with its
 route (Markdown adds the reused guidance text), and close with the route
