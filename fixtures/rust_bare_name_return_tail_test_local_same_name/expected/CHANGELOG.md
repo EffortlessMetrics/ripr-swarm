@@ -16,10 +16,11 @@ Updated:
 ## Pending — rust_bare_name_return_tail_test_local_same_name (2)
 
 Reason:
-RIPR-SPEC-0443: refresh human-full Terms wording from main
+RIPR-SPEC-0443: refresh human output for main's Terms and summary wording
 
 Command:
 `cargo xtask goldens bless rust_bare_name_return_tail_test_local_same_name --reason "..."`
 
 Updated:
+- `expected/human.txt`
 - `expected/human-full.txt`
