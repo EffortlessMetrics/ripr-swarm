@@ -755,11 +755,16 @@ impl TsAliasMap {
         let stem = stem.split('.').next().unwrap_or_default();
         let entries = match std::fs::read_dir(parent) {
             Ok(entries) => entries,
-            // No such directory: nothing can be in it. Any other failure
-            // (a file in the way, permissions) leaves the question open.
+            // No such directory: nothing can be in it, unless a directory
+            // spelled in another case stands there, which a case-insensitive
+            // host would open. Any other failure (a file in the way,
+            // permissions) leaves the question open.
             Err(err) => {
                 return err.kind() == std::io::ErrorKind::NotFound
-                    && std::fs::symlink_metadata(parent).is_err();
+                    && std::fs::symlink_metadata(parent).is_err()
+                    && parent.strip_prefix(&self.root).is_ok_and(|relative| {
+                        on_disk_spelling(&self.root, relative) == DiskSpelling::Absent
+                    });
             }
         };
         for entry in entries {
@@ -831,6 +836,13 @@ impl TsAliasMap {
             if candidate.is_file() {
                 // Normalize to forward-slash workspace-relative path.
                 if let Ok(rel) = candidate.strip_prefix(&self.root) {
+                    // A case-insensitive file system opens `Owner.ts` for
+                    // `owner.ts`; a case-sensitive one does not. Only the
+                    // spelling on disk counts, so the answer is the same on
+                    // every host (#16385).
+                    if on_disk_spelling(&self.root, rel) != DiskSpelling::Exact {
+                        continue;
+                    }
                     // A `.` baseUrl under a package dir leaves `./` inside the
                     // relative path; drop it so the module spelling is canonical.
                     found.push(
@@ -1733,6 +1745,58 @@ pub(super) fn strip_jsonc(text: &str) -> Result<String, &'static str> {
 /// `true` only when every component of `p` is a normal name or `.` — no
 /// `..`, no rooted component, no drive letter / UNC prefix. Joining such a
 /// path onto the trusted workspace root cannot escape it.
+/// How a root-relative path is spelled on disk, read from directory
+/// listings so the answer does not depend on the host's case sensitivity.
+#[derive(Debug, PartialEq, Eq)]
+enum DiskSpelling {
+    /// Every component is listed in exactly this spelling.
+    Exact,
+    /// Some component is listed only in another letter case.
+    CaseVariant,
+    /// Some component is listed in no letter case.
+    Absent,
+    /// A directory on the way could not be listed.
+    Unknown,
+}
+
+fn on_disk_spelling(root: &Path, relative: &Path) -> DiskSpelling {
+    use std::path::Component;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let name = match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => name,
+            _ => return DiskSpelling::Unknown,
+        };
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            return DiskSpelling::Unknown;
+        };
+        let lowered = name.to_string_lossy().to_lowercase();
+        let mut variant = false;
+        let mut exact = false;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return DiskSpelling::Unknown;
+            };
+            let listed = entry.file_name();
+            if listed == name {
+                exact = true;
+                break;
+            }
+            variant |= listed.to_string_lossy().to_lowercase() == lowered;
+        }
+        if !exact {
+            return if variant {
+                DiskSpelling::CaseVariant
+            } else {
+                DiskSpelling::Absent
+            };
+        }
+        current.push(name);
+    }
+    DiskSpelling::Exact
+}
+
 fn is_safe_relative(p: &Path) -> bool {
     use std::path::Component;
     p.components()
@@ -3269,6 +3333,25 @@ mod tests {
         Ok(())
     }
 
+    /// The spelling is read from directory listings, so these rows hold on
+    /// a case-insensitive host too, where opening `generated/owner.ts`
+    /// would succeed against `generated/Owner.ts` (#16385).
+    #[test]
+    fn on_disk_spelling_tells_a_case_variant_from_an_absent_path() {
+        let root = temp_dir("disk-spelling");
+        write(&root, "generated/Owner.ts", "export {}");
+        let spelled = |relative: &str| on_disk_spelling(&root, Path::new(relative));
+        assert_eq!(spelled("generated/Owner.ts"), DiskSpelling::Exact);
+        assert_eq!(spelled("./generated/./Owner.ts"), DiskSpelling::Exact);
+        assert_eq!(spelled("generated/owner.ts"), DiskSpelling::CaseVariant);
+        assert_eq!(spelled("Generated/Owner.ts"), DiskSpelling::CaseVariant);
+        assert_eq!(spelled("Generated"), DiskSpelling::CaseVariant);
+        assert_eq!(spelled("generated/other.ts"), DiskSpelling::Absent);
+        assert_eq!(spelled("missing/Owner.ts"), DiskSpelling::Absent);
+        assert_eq!(spelled("../generated/Owner.ts"), DiskSpelling::Unknown);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn fallback_array_resolves_the_first_existing_target_in_order() -> Result<(), String> {
         let root = temp_dir("fallback-order");
@@ -3314,6 +3397,7 @@ mod tests {
             ),
             ("json-module", "generated/*", Some("generated/owner.json")),
             ("other-case", "generated/*", Some("generated/Owner.ts")),
+            ("other-case-dir", "generated/*", Some("Generated/owner.ts")),
             ("multi-star", "generated/*/*", None),
             ("parent-escape", "../generated/*", None),
             ("absolute", "/generated/*", None),
