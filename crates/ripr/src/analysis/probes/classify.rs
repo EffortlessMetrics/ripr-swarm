@@ -353,6 +353,8 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
     // the condition's predicate, which would ask for a boundary the edit
     // never moved.
     if let Some(removed) = removed_text
+        && inline_tail_if_line_candidate(changed_text)
+        && inline_tail_if_line_candidate(removed)
         && let Some(edit) = inline_tail_if_arm_edit(&facts.source, line, removed)
     {
         selected.retain(|(shape, _)| {
@@ -392,6 +394,13 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
     selected.into_iter().map(|(shape, _)| shape).collect()
 }
 
+/// #15274: the cheap line-local gate checked on the diff's own line text
+/// before any file lookup: the line must start with `if ` and hold `else`.
+/// An ordinary replacement never pays for the line-offset scan or tree walk.
+fn inline_tail_if_line_candidate(line_text: &str) -> bool {
+    line_text.trim_start().starts_with("if ") && line_text.contains("else")
+}
+
 /// #15274: one arm of a one-line tail `if` whose value the edit changed.
 struct ChangedInlineArm {
     /// The new arm value's byte range in the file.
@@ -422,10 +431,8 @@ fn inline_tail_if_arm_edit(
     removed: &str,
 ) -> Option<InlineTailIfArmEdit> {
     let line_range = source_line_byte_range(source, line)?;
-    // Cheap line-local gate before any tree walk: the line must start with
-    // the `if` (an ordinary replacement never pays for the parse walk).
     let changed_line = source.get(line_range.clone())?;
-    if !changed_line.trim_start().starts_with("if ") || !changed_line.contains("else") {
+    if !inline_tail_if_line_candidate(changed_line) {
         return None;
     }
     let parse = last_file_parse(source)?;
