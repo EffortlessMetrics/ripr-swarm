@@ -6274,7 +6274,8 @@ mod tests {
         // 0.226 -> 0.227: same producer-owned reach limit as full 1.225 (#5492).
         // 0.227 -> 0.228: same binary-root macro visibility as full 1.226 (#10298).
         // 0.228 -> 0.230: same whole-value repo field rule as full 1.228 (#7894).
-        // 0.230 -> 0.232: same as full 1.230; the #16400 path-qualified pin
+        // 0.230 -> 0.231: same manifest-named-root macro visibility as full 1.229 (#10298).
+        // 0.231 -> 0.232: same as full 1.230; the #16400 path-qualified pin
         // reading and the whole-value repo field rule hold on one base
         // (#16400, #7894).
         assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
