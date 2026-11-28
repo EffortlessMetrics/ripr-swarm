@@ -604,8 +604,12 @@ analyzed sources are read.
 The rule answers only when the files settle it. The name-only reading stays
 when:
 
-- a site's qualifier is unreadable, or the test has a call site that does not
-  name another crate (`wscore::discount(6)` beside `pricing::discount(5)`);
+- a site's qualifier is unreadable (a leading `::` included), or the test has
+  a call site that does not name another crate (`wscore::discount(6)` beside
+  `pricing::discount(5)`);
+- the test mentions the name anywhere that is not a read call site: a
+  function reference (`let f = wscore::discount;`), a method call, a `use`
+  inside the body;
 - the segment is bound by a local item, a child module, a pattern, a nested
   block, a renamed or unreadable import (an `extern crate` item included), or
   may be bound by a glob other than an inline module's `use super::*;`. A
@@ -614,7 +618,9 @@ when:
 - the dependency name is also a `path` entry in any table, is the package's
   own library name, is declared only under `[build-dependencies]`, or a
   `[patch]`, `[replace]` or Cargo configuration between the test and the root
-  mentions it or the package its `package =` field names;
+  mentions it or the package its `package =` field names. Any `[patch]` in a
+  manifest up to the root turns the registry and git reading off, since a
+  registry crate may re-export the patched package;
 - a bare call has no `use` that binds the name;
 - the changed function is a method. A spelling inside `stringify!` is not a
   call site.
@@ -627,6 +633,7 @@ namesake of a public entry there is outside this rule.
 - `crates/ripr/tests/foreign_crate_call.rs::a_call_through_another_crate_is_not_a_call_of_the_workspace_function`
 - `crates/ripr/tests/foreign_crate_call.rs::a_call_that_may_be_the_workspace_function_keeps_its_relation`
 - `crates/ripr/tests/foreign_crate_call.rs::a_namesake_call_takes_no_other_relation_away`
+- `crates/ripr/tests/foreign_crate_call.rs::a_reference_to_the_function_keeps_its_relation_beside_a_namesake_call`
 - `crates/ripr/tests/foreign_crate_call.rs::a_unit_test_calling_a_std_namesake_is_not_related`
 
 ## Implementation Mapping

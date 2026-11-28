@@ -3648,8 +3648,9 @@ fn names_other_crate(
 ///
 /// Fail open, keeping the name-only reading: an unreadable qualifier or
 /// scope, a segment a local item, a nested block or a glob may bind, a
-/// renamed or unreadable import, a bare call no import binds, and a test
-/// with no call site all answer `false`. A spelling inside `stringify!` is
+/// renamed or unreadable import, a bare call no import binds, a mention of
+/// the name that is not a read call site (a function reference, a method
+/// call), and a test with no call site all answer `false`. A spelling inside `stringify!` is
 /// not a site.
 ///
 /// [`MemberCrates::foreign_dependency_names`]: crate::analysis::facts::MemberCrates::foreign_dependency_names
@@ -3663,14 +3664,30 @@ pub(super) fn test_calls_only_name_other_crates(
     }
     let body: &str = &test.body;
     let quoted = stringify_ranges(body);
-    let sites: Vec<Option<Vec<String>>> = call_site_offsets(body, &owner.name, false)
+    let read: Vec<(Option<Vec<String>>, usize)> = call_site_offsets(body, &owner.name, false)
         .into_iter()
         .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))
-        .map(|(qualifier, _, _)| qualifier)
+        .map(|(qualifier, _, at)| (qualifier, at))
         .collect();
-    if sites.is_empty() {
+    if read.is_empty() {
         return false;
     }
+    // A mention of the name that is not one of the read call sites (a
+    // function reference `let f = wscore::discount;`, a method call, a
+    // nested `use`) may be how the test runs the owner. The sites then do
+    // not speak for the whole test, and it keeps the name-only reading.
+    let masked = mask_comments_and_strings(body);
+    let unread_mention = masked.match_indices(owner.name.as_str()).any(|(at, _)| {
+        !ident_char_before(&masked, at)
+            && !ident_char_at(&masked, at + owner.name.len())
+            && !quoted.iter().any(|range| range.contains(&at))
+            && !read.iter().any(|(_, site)| *site == at)
+    });
+    if unread_mention {
+        return false;
+    }
+    let sites: Vec<Option<Vec<String>>> =
+        read.into_iter().map(|(qualifier, _)| qualifier).collect();
     let scopes = index.proptest_name_scopes(test).or_else(|| {
         index
             .source_syntax

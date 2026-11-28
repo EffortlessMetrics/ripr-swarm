@@ -1669,10 +1669,20 @@ fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<ForeignD
         }
     }
     elsewhere.extend(package.library_identifier());
+    // A registry crate may re-export a package some `[patch]` redirects to
+    // a workspace file, so no registry name is settled while any manifest
+    // up to the root patches anything.
+    let patches_anything = manifests.iter().any(|(_, manifest)| {
+        manifest
+            .get("patch")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|sources| !sources.is_empty())
+    });
     let foreign = foreign
         .into_iter()
         .filter(|(name, packages)| {
-            !elsewhere.contains(name)
+            !patches_anything
+                && !elsewhere.contains(name)
                 && !packages.iter().any(|package| {
                     manifests
                         .iter()

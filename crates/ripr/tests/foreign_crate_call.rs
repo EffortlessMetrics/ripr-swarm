@@ -176,6 +176,8 @@ fn a_call_through_another_crate_is_not_a_call_of_the_workspace_function() -> Res
 #[test]
 fn a_call_that_may_be_the_workspace_function_keeps_its_relation() -> Result<(), String> {
     let through_pricing = app_test("", "    assert!(pricing::discount(5) > 0);\n");
+    let unrelated_patch =
+        format!("{ROOT_TOML}\n[patch.crates-io]\ninner = {{ path = \"wscore\" }}\n");
     let patched = format!("{ROOT_TOML}\n[patch.crates-io]\npricing = {{ path = \"wscore\" }}\n");
     let cases = [
         (
@@ -251,6 +253,12 @@ fn a_call_that_may_be_the_workspace_function_keeps_its_relation() -> Result<(), 
             through_pricing.clone(),
         ),
         (
+            "a patch of another package, which the registry crate may re-export",
+            unrelated_patch.as_str(),
+            APP_DEPENDENCIES,
+            through_pricing.clone(),
+        ),
+        (
             "a bare call no import binds",
             ROOT_TOML,
             APP_DEPENDENCIES,
@@ -297,6 +305,22 @@ fn a_namesake_call_takes_no_other_relation_away() -> Result<(), String> {
             !namesake.is_empty()
         );
     }
+    Ok(())
+}
+
+/// A test that takes the function by reference and calls it through the
+/// binding runs it, whatever namesake of another crate it also calls.
+#[test]
+fn a_reference_to_the_function_keeps_its_relation_beside_a_namesake_call() -> Result<(), String> {
+    let mut readings = Vec::new();
+    for namesake in ["", "    assert!(pricing::discount(5) > 0);\n"] {
+        let test = app_test(
+            "",
+            &format!("    let f = wscore::discount;\n    assert_eq!(f(1), 3);\n{namesake}"),
+        );
+        readings.push(across_packages(ROOT_TOML, APP_DEPENDENCIES, &test)?);
+    }
+    assert_eq!(readings, vec![t1(), t1()]);
     Ok(())
 }
 
