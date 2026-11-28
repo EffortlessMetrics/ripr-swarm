@@ -33,15 +33,19 @@ use std::path::Path;
 
 mod dependent_test_hosts;
 mod dispatch_target;
+pub(in crate::analysis::classify) use dispatch_target::declared_unrestricted_pub;
 mod drop_dispatch;
 mod equality_dispatch;
 mod generic_sibling;
 mod implicit_dispatch;
+mod into_dispatch;
 mod iterator_dispatch;
 mod operator_dispatch;
 mod parse_dispatch;
 mod path_arg;
 mod std_receiver;
+mod std_trait_rival;
+mod trait_receiver;
 pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
@@ -573,7 +577,7 @@ impl RelatedTestCandidateIndex {
         if owner_fn.is_some_and(equality_dispatch::has_partial_eq_shape) {
             extend_bucket(&mut selected, Some(self.by_equality_assert.as_slice()));
         }
-        // Operator, loop, scope-end and `str::parse` syntax has no token worth
+        // Operator, loop, scope-end, `str::parse` and `.into()` syntax has no token worth
         // indexing; same-file tests of such an impl are scanned in full.
         if owner_fn.is_some_and(implicit_dispatch::has_implicit_shape) {
             scan_all = true;
@@ -1912,6 +1916,7 @@ fn find_related_tests_with_candidates<'a>(
                 test_source,
                 index,
                 dispatches_to_fmt,
+                workspace_complete,
             );
             // A name-only call (an unrelated same-named method) never hides
             // the formatting reach of a helper-entry `fmt` (#8999).
@@ -7017,16 +7022,31 @@ fn inherent_receiver_call_resolves_with(
                 && index.is_some_and(|index| !file_rebinds_type(index, &test.file, impl_type))
         })
     };
+    // #15277: the one `Deref` wrapper of the owner's type, read only when a
+    // call is not otherwise resolved.
+    let deref_wrapper = std::cell::OnceCell::new();
     let resolves = |node: SyntaxNode, scope: Option<&SyntaxNode>| {
         inherent_call_node_resolves(
-            node,
+            node.clone(),
             scope,
             method,
             impl_type,
             (&unit_struct, &unit_variant),
             &factory,
             &owner_unrebound,
-        )
+        ) || (ast::MethodCallExpr::cast(node.clone())
+            .and_then(|call| call.name_ref())
+            .is_some_and(|name| name.text() == method)
+            && deref_wrapper
+                .get_or_init(|| {
+                    index.zip(owner).and_then(|(index, owner)| {
+                        super::owner_pin::deref_receiver::deref_wrapper(owner, index)
+                    })
+                })
+                .as_deref()
+                .is_some_and(|wrapper| {
+                    deref_wrapper_call_resolves(node, scope, method, wrapper, test, index)
+                }))
     };
     if let Some(assertion) = assertion {
         assertion_calls_resolve(test, assertion, method, index, pin_syntax, &resolves)
@@ -7488,6 +7508,41 @@ fn inherent_call_node_resolves(
                     owner_unrebound,
                 )
             })
+}
+
+/// #15277: a method call whose receiver is built by the owner type's one
+/// `Deref` wrapper: `Guard(..)` or `Guard { .. }` inline, or a visible `let`
+/// bound to one (or annotated `Guard`). Only the wrapper's own tuple or record
+/// constructor types the receiver; a factory, a parameter, a unit value or a
+/// path call does not, and UFCS (`Inner::limit(&g)`) is not read here.
+fn deref_wrapper_call_resolves(
+    node: SyntaxNode,
+    scope: Option<&SyntaxNode>,
+    method: &str,
+    wrapper: &str,
+    test: &TestSummary,
+    index: Option<&RustIndex>,
+) -> bool {
+    let Some(index) = index else {
+        return false;
+    };
+    let constructor = |ty: &str, name: &str| {
+        ty.is_empty()
+            && name == wrapper
+            && !free_function_declared(index, &test.file, wrapper)
+            && !test_module_rebinds_free_function(index, test, wrapper)
+    };
+    let refuse = |_: &str| false;
+    ast::MethodCallExpr::can_cast(node.kind())
+        && inherent_call_node_resolves(
+            node,
+            scope,
+            method,
+            wrapper,
+            (&refuse, &refuse),
+            &constructor,
+            &|| false,
+        )
 }
 
 /// Whether any indexed file declares `macro_rules! name`, whatever its scope or
@@ -8194,6 +8249,7 @@ pub(in crate::analysis) fn inherent_owner_call_resolves(
                 .map(|facts| facts.data().source.as_ref()),
             index,
             false,
+            false,
         ) == RelationReason::DirectOwnerCall
 }
 
@@ -8259,7 +8315,9 @@ pub(in crate::analysis::classify) fn assertion_inherent_owner_calls_resolve(
 /// resolved receiver, no test-module type or trait shadow, no rename). The
 /// caller must already be known to call `owner` by name; this only refuses.
 /// Same-name workspace functions are read from a full scan, so ambiguity
-/// refuses exactly as it does for the check-side relation.
+/// refuses exactly as it does for the check-side relation. The index is read
+/// as complete: this only refuses after the check-side relation, which
+/// applied the index-completeness gate, already related the caller.
 pub(in crate::analysis) fn owner_call_is_direct(
     caller: &TestSummary,
     owner: &FunctionSummary,
@@ -8282,6 +8340,7 @@ pub(in crate::analysis) fn owner_call_is_direct(
             .map(|facts| facts.data().source.as_ref()),
         index,
         false,
+        true,
     ) == RelationReason::DirectOwnerCall
 }
 
@@ -8308,6 +8367,7 @@ pub(in crate::analysis) fn inherent_owner_call_resolves_if_macros_trusted(
             index,
             false,
             trust,
+            false,
         )
     };
     requires_inherent_receiver_identity(owner)
@@ -8344,6 +8404,7 @@ pub(in crate::analysis) fn inherent_owner_call_resolves_inside_unreadable_macro(
             index,
             false,
             trust,
+            false,
         )
     };
     requires_inherent_receiver_identity(owner)
@@ -8382,6 +8443,7 @@ pub(in crate::analysis) fn inherent_owner_call_resolves_in_forwarded_body(
             .get(&caller.file)
             .map(|facts| facts.data().source.as_ref()),
         index,
+        false,
         false,
         false,
     ) == RelationReason::DirectOwnerCall
@@ -8691,6 +8753,10 @@ fn trait_declaration_owner_shadowed(
     }) || super::owner_pin::parent_chain_shadows_trait(test, trait_name, owner_scope, index)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the relation reason carries the index-completeness input beside the existing ones without a parameter struct"
+)]
 fn owner_call_relation_reason(
     test: &TestSummary,
     owner_fn: Option<&FunctionSummary>,
@@ -8699,6 +8765,7 @@ fn owner_call_relation_reason(
     test_source: Option<&str>,
     index: &RustIndex,
     fmt_dispatch_resolved: bool,
+    workspace_complete: bool,
 ) -> RelationReason {
     owner_call_relation_reason_gated(
         test,
@@ -8709,12 +8776,13 @@ fn owner_call_relation_reason(
         index,
         fmt_dispatch_resolved,
         false,
+        workspace_complete,
     )
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the gated form adds one input to the existing relation reason without a parameter struct"
+    reason = "the gated form adds two inputs to the existing relation reason without a parameter struct"
 )]
 fn owner_call_relation_reason_gated(
     test: &TestSummary,
@@ -8725,6 +8793,7 @@ fn owner_call_relation_reason_gated(
     index: &RustIndex,
     fmt_dispatch_resolved: bool,
     trust_unplaced_standard_root: bool,
+    workspace_complete: bool,
 ) -> RelationReason {
     let indexed_same_name_count = same_name_ids.len();
     let Some(owner) = owner_fn else {
@@ -8872,6 +8941,13 @@ fn owner_call_relation_reason_gated(
             RelationReason::WeakTokenSubstring
         };
     }
+    // #16040: a standard trait's method of the name is indexed nowhere, so
+    // the unique-name credit below cannot see it take the call first.
+    if !fmt_dispatch_resolved
+        && std_trait_rival::a_standard_trait_method_may_take_the_call(test, owner, owner_name)
+    {
+        return RelationReason::WeakTokenSubstring;
+    }
     // The formatting dispatch already bound the value to this impl's type
     // and trait, and refused a second `fmt` for the same pair.
     if indexed_same_name_count <= 1 || fmt_dispatch_resolved {
@@ -8888,6 +8964,24 @@ fn owner_call_relation_reason_gated(
             && impl_trait_name(&owner.id.0).is_some_and(|impl_trait| {
                 fully_qualified_call_names_impl(test, owner_name, &impl_type, &impl_trait)
             }))
+        // A changed-files index can omit the module that declares a rival
+        // method of the name, so the typed trait receiver reading needs the
+        // whole workspace indexed.
+        || (workspace_complete
+            && trait_receiver::typed_receiver_runs_trait_impl(
+                test,
+                owner,
+                &impl_type,
+                index,
+                trust_unplaced_standard_root,
+            ))
+        // #15277: `let s: Box<dyn Trait> = Box::new(Square(3)); s.area()`
+        // runs `Square`'s `Trait` impl.
+        || impl_trait.as_deref().is_some_and(|trait_name| {
+            super::owner_pin::dyn_box::boxed_receiver_calls_impl(
+                test, owner_name, &impl_type, trait_name, index,
+            )
+        })
     {
         RelationReason::DirectOwnerCall
     } else {
@@ -10325,7 +10419,7 @@ mod second {\n    use super::*;\n    #[test]\n    fn dup() {\n        let _ = sc
                 module_qualified: false,
                 crate_qualifier: None,
                 transparent_macros_rebound: false,
-                verified_logging_roots: Vec::new(),
+                verified_macro_roots: Vec::new(),
                 diverging_handlers: Vec::new(),
             }],
             stop_above: None,
@@ -10441,7 +10535,7 @@ mod second {\n    use super::*;\n    #[test]\n    fn dup() {\n        let _ = sc
                 module_qualified: false,
                 crate_qualifier: None,
                 transparent_macros_rebound: false,
-                verified_logging_roots: Vec::new(),
+                verified_macro_roots: Vec::new(),
                 diverging_handlers: Vec::new(),
             }],
             stop_above: None,
@@ -10501,7 +10595,7 @@ mod second {\n    use super::*;\n    #[test]\n    fn dup() {\n        let _ = sc
                 module_qualified: false,
                 crate_qualifier: None,
                 transparent_macros_rebound: false,
-                verified_logging_roots: Vec::new(),
+                verified_macro_roots: Vec::new(),
                 diverging_handlers: Vec::new(),
             }],
             stop_above: None,
@@ -16742,7 +16836,7 @@ fn crate_c_score_test() {
                 module_qualified: false,
                 crate_qualifier: None,
                 transparent_macros_rebound: false,
-                verified_logging_roots: Vec::new(),
+                verified_macro_roots: Vec::new(),
                 diverging_handlers: Vec::new(),
             }],
             stop_above: None,
@@ -16858,7 +16952,7 @@ fn crate_c_score_test() {
                 module_qualified: false,
                 crate_qualifier: None,
                 transparent_macros_rebound: false,
-                verified_logging_roots: Vec::new(),
+                verified_macro_roots: Vec::new(),
                 diverging_handlers: Vec::new(),
             }],
             stop_above: None,
@@ -16945,7 +17039,7 @@ fn crate_c_score_test() {
                 module_qualified: false,
                 crate_qualifier: None,
                 transparent_macros_rebound: false,
-                verified_logging_roots: Vec::new(),
+                verified_macro_roots: Vec::new(),
                 diverging_handlers: Vec::new(),
             }],
             stop_above: None,

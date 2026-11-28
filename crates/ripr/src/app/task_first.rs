@@ -3330,7 +3330,10 @@ pub(crate) fn incomplete_limitation_summary(output: &super::CheckOutput) -> Stri
     };
     let mut summary = limitation.plain_label().to_string();
     if let Some(path) = &limitation.path {
-        summary.push_str(&format!(" (in `{path}`)"));
+        summary.push_str(&format!(
+            " (in `{}`)",
+            crate::output::path::prose_path_text(path)
+        ));
     }
     summary.push_str(&format!(
         "; to proceed: {}",
@@ -3401,8 +3404,10 @@ fn dirty_paths_outside_surface(
     policy: &crate::edit_cage::EditCagePolicy,
 ) -> Result<Vec<String>, String> {
     let head = crate::agent::artifact::current_git_head(root).map_err(|e| e.to_string())?;
-    crate::app::repair_attempt::trusted_head_surface_violations(root, policy, &[], &head)
-        .map_err(|e| e.to_string())
+    let paths =
+        crate::app::repair_attempt::trusted_head_surface_violations(root, policy, &[], &head)
+            .map_err(|e| e.to_string())?;
+    crate::app::repair_attempt::refuse_line_break_paths(paths)
 }
 
 /// The gap-bound start the default human `ripr check` would print for this
@@ -3676,11 +3681,23 @@ pub(crate) fn check_repair_route(
     // module and starts only from the committed file. Ask the edit cage's own
     // predicate so the check screen never offers a start the attempt refuses.
     let uncommitted_target = held_inline_target(root, &repair_packet_eligibility(entry).readiness);
+    // #16381: a held target whose name breaks a line cannot be named in a
+    // printed commit, and the start refuses until it is committed, so no
+    // start is offered.
+    if uncommitted_target
+        .as_deref()
+        .is_some_and(crate::app::repair_attempt::breaks_line)
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable {
+            reason: "could not validate the prerequisites for the repair start",
+        });
+    }
     // #13636: the before phase refuses a dirty production premise ("commit
     // first ... Nothing was started"). Ask its own preflight so the screen
     // names that commit before the start; an unreadable premise offers no
     // start rather than one that may refuse.
-    let Ok(uncommitted_files) = seam_start_uncommitted_files(root) else {
+    let Ok(uncommitted_files) = seam_start_uncommitted_files(root, uncommitted_target.as_deref())
+    else {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable {
             reason: "could not validate the prerequisites for the repair start",
         });
@@ -3725,13 +3742,18 @@ fn seam_commit_step_refusal(
 }
 
 /// The dirty production files the seam start refuses today (#13636): every
-/// path the shared before-phase preflight reports, none dropped. The
+/// path the shared before-phase preflight reports, none dropped, including
+/// deleted files and dirty inline-test files other than the held target
+/// (#16408). The
 /// preflight already spells them relative to the analyzed `root` (paths
 /// outside it as `../...`, #13962), which is where the user runs the printed
 /// commit step. A non-empty list means the start refuses; an empty one means
 /// the preflight found no dirty premise.
-fn seam_start_uncommitted_files(root: &Path) -> Result<Vec<String>, String> {
-    crate::app::repair_attempt::seam_start_dirty_premise(root)
+fn seam_start_uncommitted_files(
+    root: &Path,
+    held_target: Option<&str>,
+) -> Result<Vec<String>, String> {
+    crate::app::repair_attempt::seam_start_dirty_premise(root, held_target)
 }
 
 fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) -> String {
@@ -4397,6 +4419,10 @@ pub(crate) enum RepairRefusalCode {
     RepairNeedsItem,
     /// The start was refused: the focused test file has uncommitted changes.
     StartRefusedUncommittedTarget,
+    /// The start was refused: tracked files outside the repair's allowed edit
+    /// surface (usually production source, or another test file) have
+    /// uncommitted changes, so a new test could not be told apart (#15265).
+    StartRefusedDirtyPremise,
     /// Cargo's build directory is not Git-ignored, so a Rust repair cannot
     /// start: the same not-started shape as the uncommitted-target hold.
     BuildOutputNotIgnored,
@@ -4458,7 +4484,7 @@ impl RepairRefusalDisposition {
 impl RepairRefusalCode {
     /// Every code, for the docs/help parity test.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::ItemNamesNoSeam,
         Self::ItemNamesSeveralSeams,
         Self::SeamNotRepairEligible,
@@ -4466,6 +4492,7 @@ impl RepairRefusalCode {
         Self::SeveralEligibleSeams,
         Self::RepairNeedsItem,
         Self::StartRefusedUncommittedTarget,
+        Self::StartRefusedDirtyPremise,
         Self::BuildOutputNotIgnored,
         Self::NoTestRoute,
         Self::AwaitingEdit,
@@ -4491,6 +4518,7 @@ impl RepairRefusalCode {
             Self::SeveralEligibleSeams => "several_eligible_seams",
             Self::RepairNeedsItem => "repair_needs_item",
             Self::StartRefusedUncommittedTarget => "start_refused_uncommitted_target",
+            Self::StartRefusedDirtyPremise => "start_refused_dirty_premise",
             Self::BuildOutputNotIgnored => "build_output_not_ignored",
             Self::NoTestRoute => "no_test_route",
             Self::AwaitingEdit => "awaiting_edit",
@@ -4525,6 +4553,7 @@ impl RepairRefusalCode {
             | Self::SeamNotRepairEligible
             | Self::NoEligibleSeam
             | Self::StartRefusedUncommittedTarget
+            | Self::StartRefusedDirtyPremise
             | Self::BuildOutputNotIgnored
             | Self::NoTestRoute
             | Self::NoCurrentAttempt
@@ -4584,6 +4613,7 @@ impl RepairRefusalCode {
             "several_eligible_seams" => Self::SeveralEligibleSeams,
             "repair_needs_item" => Self::RepairNeedsItem,
             "start_refused_uncommitted_target" => Self::StartRefusedUncommittedTarget,
+            "start_refused_dirty_premise" => Self::StartRefusedDirtyPremise,
             "build_output_not_ignored" => Self::BuildOutputNotIgnored,
             "no_test_route" => Self::NoTestRoute,
             "awaiting_edit" => Self::AwaitingEdit,
@@ -4878,11 +4908,75 @@ pub(crate) struct ReusableAttempt {
 /// before evidence is the evidence a fresh start would record, so a second
 /// attempt adds nothing and would make `ripr continue` ambiguous. Any
 /// other state, another seam, or a moved HEAD starts a new attempt. An
-/// unreadable store or HEAD also starts a new attempt: the attempt
-/// authority then makes its own decision.
+/// unreadable store or HEAD also starts a new attempt, and an unreadable
+/// manifest is skipped: the attempt authority then makes its own decision.
 pub(crate) fn reusable_awaiting_attempt(root: &Path, seam_id: &str) -> Option<ReusableAttempt> {
-    let head = current_git_head(root).ok()?;
-    let entries = inventory_repair_attempts_from(root, None).ok()?;
+    scan_reusable_awaiting_attempt(root, seam_id)
+        .ok()
+        .and_then(|scan| scan.reusable)
+}
+
+/// At most this many unreadable-manifest diagnostics are named in a checked
+/// refusal; the rest are counted.
+const MAX_NAMED_INVALID_ATTEMPTS: usize = 4;
+
+/// [`reusable_awaiting_attempt`] with an incomplete inspection kept: `Err`
+/// means the HEAD or the attempt store could not be read, or the store holds
+/// a manifest that could not be read. An unreadable manifest's seam cannot be
+/// told, so it could be a live attempt for this seam; either way the fact is
+/// not "no live attempt". The CLI has its own attempt authority behind the
+/// lenient form; the MCP adapter has none and refuses on `Err` (#15244).
+pub(crate) fn checked_reusable_awaiting_attempt(
+    root: &Path,
+    seam_id: &str,
+) -> Result<Option<ReusableAttempt>, String> {
+    let scan = scan_reusable_awaiting_attempt(root, seam_id)?;
+    if scan.invalid.is_empty() {
+        return Ok(scan.reusable);
+    }
+    let named = scan
+        .invalid
+        .iter()
+        .take(MAX_NAMED_INVALID_ATTEMPTS)
+        .map(|(directory, error)| format!("{directory}: {error}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let more = scan
+        .invalid
+        .len()
+        .saturating_sub(MAX_NAMED_INVALID_ATTEMPTS);
+    let more = if more == 0 {
+        String::new()
+    } else {
+        format!("; and {more} more")
+    };
+    Err(format!(
+        "{} repair attempt manifest(s) in the store could not be read, and an unreadable manifest's seam cannot be told: {named}{more}; repair or remove those attempt directories, then retry",
+        scan.invalid.len()
+    ))
+}
+
+struct ReusableAttemptScan {
+    reusable: Option<ReusableAttempt>,
+    /// `(directory, error)` for each manifest the inventory could not read.
+    invalid: Vec<(String, String)>,
+}
+
+fn scan_reusable_awaiting_attempt(
+    root: &Path,
+    seam_id: &str,
+) -> Result<ReusableAttemptScan, String> {
+    let head = current_git_head(root)?;
+    let entries = inventory_repair_attempts_from(root, None)?;
+    let invalid = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            RepairAttemptInventoryEntry::Valid(_) => None,
+            RepairAttemptInventoryEntry::Invalid { directory, error } => {
+                Some((directory.clone(), error.clone()))
+            }
+        })
+        .collect();
     let manifests = entries
         .iter()
         .filter_map(|entry| match entry {
@@ -4896,7 +4990,10 @@ pub(crate) fn reusable_awaiting_attempt(root: &Path, seam_id: &str) -> Option<Re
                 && crate::app::repair_attempt::repair_attempt_baseline_reading(root, manifest)
                     .permits_continuation()
         });
-    pick_reusable_attempt(manifests, seam_id, &head)
+    Ok(ReusableAttemptScan {
+        reusable: pick_reusable_attempt(manifests, seam_id, &head),
+        invalid,
+    })
 }
 
 /// Decision law after [`reusable_awaiting_attempt`] has admitted the retained
@@ -5563,9 +5660,16 @@ pub(crate) mod tests {
             "cold over-ceiling repair classifies exactly the ordinary prefix"
         );
 
-        // Plain inventory: cut by the default cap.
+        // The lower ceiling has written the ordinary prefix. Read it back
+        // without reclassifying, so repair faces two healthy cache entries.
+        let before_plain_hit = crate::analysis::WORKSPACE_SEAMS_CLASSIFIED.get();
         let (_, plain) =
             crate::analysis::inventory_classified_seams_at_with_config(&root, &config)?;
+        assert_eq!(
+            crate::analysis::WORKSPACE_SEAMS_CLASSIFIED.get(),
+            before_plain_hit,
+            "plain inventory reuses the healthy capped ordinary entry"
+        );
         let plain = plain.ok_or("expected a limit fact")?;
         assert!(plain.is_truncated(), "fixture must exceed the default cap");
         assert_eq!(plain.analyzed, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT);
@@ -5573,6 +5677,22 @@ pub(crate) mod tests {
         assert!(plain.total <= REPAIR_SEAM_CEILING, "fixture stays in range");
 
         assert_eq!(classified.len(), plain.total);
+
+        let before_widened_hit = crate::analysis::WORKSPACE_SEAMS_CLASSIFIED.get();
+        let (widened, widened_limit) = inventory_for_repair(&root, &config)?;
+        assert_eq!(
+            crate::analysis::WORKSPACE_SEAMS_CLASSIFIED.get(),
+            before_widened_hit,
+            "a healthy capped ordinary entry must not force widened repair to reclassify"
+        );
+        assert!(widened_limit.is_none());
+        assert!(
+            widened
+                .iter()
+                .map(|entry| entry.seam.id())
+                .eq(classified.iter().map(|entry| entry.seam.id())),
+            "repair must return the full widened entry rather than the ordinary prefix"
+        );
 
         // Agent-status gate: same answer, not withheld as truncated.
         let gate = load_gate_state(&root, false);
@@ -6001,6 +6121,7 @@ pub(crate) mod tests {
                 seam_id,
                 related_tests: related.into_iter().map(std::sync::Arc::new).collect(),
                 reach: stage(),
+                unresolved_reach_limit: None,
                 activate: stage(),
                 propagate: stage(),
                 observe: stage(),
@@ -7057,7 +7178,7 @@ pub(crate) mod tests {
         entry.evidence.reach = StageEvidence::new(
             StageState::Opaque,
             Confidence::Low,
-            "Reach unresolved (trait dispatch): `fmt` is a trait method of `Comparator`, which operators, formatting and generic calls run without naming it; test `test` (tests/test_autotrait.rs:6) uses `Comparator`. ripr does not trace trait dispatch, so no gap is reported",
+            "Reach unresolved (rust_trait_dispatch_unresolved): `fmt` is a trait method of `Comparator`, which operators, formatting and generic calls run without naming it; test `test` (tests/test_autotrait.rs:6) uses `Comparator`. ripr does not trace trait dispatch, so no gap is reported",
         );
         let refusal = repair_start_refusal_for_entry(root, &entry, policy)
             .ok_or("an opaque seam must be refused")?;
