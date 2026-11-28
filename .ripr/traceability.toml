@@ -703,6 +703,10 @@ spec = "docs/specs/RIPR-SPEC-0005-repo-seam-inventory.md"
 tests = [
   "crates/ripr/src/analysis/seam_inventory.rs::tests::parallel_compact_classification_matches_the_serial_projection",
   "crates/ripr/src/analysis/classify/transitive_reach.rs::tests::memoized_names_reaching_matches_the_graph_walk",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/assertion_rebound_memo.rs::a_kept_answer_is_the_fresh_answer_for_each_test_of_one_file",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/assertion_rebound_memo.rs::tests_sharing_a_line_span_and_assertion_line_keep_separate_answers",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/assertion_rebound_memo.rs::an_answer_decided_by_same_line_byte_spans_is_not_kept",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/assertion_rebound_memo.rs::the_unmasked_head_reads_the_macro_path_the_masked_text_reads",
   "crates/ripr/src/analysis/classify/owner_pin/tests.rs::module_shadow_snapshot_shares_facts_and_complete_answers",
   "crates/ripr/src/analysis/classify/owner_pin/tests.rs::module_shadow_snapshot_replacement_and_external_source_cannot_borrow_answers",
   "crates/ripr/src/analysis/classify/owner_pin/tests.rs::module_shadow_snapshot_keeps_raw_alias_same_line_and_owner_ambiguity",

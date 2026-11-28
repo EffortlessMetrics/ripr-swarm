@@ -450,6 +450,12 @@ fn std_root_proof(path: &str, root: &ra_ap_syntax::SyntaxNode) -> bool {
     crate::analysis::syntax::ra::std_macro_root_is_unrebound(path, root)
 }
 
+/// Per test file: (test start line, test end line, assertion line, macro
+/// name) to the answers of the tests with that span. Tests a macro generates
+/// can share a span, so the test name completes the key.
+type AssertionReboundMemo =
+    BTreeMap<PathBuf, BTreeMap<(usize, usize, usize, &'static str), Vec<(String, bool)>>>;
+
 /// Run-scoped syntax decisions shared by every probe against one index.
 /// No cache outlives that immutable index; no public/file facts are changed.
 #[derive(Clone, Debug, Default)]
@@ -491,6 +497,12 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// receiver's call can resolve against (see `closed_dispatch`), a
     /// whole-workspace verdict computed once per run.
     receiver_dispatch_closed: OnceLock<bool>,
+    /// [`Self::assertion_macro_rebound`] answers per test file. Unless a
+    /// same-line scoped site needs byte spans, the answer reads the test's
+    /// identity and line span, the assertion line, the macro name and the
+    /// immutable index, never the seam, but every seam that ranks the test
+    /// asked again and paid the binding-site lookup each time.
+    assertion_rebound: SyncMemo<AssertionReboundMemo>,
     /// #8255 test witness: full-index macro-site passes this run paid.
     #[cfg(test)]
     workspace_scan_passes: SyncMemo<u32>,
@@ -1364,20 +1376,73 @@ impl OwnerPinSyntax {
             return false;
         };
         let name = path.strip_prefix("r#").unwrap_or(&path);
+        let Some(name) = ADMITTED_ASSERTION_MACROS
+            .iter()
+            .copied()
+            .find(|admitted| *admitted == name)
+        else {
+            return false;
+        };
         // The memoized whole-index binding question answers the common
         // workspace that binds none of these names without the per-test site
         // lookup, which would otherwise pay the workspace macro-site scan
         // for every assertion of a small stage.
+        if !super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS) {
+            return false;
+        }
+        let span = (test.start_line, test.end_line, assertion.line, name);
+        let known = self
+            .assertion_rebound
+            .borrow()
+            .get(&test.file)
+            .and_then(|by_span| by_span.get(&span))
+            .and_then(|answers| {
+                answers
+                    .iter()
+                    .find(|(test_name, _)| *test_name == test.name)
+            })
+            .map(|(_, rebound)| *rebound);
+        if let Some(rebound) = known {
+            return rebound;
+        }
+        // Computed outside the lock: the lookup takes other memos of `self`,
+        // and a racing worker can only store the same answer.
+        let rebound = self.assertion_macro_rebound_uncached(test, assertion.line, name, index);
+        // A same-line scoped site is decided by byte spans, and the assertion
+        // span is found through this view's own assertion list, so that
+        // answer is not a function of the key. Until the scoped-site scan has
+        // run, whether one exists is unknown. Neither answer is kept.
+        if self.scoped_macro_bindings.borrow().is_none()
+            || SiteCoverBytes::needed(self, test, assertion.line)
+        {
+            return rebound;
+        }
+        let mut memo = self.assertion_rebound.borrow_mut();
+        let answers = memo
+            .entry(test.file.clone())
+            .or_default()
+            .entry(span)
+            .or_default();
+        if !answers.iter().any(|(test_name, _)| *test_name == test.name) {
+            answers.push((test.name.clone(), rebound));
+        }
+        rebound
+    }
+
+    fn assertion_macro_rebound_uncached(
+        &self,
+        test: &TestSummary,
+        assertion_line: usize,
+        name: &str,
+        index: &RustIndex,
+    ) -> bool {
         // A test-file `macro_rules!` that cannot leave its body binds the name
         // only after its definition (Rust textual scope), so a later one does
         // not rebind this assertion; the lookup then still reads every other
         // covering or workspace site.
-        let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion.line);
-        ADMITTED_ASSERTION_MACROS.contains(&name)
-            && super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
-            && self
-                .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
-                .is_some_and(|(_, site)| rebinds(&site))
+        let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion_line);
+        self.macro_binding_site_accepting(test, assertion_line, name, index, &in_scope)
+            .is_some_and(|(_, site)| rebinds(&site))
     }
 
     /// The outer assertion's identity, shared by admission and its refusal note.
@@ -3998,7 +4063,23 @@ impl SiteCoverBytes {
         test: &TestSummary,
         assertion_line: usize,
     ) -> Self {
-        let needs = syntax
+        if !Self::needed(syntax, test, assertion_line) {
+            return Self {
+                test: None,
+                assertion: None,
+            };
+        }
+        Self {
+            test: test_fn_byte_range(syntax, index, test),
+            assertion: assertion_byte_range(index, test, assertion_line),
+        }
+    }
+
+    /// Whether a scoped site of the test's file needs byte spans to decide
+    /// its cover of this test or assertion line. Without one, cover reads
+    /// only the test's line span and the assertion line.
+    fn needed(syntax: &OwnerPinSyntax, test: &TestSummary, assertion_line: usize) -> bool {
+        syntax
             .scoped_macro_bindings
             .borrow()
             .as_ref()
@@ -4009,18 +4090,8 @@ impl SiteCoverBytes {
                             || site_cover_needs_assertion_bytes(site, assertion_line)
                     })
                 })
-            });
-        let needs = needs.unwrap_or(false);
-        if !needs {
-            return Self {
-                test: None,
-                assertion: None,
-            };
-        }
-        Self {
-            test: test_fn_byte_range(syntax, index, test),
-            assertion: assertion_byte_range(index, test, assertion_line),
-        }
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -12577,6 +12648,21 @@ pub(super) const CONDITIONAL_COMBINATORS: &[&str] = &[
 
 /// The outer invocation's path, without interpreting nested operand macros.
 fn outer_macro_path(text: &str) -> Option<String> {
+    // Masking rewrites only comment, string and char-literal contents, and
+    // each of those opens with `/`, `"` or `'`. A head with none of them and
+    // no attribute (`#`) is the same text masked, so its first `!` is the
+    // masked text's first `!` and the whole-text mask is not needed. Every
+    // seam that ranks a test asks this for each of its assertions.
+    if let Some((head, _)) = text.split_once('!')
+        && !head.contains(['/', '"', '\'', '#'])
+    {
+        return macro_path_before_bang(head);
+    }
+    outer_macro_path_masked(text)
+}
+
+/// [`outer_macro_path`] read from the whole masked text.
+fn outer_macro_path_masked(text: &str) -> Option<String> {
     let masked = mask_comments_and_strings(text);
     let mut invocation = masked.trim_start();
     // The parser includes a macro statement's attributes in its fact text.
@@ -12588,7 +12674,12 @@ fn outer_macro_path(text: &str) -> Option<String> {
         invocation = attribute[close + 1..].trim_start();
     }
     let (path, _) = invocation.split_once('!')?;
-    let path = path.trim();
+    macro_path_before_bang(path)
+}
+
+/// The macro path in `head`, the masked text before an invocation's `!`.
+fn macro_path_before_bang(head: &str) -> Option<String> {
+    let path = head.trim();
     // The oracle must BEGIN with the invocation path. Whitespace is legal only
     // beside a `::` separator (`similar_asserts :: assert_eq !(..)`); any other
     // whitespace means a prefix token precedes the macro (`if matches!(..) {
