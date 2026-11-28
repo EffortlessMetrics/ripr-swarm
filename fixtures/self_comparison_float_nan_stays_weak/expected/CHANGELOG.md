@@ -25,3 +25,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — self_comparison_float_nan_stays_weak (3)
+
+Reason:
+RIPR-SPEC-0122: merge of main, adopt main's Summary candidate-line and Terms gloss wording (#15313, #15336) in this PR's new fixtures; no class, strength or row change
+
+Command:
+`cargo xtask goldens bless self_comparison_float_nan_stays_weak --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
