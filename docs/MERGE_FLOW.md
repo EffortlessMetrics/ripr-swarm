@@ -205,6 +205,26 @@ exact reviewed head immediately before issuing it:
    review, so it does not satisfy this condition.
 3. The head is unchanged since that review, the PR has no conflict, and no
    review thread or material finding is open.
+4. When the PR adds or changes a file under `fixtures/*/expected/`, its
+   qualification is still current against the rendered wording on `main`. A
+   clean merge state does not show this. Every human golden carries the shared
+   legend and state lines, so a wording change that lands on `main` after the
+   PR's `Merge-ready request` run leaves the PR's new goldens out of date
+   while the PR still reads green and mergeable. Such a PR is ejected in the
+   queue at `Golden and fixture contracts`, and the ejection rebuilds every
+   entry behind it. Compare the two times:
+
+   ```bash
+   gh api "repos/EffortlessMetrics/ripr-swarm/commits?sha=main&path=crates/ripr/src/output&per_page=1" --jq '.[0].commit.committer.date'
+   gh api "repos/EffortlessMetrics/ripr-swarm/actions/runs?head_sha=<full reviewed head sha>&per_page=20" --jq '[.workflow_runs[] | select(.name | startswith("Merge-ready request"))][0].created_at'
+   ```
+
+   If the commit is later than the run, do not enqueue. Dispatch the hosted
+   formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
+   `pr`), or merge `main` and re-bless locally, then review and qualify the new
+   head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
+   about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
+   from before them, and six groups of one wave reported its drift.
 
 With every requirement already met, GitHub places the PR in the queue at once.
 Do not issue the call while a required result is pending so that the PR lands
