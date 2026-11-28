@@ -3,11 +3,12 @@ mode: fast
 root: fixtures/rust_operator_closure_param_shadows_braced_struct/input
 
 Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 2 static_unknown; 2 of 2 finding(s) unsuppressed
-Terms: exposed = tests appear to notice the change; weakly_exposed = tests reach it but check it
-  only loosely; reachable_unrevealed = tests reach it but nothing appears to notice a change;
-  no_static_path = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr
-  could not tell from the code (analysis limited, not a verdict); finding = one reported gap;
-  unsuppressed = not hidden by your suppression policy
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
 
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
@@ -17,7 +18,7 @@ Shared evidence and guidance
   E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
   E3 [findings 1, 2]: observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
   E4 [findings 1, 2]: discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
-  E5 [findings 1, 2]: related test src/lib.rs:30 adds uses no oracle; misses: assertion inert: this test's assertion has a shape that can keep it from running as a standard check here
+  E5 [findings 1, 2]: related test src/lib.rs:30 adds uses no oracle; misses: assertion inert: this test's assertion is inside a closure ripr cannot see invoked exactly once
   E6 [findings 1, 2]: source assertion argument value 1 at line 32
   E7 [findings 1, 2]: source assertion argument value 2 at line 32
   E8 [findings 1, 2]: source assertion argument value 3 at line 32

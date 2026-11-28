@@ -97,7 +97,7 @@
           "relation_reason": "owner_named_test",
           "relation_confidence": "medium",
           "miss": "assertion_inert",
-          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+          "why": "assertion inert: this test's assertion is inside a closure ripr cannot see invoked exactly once"
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
@@ -204,7 +204,7 @@
           "relation_reason": "owner_named_test",
           "relation_confidence": "medium",
           "miss": "assertion_inert",
-          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+          "why": "assertion inert: this test's assertion is inside a closure ripr cannot see invoked exactly once"
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
