@@ -24,6 +24,7 @@ mod tests {
 
     fn sample_grip(test_name: &str) -> RelatedTestGrip {
         RelatedTestGrip {
+            assertion_targets_non_function: None,
             test_name: test_name.to_string(),
             file: PathBuf::from("tests/pricing_tests.rs"),
             line: 12,
@@ -70,6 +71,7 @@ mod tests {
                 missing_discriminators: Vec::new(),
                 new_test_target: None,
                 statically_contradicted_related_tests: 0,
+                unresolved_reach_limit: None,
             },
         }
     }

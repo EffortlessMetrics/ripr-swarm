@@ -36,3 +36,49 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_predicate_appended_int_arm_old_input (4)
+
+Reason:
+RIPR-SPEC-0197: #15272 the fixture already reads weakly_exposed; the infection stage now says why (every asserted input folds to the same value on both versions) instead of yes
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm_old_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_predicate_appended_int_arm_old_input (5)
+
+Reason:
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm_old_input --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_predicate_appended_int_arm_old_input (6)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm_old_input --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_predicate_appended_int_arm_old_input (7)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm_old_input --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

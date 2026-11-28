@@ -947,7 +947,9 @@ mod tests {
         assert!(CHECK_HELP.contains("which one governed"));
         assert!(CHECK_HELP.contains("`--root .`"));
         assert!(CHECK_HELP.contains("needs test-efficiency"));
-        assert!(CHECK_HELP.contains("docs/BADGE_ADOPTION.md"));
+        assert!(CHECK_HELP.contains(
+            "https://github.com/EffortlessMetrics/ripr/blob/main/docs/BADGE_ADOPTION.md"
+        ));
         assert!(CHECK_HELP.contains("--mode ready --json"));
         assert!(CHECK_HELP.contains("--quiet"));
         assert!(CHECK_HELP.contains("ripr progress:"));
@@ -1638,8 +1640,8 @@ mod tests {
             &["parse_first_action_options"],
         ),
         ("first-pr", FIRST_PR_PARSER_RS, &["parse_options"]),
-        ("gate", GATE_PARSER_RS, &["parse_gate_options"]),
-        ("gate evaluate", GATE_PARSER_RS, &["parse_gate_options"]),
+        ("gate", GATE_PARSER_RS, &["parse_gate_options_for"]),
+        ("gate evaluate", GATE_PARSER_RS, &["parse_gate_options_for"]),
         ("gate check", GATE_PARSER_RS, &["parse_gate_check_plan"]),
         (
             "impacted-evidence",
@@ -2315,6 +2317,14 @@ fn parse_demo<'a>(xs: &'a str) {
                 "mcp",
                 "--all",
                 "rejected with --help; extended help is `ripr help --all`",
+            ),
+            // `completions --shell` is refused with the positional spelling
+            // (#15259); it is not an accepted flag, so it owns no Options
+            // entry.
+            (
+                "completions",
+                "--shell",
+                "rejected; the shell is positional (`ripr completions bash`)",
             ),
         ];
 
