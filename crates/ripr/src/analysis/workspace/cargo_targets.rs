@@ -1455,6 +1455,39 @@ fn explicit_crate_root_paths(value: &toml::Value, manifest_dir: &Path) -> BTreeS
     normalized
 }
 
+/// Workspace-relative crate roots that the owning packages' manifests name
+/// with `path = ...` (`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`,
+/// `[[example]]`) for the packages that own `files` (#10298). Macro
+/// visibility reads them as crate roots beside the layout roots. An
+/// unreadable or malformed manifest names none, which leaves such a file
+/// with no confirmed crate.
+pub(crate) fn declared_crate_roots_for_files<'a, I>(
+    workspace_root: &Path,
+    files: I,
+) -> BTreeSet<PathBuf>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    let mut packages: BTreeSet<PathBuf> = BTreeSet::new();
+    for file in files {
+        if let Some(package) = owning_package_dir(workspace_root, &workspace_root.join(file)) {
+            packages.insert(package);
+        }
+    }
+    let mut roots = BTreeSet::new();
+    for package in packages {
+        let Ok(text) = crate::bounded_input::read_metadata_toml(package.join("Cargo.toml")) else {
+            continue;
+        };
+        let anchored = declared_crate_root_paths_from_manifest(&text, &package)
+            .into_iter()
+            .map(|relative| package.join(relative))
+            .collect::<BTreeSet<_>>();
+        roots.extend(strip_root(workspace_root, &anchored));
+    }
+    roots
+}
+
 /// Check named target roots even where source discovery skips their directory.
 /// A root outside the indexed inventory leaves its module edges unknown.
 pub(crate) fn explicit_target_roots_are_covered(

@@ -327,6 +327,10 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     index.root_library_name = manifest_library_name(root);
     index.macro_owned_crates = macro_owned_crates(root, &index);
     index.workspace_crates = workspace_member_crates(root, &index);
+    index.declared_crate_roots = crate::analysis::workspace::declared_crate_roots_for_files(
+        root,
+        index.files.keys().map(PathBuf::as_path),
+    );
     index.workspace_member_dirs = absolute_member_dirs(root);
     index.drop_in_manifests = super::drop_in::DropInManifests::new(root);
     index.member_crates = super::member_crates::MemberCrates::new(root);
@@ -866,6 +870,10 @@ fn build_index_with_adapters(
     index.root_library_name = manifest_library_name(root);
     index.macro_owned_crates = macro_owned_crates(root, &index);
     index.workspace_crates = workspace_member_crates(root, &index);
+    index.declared_crate_roots = crate::analysis::workspace::declared_crate_roots_for_files(
+        root,
+        index.files.keys().map(PathBuf::as_path),
+    );
     index.workspace_member_dirs = absolute_member_dirs(root);
     index.drop_in_manifests = super::drop_in::DropInManifests::new(root);
     index.member_crates = super::member_crates::MemberCrates::new(root);

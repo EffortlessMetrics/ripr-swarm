@@ -632,3 +632,134 @@ fn an_exported_generator_that_is_not_the_only_one_adds_no_test() -> Result<(), S
     assert!(private.related_tests.is_empty(), "{private:?}");
     Ok(())
 }
+
+#[test]
+fn a_table_in_a_manifest_named_root_reads_like_the_hand_written_test() -> Result<(), String> {
+    // #10298: `[[test]] path = "integration/suite.rs"` makes that file a
+    // crate root, so its `mod common;` is `integration/common.rs` or
+    // `integration/common/mod.rs`; a `[[bin]] path` reads the same way.
+    let manifest = |section: &str, name: &str, path: &str| {
+        format!(
+            "[package]\nname = \"macro-imported-tests\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[{section}]]\nname = \"{name}\"\npath = \"{path}\"\n\n[workspace]\n"
+        )
+    };
+    let suite = manifest("test", "suite", "integration/suite.rs");
+    let rows = format!("#[macro_use]\nmod common;\n{USE_GATE}{BOUNDARY_ROWS}");
+    let tool_rows = format!("#[macro_use]\nmod common;\n{USE_GATE}fn main() {{}}\n{BOUNDARY_ROWS}");
+    for (label, files) in [
+        (
+            "test target",
+            vec![
+                ("integration/suite.rs", rows.clone()),
+                ("integration/common.rs", TABLE.to_string()),
+                ("Cargo.toml", suite.clone()),
+            ],
+        ),
+        (
+            "test target, mod.rs child",
+            vec![
+                ("integration/suite.rs", rows.clone()),
+                ("integration/common/mod.rs", TABLE.to_string()),
+                ("Cargo.toml", suite.clone()),
+            ],
+        ),
+        (
+            "binary target",
+            vec![
+                ("tools/gen.rs", tool_rows.clone()),
+                ("tools/common.rs", TABLE.to_string()),
+                ("Cargo.toml", manifest("bin", "gen", "tools/gen.rs")),
+            ],
+        ),
+    ] {
+        let credited = TempRepo::create(&files)?.predicate()?;
+        assert_eq!(
+            credited.class,
+            ExposureClass::Exposed,
+            "{label}: {credited:?}"
+        );
+        assert_eq!(
+            related_names(&credited),
+            vec!["nine_is_closed", "ten_is_open"],
+            "{label}: {credited:?}"
+        );
+    }
+
+    // The path route needs the named root to be its own crate: the export
+    // in `integration/common.rs` is `crate::gate_table` there.
+    let path_files = |extra: Vec<(&'static str, String)>| {
+        let mut files = vec![
+            (
+                "integration/suite.rs",
+                "mod common;\nmod cases;\n".to_string(),
+            ),
+            ("integration/common.rs", exported_table()),
+            (
+                "integration/cases.rs",
+                format!("{USE_GATE}use crate::gate_table;\n{BOUNDARY_ROWS}"),
+            ),
+            ("Cargo.toml", suite.clone()),
+        ];
+        files.extend(extra);
+        files
+    };
+    let by_path = TempRepo::create(&path_files(Vec::new()))?.predicate()?;
+    assert_eq!(by_path.class, ExposureClass::Exposed, "{by_path:?}");
+    // Another file declaring it as a module, or mounting it with `#[path]`,
+    // leaves its crate unknown.
+    for (label, extra) in [
+        (
+            "declared as a module",
+            ("integration/mod.rs", "mod suite;\n"),
+        ),
+        (
+            "mounted by path",
+            (
+                "tests/other.rs",
+                "#[path = \"../integration/suite.rs\"]\nmod mounted;\n",
+            ),
+        ),
+    ] {
+        let refused =
+            TempRepo::create(&path_files(vec![(extra.0, extra.1.to_string())]))?.predicate()?;
+        assert!(refused.related_tests.is_empty(), "{label}: {refused:?}");
+        assert_ne!(
+            refused.class,
+            ExposureClass::Exposed,
+            "{label}: {refused:?}"
+        );
+    }
+
+    // Refused: no manifest entry names the file, or the manifest names
+    // another file.
+    for (label, files) in [
+        (
+            "no manifest entry",
+            vec![
+                ("integration/suite.rs", rows.clone()),
+                ("integration/common.rs", TABLE.to_string()),
+            ],
+        ),
+        (
+            "manifest names another file",
+            vec![
+                ("integration/suite.rs", rows.clone()),
+                ("integration/common.rs", TABLE.to_string()),
+                (
+                    "Cargo.toml",
+                    manifest("test", "other", "integration/other.rs"),
+                ),
+                ("integration/other.rs", String::new()),
+            ],
+        ),
+    ] {
+        let refused = TempRepo::create(&files)?.predicate()?;
+        assert!(refused.related_tests.is_empty(), "{label}: {refused:?}");
+        assert_ne!(
+            refused.class,
+            ExposureClass::Exposed,
+            "{label}: {refused:?}"
+        );
+    }
+    Ok(())
+}
