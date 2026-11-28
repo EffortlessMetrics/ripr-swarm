@@ -2,7 +2,7 @@
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
-use super::whole_owner_value::{observed_asserts_whole_owner_value, observed_without_comments};
+use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
@@ -3725,6 +3725,12 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         std::iter::once((owner.name.as_str(), witness_receivers.as_slice()))
             .chain(alias_locals.iter().map(|alias| (*alias, no_receivers)))
             .collect();
+    let identity_helpers: Vec<&str> = candidate
+        .test
+        .identity_helpers_in_file
+        .iter()
+        .map(String::as_str)
+        .collect();
     // #4104-E3: a constant-shaped boundary operand reads its value from
     // the owner's own module declaration. Resolution is per candidate so
     // the test's scope never substitutes a value the owner cannot see;
@@ -3772,6 +3778,13 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         let uncommented = observed_without_comments(written_observed);
         let observed_text = rewrite_inline_new_receivers(&uncommented, inline_new_constructors);
         let observed = observed_text.as_ref();
+        // #16496: the whole owner call the asserted value is, once modeled
+        // value-preserving layers (parentheses, `await`, `Promise.resolve`, an
+        // identity helper, a throw thunk, a type-only suffix) are removed. The
+        // outer-call selections below read that call, so a parenthesized
+        // `(owner(90, owner(100)))` keeps only the outer arguments.
+        let whole_call = whole_owner_call(observed, &call_spellings, &identity_helpers);
+        let observed = whole_call.unwrap_or(observed);
         let mut argument_lists = owner_call_arguments(observed, &owner.name, &owner_receivers);
         // #16458: when the asserted value is one whole owner call, only its
         // own arguments count. A nested `owner(90, owner(100))` asserts the
@@ -3906,12 +3919,6 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             // owner, but this assertion does not discriminate it. A helper
             // inside the owner's own arguments (`owner(100, getTier())`) is
             // not a wrapper: the asserted value is still the owner result.
-            let identity_helpers: Vec<&str> = candidate
-                .test
-                .identity_helpers_in_file
-                .iter()
-                .map(String::as_str)
-                .collect();
             if observed_wraps_owner_call(observed, &call_spellings, &identity_helpers) {
                 reached = true;
                 continue;
@@ -3923,9 +3930,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             // input reached the owner, but this assertion does not
             // discriminate it. Renamed imports and method receivers follow the
             // same rule above.
-            if arguments_from_asserted_text
-                && !observed_asserts_whole_owner_value(observed, &call_spellings, &identity_helpers)
-            {
+            if arguments_from_asserted_text && whole_call.is_none() {
                 reached = true;
                 continue;
             }

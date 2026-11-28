@@ -65,7 +65,7 @@ pub(super) fn observed_without_comments(observed: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Whether the asserted value is one whole owner call, for any of
+/// The one whole owner call the asserted value is, for any of
 /// `call_spellings` (a name and the receivers it may be called through),
 /// once value-preserving forms are unwrapped:
 ///
@@ -80,25 +80,32 @@ pub(super) fn observed_without_comments(observed: &str) -> Cow<'_, str> {
 ///   `owner(100) as number`, `owner(100) satisfies number`.
 ///
 /// Anything else around the call, an operator, a member read, a template or
-/// another call, is not modeled, so it is not the whole owner value.
-pub(super) fn observed_asserts_whole_owner_value(
-    observed: &str,
+/// another call, is not modeled, so the value has no whole owner call: `None`.
+pub(super) fn whole_owner_call<'a>(
+    observed: &'a str,
     call_spellings: &[(&str, &[String])],
     identity_helpers: &[&str],
-) -> bool {
-    let mut value = observed.trim();
+) -> Option<&'a str> {
+    // Brackets and operators are read on the shared literal mask, so a `(` or
+    // a `>` inside a string or a regex argument (`/\(/`) is not code. When the
+    // mask does not map the text byte for byte, the text is read as written.
+    let mask = super::classifier::ts_mask_literals_and_comments(observed);
+    let scan = if mask.len() == observed.len() {
+        mask.as_str()
+    } else {
+        observed
+    };
+    let mut value = scan.trim();
     // Each step strips at least one byte, so the loop ends.
     loop {
         if call_spellings
             .iter()
             .any(|(name, receivers)| observed_is_one_owner_call_spelling(value, name, receivers))
         {
-            return true;
+            let start = value.as_ptr() as usize - scan.as_ptr() as usize;
+            return observed.get(start..start + value.len());
         }
-        let Some(inner) = unwrap_value_preserving(value, identity_helpers) else {
-            return false;
-        };
-        value = inner.trim();
+        value = unwrap_value_preserving(value, identity_helpers)?.trim();
     }
 }
 
@@ -186,17 +193,29 @@ fn type_only_suffix_removed(value: &str) -> Option<&str> {
     }
     ["as", "satisfies"].into_iter().find_map(|keyword| {
         let (inner, ty) = value.rsplit_once(&format!(" {keyword} "))?;
-        let ty = ty.trim();
-        let plain_type = !ty.is_empty()
-            && ty.chars().all(|c| {
-                c.is_ascii_alphanumeric()
-                    || matches!(
-                        c,
-                        '_' | '$' | '.' | '<' | '>' | '[' | ']' | '|' | '&' | ' ' | ','
-                    )
-            });
-        (plain_type && !has_top_level_comma(inner) && balanced(inner)).then_some(inner)
+        (plain_type(ty.trim()) && !has_top_level_comma(inner) && balanced(inner)).then_some(inner)
     })
+}
+
+/// Whether `ty` reads as one plain type: names, member paths, unions,
+/// intersections, arrays and closed type arguments. A `>` that closes no
+/// `<` is a comparison (`owner(100) as number > 0`), so it is refused.
+fn plain_type(ty: &str) -> bool {
+    let mut angle = 0usize;
+    for c in ty.chars() {
+        match c {
+            '<' => angle += 1,
+            '>' => match angle.checked_sub(1) {
+                Some(next) => angle = next,
+                None => return false,
+            },
+            ',' if angle == 0 => return false,
+            c if c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '$' | '.' | '[' | ']' | '|' | '&' | ' ' | ',') => {}
+            _ => return false,
+        }
+    }
+    !ty.is_empty() && angle == 0
 }
 
 /// Whether every bracket in `text` closes in order.

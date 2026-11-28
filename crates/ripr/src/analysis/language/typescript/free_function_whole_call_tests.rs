@@ -137,6 +137,17 @@ fn the_whole_call_and_its_value_preserving_forms_witness() -> Result<(), String>
             NAMED_IMPORT,
             "  expect(discount(100, /https?:\\/\\//)).toBe(100);",
         ),
+        // A `(` inside a regex argument is not code (review of #16501).
+        (
+            "regex argument with a parenthesis",
+            NAMED_IMPORT,
+            "  expect(discount(100, /\\(/)).toBe(100);",
+        ),
+        (
+            "parenthesized call with a second argument",
+            NAMED_IMPORT,
+            "  expect((discount(100, 0))).toBe(100);",
+        ),
         (
             "comment beside the call",
             NAMED_IMPORT,
@@ -184,6 +195,12 @@ fn an_operator_around_the_call_does_not_witness() -> Result<(), String> {
             NAMED_IMPORT,
             "  expect(`${discount(100)}`).toBe('100');",
         ),
+        // The type ends at `number`; `> 0` is a runtime comparison.
+        (
+            "comparison after a type assertion",
+            NAMED_IMPORT,
+            "  expect(discount(100) as number > 0).toBe(true);",
+        ),
         (
             "namespace comparison",
             NAMESPACE_IMPORT,
@@ -211,6 +228,24 @@ fn a_call_written_only_in_a_comment_does_not_witness() -> Result<(), String> {
         (
             "line comment",
             "  expect(discount(50) // discount(100)\n  ).toBe(50);",
+        ),
+    ] {
+        let row = evaluate(NAMED_IMPORT, body, label)?;
+        assert_ne!(row.activation, A::Witnessed, "{label}");
+    }
+    Ok(())
+}
+
+/// A parenthesized outer call asserts only its own arguments, as the bare
+/// outer call does (#16458): its inner call's boundary input is not the
+/// asserted value.
+#[test]
+fn a_parenthesized_nested_call_asserts_only_the_outer_arguments() -> Result<(), String> {
+    for (label, body) in [
+        ("bare", "  expect(discount(90, discount(100))).toBe(90);"),
+        (
+            "parenthesized",
+            "  expect((discount(90, discount(100)))).toBe(90);",
         ),
     ] {
         let row = evaluate(NAMED_IMPORT, body, label)?;
