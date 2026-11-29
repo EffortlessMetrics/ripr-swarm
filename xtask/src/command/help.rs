@@ -28,7 +28,8 @@ pub(crate) fn format_top_level_help(commands: &[&str], ci_enforced: &BTreeSet<&s
         .join("\n  ");
     let starting_points = STARTING_POINTS.join("\n");
     format!(
-        "xtask commands:\n\n  {commands}\n\nCommon starting points:\n{starting_points}\n\n{START_HERE_NOTES}\n\n{CI_MARKER_NOTES}\n\nRun `cargo xtask help <command>` for mutability, writes, and notes.\nRun `cargo xtask commands` to write the full command catalog report."
+        "xtask commands:\n\n  {commands}\n\nCommon starting points:\n{starting_points}\n\n{START_HERE_NOTES}\n\n{CI_MARKER_NOTES}\n\nRun `cargo xtask --version` for the workspace version.
+Run `cargo xtask help <command>` for mutability, writes, and notes.\nRun `cargo xtask commands` to write the full command catalog report."
     )
 }
 

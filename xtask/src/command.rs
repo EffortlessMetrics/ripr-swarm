@@ -220,6 +220,7 @@ pub(crate) enum XtaskCommand {
     Package,
     PublishDryRun,
     PublishPrecheck,
+    Version,
     Help(Vec<String>),
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
@@ -245,11 +246,27 @@ impl XtaskCommand {
             return Self::Help(Vec::new());
         };
         let rest: Vec<String> = args.collect();
-        match command.as_str() {
+        if matches!(command.as_str(), "--help" | "-h") {
+            return Self::Help(rest);
+        }
+        if rest.is_empty() && matches!(command.as_str(), "--version" | "-V" | "version") {
+            return Self::Version;
+        }
+        let help_requested = rest
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--help" | "-h"));
+        let version_help_requested = rest
+            .last()
+            .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-V"));
+        let known_command =
+            (help_requested || version_help_requested) && is_known_xtask_command(&command);
+        let help_query = help_requested.then(|| help_query(&command, &rest));
+        let parsed = match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
             "install-hooks" => Self::InstallHooks(rest),
-            "commands" => Self::Commands,
+            "commands" if rest.is_empty() => Self::Commands,
+            "commands" => Self::Unknown(format!("commands {}", rest.join(" "))),
             "pr-summary" => Self::PrSummary,
             "proof" => Self::Proof(rest),
             "pr-ready" => Self::PrReady(rest),
@@ -476,8 +493,10 @@ impl XtaskCommand {
             "vscode-test" => Self::VscodeTest,
             "vscode-test-e2e" => Self::VscodeTestE2e,
             "package" => Self::Package,
-            "publish-dry-run" => Self::PublishDryRun,
-            "publish-precheck" => Self::PublishPrecheck,
+            "publish-dry-run" if rest.is_empty() => Self::PublishDryRun,
+            "publish-dry-run" => Self::Unknown(format!("publish-dry-run {}", rest.join(" "))),
+            "publish-precheck" if rest.is_empty() => Self::PublishPrecheck,
+            "publish-precheck" => Self::Unknown(format!("publish-precheck {}", rest.join(" "))),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -560,8 +579,49 @@ impl XtaskCommand {
             },
             "help" => Self::Help(rest),
             other => Self::Unknown(other.to_string()),
+        };
+        let parses_to_known_command = match &parsed {
+            Self::Unknown(_) => false,
+            _ => true,
+        };
+        if help_requested && (known_command || parses_to_known_command) {
+            return Self::Help(help_query.unwrap_or_else(|| vec![command]));
+        }
+        if version_help_requested && (known_command || parses_to_known_command) {
+            return Self::Help(vec![command]);
+        }
+        parsed
+    }
+}
+
+fn is_known_xtask_command(command: &str) -> bool {
+    known_commands()
+        .into_iter()
+        .any(|candidate| known_command_root(candidate) == command)
+}
+
+fn help_query(command: &str, rest: &[String]) -> Vec<String> {
+    let positional: Vec<&str> = rest
+        .iter()
+        .take_while(|arg| !arg.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    let catalog = command_catalog();
+    for len in (0..=positional.len()).rev() {
+        let mut parts = vec![command.to_string()];
+        parts.extend(positional[..len].iter().map(|part| (*part).to_string()));
+        let query = parts.join(" ");
+        if catalog.iter().any(|entry| {
+            entry.command == query
+                || entry
+                    .command
+                    .strip_prefix(query.as_str())
+                    .is_some_and(|suffix| suffix.starts_with(' '))
+        }) {
+            return parts;
         }
     }
+    vec![command.to_string()]
 }
 
 pub(crate) fn print_help(args: &[String]) -> Result<(), String> {
@@ -3242,7 +3302,101 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{XtaskCommand, command_catalog, help_message, levenshtein};
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_routes_known_command_help_before_command_execution() {
+        assert_eq!(
+            XtaskCommand::parse(strings(&["publish-dry-run", "--help"])),
+            XtaskCommand::Help(strings(&["publish-dry-run"]))
+        );
+        assert_eq!(
+            XtaskCommand::parse(strings(&["ci-policy", "--help"])),
+            XtaskCommand::Help(strings(&["ci-policy"]))
+        );
+        assert_eq!(
+            XtaskCommand::parse(strings(&["goldens", "check", "--help"])),
+            XtaskCommand::Help(strings(&["goldens", "check"]))
+        );
+        assert_eq!(
+            XtaskCommand::parse(strings(&["work", "selection", "check", "--help"])),
+            XtaskCommand::Help(strings(&["work", "selection", "check"]))
+        );
+        assert!(matches!(
+            XtaskCommand::parse(strings(&["chek-pr", "--help"])),
+            XtaskCommand::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn every_catalog_command_routes_help_before_command_execution() {
+        for entry in command_catalog() {
+            let mut args: Vec<String> = entry
+                .command
+                .split_whitespace()
+                .map(str::to_string)
+                .collect();
+            args.push("--help".to_string());
+            let parsed = XtaskCommand::parse(args);
+            assert!(
+                matches!(&parsed, XtaskCommand::Help(_)),
+                "catalog entry `{}` did not route --help",
+                entry.command
+            );
+            if let XtaskCommand::Help(help_args) = parsed {
+                assert!(
+                    help_message(&help_args).is_ok(),
+                    "catalog entry `{}` routed --help to an unknown help query {help_args:?}",
+                    entry.command
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parse_separates_version_introspection_from_declared_version_arguments() {
+        assert_eq!(
+            XtaskCommand::parse(strings(&["--version"])),
+            XtaskCommand::Version
+        );
+        assert_eq!(XtaskCommand::parse(strings(&["-V"])), XtaskCommand::Version);
+        assert_eq!(
+            XtaskCommand::parse(strings(&["doctor", "--version"])),
+            XtaskCommand::Help(strings(&["doctor"]))
+        );
+        assert_eq!(
+            XtaskCommand::parse(strings(&["doctor", "--unrelated", "--version"])),
+            XtaskCommand::Help(strings(&["doctor"]))
+        );
+        assert_eq!(
+            XtaskCommand::parse(strings(&["release-readiness", "--version", "0.11.0"])),
+            XtaskCommand::ReleaseReadiness(strings(&["--version", "0.11.0"]))
+        );
+        assert!(matches!(
+            XtaskCommand::parse(strings(&["commands", "--bogus"])),
+            XtaskCommand::Unknown(_)
+        ));
+        assert!(matches!(
+            XtaskCommand::parse(strings(&["publish-dry-run", "--bogus"])),
+            XtaskCommand::Unknown(_)
+        ));
+        assert!(matches!(
+            XtaskCommand::parse(strings(&["publish-precheck", "--bogus"])),
+            XtaskCommand::Unknown(_)
+        ));
+        assert_eq!(
+            XtaskCommand::parse(strings(&["publish-dry-run"])),
+            XtaskCommand::PublishDryRun
+        );
+        assert_eq!(
+            XtaskCommand::parse(strings(&["publish-precheck"])),
+            XtaskCommand::PublishPrecheck
+        );
+    }
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {

@@ -27,6 +27,23 @@ fn unknown_command_error(command: &str) -> String {
     unknown_command_message(command)
 }
 
+fn print_version() -> Result<(), String> {
+    println!("xtask {}", workspace_version()?);
+    Ok(())
+}
+
+fn workspace_version() -> Result<String, String> {
+    let manifest: toml::Value = toml::from_str(include_str!("../../Cargo.toml"))
+        .map_err(|error| format!("workspace Cargo.toml must parse: {error}"))?;
+    manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(|package| package.get("version"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "workspace Cargo.toml must carry workspace.package.version".to_string())
+}
+
 pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
     match command {
         XtaskCommand::Shape => workspace_gate::from_root(super::shape),
@@ -387,6 +404,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::WorkAdapterCheck(args) => {
             super::work_adapter_identity::work_adapter_check_command(&args)
         }
+        XtaskCommand::Version => print_version(),
         XtaskCommand::Help(args) => print_help_route(&args),
         XtaskCommand::Unknown(command) if matches!(command.as_str(), "--help" | "-h") => {
             front_door::print()

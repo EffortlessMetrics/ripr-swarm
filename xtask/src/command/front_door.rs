@@ -16,6 +16,7 @@ pub(crate) fn print() -> Result<(), String> {
 fn message() -> String {
     let starting_points = STARTING_POINTS.join("\n");
     format!(
-        "xtask: start here\n\nCommon starting points:\n{starting_points}\n\n{START_HERE_NOTES}\n\nRun `cargo xtask help <command>` for mutability, writes, and notes.\nRun `cargo xtask help --all` for the full command list and [CI] markers.\nRun `cargo xtask commands` to write the full command catalog report."
+        "xtask: start here\n\nCommon starting points:\n{starting_points}\n\n{START_HERE_NOTES}\n\nRun `cargo xtask --version` for the workspace version.
+Run `cargo xtask help <command>` for mutability, writes, and notes.\nRun `cargo xtask help --all` for the full command list and [CI] markers.\nRun `cargo xtask commands` to write the full command catalog report."
     )
 }
