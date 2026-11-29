@@ -1935,11 +1935,40 @@ pub(crate) fn poll_child(
     }
 }
 
+/// Process-wait surface used by the deadline-aware poll loop. Keeping this
+/// narrow lets tests script running/exited responses without a live child or
+/// wall-clock evidence while production retains the shared owned-process
+/// authority.
+trait PolledChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    fn terminate_tree(&mut self) -> Result<(), String>;
+}
+
+impl PolledChild for OwnedProcess {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        OwnedProcess::try_wait(self)
+    }
+
+    fn terminate_tree(&mut self) -> Result<(), String> {
+        OwnedProcess::terminate_tree(self)
+    }
+}
+
 fn poll_child_with_limit(
     child: &mut OwnedProcess,
     timeout: Option<Duration>,
     describe: &str,
     stdout_limit: Option<(&AtomicBool, usize)>,
+) -> Result<ChildWait, CoreError> {
+    poll_child_with_limit_and_sleep(child, timeout, describe, stdout_limit, std::thread::sleep)
+}
+
+fn poll_child_with_limit_and_sleep(
+    child: &mut impl PolledChild,
+    timeout: Option<Duration>,
+    describe: &str,
+    stdout_limit: Option<(&AtomicBool, usize)>,
+    mut sleep: impl FnMut(Duration),
 ) -> Result<ChildWait, CoreError> {
     let deadline = timeout.map(|limit| Instant::now() + limit);
     let mut backoff = crate::process_owner::PollBackoff::new();
@@ -1979,7 +2008,10 @@ fn poll_child_with_limit(
                         ))),
                     };
                 }
-                backoff.sleep(deadline);
+                let delay = backoff.clamped_delay(deadline, Instant::now());
+                if !delay.is_zero() {
+                    sleep(delay);
+                }
             }
             Err(err) => {
                 return Ok(terminate_then_classify(
@@ -3059,47 +3091,121 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         }
     }
 
-    /// #5348: a child that exits in a few milliseconds must not cost a full
-    /// 50 ms poll interval. Up to 20 trials, stopping at the first under the
-    /// bound, absorb load spikes. The child sleeps 10 ms so the first
-    /// `try_wait` sees it running unless the test thread stalls for longer;
-    /// an `exit 0` child could be reaped before that first poll and pass
-    /// without exercising the backoff. Negative experiment: with the
-    /// pre-#5348 fixed 50 ms sleep restored in `poll_child`, each such trial
-    /// takes >= 50 ms (observed: fastest of 20 was 50.5 ms). Unix only: a Windows `cmd`
-    /// start can itself take tens of milliseconds.
+    /// A real fast-exiting child still round-trips through the shared owner
+    /// and deadline-aware wait. This smoke intentionally has no elapsed-time
+    /// assertion: process spawn and scheduler latency belong to the host,
+    /// while the scripted probe below owns the poll-backoff regression
+    /// oracle (#16574). Unix only because the real-child fixture uses `sh`.
     #[cfg(unix)]
     #[test]
-    fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> {
-        let bound = crate::process_owner::POLL_BACKOFF_CEILING;
-        // The old fixed 50 ms sleep can never come in under the bound, so
-        // more attempts cost no discrimination and absorb a loaded runner.
-        let mut best = Duration::MAX;
-        for _ in 0..20 {
-            if best < bound {
-                break;
-            }
-            let mut command = Command::new("sh");
-            command
-                .args(["-c", "sleep 0.01"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let started = Instant::now();
-            let mut child =
-                OwnedProcess::spawn(command).map_err(|err| format!("spawn fast child: {err}"))?;
-            let wait = poll_child(&mut child, Some(Duration::from_mins(2)), "fast-child");
-            let elapsed = started.elapsed();
-            if !matches!(wait, ChildWait::Exited(status) if status.success()) {
-                return Err("fast child did not exit successfully".to_string());
-            }
-            best = best.min(elapsed);
+    fn poll_child_reaps_a_fast_exiting_real_child_before_its_deadline() -> Result<(), String> {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 0.01"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child =
+            OwnedProcess::spawn(command).map_err(|err| format!("spawn fast child: {err}"))?;
+        match poll_child(&mut child, Some(Duration::from_mins(2)), "fast-child") {
+            ChildWait::Exited(status) if status.success() => Ok(()),
+            other => Err(format!(
+                "fast child did not exit successfully: {}",
+                other.summary()
+            )),
         }
-        if best >= bound {
-            return Err(format!(
-                "fastest poll of a fast-exiting child took {best:?}; bound {bound:?}"
-            ));
+    }
+
+    #[cfg(unix)]
+    fn successful_exit_status() -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(0)
+    }
+
+    #[cfg(windows)]
+    fn successful_exit_status() -> std::process::ExitStatus {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(0)
+    }
+
+    struct ScriptedRunningThenExitedChild {
+        running_polls: usize,
+        try_wait_calls: usize,
+        terminate_calls: usize,
+    }
+
+    impl ScriptedRunningThenExitedChild {
+        fn new(running_polls: usize) -> Self {
+            Self {
+                running_polls,
+                try_wait_calls: 0,
+                terminate_calls: 0,
+            }
         }
+    }
+
+    impl PolledChild for ScriptedRunningThenExitedChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+            self.try_wait_calls += 1;
+            if self.try_wait_calls <= self.running_polls {
+                Ok(None)
+            } else {
+                Ok(Some(successful_exit_status()))
+            }
+        }
+
+        fn terminate_tree(&mut self) -> Result<(), String> {
+            self.terminate_calls += 1;
+            Ok(())
+        }
+    }
+
+    /// #16574: deterministic poll-loop proof. Six scripted running responses
+    /// followed by exit must request the backoff schedule 1, 2, 4, 8, 16 and
+    /// 32 ms, with no elapsed-time assertion and no real child scheduler or
+    /// spawn time in the oracle. The pre-#5348 fixed 50 ms wait either records
+    /// 50 ms first or bypasses this injected sleeper entirely, so it fails the
+    /// exact sequence.
+    #[test]
+    fn poll_child_requests_backoff_delays_for_a_scripted_running_then_exited_child()
+    -> Result<(), String> {
+        let running_polls = 6;
+        let mut child = ScriptedRunningThenExitedChild::new(running_polls);
+        let mut requested = Vec::new();
+        let wait = poll_child_with_limit_and_sleep(
+            &mut child,
+            None,
+            "scripted-running-then-exited-child",
+            None,
+            |delay| requested.push(delay),
+        );
+        match wait {
+            Ok(ChildWait::Exited(status)) if status.success() => {}
+            Ok(other) => {
+                return Err(format!(
+                    "scripted child took the wrong wait arm: {}",
+                    other.summary()
+                ));
+            }
+            Err(error) => return Err(format!("scripted child wait failed: {error}")),
+        }
+        assert_eq!(
+            requested,
+            [1, 2, 4, 8, 16, 32]
+                .into_iter()
+                .map(Duration::from_millis)
+                .collect::<Vec<_>>(),
+            "the poll loop must request the exponential backoff schedule"
+        );
+        assert_eq!(
+            child.try_wait_calls,
+            running_polls + 1,
+            "the scripted exit must be observed on the next poll"
+        );
+        assert_eq!(
+            child.terminate_calls, 0,
+            "a naturally exiting child must not be terminated"
+        );
         Ok(())
     }
 

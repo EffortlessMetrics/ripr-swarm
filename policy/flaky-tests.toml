@@ -345,3 +345,17 @@ evidence = ["run 44367316085 (#15122 composition)", "run 44394089976 (#15147 on 
 symptom = "Error: \"public wording must stay unchanged: workspace analysis failed: the working-tree diff from `HEAD` cannot start: ...\" instead of the DeadlineExceeded cancellation."
 root_cause = "After #15122, a refresh whose token was already cancelled still built git commands: the filter-pin listing observed the cancellation and was mapped to a refused pin, so the real merge-base ran with an unknown option and exited 129 at once. Whether the collector saw that exit before checking the token depended on timing, and when the exit won it was classified as a repository error. Fixed by #15150: a call made after cancellation spawns no git process and returns the cancellation."
 guard = "a_cancelled_analysis_spawns_no_git_call_and_reports_the_cancellation"
+
+[[flake]]
+id = "poll-child-fast-exit-wall-clock"
+test = "git::tests::poll_child_returns_promptly_for_a_fast_exiting_child"
+lane = "scheduled macOS Rust test lane"
+class = "wall-clock-bound"
+status = "fixed"
+issue = 16574
+timing_dependent = true
+first_seen = "2026-11-29"
+evidence = ["run 46231253682 (job 141254080028, scheduled macOS main)"]
+symptom = "fastest poll of a fast-exiting child took 54.448542ms; bound 50ms, after three earlier macOS runs passed."
+root_cause = "The test started its Instant before OwnedProcess::spawn, so it measured process spawn, shell startup, scheduler delay and polling instead of isolating the poll loop. Fixed by keeping only deadline-bounded real-child smoke coverage there and moving the backoff regression oracle to a scripted running-to-exited child that records requested delays."
+guard = "poll_child_requests_backoff_delays_for_a_scripted_running_then_exited_child"

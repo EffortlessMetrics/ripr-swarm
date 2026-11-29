@@ -135,3 +135,9 @@ number = 15148
 state = "closed"
 flaky = true
 title = "fix(git): a cancelled analysis reports cancellation, not a refused-filter usage error (#15122 follow-up)"
+
+[[issue]]
+number = 16574
+state = "closed"
+flaky = true
+title = "poll_child fast-exit test measures spawn and scheduler time, not the poll loop"
