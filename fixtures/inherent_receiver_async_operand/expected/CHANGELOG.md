@@ -218,17 +218,11 @@ RIPR-SPEC-0311: untied-spot count retained when match-arm owner identity is unes
 
 Command:
 `cargo xtask goldens bless inherent_receiver_async_operand --reason "..."`
-
 Updated:
 - `expected/human.txt`
-
 ## Pending — inherent_receiver_async_operand (20)
-
 Reason:
 RIPR-SPEC-0122: the imported bounded match-arm owner receipt withholds a repair start when the producer does not establish owner identity (#11515); the classification rows are unchanged
-
-Command:
-`cargo xtask goldens bless inherent_receiver_async_operand --reason "..."`
-
-Updated:
-- `expected/human.txt`
+=======
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+>>>>>>> origin/main

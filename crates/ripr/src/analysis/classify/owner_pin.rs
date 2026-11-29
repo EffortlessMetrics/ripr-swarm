@@ -2931,6 +2931,7 @@ impl OwnerPinSyntax {
                                 .iter()
                                 .map(|(path, file)| (path.clone(), file.source.clone())),
                         )
+                        .with_declared_roots(index.declared_crate_roots.clone())
                     })
                     .imported_macros(&test.file);
                 generated_test_pins(&test.file, &facts.source, &imported, NON_RETURNING_MACROS)

@@ -345,9 +345,11 @@ Updated:
 
 Reason:
 RIPR-SPEC-0311: untied-spot count retained when match-arm owner identity is unestablished (#12241)(#16016)
+=======
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+>>>>>>> origin/main
 
 Command:
 `cargo xtask goldens bless cross_crate_trait_impl_direct_owner_positive --reason "..."`
-
 Updated:
 - `expected/human.txt`
