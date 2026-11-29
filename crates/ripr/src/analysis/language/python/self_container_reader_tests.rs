@@ -131,24 +131,56 @@ fn record_no_test_reads_is_weakly_exposed() -> Result<(), String> {
     Ok(())
 }
 
-/// A test that names the container, calls a reader, or calls a function
-/// that reaches a reader keeps the oracle verdict. `count` and `total` read
-/// only the size, so these keep the verdict the gate found without judging
-/// whether the read distinguishes the edit; the advice asks for the values.
+/// A test that names the container keeps the oracle verdict: it asserts
+/// the recorded values, which distinguishes `append(n)` from
+/// `append(n + 1)` (#16569).
 #[test]
 fn record_a_test_reads_keeps_the_oracle_verdict() -> Result<(), String> {
+    let finding = analyze("named", CLOCK_PY, &tests_then("    assert c._seen == [3]\n"))?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "named: {finding:?}");
+    Ok(())
+}
+
+/// `count` and `total` project only the container's size. The edit appends
+/// one value either way, so a size-only assertion passes on the old and the
+/// new code and must not read `exposed` for the value change (#16569).
+#[test]
+fn record_size_only_readers_do_not_confirm_a_value_edit() -> Result<(), String> {
     for (label, after) in [
-        ("named", "    assert c._seen == [3]\n"),
         ("reader", "    assert c.count() == 1\n"),
         ("caller", "    assert c.total() == 2\n"),
     ] {
         let finding = analyze(label, CLOCK_PY, &tests_then(after))?;
         assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{label}: {finding:?}"
         );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|missing| missing.contains("`self._seen`")
+                    && missing.contains("not only its size")),
+            "{label}: {:?}",
+            finding.missing
+        );
     }
+    Ok(())
+}
+
+/// A size assertion does discriminate an edit that changes how many values
+/// are recorded: replacing a two-item `extend` with a one-item `append`
+/// moves `count` from 2 to 1, so the reader keeps the verdict (#16569).
+#[test]
+fn record_size_reader_confirms_a_cardinality_edit() -> Result<(), String> {
+    let finding = analyze_edit(
+        "cardinality",
+        CLOCK_PY,
+        Some("        self._seen.extend([n, n + 1])"),
+        &tests_then("    assert c.count() == 1\n"),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
 

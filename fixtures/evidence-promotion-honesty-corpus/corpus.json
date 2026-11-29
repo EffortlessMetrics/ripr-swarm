@@ -366,6 +366,33 @@
       ]
     },
     {
+      "id": "python_recorded_container_size_only_reader",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_recorded_container_size_only_reader",
+      "vector": "size_only_container_reader_does_not_confirm_a_recorded_value_change",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:src/clock.py::Clock.tick"
+        }
+      ]
+    },
+    {
       "id": "python_route_response_json_patch",
       "language": "python",
       "tier": "pure",

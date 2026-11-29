@@ -31,10 +31,11 @@
 //!   module may read the container), calls a method of its own
 //!   test class other than an assertion, or names the container or a reader.
 //!
-//! A test that calls any reader keeps the existing verdict, even a reader
-//! that projects only the container's size. The gate does not judge whether
-//! that read distinguishes the edit, so its advice asks for the recorded
-//! values, not for any reader call.
+//! A test that calls a reader keeps the existing verdict when that read
+//! can distinguish the edit. A reader that projects only the container's
+//! size (`len(self._seen)`, or a caller of such a reader) cannot confirm
+//! an edit that records one value either way (#16569): the gate then
+//! reports the same gap, naming the size-only observation.
 //!
 //! Readers are found by whole-word name over the file's functions and methods
 //! and closed over same-file callers. That over-approximates, which only
@@ -210,6 +211,49 @@ pub(super) fn python_self_container_reader_gap(
     if readers.contains(owner.name.as_str()) || readers.iter().any(|reader| is_dunder(reader)) {
         return None;
     }
+    // A reader observes the recorded values when its body names the
+    // container outside a `len(..)` size projection, or when it calls a
+    // reader that does. Every other reader observes only the size.
+    let mut value_readers: std::collections::BTreeSet<&str> = readers
+        .iter()
+        .copied()
+        .filter(|name| {
+            functions
+                .iter()
+                .find(|function| function.name == *name)
+                .is_some_and(|function| body(function).any(|text| mentions_value(text, attr)))
+        })
+        .collect();
+    loop {
+        let more: Vec<&str> = readers
+            .iter()
+            .copied()
+            .filter(|name| !value_readers.contains(name))
+            .filter(|name| {
+                functions
+                    .iter()
+                    .find(|function| function.name == *name)
+                    .is_some_and(|function| {
+                        value_readers
+                            .iter()
+                            .any(|reader| body(function).any(|text| mentions_identifier(text, reader)))
+                    })
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        value_readers.extend(more);
+    }
+    let size_only: std::collections::BTreeSet<&str> =
+        readers.difference(&value_readers).copied().collect();
+    // One recorded value either way: the old and new lines call the same
+    // single-value mutator, so the container's size cannot tell them apart.
+    let cardinality_preserving = matches!(
+        mutator_of(new_line, attr),
+        Some("append" | "appendleft" | "add" | "insert")
+    ) && mutator_of(new_line, attr) == mutator_of(old_line, attr);
+    let mut size_only_mentioned: Vec<&str> = Vec::new();
     let mut eligible = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -235,12 +279,27 @@ pub(super) fn python_self_container_reader_gap(
             })
             || test_local_escapes(&test.body_text)
             || calls_own_helper_method(&test.body_text)
-            || mentions_identifier(&test.body_text, attr)
-            || readers
-                .iter()
-                .any(|reader| mentions_identifier(&test.body_text, reader))
         {
             return None;
+        }
+        // Naming the container observes its values directly.
+        if mentions_identifier(&test.body_text, attr) {
+            return None;
+        }
+        let mentioned: Vec<&str> = readers
+            .iter()
+            .copied()
+            .filter(|reader| mentions_identifier(&test.body_text, reader))
+            .collect();
+        if !mentioned.is_empty() {
+            // A size-only read confirms the edit only when the edit can
+            // change the size; otherwise it is the gap this gate reports.
+            if !cardinality_preserving
+                || !mentioned.iter().all(|reader| size_only.contains(reader))
+            {
+                return None;
+            }
+            size_only_mentioned.extend(mentioned);
         }
     }
     let read_by = if readers.is_empty() {
@@ -255,12 +314,25 @@ pub(super) fn python_self_container_reader_gap(
                 .join(", ")
         )
     };
-    Some(SelfContainerGap {
-        discriminator: format!("the values `{}` records in `self.{attr}`", owner.name),
-        reason: format!(
+    let reason = if size_only_mentioned.is_empty() {
+        format!(
             "no related test reads `self.{attr}` or calls a function that reads it ({read_by}), so the tests pin the result of `{}` without observing what it records",
             owner.name
-        ),
+        )
+    } else {
+        format!(
+            "the related tests only observe the size of `self.{attr}` through {}, and `{}` records one value either way, so that size does not distinguish what it records",
+            size_only_mentioned
+                .iter()
+                .map(|reader| format!("`{reader}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            owner.name
+        )
+    };
+    Some(SelfContainerGap {
+        discriminator: format!("the values `{}` records in `self.{attr}`", owner.name),
+        reason,
         advice: format!(
             "After calling `{}`, assert the values `self.{attr}` holds, not only its size.",
             owner.name
@@ -346,6 +418,54 @@ fn calls_own_helper_method(body: &str) -> bool {
             && !name.starts_with("fail")
             && rest[name_len..].starts_with('(')
     })
+}
+
+/// The mutator a recorded line calls on the container (`append` in
+/// `self._seen.append(..)`), when the line has that shape.
+fn mutator_of<'a>(line: &'a str, attr: &str) -> Option<&'a str> {
+    line.split_once(&format!("self.{attr}."))?
+        .1
+        .split_once('(')
+        .map(|(mutator, _)| mutator)
+}
+
+/// Whether `text` names the container outside a `len(..)` size projection.
+/// `len(self._seen)` observes only how many values are recorded; naming
+/// the container anywhere else can observe the values themselves.
+fn mentions_value(text: &str, attr: &str) -> bool {
+    let mut rest = text;
+    let mut stripped = String::with_capacity(text.len());
+    while let Some(start) = rest.find("len(") {
+        let before_ok = rest[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+        if !before_ok {
+            stripped.push_str(&rest[..start + 4]);
+            rest = &rest[start + 4..];
+            continue;
+        }
+        stripped.push_str(&rest[..start]);
+        let args = &rest[start + 4..];
+        let mut depth = 1usize;
+        let mut end = args.len();
+        for (index, ch) in args.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = index + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &args[end..];
+    }
+    stripped.push_str(rest);
+    mentions_identifier(&stripped, attr)
 }
 
 /// Whether the recorded call iterates its argument.

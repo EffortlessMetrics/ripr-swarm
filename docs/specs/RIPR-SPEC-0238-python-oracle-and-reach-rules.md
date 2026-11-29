@@ -367,9 +367,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `weakly_exposed` with missing discriminator `the values <method> records
    in self.<name>` when no oracle-eligible related test names the container
    or a function that reads it. The advice asks for an assertion on the
-   recorded values, not only the size. A test that calls any reader keeps
-   the existing verdict, even a reader that projects only the size; the
-   rule does not judge whether that read distinguishes the edit. Readers
+   recorded values, not only the size. A test that calls a reader keeps
+   the existing verdict when that read can distinguish the edit. A reader
+   that projects only the size — its body names the container only inside
+   `len(..)`, or reaches it solely through another size-only reader —
+   cannot confirm an edit that records one value either way (the same
+   single-value mutator, `append`, `appendleft`, `add` or `insert`, on
+   both sides): such a test reports the same `weakly_exposed` gap, naming
+   the size-only observation, because the size passes on the old and the
+   new code (#16569). A size read still confirms an edit that can change
+   how many values are recorded. Readers
    are the functions and methods of the same file whose body names the
    container as a whole word, closed over same-file functions that name a
    reader. The existing verdict is kept when the readers cannot be listed
