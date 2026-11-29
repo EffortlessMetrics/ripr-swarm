@@ -4,13 +4,19 @@
 //! observed registry state per package, and the single next step.
 //! `release-crates-io-transaction-plan` evaluates supplied files.
 //! `release-crates-io-transaction-observe` reads the registry with GET
-//! requests only and prints the inventory the plan consumes. Nothing here
-//! uploads, and nothing here holds a credential.
+//! requests only and prints the inventory the plan consumes.
+//! `release-crates-io-transaction-rehearse` drives the whole transaction
+//! against an in-memory registry. Nothing here uploads, and nothing here
+//! holds a credential.
 
+mod driver;
+#[cfg(test)]
+mod driver_tests;
 mod observe;
 #[cfg(test)]
 mod observe_tests;
 mod plan;
+mod simulate;
 #[cfg(test)]
 mod tests;
 
@@ -86,4 +92,46 @@ pub(crate) fn observe_command(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("render inventory: {error}"))?;
     println!("{rendered}");
     Ok(())
+}
+
+/// `release-crates-io-transaction-rehearse`: drive the whole transaction
+/// against an in-memory registry and print the receipt. It reads and writes
+/// nothing outside the process. Exit is nonzero unless the rehearsal
+/// completes with every package published.
+pub(crate) fn rehearse_command(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]";
+    let (request, authorization, option) = match args {
+        [r, request, a, authorization, option @ ..]
+            if r == "--request" && a == "--authorization" =>
+        {
+            (request, authorization, option)
+        }
+        _ => return Err(USAGE.to_string()),
+    };
+    let request: plan::CratesIoTransactionRequest = read_json(request, "request")?;
+    let authorization: plan::VerifiedAuthorization = read_json(authorization, "authorization")?;
+    let mut registry = match option {
+        [] => simulate::SimulatedRegistry::new(simulate::Fault::None),
+        [flag, fault] if flag == "--fault" => {
+            simulate::SimulatedRegistry::new(simulate::Fault::parse(fault)?)
+        }
+        [flag, published] if flag == "--resume-after" => {
+            let published = published
+                .parse()
+                .map_err(|error| format!("--resume-after {published}: {error}"))?;
+            simulate::SimulatedRegistry::partial(&request, published)?
+        }
+        _ => return Err(USAGE.to_string()),
+    };
+    let receipt = driver::run(&request, &authorization, &mut registry);
+    let rendered = serde_json::to_string_pretty(&receipt)
+        .map_err(|error| format!("render receipt: {error}"))?;
+    println!("{rendered}");
+    match receipt.outcome {
+        driver::Outcome::Complete if registry.published_count() == request.packages.len() => Ok(()),
+        outcome => Err(format!(
+            "release-crates-io-transaction-rehearse: {outcome:?}: {}",
+            receipt.detail
+        )),
+    }
 }

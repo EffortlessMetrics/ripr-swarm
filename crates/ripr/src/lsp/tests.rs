@@ -604,6 +604,29 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "kind": 4,
             }),
         ])
+        // #15988: the detection inputs of packages below the root ride the
+        // same registration, so creations reach a client that matches bare
+        // string globs against absolute paths.
+        .chain(
+            [
+                "*/src/**/*.{ts,tsx,mts,cts}",
+                "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts}",
+                "*/tests/**/*.{ts,tsx,mts,cts}",
+                "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts}",
+                "{packages,apps,libs,libraries}/*/package.json",
+                "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            ]
+            .iter()
+            .filter(|_| cfg!(feature = "lang-typescript"))
+            .map(|relative| {
+                serde_json::json!({
+                    "globPattern": {"baseUri": root_uri.as_str(), "pattern": relative}
+                })
+            }),
+        )
         .collect::<Vec<_>>();
         if diagnostics["registerOptions"]["watchers"] != serde_json::json!(expected) {
             return Err(format!(
@@ -1135,6 +1158,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     };
 
     // Build snapshot satisfying is_consistent().
@@ -18644,6 +18668,7 @@ pub(super) fn sample_finding() -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 

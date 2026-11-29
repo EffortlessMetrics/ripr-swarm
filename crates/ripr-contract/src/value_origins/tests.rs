@@ -157,6 +157,7 @@ fn finding(values: Vec<domain::ValueFact>) -> domain::Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 

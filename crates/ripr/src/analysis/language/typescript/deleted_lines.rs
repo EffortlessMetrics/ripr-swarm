@@ -105,6 +105,8 @@ pub(super) fn deleted_line_findings(
         } else {
             SourceCurrentness::BaseDeleted
         };
+        // #15335: the old-file line; the location keeps the current-file position.
+        finding.base_line = Some(removed.line);
         finding.probe.before = Some(removed.text.clone());
         finding.probe.after = None;
         let count = ids.entry(finding.probe.id.0.clone()).or_default();
