@@ -571,38 +571,37 @@ impl XtaskCommand {
     }
 }
 
-const CATALOG_HELP_COMMANDS: &[&str] = &[
-    "bump-version",
-    "check-fast",
-    "check-pr",
-    "check-release-targets",
-    "ci-fast",
-    "commands",
-    "doctor",
-    "dogfood",
-    "fix-pr",
-    "golden-drift",
-    "package",
-    "precommit",
-    "publish-dry-run",
-    "publish-precheck",
-    "shape",
-    "release-bind-server-descriptor",
-    "release-control",
-    "release-crates-io-transaction-observe",
-    "release-crates-io-transaction-plan",
-    "release-crates-io-transaction-rehearse",
-    "release-denominator",
-    "release-github-transaction-observe",
-    "release-github-transaction-plan",
-    "release-github-transaction-rehearse",
-    "release-ledger",
-    "release-manifest-proposal",
-    "release-readiness",
-    "release-scope",
-    "release-server-archive",
-    "release-server-manifest",
-    "release-upload-assets",
+// Commands whose modules render richer help successfully keep ownership of it.
+// Every other catalog-known command receives catalog help before dispatch: the
+// #16549 full-surface sweep found usage-as-error, plain argument errors, and
+// command-body execution across the unowned surface.
+const COMMAND_OWNED_HELP_COMMANDS: &[&str] = &[
+    "agent-eval",
+    "agentic-bench",
+    "bench-agent-surfaces",
+    "cache",
+    "ci-budget",
+    "dx-scoreboard",
+    "first-pr",
+    "fixtures",
+    "impacted-evidence",
+    "merge-queue",
+    "module-health",
+    "muse-plugin-setup",
+    "mutation-spot-check",
+    "perl-migration-refresh",
+    "pilot-ranking",
+    "real-crate-dogfood",
+    "release-authority",
+    "ripr-annotations",
+    "ripr-pr",
+    "ripr-pr-summary",
+    "ripr-review-comments",
+    "rust-corpus",
+    "scale-cliff-benchmark",
+    "seam-inventory-scaling-benchmark",
+    "slow-test-report",
+    "targeted-rerun-benchmark",
 ];
 
 fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String>> {
@@ -610,25 +609,35 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
         .iter()
         .position(|argument| argument == "--")
         .unwrap_or(rest.len());
-    let last = rest[..option_end].last()?;
-    let help = matches!(last.as_str(), "--help" | "-h");
-    let long_version = last == "--version";
-    let version = long_version || last == "-V";
-    if !help && !version {
+    let option_args = &rest[..option_end];
+    let help_index = option_args
+        .iter()
+        .position(|argument| matches!(argument.as_str(), "--help" | "-h"));
+    let last = option_args.last();
+    let long_version = last.is_some_and(|argument| argument == "--version");
+    let trailing_version = long_version || last.is_some_and(|argument| argument == "-V");
+    if help_index.is_none() && !trailing_version {
         return None;
     }
     if command == "help" {
         return Some(Vec::new());
     }
+    if !known_commands()
+        .iter()
+        .any(|entry| known_command_root(entry) == command)
+    {
+        return None;
+    }
     if long_version && command_declares_version_argument(command) {
         return None;
     }
-    if help && !CATALOG_HELP_COMMANDS.contains(&command) {
+    if help_index.is_some() && COMMAND_OWNED_HELP_COMMANDS.contains(&command) {
         return None;
     }
 
+    let meta_index = help_index.unwrap_or(option_args.len() - 1);
     let mut query = vec![command.to_string()];
-    for argument in &rest[..option_end - 1] {
+    for argument in &option_args[..meta_index] {
         if argument.starts_with('-') {
             break;
         }
@@ -3385,6 +3394,52 @@ mod tests {
     }
 
     #[test]
+    fn catalog_known_commands_without_help_owners_use_the_catalog_fallback() {
+        for command in ["check-pr-shape", "actionable-gap-outcomes", "badge-basis"] {
+            assert_eq!(
+                parse_args(&[command, "--help"]),
+                XtaskCommand::Help(vec![command.to_string()])
+            );
+        }
+    }
+
+    #[test]
+    fn every_catalog_known_help_request_is_owned_or_uses_the_catalog_fallback() {
+        for entry in command_catalog() {
+            let root = super::known_command_root(entry.command);
+            let parsed = parse_args(&[root, "--help"]);
+            if super::COMMAND_OWNED_HELP_COMMANDS.contains(&root) {
+                assert!(
+                    !matches!(parsed, XtaskCommand::Help(_)),
+                    "help-owning command `{root}` was preempted by catalog help"
+                );
+            } else {
+                assert_eq!(
+                    parsed,
+                    XtaskCommand::Help(vec![root.to_string()]),
+                    "catalog-known command `{root}` lost the help fallback"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn help_before_trailing_input_still_stays_out_of_affected_command_bodies() {
+        assert_eq!(
+            parse_args(&["publish-dry-run", "--help", "unexpected"]),
+            XtaskCommand::Help(vec!["publish-dry-run".to_string()])
+        );
+    }
+
+    #[test]
+    fn unknown_commands_keep_version_tokens_for_the_unknown_command_error() {
+        assert_eq!(
+            parse_args(&["not-an-xtask-command", "--version"]),
+            XtaskCommand::Unknown("not-an-xtask-command".to_string())
+        );
+    }
+
+    #[test]
     fn informational_tokens_after_the_separator_remain_command_input() {
         assert_eq!(
             parse_args(&["proof", "--", "--help"]),
@@ -3397,10 +3452,10 @@ mod tests {
     }
 
     #[test]
-    fn command_owned_help_survives_the_front_door_intercept() {
+    fn nested_catalog_help_and_owned_help_survive_the_front_door() {
         assert_eq!(
             parse_args(&["proof", "route", "--help"]),
-            XtaskCommand::Proof(vec!["route".to_string(), "--help".to_string()])
+            XtaskCommand::Help(vec!["proof".to_string(), "route".to_string()])
         );
         assert_eq!(
             parse_args(&["cache", "--help"]),

@@ -3,6 +3,7 @@
 //! These tests exercise the built binary rather than matching help source text,
 //! so parser and dispatch routing are part of the contract.
 
+use std::path::Path;
 use std::process::Output;
 
 #[path = "common/xtask_bin.rs"]
@@ -11,6 +12,13 @@ mod xtask_bin;
 fn run_xtask(args: &[&str]) -> Result<Output, String> {
     xtask_bin::output(|command| {
         command.args(args);
+    })
+    .map_err(|error| format!("failed to run xtask {args:?}: {error}"))
+}
+
+fn run_xtask_in(root: &Path, args: &[&str]) -> Result<Output, String> {
+    xtask_bin::output(|command| {
+        command.args(args).current_dir(root);
     })
     .map_err(|error| format!("failed to run xtask {args:?}: {error}"))
 }
@@ -216,6 +224,89 @@ fn command_owned_help_is_not_replaced_by_catalog_help() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn publish_help_and_invalid_input_do_not_touch_the_publish_receipt() -> Result<(), String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("system time before epoch: {error}"))?
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("xtask-meta-receipt-{}-{nanos}", std::process::id()));
+    let receipt = root.join("target/package/publish-receipt.json");
+    let receipt_bytes = b"{\"version\":\"0.11.0\",\"retained\":true}\n";
+    std::fs::create_dir_all(
+        receipt
+            .parent()
+            .ok_or_else(|| "receipt path missing parent".to_string())?,
+    )
+    .map_err(|error| format!("create receipt parent: {error}"))?;
+    std::fs::write(&receipt, receipt_bytes).map_err(|error| format!("write receipt: {error}"))?;
+
+    let result = (|| {
+        for args in [
+            &["publish-dry-run", "--help"][..],
+            &["publish-dry-run", "-h"][..],
+            &["publish-precheck", "--help"][..],
+            &["commands", "--help"][..],
+        ] {
+            let output = run_xtask_in(&root, args)?;
+            if !output.status.success() {
+                return Err(format!(
+                    "xtask {args:?} failed
+stdout:
+{}
+stderr:
+{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if !stdout.contains("Usage: cargo xtask") {
+                return Err(format!(
+                    "xtask {args:?} did not render help
+stdout:
+{stdout}"
+                ));
+            }
+            let retained = std::fs::read(&receipt).map_err(|error| error.to_string())?;
+            if retained.as_slice() != receipt_bytes {
+                return Err(format!("xtask {args:?} changed the publish receipt"));
+            }
+        }
+
+        for args in [
+            &["publish-dry-run", "unexpected"][..],
+            &["publish-precheck", "unexpected"][..],
+            &["commands", "unexpected"][..],
+        ] {
+            let output = run_xtask_in(&root, args)?;
+            if output.status.success() {
+                return Err(format!("xtask {args:?} unexpectedly succeeded"));
+            }
+            let retained = std::fs::read(&receipt).map_err(|error| error.to_string())?;
+            if retained.as_slice() != receipt_bytes {
+                return Err(format!("xtask {args:?} changed the publish receipt"));
+            }
+        }
+
+        let mut target_entries = Vec::new();
+        for entry in std::fs::read_dir(root.join("target")).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            target_entries.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        target_entries.sort();
+        if target_entries != vec!["package".to_string()] {
+            return Err(format!(
+                "informational or invalid input created unexpected target entries: {target_entries:?}"
+            ));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
 }
 
 #[test]
