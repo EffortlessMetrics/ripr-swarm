@@ -526,6 +526,15 @@ before anything is written (#14230). The pin never moves a deadline
 judgment: `ripr zero status`, which judges review deadlines against its own
 stamp, stays on the current time.
 
+A patch ripr loads from Git (`--base`, the working tree, and the recorded
+`pr.diff` of the PR-evidence and CI-packet captures) carries no text after a
+hunk header's closing `@@`. Git fills that position from the path's diff
+driver (a `diff=rust` attribute, a `diff.<driver>.xfuncname`), which differs
+between machines and cannot be pinned from the command line, so
+`input_identity` and the recorded bytes would otherwise follow personal Git
+configuration. The ranges, the hunk bodies and every other line are kept as
+Git wrote them. A `--diff` file is read as given (#14230).
+
 ## Classifications
 
 Static findings may use only these exposure classes:
