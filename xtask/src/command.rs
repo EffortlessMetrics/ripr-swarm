@@ -580,10 +580,7 @@ impl XtaskCommand {
             "help" => Self::Help(rest),
             other => Self::Unknown(other.to_string()),
         };
-        let parses_to_known_command = match &parsed {
-            Self::Unknown(_) => false,
-            _ => true,
-        };
+        let parses_to_known_command = !matches!(&parsed, Self::Unknown(_));
         if help_requested && (known_command || parses_to_known_command) {
             return Self::Help(help_query.unwrap_or_else(|| vec![command]));
         }
