@@ -758,12 +758,14 @@ impl TsAliasMap {
         // so such a directory contributes no candidate. Directory lookup adds
         // `.ts`/`.tsx`/`.js`/`.jsx` only; the compiler does not try
         // `index.mts` or `index.cjs` for a directory.
-        if target_extension.is_empty() && self.directory_index {
-            if names.spells(stem)? && self.root.join(&candidate).is_dir() {
-                let inner = self.listings.names_in(&self.root.join(&candidate))?;
-                if !inner.lowered.contains_key("package.json") {
-                    self.listed_files(&candidate, &inner, "index", &ALL[..4], &mut found)?;
-                }
+        if target_extension.is_empty()
+            && self.directory_index
+            && names.spells(stem)?
+            && self.root.join(&candidate).is_dir()
+        {
+            let inner = self.listings.names_in(&self.root.join(&candidate))?;
+            if !inner.lowered.contains_key("package.json") {
+                self.listed_files(&candidate, &inner, "index", &ALL[..4], &mut found)?;
             }
         }
         if found.len() == 1 {
