@@ -67,6 +67,13 @@ pub(crate) struct CheckArtifactIdentityV1 {
     /// Resolved enabled languages (sorted), including the explicit
     /// `--perl-facts` opt-in.
     pub(crate) enabled_languages: Vec<String>,
+    /// Languages an inherited `ripr.toml` enables that this binary was built
+    /// without (sorted). They are not analyzed; the run discloses their
+    /// changed files as a `language_adapter_unavailable` limitation, so an
+    /// artifact recorded without them cannot stand in for a run that names
+    /// them (#16130). Absent when empty, so existing artifacts still load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) uncompiled_configured_languages: Vec<String>,
     /// The `CheckInput` analysis-option surface that flows into
     /// `analysis_options_from_input_and_config` and is not already recorded
     /// elsewhere in this identity.
@@ -264,6 +271,7 @@ fn build_identity_at_write(
         root: canonical_root(&input.root)?,
         mode: input.mode.as_str().to_string(),
         enabled_languages: resolved_enabled_languages(config, perl_facts_path.is_some()),
+        uncompiled_configured_languages: uncompiled_configured_languages(config),
         analysis_options: analysis_options_identity(
             include_unchanged_tests,
             perl_facts_path.as_deref(),
@@ -300,6 +308,7 @@ fn build_identity_at_load(
         root: canonical_root(&input.root)?,
         mode: input.mode.as_str().to_string(),
         enabled_languages: resolved_enabled_languages(config, perl_facts_path.is_some()),
+        uncompiled_configured_languages: uncompiled_configured_languages(config),
         analysis_options: analysis_options_identity(
             input.include_unchanged_tests,
             perl_facts_path.as_deref(),
@@ -338,6 +347,9 @@ fn verify_identity(
     }
     if recorded.enabled_languages != current.enabled_languages {
         mismatched.push("enabled_languages");
+    }
+    if recorded.uncompiled_configured_languages != current.uncompiled_configured_languages {
+        mismatched.push("uncompiled_configured_languages");
     }
     if recorded.analysis_options.include_unchanged_tests
         != current.analysis_options.include_unchanged_tests
@@ -567,6 +579,19 @@ fn analysis_options_identity(
         perl_facts_path: perl_facts_path.map(|path| path.to_string_lossy().to_string()),
         perl_facts_content_hash,
     })
+}
+
+/// Inherited-config languages this build omitted (sorted, deduplicated).
+fn uncompiled_configured_languages(config: &RiprConfig) -> Vec<String> {
+    let mut languages = config
+        .languages()
+        .uncompiled_configured
+        .iter()
+        .map(|language| language.as_str().to_string())
+        .collect::<Vec<_>>();
+    languages.sort_unstable();
+    languages.dedup();
+    languages
 }
 
 /// Resolved enabled languages (sorted, deduplicated), mirroring the

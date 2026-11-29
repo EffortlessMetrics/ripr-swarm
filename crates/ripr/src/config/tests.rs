@@ -1876,7 +1876,8 @@ fn parse_config_reads_production_like_targets() -> Result<(), String> {
     let config_text =
         "[analysis]\nproduction_like_targets = [\"tests/api_contract.rs\", \"benches/perf.rs\"]\n";
     let raw = toml::from_str::<RawConfig>(config_text).map_err(|error| error.to_string())?;
-    let config = RiprConfig::from_raw(raw, config_text).map_err(|diagnostic| diagnostic.message)?;
+    let config = RiprConfig::from_raw(raw, config_text, UncompiledLanguagePolicy::Refuse)
+        .map_err(|diagnostic| diagnostic.message)?;
     let targets = config.analysis().production_like_targets();
     assert_eq!(targets.len(), 2);
     assert!(
@@ -1908,7 +1909,7 @@ fn parse_config_rejects_absolute_production_like_target() -> Result<(), String> 
     };
     let text = format!("[analysis]\nproduction_like_targets = ['{outside}']\n");
     let raw = toml::from_str::<RawConfig>(&text).map_err(|error| error.to_string())?;
-    match RiprConfig::from_raw(raw, &text) {
+    match RiprConfig::from_raw(raw, &text, UncompiledLanguagePolicy::Refuse) {
         Err(error) => assert!(
             error.message.contains("production_like_targets"),
             "error must name the field: {}",
@@ -1943,7 +1944,7 @@ marker = 'libtest_mimic'
 
 fn parse_test_harnesses(toml_text: &str) -> Result<Vec<TestHarnessRegistration>, String> {
     let raw = toml::from_str::<RawConfig>(toml_text).map_err(|error| error.to_string())?;
-    RiprConfig::from_raw(raw, toml_text)
+    RiprConfig::from_raw(raw, toml_text, UncompiledLanguagePolicy::Refuse)
         .map(|config| config.analysis.test_harnesses)
         .map_err(|diagnostic| diagnostic.message)
 }
@@ -1992,6 +1993,7 @@ marker = "myco::contract_test"
     let identity = RiprConfig::from_raw(
         toml::from_str::<RawConfig>(config_text).map_err(|error| error.to_string())?,
         config_text,
+        UncompiledLanguagePolicy::Refuse,
     )
     .map_err(|diagnostic| diagnostic.message)?
     .check_artifact_identity_fields();
@@ -3431,5 +3433,80 @@ fn config_link_without_a_repository_marker_is_bounded_by_its_own_directory() -> 
     let loaded = load_for_root(&tree);
     let _ = fs::remove_dir_all(&base);
     assert!(loaded?.analysis().mode().is_some());
+    Ok(())
+}
+
+#[test]
+fn inherited_language_policy_omits_only_uncompiled_languages() -> Result<(), String> {
+    // #16130: the ancestor-config policy drops a language this build lacks and
+    // keeps every other refusal; the in-root policy still names the feature.
+    let values = ["rust", "python", "typescript"].map(str::to_string);
+    let available: Vec<_> = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| language.is_available())
+        .collect();
+    let unavailable: Vec<_> = [LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| !language.is_available())
+        .collect();
+    assert_eq!(
+        parse_languages_enabled(&values, UncompiledLanguagePolicy::Omit)?,
+        (available.clone(), unavailable)
+    );
+    let refused = parse_languages_enabled(&values, UncompiledLanguagePolicy::Refuse);
+    if available.len() == values.len() {
+        assert_eq!(refused?, (available, Vec::new()));
+    } else {
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("built without Cargo feature")),
+            "{refused:?}"
+        );
+    }
+    let duplicate = ["python", "python"].map(str::to_string);
+    let duplicate = parse_languages_enabled(&duplicate, UncompiledLanguagePolicy::Omit);
+    assert!(
+        duplicate
+            .as_ref()
+            .is_err_and(|error| error.contains("more than once")),
+        "{duplicate:?}"
+    );
+    let unknown = ["pyhton".to_string()];
+    let unknown = parse_languages_enabled(&unknown, UncompiledLanguagePolicy::Omit);
+    assert!(
+        unknown
+            .as_ref()
+            .is_err_and(|error| error.contains("unknown language `pyhton`")),
+        "{unknown:?}"
+    );
+    Ok(())
+}
+
+/// The temp dir bounds discovery in unit tests (#16130). This test is only
+/// discriminating when a `ripr.toml` sits above the temp dir, as the checkout
+/// root's does under the repository's `.cargo/config.toml`; elsewhere it
+/// still checks that a temp-rooted fixture sees no config.
+#[test]
+fn unit_test_temp_dir_bounds_config_discovery() -> Result<(), String> {
+    let temp = fs::canonicalize(std::env::temp_dir()).map_err(|error| error.to_string())?;
+    let root = temp.join(format!(
+        "ripr-config-temp-bound-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    fs::create_dir_all(root.join("member")).map_err(|error| error.to_string())?;
+    let found = discover_config_entry(&root.join("member"));
+    fs::write(root.join(CONFIG_FILE_NAME), "").map_err(|error| error.to_string())?;
+    let inner = discover_config_entry(&root.join("member"));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(found, None);
+    // Discovery inside the temp dir still walks to an ancestor file.
+    assert_eq!(inner, Some((root.join(CONFIG_FILE_NAME), false)));
+    assert!(!is_unit_test_temp_root(&root));
+    assert!(is_unit_test_temp_root(&temp));
     Ok(())
 }

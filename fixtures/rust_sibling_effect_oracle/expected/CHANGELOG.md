@@ -408,3 +408,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rust_sibling_effect_oracle (32)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless rust_sibling_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

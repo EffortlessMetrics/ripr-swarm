@@ -26,7 +26,7 @@ schema_version = 1
 
 [[test_intent]]
 test = "given_changed_side_effect_call_when_event_is_published_then_flow_sink_is_event_call"
-path = "crates/ripr/src/analysis/classifier.rs"
+path = "crates/ripr/src/analysis/classifier/tests.rs"
 intent = "integration_contract"
 owner = "ripr"
 reason = "BDD-style integration test of classify_probe; setup builds a function fact via the function() helper and asserts the resulting event-call flow-sink kind. The helper is not the system under test, so the analyzer's possibly_circular flag is conservative noise — this is the canonical shape for classifier integration tests."

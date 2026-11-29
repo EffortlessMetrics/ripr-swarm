@@ -2590,7 +2590,9 @@ Envelope (`schema_version = "ripr-check-artifact-v2"`):
 - `owner_opt_outs` records the producing check’s decisions after suppression
   policy. An empty array means that no finding was withheld by an owner.
 - The identity gate is fail-closed: any mismatch on `diff_bytes_hash`,
-  `root`, `mode`, `enabled_languages`, `analysis_options.*`,
+  `root`, `mode`, `enabled_languages`, `uncompiled_configured_languages`
+  (present only when an inherited `ripr.toml` enables a language the binary
+  lacks), `analysis_options.*`,
   `config_identity_version`, `config_identity_hash`, or `analyzer_version`
   is a typed error naming every mismatched field. Scope flags passed
   alongside `--from` (`--diff`, `--base`) are assertions verified against
@@ -3043,6 +3045,10 @@ The evidence-first fields are additive in schema `0.2`:
   candidate path; in a renamed file `base_line` counts lines in the base
   revision at its old path, which the report does not carry. Example:
   `"base_line": 15, "source_currentness": "base_deleted"`.
+  The detail surfaces print the same value: the `source:` line of
+  `--format human-full`, LSP hover and the agent format's `stop=` reason end
+  with `(old line N)`, and the MCP gap document carries `base_line` beside
+  its `location` ([MCP brief](interop/mcp.md)).
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
   only when its source is on disk under the root after resolving symlinks
@@ -3780,7 +3786,8 @@ JSON fields:
   `typescript_workspace_read_limited`, or
   `rust_future_never_polled`, or
   `activation_boundary_input_unresolved`, or
-  `rust_gated_doctest_unread`.
+  `rust_gated_doctest_unread`, or
+  `rust_unowned_literal_reader_unresolved`.
 - `rust_field_match_selector_unresolved`: a plain owner-parameter field selects a changed statement-free tail match. A strong oracle in a directly calling test exists, but the field value at that invocation and whether an assertion observes that invocation's return are unresolved. The match header and unique direct-arm lines may carry this metadata; computed selectors, local bindings, nested matches, guarded arms and ambiguous same-line subjects are excluded. This does not establish an `Option` type, same-invocation proof, coverage, or absence of a test gap. Finding/probe IDs, classes, RIPR stages, missing discriminators and raw class counts are unchanged. The existing typed-limitation contract withholds canonical repair-gap projection and can change repair readiness and derived gate routing; this names uncertainty, not resolved test debt. Inspect the existing call/assertion before adding a test. The optional kind uses the existing wire shape/version; consumers still require their own producer compatibility qualification.
 - `static_limitation` is an additive optional per-finding object emitted only
   when a finding with `static_limit_kind` also carries a complete structured
@@ -4668,6 +4675,7 @@ written by earlier versions, retain the summary-based classification.
 - `rust_future_never_polled` -- (RIPR-SPEC-0240, additive, #13702) Every test that reaches the changed `async fn` owner is a plain synchronous `#[test]` (no async test attribute such as `#[tokio::test]` or `#[async_std::test]`) whose every owner call builds a future and drops it unpolled: a bare statement, the sole argument of `std::mem::drop(..)`/`core::mem::drop(..)` (or of a bare `drop(..)` when no user-defined `drop` is indexed or brought into the test's file), or a `let` initializer bound to `_` or to a name the test never mentions again, in a body with no `.await`, `async` block, `block_on`, `block_in_place`, `Runtime`, `Handle`, `spawn` or `poll` spelling. The owner's body never runs in those tests, so reach is not claimed: the reach stage becomes `unknown` ("future created but never polled"), infection becomes `unknown` when it reads `yes` or `weak` (propagation, read from the owner's own code, is kept), stale reach and infection evidence lines are dropped, and a `weakly_exposed`, `reachable_unrevealed`, `infection_unknown` or `propagation_unknown` finding becomes `static_unknown` with stop reason `gap_evidence_unresolved`. Every related test, whatever its relation, must be one of those direct-call tests, and every spelling of the owner's name in the indexed files must be its declaration, one of those test bodies or a plain `use` leaf. An awaited call, a call driven by an executor, an async test attribute, a mention inside a macro, a closure whose tail expression is the call, a `use … as …` alias or `macro_rules!` naming the owner, a user-defined `drop`, another function naming the owner, or a helper relation keeps today's reading; a closure whose body drops the call as a statement (`let c = || { fetch_len("abc"); }; c();`) still drops the future unpolled and is named. Nothing is credited and no runtime is chosen; repair does not start. The optional kind uses the existing wire shape/version and makes no coverage claim.
 - `activation_boundary_input_unresolved` -- (RIPR-SPEC-0068, additive, #14951) A changed Rust predicate boundary compares an operand that binds to no owner argument ripr can read from a test call (local, computed such as `cents % 100 > 49`, iterator-derived or closure-derived). The repo seam's activate-stage summary leads with this token and the evidence record's static-limitation `category` is read from it, with the sub-case in `repair_route`. A `check` finding carries it only when its owner is `no_static_path` with reach `no`, the reach summary ends with `(unreferenced in workspace)`, at least one test is related, and the shared decision finds the boundary input unresolved; the class, stages and related tests are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `rust_gated_doctest_unread` -- (RIPR-SPEC-0240, additive, #14935) A Rust `reachable_unrevealed` finding with reach `weak` (no indexed test is seen calling the owner) whose owner's cfg gate requires a custom cfg name on (not a `feature`/target pair or a built-in name such as `unix`), where a runnable fenced doc example in the same doctested library was refused by a gate on that name (a doc-text `cfg_attr` inside the fence that runs the example only with the name on, or an item `cfg` that requires it on) and documents a public production function. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach, related tests and stages are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
+- `rust_unowned_literal_reader_unresolved` -- (RIPR-SPEC-0240, additive, #13843) A Rust `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` whose probe has no owner, whose line no indexed function spans, whose base and head text differ only inside string literals, and whose related tests are all proximity relations (`same_test_file`, a name token). The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach, related tests and stages are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 
 Reserved `flow_sink` values:
 
@@ -4815,6 +4823,16 @@ when the selected finding is withheld by `#[mutants::skip]`. It is not a
 - `mcp_tool`
 - `flags`
 - `none`
+
+`pilot_repair_start_state` values (`pilot-summary.json`
+`next.repair_start_premise.state`, #16409):
+
+- `no_known_block`
+- `commit_required`
+- `path_commit_unsafe`
+- `start_withheld`
+- `premise_unknown`
+- `not_observed`
 
 ## Badge Output
 
@@ -16731,6 +16749,19 @@ Field contract:
   `multiple_open_repair_seams`, `repair_attempt_head_unknown`,
   `repair_attempt_baseline_ambiguous`, `repair_attempt_baseline_unavailable`,
   `pilot_found_no_repair_target`,
+  `pilot_repair_start_premise_withheld` (a complete pilot summary whose
+  `next.repair_start_premise.state` withheld the start, #16409: it repeats
+  pilot's reason, and for `commit_required` names the commit prerequisite
+  and a pilot rerun for the selected root. Status rechecks the recorded
+  `files` with one read per file: the commit is echoed only while the same
+  path-commit check still finds no hazard, and only over the listed files
+  that still differ from HEAD. It is rebuilt from the current root and
+  those files with pilot's builder, never copied from the artifact. A later
+  unstaged edit keeps the commit. A recheck that finds a hazard (staged
+  work the commit would lose, an untracked or skip-worktree file, or a file
+  in none of HEAD, the index or the worktree), files all committed or
+  reverted since, or a check that cannot run gets a pilot rerun and no
+  commit. The withheld start is never offered),
   `pilot_withheld_static_limitations_no_repair_target`,
   `pilot_routed_to_check_no_repair_target`) then names the choices. A seam
   the repair eligibility gate refuses (or cannot verify) is not offered a
@@ -19347,8 +19378,33 @@ stdout and suppresses the human terminal. Packet files are still written under
     "inspect_packet": "target/ripr/pilot/agent-seam-packets.json",
     "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
     "outcome_command": "ripr outcome --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json",
+    "repair_start_premise": {
+      "state": "no_known_block",
+      "files": [],
+      "commit_prerequisite_command": null,
+      "advisory": null,
+      "inspect_command": null,
+      "withheld_repair_command": null
+    },
     "repair_command": "ripr agent repair --root . --seam-id 67fc764ba37d77bd --phase before"
   }
+}
+```
+
+With an uncommitted tracked production file, the same `next` block withholds
+the start (#16409):
+
+```json
+{
+  "repair_start_premise": {
+    "state": "commit_required",
+    "files": ["src/lib.rs"],
+    "commit_prerequisite_command": "git -C /work/repo --literal-pathspecs commit -m \"<message>\" -- src/lib.rs",
+    "advisory": null,
+    "inspect_command": null,
+    "withheld_repair_command": "ripr agent repair --root /work/repo --seam-id 67fc764ba37d77bd --phase before"
+  },
+  "repair_command": null
 }
 ```
 
@@ -19706,7 +19762,84 @@ Field contract:
 - `next` — advisory follow-up commands. Complete summaries include the public
   `ripr outcome` before/after receipt command, and `repair_command`: the
   `ripr agent repair --seam-id <id> --phase before` command for the top seam
-  when its repair-packet eligibility flip holds, otherwise `null` (#3906).
+  when its repair-packet eligibility flip holds and its start premise does
+  not block it (below), otherwise `null` (#3906).
+- `next.repair_start_premise` — additive, present only when the top seam has
+  a repair start (no-route and partial summaries omit it, so they are
+  byte-identical). It is the before phase's dirty-premise preflight
+  (`seam_start_premise`), observed once per run and shared with the terminal
+  and Markdown summaries (RIPR-SPEC-0318, #16409); JSON stdout under
+  `--format json` is the same document as the saved `pilot-summary.json`.
+  Fields: `state`, `files` (the paths to commit for `commit_required`, the
+  paths no path commit records safely for `path_commit_unsafe`, otherwise
+  `[]`), `commit_prerequisite_command` (the shared `git -C <root>
+  --literal-pathspecs commit -m "<message>" -- <files>` spelling `ripr check`
+  prints for the same state, or `null`), `advisory` (the one-line "no repair
+  start offered" text the terminal and Markdown print for `start_withheld`,
+  `premise_unknown` and `path_commit_unsafe`, otherwise `null`),
+  `inspect_command` (`path_commit_unsafe` only: the read-only `git -C <root>
+  --literal-pathspecs diff --cached -- <files>` when every listed file has
+  staged work, `git -C <root> --literal-pathspecs status --short
+  --untracked-files=all -- <files>` when every listed file is untracked, or
+  `git -C <root> --literal-pathspecs status -v --untracked-files=all --
+  <files>` for a mix (`--untracked-files=all` names an untracked file even
+  under `status.showUntrackedFiles=no`), which prints the staged diff and names
+  the untracked files; otherwise `null`),
+  and `withheld_repair_command` (the start withheld from `repair_command`, or
+  `null` when `repair_command` carries it). States:
+  - `no_known_block` — the preflight names no file and no held inline target
+    differs from HEAD; `repair_command` carries the start. This is not a
+    clean claim: the preflight defers dirty test-surface files (the selected
+    external test file and other test files), symlinks, oversized and
+    unreadable files to the start's exact check, which can still refuse
+    them.
+  - `commit_required` — the start refuses until `files` are committed: every
+    file the preflight names (staged or unstaged tracked production files,
+    deleted files, dirty files carrying another inline `#[cfg(test)]`
+    module), then a held inline target that differs from HEAD, each once. A
+    held target alone is enough. Every listed file is one `git commit --
+    <files>` records as the user has it: its staged copy equals its worktree
+    copy or still equals HEAD (otherwise the state is `path_commit_unsafe`).
+    `repair_command` is `null`; run `commit_prerequisite_command`, then
+    `withheld_repair_command`.
+  - `path_commit_unsafe` — `git commit -- <files>` records each listed
+    path's worktree copy, and at least one file it would name (the held
+    inline target or a premise file) would not be recorded as the user has
+    it: a staged copy (its blob or its mode) that differs from the copy the
+    commit records and from HEAD (`git status` `MM` or `AM`, including an
+    index-only change whose worktree copy matches HEAD, and a staged
+    `git add --chmod` the worktree file lacks), where the commit would
+    replace the staged work or commit nothing; an untracked new file, where
+    the commit fails; a worktree edit an index flag hides from status
+    (`--skip-worktree`, where the commit records nothing, or
+    `--assume-unchanged`, withheld as unverifiable); a listed file that is
+    in none of HEAD, the index or the worktree, where the commit fails; or
+    copies that could not be read. The commit records
+    the worktree's executable bit when `core.filemode` is true and HEAD's
+    mode (`100644` for a new file) when it is false, so a staged mode change
+    the worktree does not carry is lost either way. An intent-to-add entry
+    (`git add -N`, status `.A`) stages nothing, and its commit records the
+    worktree copy, so it stays `commit_required`. No commit and no start are offered
+    (`commit_prerequisite_command` and `repair_command` are `null`), `files`
+    names those files, `advisory` gives each file's reason, and
+    `inspect_command` shows them read-only. Pilot writes nothing to the
+    index. An added file whose staged copy equals its worktree copy (`A`)
+    commits correctly and stays `commit_required`.
+  - `start_withheld` — the start refuses whatever is committed here (a root
+    that is not the exact Git top-level, #15488), or its prerequisite cannot
+    be printed as one command; `repair_command` is `null`.
+  - `premise_unknown` — the preflight could not be read, so whether the start
+    begins is not established; `repair_command` is `null` and the state is
+    never reported as `no_known_block`.
+  - `not_observed` — the summary was rendered without observing the
+    premise (library renders only; the `ripr pilot` command always
+    observes it); `repair_command` keeps the start, and this is not a clean
+    claim.
+  `ripr agent status` never offers `withheld_repair_command`: for a
+  withholding state its `next_command` is `null` and the
+  `pilot_repair_start_premise_withheld` warning repeats pilot's reason (for
+  `commit_required`, the `commit_prerequisite_command` and then a pilot
+  rerun). The schema version stays `0.4`.
   When `language_routes.state` is `unanalyzed_only`, when
   `rust_excluded_from_scope` is present, or when nothing ranked because every
   seam was withheld (`withheld_static_limitations_total` > 0) and no Python
@@ -19718,10 +19851,16 @@ Field contract:
 
 The Markdown sibling prints the same summary, puts the top recommendation first,
 and includes the inspected seam, why it matters, the focused test to write, and
-the top seam's targeted test brief. Its Next Commands block offers one route:
-the repair transaction's `--phase before` command when `repair_command` is
-set, otherwise the before/after snapshot commands. The terminal closes the same
-way, with the repair command as step 1 of three. When `language_routes.state`
+the top seam's targeted test brief. Its Next Commands block offers one route,
+read from the same observation as `next.repair_start_premise`. When the top
+seam has a repair start, the block lists the repair transaction's `--phase
+before` command (`no_known_block`, `not_observed`), or
+`commit_prerequisite_command` followed by that start (`commit_required`),
+or only the `advisory` line with no command (`path_commit_unsafe`,
+`start_withheld`, `premise_unknown`). It offers the before/after snapshot
+commands only when the top seam has no repair start and no other route
+applies. The terminal closes the same way, with the repair command (or the
+commit) as step 1 of three. When `language_routes.state`
 is `required`, the terminal and Markdown replace the plain no-recommendation
 line with one saying pilot found no Rust seams, list each language with its
 route (Markdown adds the reused guidance text), and close with the route
@@ -21196,7 +21335,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.229",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.231",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22000,7 +22139,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.229",
+      "schema_version": "1.231",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

@@ -9,8 +9,10 @@ crates/ripr-contract/src/domain/probe_kani.rs
 crates/ripr-contract/src/domain/refusal_remedy_corpus_tests.rs
 crates/ripr/src/agent/artifact_issued_history_tests.rs
 crates/ripr/src/agent/loop_commands.rs
+crates/ripr/src/agent/loop_commands_tests.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match/derived_admission/return_boundary_tests.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs
+crates/ripr/src/analysis/classifier/evidence/tuple_match_derived_tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
 crates/ripr/src/analysis/facts/index_tests.rs
 crates/ripr/src/analysis/file_guidance_inventory_tests.rs

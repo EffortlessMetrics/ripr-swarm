@@ -196,3 +196,87 @@ fn non_relative_target_without_base_url_stays_unresolved() -> Result<(), String>
     }
     Ok(())
 }
+
+/// `paths` fallback arrays follow `tsc`'s order: `@/pricing` names the first
+/// target that exists, and a later target is used only when nothing sits at
+/// the earlier one.
+#[test]
+fn fallback_array_relates_the_test_only_through_the_first_existing_target() -> Result<(), String> {
+    const FALLBACK: &str =
+        "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"generated/*\",\"src/*\"]}}}";
+    let subject = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", FALLBACK)?;
+    expect_related(&subject.json()?, "only the second target exists")?;
+
+    // The first target now exists, so the test imports that same-named
+    // module and the changed `src/pricing.ts` is not what it exercises.
+    subject.write(
+        "generated/pricing.ts",
+        "export function discountRate(tier: string): number {\n  return tier === \"pro\" ? 0.1 : 0;\n}\n",
+    )?;
+    let json = subject.json()?;
+    if !json.contains("\"classification\": \"no_static_path\"") {
+        return Err(format!("an existing first target must win: {json}"));
+    }
+    Ok(())
+}
+
+/// A declaration file at the first target is something `tsc` resolves and
+/// this reader does not model: the walk stops, unresolved and disclosed,
+/// instead of crediting the later target.
+#[test]
+fn fallback_array_stops_at_a_first_target_it_cannot_rule_out() -> Result<(), String> {
+    let subject = Subject::create_with(
+        TYPESCRIPT_ON,
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"generated/*\",\"src/*\"]}}}",
+    )?;
+    subject.write(
+        "generated/pricing.d.ts",
+        "export declare function discountRate(tier: string): number;\n",
+    )?;
+    expect_unresolved(&subject.json()?, "declaration file at the first target")
+}
+
+/// The workspace index never lists a generated file, yet one appearing at
+/// the first target changes what the barrel's aliased re-export names. A
+/// second run over the unchanged barrel and config must read the tree as a
+/// first run would. The persisted store holds no file with an
+/// `export ... from` (`export_facts_are_disk_independent`), which is what
+/// keeps this true; the test pins that for an aliased fallback target.
+#[test]
+fn fallback_array_rereads_an_unindexed_first_target_on_a_warm_run() -> Result<(), String> {
+    let subject = Subject::create_with(
+        TYPESCRIPT_ON,
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"generated/*\",\"src/*\"]}}}",
+    )?;
+    subject.write(
+        "src/barrel.ts",
+        "export { discountRate } from \"@/pricing\";\n",
+    )?;
+    subject.write(
+        "test/pricing.test.ts",
+        "import { it, expect } from \"vitest\";\nimport { discountRate } from \"../src/barrel\";\n\nit(\"pro discount\", () => {\n  expect(discountRate(\"pro\")).toBe(0.1);\n});\n",
+    )?;
+    let cold = subject.json()?;
+    expect_related(&cold, "through the barrel, second target")?;
+    if subject.json()? != cold {
+        return Err("an unchanged tree must read the same on a warm run".to_string());
+    }
+
+    subject.write(
+        "generated/pricing.generated.ts",
+        "export function discountRate(tier: string): number {\n  return 0;\n}\n",
+    )?;
+    let warm = subject.json()?;
+    if warm.contains("\"classification\": \"exposed\"")
+        || !warm.contains("\"classification\": \"no_static_path\"")
+    {
+        return Err(format!(
+            "a first target that cannot be ruled out must end the credit: {warm}"
+        ));
+    }
+    std::fs::remove_file(subject.0.join("generated/pricing.generated.ts"))
+        .map_err(|e| e.to_string())?;
+    expect_related(&subject.json()?, "first target gone again")
+}

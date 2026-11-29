@@ -30,8 +30,8 @@ use super::hover::{
 };
 use super::hover::{
     classified_seam_hover_response, diagnostic_at_position, diagnostic_covers_position,
-    diagnostic_hover_response, finding_hover_response, hover_response_without_evidence,
-    hover_with_analysis_health, is_gap_diagnostic, markdown_hover,
+    diagnostic_hover_response, hover_response_without_evidence, hover_with_analysis_health,
+    is_gap_diagnostic, markdown_hover,
 };
 use super::lens::{LensViewIdentity, code_lens_response, lens_view_identity};
 use super::payload_bounds::{
@@ -97,6 +97,11 @@ use std::time::{Duration, Instant};
 /// analysis run instead of canceling and re-queuing on every keystroke.
 /// Explicit refresh and config reload bypass the debounce (#1908).
 const INTERACTIVE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+/// How long an explicit refresh waits for an announced settings change to
+/// apply before it runs under the settings it has (#16548). Long enough for a
+/// busy client to answer `workspace/configuration`; short enough that the
+/// refresh gesture never looks dead (#8733).
+const EXPLICIT_REFRESH_SETTINGS_WAIT: Duration = Duration::from_secs(5);
 
 /// Claims the one in-flight interactive debounce window (#8528).
 ///
@@ -3873,6 +3878,21 @@ impl Backend {
         self.config_pull.set_state(state);
     }
 
+    #[cfg(test)]
+    pub(super) fn set_config_pull_state_for_test(&self, state: ConfigPullState) {
+        self.set_config_pull_state(state);
+    }
+
+    /// Put the session where `schedule_configuration_pull` leaves it while
+    /// the client has not answered: the in-flight slot claimed and the state
+    /// `Pending`.
+    #[cfg(test)]
+    pub(super) fn begin_config_pull_for_test(&self) -> bool {
+        let claimed = self.config_pull.begin_or_queue();
+        self.set_config_pull_state(ConfigPullState::Pending);
+        claimed
+    }
+
     /// Schedule one coalesced `workspace/configuration` pull (#2031). At most
     /// one request is in flight; a schedule request arriving while one is
     /// in flight collapses into a single queued re-pull for the latest epoch.
@@ -3981,7 +4001,10 @@ impl Backend {
             return;
         };
         let next = current.with_pulled_options(pulled.as_ref());
-        self.set_config_pull_state(ConfigPullState::Applied);
+        // #16548: the pull is disclosed as applied only once the settings
+        // are committed and the analysis they obsolete is invalidated. An
+        // explicit refresh waiting on this pull then starts from the new
+        // settings and cannot be dropped by this invalidation.
         if next.effective_settings_eq(&current) {
             // Retain the pulled layer (it decides precedence and source
             // disclosure on later reloads) without rescheduling analysis:
@@ -3989,6 +4012,7 @@ impl Backend {
             if next != current {
                 self.set_analysis_config(next);
             }
+            self.set_config_pull_state(ConfigPullState::Applied);
             self.publish_analysis_status().await;
             return;
         }
@@ -3997,13 +4021,15 @@ impl Backend {
             // Mirror the session-change path: the pulled layer is retained
             // and re-applied once the repository configuration recovers; it
             // cannot authorize a refresh on its own.
+            self.set_config_pull_state(ConfigPullState::Applied);
             self.publish_analysis_status().await;
             return;
         }
-        self.invalidate_analysis_input_and_end_queued_progress(
-            RefreshReason::ConfigReload.as_str(),
-        )
-        .await;
+        self.invalidate_analysis_input(RefreshReason::ConfigReload.as_str());
+        self.set_config_pull_state(ConfigPullState::Applied);
+        self.progress
+            .end_queued(AnalysisProgressEnd::Superseded)
+            .await;
         self.publish_analysis_status().await;
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
             .await;
@@ -5000,8 +5026,15 @@ impl Backend {
             }
             for diagnostic in &overlapping {
                 if let Some(finding) = snapshot.finding_for_diagnostic(diagnostic) {
+                    // #15335: removed lines of one run share this position;
+                    // the hover lists the others with their old-file lines.
+                    let others: Vec<&crate::domain::Finding> = overlapping
+                        .iter()
+                        .filter_map(|other| snapshot.finding_for_diagnostic(other))
+                        .filter(|other| other.id != finding.id)
+                        .collect();
                     return Some(with_status(
-                        finding_hover_response(finding, diagnostic),
+                        super::hover::finding_hover_response_among(finding, diagnostic, &others),
                         &snapshot,
                     ));
                 }
@@ -8618,6 +8651,16 @@ impl Backend {
                 self.reload_repository_config().await;
                 return Ok(None);
             }
+            // #16548: a settings change the client announced just before
+            // this command may still be awaiting its `workspace/configuration`
+            // answer. Starting now would run the full inventory under the
+            // previous settings, and the pull would then invalidate it and
+            // replace it with a deferred-seam run, so the seam evidence this
+            // command asks for would never be published. Wait for the pull,
+            // bounded; an unanswered pull does not hold the command.
+            self.config_pull
+                .wait_until_settled(EXPLICIT_REFRESH_SETTINGS_WAIT)
+                .await;
             // Explicit refresh: run the full seam inventory (RIPR-SPEC-0105).
             // This is the demand path that transitions a seams_deferred snapshot
             // to full/limited with complete seam evidence.
@@ -13323,6 +13366,72 @@ mod delivery_selection_parity_tests {
             return Err(format!(
                 "overlapping gap diagnostic did not own the hover content: {hover_text}"
             ));
+        }
+        Ok(())
+    }
+
+    /// #15335: two statements removed together are projected onto one
+    /// current-file position, so their diagnostics overlap. The hover names
+    /// the old line of the finding it describes and lists the other removed
+    /// statement with its own old line.
+    #[test]
+    fn hover_over_removed_lines_sharing_a_position_names_every_old_line() -> Result<(), String> {
+        let harness = parity_backend()?;
+        let backend = harness.service.inner();
+        let uri = parity_uri("pricing.rs")?;
+        let removed = |id: &str, expression: &str, old_line: usize| {
+            let mut finding = crate::lsp::tests::sample_finding();
+            finding.id = id.to_string();
+            finding.probe.expression = expression.to_string();
+            finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+            finding.base_line = Some(old_line);
+            finding
+        };
+        let diagnostic = |id: &str| tower_lsp_server::ls_types::Diagnostic {
+            message: format!("diagnostic {id}"),
+            data: Some(serde_json::json!({"finding_id": id})),
+            range: tower_lsp_server::ls_types::Range::new(
+                tower_lsp_server::ls_types::Position::new(3, 0),
+                tower_lsp_server::ls_types::Position::new(3, 20),
+            ),
+            ..Default::default()
+        };
+        let mut diagnostics = parity_workspace_diagnostics(vec![(
+            uri.clone(),
+            vec![
+                diagnostic("probe:removed:first"),
+                diagnostic("probe:removed:second"),
+            ],
+        )]);
+        diagnostics.snapshot.findings = vec![
+            removed("probe:removed:first", "log.push(total);", 2),
+            removed("probe:removed:second", "log.push(total * 2);", 3),
+        ];
+        commit(backend, diagnostics)?;
+        let params = HoverParams {
+            text_document_position_params: tower_lsp_server::ls_types::TextDocumentPositionParams {
+                text_document: tower_lsp_server::ls_types::TextDocumentIdentifier::new(uri),
+                position: tower_lsp_server::ls_types::Position::new(3, 1),
+            },
+            work_done_progress_params: tower_lsp_server::ls_types::WorkDoneProgressParams::default(
+            ),
+        };
+        let hover = backend
+            .hover_for_position(&params)
+            .ok_or_else(|| "removed findings should provide a hover".to_string())?;
+        let tower_lsp_server::ls_types::HoverContents::Markup(markup) = hover.contents else {
+            return Err("hover is not markdown".to_string());
+        };
+        let text = markup.value;
+        for expected in [
+            "not a candidate edit target (old line 2)",
+            "## Other removed code at this position",
+            "- old line 3: `log.push(total * 2);` (",
+            "finding `probe:removed:second`",
+        ] {
+            if !text.contains(expected) {
+                return Err(format!("hover lost `{expected}`:\n{text}"));
+            }
         }
         Ok(())
     }
