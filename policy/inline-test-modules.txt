@@ -3,27 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/analysis/classify/arm_selection.rs|1
-crates/ripr/src/analysis/classify/arm_selection/field_selector.rs|2
-crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs|1
-crates/ripr/src/analysis/classify/arm_selection/witness.rs|1
-crates/ripr/src/analysis/classify/boundary_pairing.rs|1
-crates/ripr/src/analysis/classify/builder_override.rs|1
-crates/ripr/src/analysis/classify/call_identity.rs|1
-crates/ripr/src/analysis/classify/caller_loop_selector.rs|1
-crates/ripr/src/analysis/classify/changed_span.rs|1
-crates/ripr/src/analysis/classify/compile_time_guard.rs|1
-crates/ripr/src/analysis/classify/const_readers.rs|1
-crates/ripr/src/analysis/classify/constant_tail_change.rs|1
-crates/ripr/src/analysis/classify/context.rs|1
-crates/ripr/src/analysis/classify/custom_eq.rs|1
-crates/ripr/src/analysis/classify/decision.rs|1
-crates/ripr/src/analysis/classify/diff_touched.rs|1
-crates/ripr/src/analysis/classify/drafted_boundary.rs|1
-crates/ripr/src/analysis/classify/element_field_pin.rs|1
-crates/ripr/src/analysis/classify/facade_reach.rs|1
-crates/ripr/src/analysis/classify/flow.rs|1
-crates/ripr/src/analysis/classify/framework_oracle.rs|1
 crates/ripr/src/analysis/classify/gap_admission.rs|1
 crates/ripr/src/analysis/classify/helper_transfer.rs|1
 crates/ripr/src/analysis/classify/helper_transfer/audited_macro_roots.rs|1
