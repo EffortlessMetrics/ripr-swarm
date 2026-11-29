@@ -3814,6 +3814,19 @@ fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Resu
         !terminal.contains("none ranked by the default pilot policy"),
         "{terminal}"
     );
+    let no_rust_required = required.clone().with_unanalyzed(Vec::new(), false);
+    let no_rust_terminal = render_pilot_terminal(
+        &[],
+        PilotSummaryContext {
+            language_routes: Some(&no_rust_required),
+            current_change: Some(&no_change),
+            ..context
+        },
+    );
+    assert!(
+        no_rust_terminal.contains("scope: no repository-wide ranking"),
+        "a no-Rust route must not claim a Rust inspection: {no_rust_terminal}"
+    );
     let md = render_pilot_summary_md(&[], context);
     assert!(
         md.contains("## Languages Outside The Rust Seam Scan"),
@@ -4266,7 +4279,28 @@ fn pilot_markdown_python_preview_matches_terminal_unscanned_gate() -> Result<(),
         python_first_use: Some(&analyzed),
         ..pilot_context(&artifacts)
     };
-    let analyzed_md = render_pilot_summary_md(&[], analyzed_context);
+    let rust_entries = [classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        vec![missing()],
+        vec![related_test()],
+    )];
+    let analyzed_terminal = render_pilot_terminal(&rust_entries, analyzed_context);
+    assert!(
+        analyzed_terminal.contains("gap to fix in the Rust files")
+            && !analyzed_terminal.contains("to fix in the whole repo"),
+        "a diff-first Python preview must not widen the Rust count to the whole repo:\n{analyzed_terminal}"
+    );
+    assert!(
+        !analyzed_terminal.contains("Not scanned by pilot"),
+        "positive analyzed Python must not be listed as unscanned:\n{analyzed_terminal}"
+    );
+    let analyzed_md = render_pilot_summary_md(&rust_entries, analyzed_context);
+    assert!(
+        analyzed_md.contains("- Actionable seams in the Rust files:"),
+        "the Markdown count must remain scoped to the Rust seams:\n{analyzed_md}"
+    );
     assert!(
         analyzed_md.contains("## Python Preview First Use")
             && analyzed_md.contains("- Result: Python findings exist, but none is ready to repair"),

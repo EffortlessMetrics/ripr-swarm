@@ -448,11 +448,10 @@ fn render_pilot_summary_md_with_target(
 ) -> String {
     let actionable_total = actionable_total(classified);
     let commands = PilotCommands::new(context);
-    let unscanned = unanalyzed_routes(context);
-    let actionable_scope = if unscanned.is_empty() {
-        ""
-    } else {
+    let actionable_scope = if language_scope_is_partial(context) {
         " in the Rust files"
+    } else {
+        ""
     };
 
     let mut out = String::new();
@@ -996,8 +995,10 @@ fn render_pilot_terminal_unescaped(
             format!("{actionable}")
         };
         let noun = if actionable == 1 { "gap" } else { "gaps" };
-        let ranking_scope = if unscanned.is_empty() {
+        let ranking_scope = if !language_scope_is_partial(context) {
             "in the whole repo".to_string()
+        } else if unscanned.is_empty() {
+            "in the Rust files".to_string()
         } else {
             format!("in the Rust files; {}", unscanned_scope_note(&unscanned))
         };
@@ -1006,7 +1007,7 @@ fn render_pilot_terminal_unescaped(
                 "  {totals} {noun} to fix {ranking_scope} (`ripr check` counts only your change); showing the top 1 (the ranked list is in {brief}; --max-seams N lists more there)\n",
                 brief = display_path(&context.artifacts.pilot_summary_md)
             ));
-        } else if unscanned.is_empty() {
+        } else if !language_scope_is_partial(context) {
             out.push_str(&format!("  {totals} {noun} to fix; showing it\n"));
         } else {
             out.push_str(&format!(
@@ -1402,10 +1403,12 @@ fn dirty_target_precondition(file: &str) -> String {
 /// recommendation below actually is (#9857).
 fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Option<String> {
     let change = context.current_change?;
-    let repository_scope = if unanalyzed_routes(context).is_empty() {
+    let repository_scope = if !language_scope_is_partial(context) {
         "whole repository"
-    } else {
+    } else if !no_rust_source(context) && rust_excluded(context).is_none() {
         "the repository's Rust files"
+    } else {
+        "no repository-wide ranking"
     };
     Some(if change.is_changed() {
         match change.base() {
@@ -1970,6 +1973,14 @@ fn disclosure_routes<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [PilotL
     context
         .language_routes
         .and_then(PilotLanguageRoutes::disclosure)
+}
+
+/// Whether any non-Rust route bounds the repository scope. Even a Python
+/// route omitted from "Not scanned" after a positive diff-first preview keeps
+/// the Rust seam count scoped to Rust: that preview does not scan the rest of
+/// the repository's Python files.
+fn language_scope_is_partial(context: PilotSummaryContext<'_>) -> bool {
+    disclosure_routes(context).is_some()
 }
 
 /// Whether the repository has no Rust source at all.
