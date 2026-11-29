@@ -10,4 +10,4 @@
   written with an extension (`generated/*.mjs`) no longer accepts a same-named
   file of an unrelated type (`owner.ts`), and under `node16`/`nodenext` an
   extensionless first target with a later one stays unresolved because the
-  answer depends on the importing file's module format. (#16002).
+  answer depends on the importing file's module format (#16002).
