@@ -558,6 +558,8 @@ pub(super) struct ConfigPullCoordinator {
     state: Mutex<ConfigPullState>,
     coalescer: Mutex<ConfigPullCoalescer>,
     scope_root: Mutex<Option<PathBuf>>,
+    /// Wakes `wait_until_settled` whenever the disclosed state changes.
+    state_changed: tokio::sync::Notify,
 }
 
 /// Coalesces pull scheduling to one in-flight request plus at most one
@@ -575,6 +577,7 @@ impl Default for ConfigPullCoordinator {
             state: Mutex::new(ConfigPullState::NotApplicable),
             coalescer: Mutex::new(ConfigPullCoalescer::default()),
             scope_root: Mutex::new(None),
+            state_changed: tokio::sync::Notify::new(),
         }
     }
 }
@@ -599,6 +602,37 @@ impl ConfigPullCoordinator {
         if let Ok(mut current) = self.state.lock() {
             *current = state;
         }
+        self.state_changed.notify_waiters();
+    }
+
+    /// Whether the client has announced settings this session has not
+    /// resolved yet: a pull is awaiting its answer, or a re-pull is queued
+    /// behind the one in flight.
+    pub(super) fn unsettled(&self) -> bool {
+        matches!(self.state(), ConfigPullState::Pending)
+            || self
+                .coalescer
+                .lock()
+                .map(|coalescer| coalescer.queued)
+                .unwrap_or(false)
+    }
+
+    /// Wait until no announced settings change is unresolved, or `bound`
+    /// passes. Returns whether the pull settled.
+    pub(super) async fn wait_until_settled(&self, bound: Duration) -> bool {
+        tokio::time::timeout(bound, async {
+            loop {
+                // Register before the check so a state change between the
+                // check and the await is not missed.
+                let changed = self.state_changed.notified();
+                if !self.unsettled() {
+                    return;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .is_ok()
     }
 
     /// Claim the single in-flight slot. `false` means a pull is already in

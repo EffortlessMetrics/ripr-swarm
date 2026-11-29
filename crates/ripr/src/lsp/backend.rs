@@ -97,6 +97,11 @@ use std::time::{Duration, Instant};
 /// analysis run instead of canceling and re-queuing on every keystroke.
 /// Explicit refresh and config reload bypass the debounce (#1908).
 const INTERACTIVE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+/// How long an explicit refresh waits for an announced settings change to
+/// apply before it runs under the settings it has (#16548). Long enough for a
+/// busy client to answer `workspace/configuration`; short enough that the
+/// refresh gesture never looks dead (#8733).
+const EXPLICIT_REFRESH_SETTINGS_WAIT: Duration = Duration::from_secs(5);
 
 /// Claims the one in-flight interactive debounce window (#8528).
 ///
@@ -3477,8 +3482,8 @@ impl Backend {
         }
     }
 
-    fn invalidate_analysis_input(&self, reason: &str) -> RefreshScope {
-        let invalidated_scope = self.refresh_scheduler.invalidate_input();
+    fn invalidate_analysis_input(&self, reason: &str) {
+        self.refresh_scheduler.invalidate_input();
         if let Ok(mut health) = self.analysis_health.lock() {
             health.state = AnalysisAttemptState::Stopped;
             health.reason = Some(reason.to_string());
@@ -3489,22 +3494,17 @@ impl Backend {
             health.pending_reason = None;
             health.pending_scope = None;
         }
-        invalidated_scope
     }
 
     /// Invalidate analysis input and terminate the progress token of any
     /// queued request the invalidation dropped before it could start (#1971).
     /// The active (analyzing) token is left for the refresh loop's
-    /// outcome-based end. Returns the strongest scope that was invalidated.
-    async fn invalidate_analysis_input_and_end_queued_progress(
-        &self,
-        reason: &str,
-    ) -> RefreshScope {
-        let invalidated_scope = self.invalidate_analysis_input(reason);
+    /// outcome-based end.
+    async fn invalidate_analysis_input_and_end_queued_progress(&self, reason: &str) {
+        self.invalidate_analysis_input(reason);
         self.progress
             .end_queued(AnalysisProgressEnd::Superseded)
             .await;
-        invalidated_scope
     }
 
     pub(super) fn set_configuration_failure(&self, message: impl Into<String>) {
@@ -3779,16 +3779,12 @@ impl Backend {
             self.publish_analysis_status().await;
             return;
         }
-        // #16548: an editor settings change re-runs at the scope it
-        // invalidated. An explicit full refresh that raced ahead of this
-        // change ran, or was still running, under the previous settings;
-        // answering it with a deferred-seam run would drop the seam
-        // inventory the user asked for until they refresh again.
-        let scope = self
-            .invalidate_analysis_input_and_end_queued_progress(RefreshReason::ConfigReload.as_str())
-            .await;
+        self.invalidate_analysis_input_and_end_queued_progress(
+            RefreshReason::ConfigReload.as_str(),
+        )
+        .await;
         self.publish_analysis_status().await;
-        self.refresh_diagnostics(scope, RefreshReason::ConfigReload)
+        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
             .await;
     }
 
@@ -3875,6 +3871,11 @@ impl Backend {
 
     fn set_config_pull_state(&self, state: ConfigPullState) {
         self.config_pull.set_state(state);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_config_pull_state_for_test(&self, state: ConfigPullState) {
+        self.set_config_pull_state(state);
     }
 
     /// Schedule one coalesced `workspace/configuration` pull (#2031). At most
@@ -3985,7 +3986,10 @@ impl Backend {
             return;
         };
         let next = current.with_pulled_options(pulled.as_ref());
-        self.set_config_pull_state(ConfigPullState::Applied);
+        // #16548: the pull is disclosed as applied only once the settings
+        // are committed and the analysis they obsolete is invalidated. An
+        // explicit refresh waiting on this pull then starts from the new
+        // settings and cannot be dropped by this invalidation.
         if next.effective_settings_eq(&current) {
             // Retain the pulled layer (it decides precedence and source
             // disclosure on later reloads) without rescheduling analysis:
@@ -3993,6 +3997,7 @@ impl Backend {
             if next != current {
                 self.set_analysis_config(next);
             }
+            self.set_config_pull_state(ConfigPullState::Applied);
             self.publish_analysis_status().await;
             return;
         }
@@ -4001,19 +4006,17 @@ impl Backend {
             // Mirror the session-change path: the pulled layer is retained
             // and re-applied once the repository configuration recovers; it
             // cannot authorize a refresh on its own.
+            self.set_config_pull_state(ConfigPullState::Applied);
             self.publish_analysis_status().await;
             return;
         }
-        // #16548: an editor settings change re-runs at the scope it
-        // invalidated. An explicit full refresh that raced ahead of this
-        // change ran, or was still running, under the previous settings;
-        // answering it with a deferred-seam run would drop the seam
-        // inventory the user asked for until they refresh again.
-        let scope = self
-            .invalidate_analysis_input_and_end_queued_progress(RefreshReason::ConfigReload.as_str())
+        self.invalidate_analysis_input(RefreshReason::ConfigReload.as_str());
+        self.set_config_pull_state(ConfigPullState::Applied);
+        self.progress
+            .end_queued(AnalysisProgressEnd::Superseded)
             .await;
         self.publish_analysis_status().await;
-        self.refresh_diagnostics(scope, RefreshReason::ConfigReload)
+        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
             .await;
     }
 
@@ -8626,6 +8629,16 @@ impl Backend {
                 self.reload_repository_config().await;
                 return Ok(None);
             }
+            // #16548: a settings change the client announced just before
+            // this command may still be awaiting its `workspace/configuration`
+            // answer. Starting now would run the full inventory under the
+            // previous settings, and the pull would then invalidate it and
+            // replace it with a deferred-seam run, so the seam evidence this
+            // command asks for would never be published. Wait for the pull,
+            // bounded; an unanswered pull does not hold the command.
+            self.config_pull
+                .wait_until_settled(EXPLICIT_REFRESH_SETTINGS_WAIT)
+                .await;
             // Explicit refresh: run the full seam inventory (RIPR-SPEC-0105).
             // This is the demand path that transitions a seams_deferred snapshot
             // to full/limited with complete seam evidence.

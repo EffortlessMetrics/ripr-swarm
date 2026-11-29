@@ -132,13 +132,13 @@ When `refresh_diagnostics(defer_seam_inventory: bool)` is called:
 `refresh_command: "ripr.refresh"` so the cockpit can present an actionable
 "run refresh for full seam evidence" affordance.
 
-An editor settings change (pushed, or applied from a `workspace/configuration`
-pull) invalidates the current analysis input and re-runs it. The re-run takes
-the strongest scope it invalidated: full when a full refresh was active,
-queued or the last one completed, deferred otherwise. A full refresh that
-arrives just before the settings change is therefore not replaced by a
-deferred-seam run (#16548). A `ripr.toml` reload and a workspace-graph change
-still re-run with seams deferred.
+An explicit refresh runs under the settings the client has announced. When a
+`workspace/configuration` pull is unanswered, or a re-pull is queued, the
+refresh command waits for it to settle before it reaches the scheduler, for at
+most five seconds. Without the wait the full run started under the previous
+settings, and the pull then invalidated it and replaced it with a
+deferred-seam run, so the requested seam evidence was never published
+(#16548). A settings change still re-runs with the seam inventory deferred.
 
 ## Non-Goals
 
@@ -227,8 +227,8 @@ Test: `spec_0105_seams_deferred_run_status_value_is_not_full`
 | `spec_0105_collect_workspace_status_reports_seams_deferred_not_full` | Control 2: workspace_status → seams_deferred + refresh affordance + findings present |
 | `spec_0105_non_deferred_snapshot_has_run_status_not_seams_deferred` | Control 3: full refresh → run_status=full (not seams_deferred) |
 | `spec_0105_seams_deferred_run_status_value_is_not_full` | Control 4: snapshot_run_status unit gate |
-| `invalidation_reports_the_strongest_scope_it_dropped` | Scheduler: invalidation reports full for an active, queued or completed full refresh, deferred otherwise |
-| `editor_settings_change_reruns_at_the_scope_it_invalidated` | A pushed settings change over an in-flight full refresh re-runs full; over an interactive one, deferred |
+| `explicit_refresh_waits_for_an_unresolved_settings_pull` | The refresh command reaches the scheduler only after a pending pull settles |
+| `explicit_refresh_does_not_wait_out_an_unanswered_settings_pull` | The wait is bounded: an unanswered pull still lets the refresh through |
 
 ## Acceptance Examples
 
