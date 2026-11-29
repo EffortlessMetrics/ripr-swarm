@@ -1199,7 +1199,7 @@ pub(super) fn pattern_operand_negations(operand: &str) -> Option<usize> {
 /// `operand` without the comments around it, the parentheses that group it,
 /// or a block that holds only it, repeated until none is left
 /// (`{ (matches!(..)) /* note */ }` is `matches!(..)`; #16290).
-pub(super) fn transparent_operand(operand: &str) -> &str {
+pub(crate) fn transparent_operand(operand: &str) -> &str {
     let mut text = operand.trim();
     loop {
         let unwrapped = unwrap_parentheses(without_edge_comments(text));

@@ -1,5 +1,6 @@
 <!-- section: Fixed -->
 - Keep a read through a binding weak: a same-line bound result lends its identity to an exact pin but never promotes a relational check to one (#12010).
+- Read a `matches!` operand through the repository's own macro reader, so a scrutinee inside a block, a group or a comment, spelled through the standard library's root or wrapped in an option or result constructor, still reads the owner (#12010).
 - Keep a proximity-related oracle's sink identity when the index shows the test may run the owner, so the #12010 identity cap withholds only proximity without reach evidence (#12010).
 - Keep strong Rust discrimination tied to the assertion that observes the changed result or effect; retain independently authenticated whole-return pins while keeping predicate oracles paired to their boundary calls, reject proximity-only oracles, unchanged return tokens, stale results and intercepted collection reads (including unread external trait dispatch and rebound crate-name imports) while retaining validated wrapper, array, async and error observers (#12010).
 - Retain the imported precise guarded-error-return limitation when only the return changes: name the unresolved producer edge and withhold an unverifiable test prescription (public `EffortlessMetrics/ripr#1579`, distinct from swarm #1579).

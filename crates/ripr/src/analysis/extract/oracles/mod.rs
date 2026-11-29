@@ -13,7 +13,8 @@ mod scan;
 
 pub(crate) use arguments::{
     assertion_compared_operands, assertion_compares_only_literals, assertion_observed_operand,
-    assertion_oracle_text, equality_assertion_arguments, outer_assertion_condition,
+    assertion_oracle_text, complete_macro_arguments, equality_assertion_arguments,
+    outer_assertion_condition,
 };
 pub(crate) use classify::{
     assertion_reads_placeholder, classify_assertion, classify_assertion_with,
@@ -27,7 +28,7 @@ pub(crate) use patterns::contains_macro_invocation;
 pub(crate) use patterns::{
     OracleTextShape, has_oracle_text_shape, inline_unwrap_err_owner_call,
     is_exact_membership_any_assertion, is_inline_unwrap_err_error_assertion,
-    is_unwrap_err_bound_error_assertion,
+    is_unwrap_err_bound_error_assertion, transparent_operand,
 };
 pub(crate) use reach::{lines_touching_unreached, retain_reached_oracles};
 pub(crate) use scan::{
