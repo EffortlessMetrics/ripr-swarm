@@ -2144,3 +2144,21 @@ Updated:
 - `expected/pr-guidance/owner-function-line/comments.json`
 - `expected/pr-guidance/same-file-line/comments.json`
 - `expected/pr-guidance/summary-only/comments.json`
+
+## Pending — boundary_gap (46)
+
+Reason:
+RIPR-SPEC-0068 #16016: the PR-guidance expectation's re-pinned evidence
+digest moved the content hash the gate decision records for that input. The
+five calibrated-gate expectations re-pin that hash; every gate decision,
+count and status is unchanged.
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/calibrated-gate/acknowledged-waiver/gate-decision.json`
+- `expected/calibrated-gate/baseline-check-existing/gate-decision.json`
+- `expected/calibrated-gate/calibrated-high-confidence-new-gap/gate-decision.json`
+- `expected/calibrated-gate/calibration-disagreement/gate-decision.json`
+- `expected/calibrated-gate/visible-only-advisory/gate-decision.json`
