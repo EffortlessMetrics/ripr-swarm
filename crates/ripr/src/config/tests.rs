@@ -219,14 +219,7 @@ fn temp_root(name: &str) -> Result<PathBuf, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    // `.cargo/config.toml` pins TMPDIR inside this checkout, whose own
-    // `ripr.toml` (#16130) would otherwise become every fixture's policy. The
-    // `.git` entry sits on a parent, so the root itself keeps no marker and
-    // tests that place their own `.git` or `ripr.toml` see the same tree.
-    let container = std::env::temp_dir().join(format!("ripr-config-{name}-{stamp}"));
-    fs::create_dir_all(container.join(".git"))
-        .map_err(|err| format!("create temp root boundary failed: {err}"))?;
-    let root = container.join("root");
+    let root = std::env::temp_dir().join(format!("ripr-config-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
 }
