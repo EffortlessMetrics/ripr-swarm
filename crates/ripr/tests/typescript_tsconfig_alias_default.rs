@@ -343,7 +343,9 @@ fn fallback_array_rereads_an_unindexed_first_target_on_a_warm_run() -> Result<()
         "export function discountRate(tier: string): number {\n  return 0;\n}\n",
     )?;
     let warm = subject.json()?;
-    if warm.contains("\"classification\": \"exposed\"") {
+    if warm.contains("\"classification\": \"exposed\"")
+        || !warm.contains("\"classification\": \"no_static_path\"")
+    {
         return Err(format!(
             "a first target that cannot be ruled out must end the credit: {warm}"
         ));
