@@ -699,6 +699,56 @@ def include_readers(repo: Path, owners: Iterable[str]) -> list[tuple[str, str, i
     return sorted(found)
 
 
+_ESCAPE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f_]{1,6})\}|\n\s*|(.))', re.S)
+_SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", "'": "'", '"': '"'}
+
+
+def string_value(lit: str) -> str | None:
+    """The value of a Rust string token (plain, byte, C or raw), with plain
+    escapes decoded; `None` for a malformed one."""
+    body = lit.lstrip("bc")
+    raw = _RAW_STR.match(lit)
+    if raw:
+        hashes = raw.group(1)
+        start = raw.end()
+        end = len(lit) - 1 - len(hashes)
+        return lit[start:end] if end >= start else None
+    if len(body) < 2 or body[0] != '"' or body[-1] != '"':
+        return None
+
+    def decode(m: re.Match[str]) -> str:
+        if m.group(1):
+            return chr(int(m.group(1), 16))
+        if m.group(2):
+            return chr(int(m.group(2).replace("_", ""), 16))
+        if m.group(3) is None:
+            return ""  # line continuation
+        return _SIMPLE_ESCAPES.get(m.group(3), m.group(0))
+
+    return _ESCAPE.sub(decode, body[1:-1])
+
+
+def self_path_mentions(moves: Iterable["Move"]) -> list[tuple[str, str]]:
+    """`(owner, literal)` for each string literal in a moved body that ends
+    with the owner's own file name (`x.rs`, or `x/mod.rs` for a `mod.rs`
+    owner). A test that skips its own owner by path (`ends_with`, a
+    `file_name()` comparison) then misses the new test file and can flag
+    itself; one that reads its own production text still works. Advisory:
+    each one needs a look."""
+    found = []
+    for m in moves:
+        base = posixpath.basename(m.owner)
+        name = posixpath.join(posixpath.basename(posixpath.dirname(m.owner)), base) if base == "mod.rs" else base
+        for tok in lex(m.body):
+            if tok.kind != "str":
+                continue
+            literal = m.body[tok.start : tok.end]
+            text = string_value(literal)
+            if text is not None and (text == name or text.endswith("/" + name)):
+                found.append((m.owner, literal))
+    return found
+
+
 def included_sources(reader: str, text: str, package: str | None = None) -> list[tuple[str, int]]:
     """`(path, line)` for each literal `include_str!`/`include_bytes!` in
     `reader`: relative to the reader's directory, or with
@@ -1814,6 +1864,18 @@ def self_test() -> None:
     assert included_sources("crates/ripr/build.rs", reader_text, "crates/ripr")[1] == ("crates/ripr/src/output/foo.rs", 2)
     odd = 'let d = include_str![r#"../output/foo.rs"#];\nlet e = include_bytes!(r"foo.rs");\n'
     assert included_sources("crates/ripr/src/x/a.rs", odd) == [("crates/ripr/src/output/foo.rs", 1), ("crates/ripr/src/x/foo.rs", 2)]
+    # A moved test naming its own file: a self-exemption by path, or a self-read.
+    exempt = Move("crates/ripr/src/output/gap.rs", "tests", "crates/ripr/src/output/gap/tests.rs", None,
+                  'if name == "gap.rs" { continue; }\nlet s = include_str!("gap.rs");\nlet f = "fixtures/other.rs";\nlet g = "biggap.rs";\n', 4)
+    assert self_path_mentions([exempt]) == [(exempt.owner, '"gap.rs"'), (exempt.owner, '"gap.rs"')], self_path_mentions([exempt])
+    nested = Move("crates/ripr/src/a/mod.rs", "tests", "crates/ripr/src/a/tests.rs", None, 'p.ends_with(r"src/a/mod.rs");\nlet m = "mod.rs";\n', 2)
+    assert self_path_mentions([nested]) == [(nested.owner, 'r"src/a/mod.rs"')], self_path_mentions([nested])
+    # Whole string tokens: a literal after an escaped one, an escaped owner
+    # name, and quoted text in a comment (ignored).
+    escaped = Move("crates/ripr/src/output/gap.rs", "tests", "crates/ripr/src/output/gap/tests.rs", None,
+                   'let s = "a\\n"; if name == "gap.rs" { }\n// "gap.rs" in a comment\nlet t = "gap\\x2ers";\n', 3)
+    assert self_path_mentions([escaped]) == [(escaped.owner, '"gap.rs"'), (escaped.owner, '"gap\\x2ers"')], self_path_mentions([escaped])
+    assert string_value('r#"a"b"#') == 'a"b' and string_value('"x\\u{41}\\\n   y"') == "xAy" and string_value('b"q"') == "q"
     # `[[allow]]` blocks keyed by path follow their subject: the function that
     # contains a no-panic site, or the `exit(literal)` sites of the CLI-exit pins.
     panic_block = f'[[allow]]\nid = "p1"\npath = "{owner}"\nfamily = "unwrap"\n\n[allow.selector]\ncontainer = "reads"\n\n[[allow]]\nid = "p2"\npath = "{owner}"\n\n[allow.selector]\ncontainer = "shown"\n'
@@ -2150,6 +2212,8 @@ def main() -> int:
             if owner not in moved:
                 continue
             print(f"apply: check {reader}:{line}, which reads {owner} with include_str!/include_bytes!", file=sys.stderr)
+        for owner, literal in self_path_mentions(moves):
+            print(f"apply: check {owner}: a moved test names its own file ({literal}); a path exemption no longer covers the new test file", file=sys.stderr)
         return 0
     verdict = verify(git_changed(args.repo, args.base, args.head), git_reader(args.repo, args.base, args.head))
     print(json.dumps(verdict.record(), sort_keys=True))
