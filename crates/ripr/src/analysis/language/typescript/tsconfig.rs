@@ -2940,20 +2940,15 @@ mod tests {
             "tsconfig.node.json",
             r#"{"compilerOptions":{"baseUrl":"./tools"},"include":["tools"]}"#,
         );
-        // A map keeps the listings it read, so each tree gets its own.
-        let load = || load_alias_map(&root).ok_or("the solution-style root must load");
-        let map = load()?;
+        let map = load_alias_map(&root).ok_or("the solution-style root must load")?;
         assert_eq!(resolved(&map, "lib/owner").as_deref(), Some("src/owner.ts"));
         write(&root, "tools/lib/owner.ts", "export const owner = 2;\n");
-        let map = load()?;
         assert_eq!(resolved(&map, "lib/owner"), None);
         assert!(map.paths_key_matches("lib/owner"));
         // A declaration file there is just as much an answer.
         let _ = fs::remove_file(root.join("tools/lib/owner.ts"));
-        let map = load()?;
         assert_eq!(resolved(&map, "lib/owner").as_deref(), Some("src/owner.ts"));
         write(&root, "tools/lib/owner.d.ts", "export {};\n");
-        let map = load()?;
         assert_eq!(resolved(&map, "lib/owner"), None);
         assert!(map.base_url_in_effect());
         let _ = std::fs::remove_dir_all(&root);
