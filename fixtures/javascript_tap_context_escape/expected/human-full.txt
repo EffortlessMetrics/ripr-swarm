@@ -38,8 +38,8 @@ Preview actionability
   gap state: unknown
   category: incomplete_repair_packet
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
   evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
   raw evidence: src/lib.js:2 (typescript_preview_probe) source=probe:src_lib.js:typescript_preview:61159b02 owner=stringify
@@ -50,18 +50,18 @@ Static exposure
 
 Evidence
   - reach yes: 2 related test(s) found for owner `stringify`
-  - infection unknown: TypeScript preview adapter does not yet model infection
-  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - infection unknown: JavaScript preview adapter does not yet model infection
+  - propagation unknown: JavaScript preview adapter does not yet model propagation
   - observation weak: Strongest extracted oracle kind: `unknown` (rank 0)
-  - discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `typeof options == "undefined"`
+  - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `typeof options == "undefined"`
   - related test tests/lib.test.js:3 escaped receiver uses no oracle
   - related test tests/lib.test.js:9 escaped opts uses no oracle
 
 Weakness
   - Related test reaches `stringify` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)
-  - missing discriminator typeof options == "undefined": changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator
+  - missing discriminator typeof options == "undefined": changed JavaScript equality-boundary at line 2 lacks a concrete preview discriminator
 
-TypeScript preview card (advisory)
+JavaScript preview card (advisory)
   card version: typescript_preview_card.v1
   authority: preview_advisory_only (javascript/preview)
   owner: stringify
@@ -72,20 +72,20 @@ TypeScript preview card (advisory)
   missing discriminator: typeof options == "undefined"
   suggested assertion shape: Add an exact boundary assertion for `typeof options == "undefined"`.
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
-TypeScript repair packet (advisory)
+JavaScript repair packet (advisory)
   status: not actionable
-  limitation: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  limitation: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `typeof options == "undefined"`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `typeof options == "undefined"`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_tap_context_escape/input --diff <cwd>/fixtures/javascript_tap_context_escape/diff.patch --mode fast probe:src_lib.js:typescript_preview:61159b02

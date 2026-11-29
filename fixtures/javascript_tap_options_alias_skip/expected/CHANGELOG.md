@@ -47,3 +47,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_tap_options_alias_skip (5)
+
+Reason:
+#15325: JavaScript findings added on main name JavaScript in human output
+
+Command:
+`cargo xtask goldens bless javascript_tap_options_alias_skip --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
