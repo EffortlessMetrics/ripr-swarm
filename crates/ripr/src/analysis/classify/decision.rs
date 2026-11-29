@@ -611,12 +611,26 @@ pub(in crate::analysis) fn exact_oracle_gap_next_step(
 /// analysis did not establish and the two ways to settle it. Wording only: the
 /// class and the row's strength are unchanged. `None` when any equally strong
 /// contributing row is something else, so a mixed set keeps the template.
+///
+/// The step defers to the dedicated guidance (RIPR-SPEC-0259): an
+/// assertion-shaped owner, a wrapper-error seam and a changed exact error
+/// variant keep their own step. It also needs every matched row listed
+/// (`matched_total` is the count before the render cap), since a dropped row
+/// could be an equally strong independent check.
 pub(in crate::analysis) fn self_comparison_next_step(
+    probe: &Probe,
     class: &ExposureClass,
     related: &[RelatedTest],
     owner_is_function: bool,
+    owner_assertion_shaped: bool,
+    matched_total: usize,
 ) -> Option<String> {
-    if *class != ExposureClass::WeaklyExposed {
+    if *class != ExposureClass::WeaklyExposed
+        || owner_assertion_shaped
+        || super::wrapper_error_seam_expression(&[probe.expression.as_str()])
+        || super::exact_error_variant(&probe.expression).is_some()
+        || related.len() < matched_total
+    {
         return None;
     }
     let candidates: Vec<&RelatedTest> = related
@@ -1669,15 +1683,19 @@ mod tests {
             oracle: Some(oracle.to_string()),
             ..related_test(name, OracleKind::ExactValue, strength)
         };
+        let push = probe(ProbeFamily::CallDeletion, "v.push(x / x)");
+        let step_for = |probe: &Probe, class: &ExposureClass, rows: &[RelatedTest]| {
+            self_comparison_next_step(probe, class, rows, true, false, rows.len())
+        };
         let copy = with_oracle(
             "records_into_the_bag",
             "assert_eq!(b.0, b.0.clone());",
             OracleStrength::Weak,
         );
-        let step = self_comparison_next_step(
+        let step = step_for(
+            &push,
             &ExposureClass::WeaklyExposed,
             std::slice::from_ref(&copy),
-            true,
         );
         let step = step.as_deref().unwrap_or("");
         assert!(
@@ -1699,7 +1717,7 @@ mod tests {
             OracleStrength::Weak,
         );
         assert_eq!(
-            self_comparison_next_step(&ExposureClass::WeaklyExposed, &[copy.clone(), is_ok], true),
+            step_for(&push, &ExposureClass::WeaklyExposed, &[copy.clone(), is_ok]),
             None
         );
         let exact = with_oracle(
@@ -1708,11 +1726,44 @@ mod tests {
             OracleStrength::Strong,
         );
         assert_eq!(
-            self_comparison_next_step(&ExposureClass::WeaklyExposed, &[copy.clone(), exact], true),
+            step_for(&push, &ExposureClass::WeaklyExposed, &[copy.clone(), exact]),
             None
         );
         assert_eq!(
-            self_comparison_next_step(&ExposureClass::ReachableUnrevealed, &[copy], true),
+            step_for(
+                &push,
+                &ExposureClass::ReachableUnrevealed,
+                std::slice::from_ref(&copy)
+            ),
+            None
+        );
+
+        // Review 6100686848: each precedence gate leaves the dedicated or
+        // family step in place. Each case differs from the positive above
+        // in exactly one input.
+        let rows = std::slice::from_ref(&copy);
+        let weak = &ExposureClass::WeaklyExposed;
+        // An assertion-shaped owner keeps RIPR-SPEC-0133 guidance.
+        assert_eq!(
+            self_comparison_next_step(&push, weak, rows, true, true, 1),
+            None
+        );
+        // A wrapper-error seam keeps the #3700 binding guidance.
+        let wrapper = probe(ProbeFamily::ErrorPath, "Err(ParseError::Io(e))?");
+        assert!(super::super::wrapper_error_seam_expression(&[wrapper
+            .expression
+            .as_str()]));
+        assert_eq!(step_for(&wrapper, weak, rows), None);
+        // A changed exact error variant keeps the RIPR-SPEC-0106 step.
+        let variant = probe(ProbeFamily::ReturnValue, "Err(Error::TooLarge)");
+        assert!(super::super::exact_error_variant(&variant.expression).is_some());
+        assert_eq!(step_for(&variant, weak, rows), None);
+        // More matched rows than were listed: the independent check may sit
+        // past the render cap, so the listed self-comparisons decide nothing.
+        let listed = vec![copy.clone(); 8];
+        assert!(self_comparison_next_step(&push, weak, &listed, true, false, 8).is_some());
+        assert_eq!(
+            self_comparison_next_step(&push, weak, &listed, true, false, 9),
             None
         );
     }
