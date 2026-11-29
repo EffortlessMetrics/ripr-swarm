@@ -257,7 +257,11 @@ impl<'a> OperandTies<'a> {
         super::module_constants::visit_statements(&module.body, &mut |statement| match statement {
             Stmt::Assign(assign) => {
                 for target in &assign.targets {
-                    bind_targets(target, Binding::Value(assign.value.as_ref().clone()), &mut bindings);
+                    bind_targets(
+                        target,
+                        Binding::Value(assign.value.as_ref().clone()),
+                        &mut bindings,
+                    );
                 }
             }
             Stmt::AnnAssign(assign) => {
