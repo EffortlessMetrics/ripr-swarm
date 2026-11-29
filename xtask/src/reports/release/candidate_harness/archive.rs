@@ -669,7 +669,7 @@ impl InstalledCandidate {
             "executable_sha256": format!("{:x}", Sha256::digest(&self.executable_bytes)),
             "archive": self.archive.path, "executable": self.binary,
             "archive_source": archive_source,
-            "archive_entry_contract": "ordinary entries are committed blobs, or for the stripped source root exactly the inline-test strip of one; a dirty Cargo VCS record requires the stage marker naming the admitted commit",
+            "archive_entry_contract": "ordinary product and dependency archive entries are committed blobs, or for the stripped source root exactly the inline-test strip of one; a dirty Cargo VCS record requires the stage marker naming the admitted commit",
             "installed_executable": self.installed_binary,
             "compiler_artifact": self.producer.artifact,
             "compiler_installed_bytes_equal_at_capture": true,

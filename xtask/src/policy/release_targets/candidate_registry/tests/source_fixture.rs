@@ -644,6 +644,23 @@ version = '0.11.0'
     ])?;
     let (input, owned) = capture_fixture_input(&fixture, "actual package-pair producer")?;
     let archive = AttributedArchive::produce(AdmittedSource::admit(&input, "0.11.0")?, &owned)?;
+    let dependency_archive = owned.join("package-target/package/ripr-contract-0.11.0.crate");
+    let dependency_bytes = fs::read(&dependency_archive).map_err(|error| error.to_string())?;
+    fs::remove_file(&dependency_archive).map_err(|error| error.to_string())?;
+    require_refusal(
+        archive.revalidate(),
+        "produced dependency archive bytes changed after attribution",
+    )?;
+    fs::write(&dependency_archive, &dependency_bytes).map_err(|error| error.to_string())?;
+    let mut changed = dependency_bytes.clone();
+    changed.push(b' ');
+    fs::write(&dependency_archive, changed).map_err(|error| error.to_string())?;
+    require_refusal(
+        archive.revalidate(),
+        "produced dependency archive bytes changed after attribution",
+    )?;
+    fs::write(&dependency_archive, dependency_bytes).map_err(|error| error.to_string())?;
+    archive.revalidate()?;
     let installed = archive.install(&owned)?;
     let output = CandidateExecution::Qualified(&installed).run(
         &[],
