@@ -289,6 +289,38 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
             "the incomplete narrow result must withhold the clean close: {text}"
         );
     }
+
+    // The reported opt-out spelling is explicit too: running from `src` with
+    // `--root .` keeps `.` as the selected/executed root instead of widening it.
+    let dot_out = repo.root.join("narrow-dot-out");
+    let dot = pilot(
+        &repo,
+        &src,
+        &["--root".to_string(), ".".to_string()],
+        Some(&dot_out),
+        &dot_out,
+    )?;
+    assert_eq!(
+        dot.summary["root"], ".",
+        "the literal `--root .` opt-out must retain the selected spelling: {:#}",
+        dot.summary
+    );
+    assert_eq!(
+        dot.summary["analysis_scope"]["selected_root"], ".",
+        "the literal `--root .` opt-out must be the scope root: {:#}",
+        dot.summary
+    );
+    assert_eq!(
+        dot.summary["analysis_scope"]["executed_root"], ".",
+        "the literal `--root .` opt-out must not be widened: {:#}",
+        dot.summary
+    );
+    assert_eq!(
+        dot.summary["analysis_status"], "incomplete",
+        "the literal `--root .` narrow case must be incomplete: {:#}",
+        dot.summary
+    );
+
     let json_out = repo.root.join("narrow-json-out");
     let src_arg = repo.path(&src);
     let json_out_arg = repo.path(&json_out);
@@ -477,6 +509,46 @@ fn pilot_subdirectory_without_verified_cargo_ancestor_records_no_recovery_comman
     assert!(
         !status_text.contains("correct_pilot_scope"),
         "agent status must not manufacture a corrected-root step without a verified command: {status_text}"
+    );
+
+    // A malformed/incomplete consumer artifact must fail closed the same way:
+    // `analysis_status` is authoritative even when its limitations array is
+    // missing, rather than falling through to the known narrow bootstrap.
+    let summary_path = out.join("pilot-summary.json");
+    let mut malformed: Value = serde_json::from_str(
+        &std::fs::read_to_string(&summary_path).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    malformed
+        .as_object_mut()
+        .ok_or_else(|| "pilot summary is not an object".to_string())?
+        .remove("analysis_scope");
+    std::fs::write(
+        &summary_path,
+        serde_json::to_string_pretty(&malformed).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let malformed_status = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.root)
+        .args(["agent", "status", "--root", &src_arg])
+        .output()
+        .map_err(|error| error.to_string())?;
+    let malformed_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&malformed_status.stdout),
+        String::from_utf8_lossy(&malformed_status.stderr)
+    );
+    assert!(
+        malformed_status.status.success(),
+        "agent status failed for malformed incomplete summary: {malformed_text}"
+    );
+    assert!(
+        malformed_text.contains("could not verify an ancestor-root recovery command"),
+        "agent status must fail closed when incomplete summary detail is missing: {malformed_text}"
+    );
+    assert!(
+        !malformed_text.contains(&format!("ripr pilot --root {src_arg} --out")),
+        "missing limitation detail must not fall through to the narrow bootstrap: {malformed_text}"
     );
     Ok(())
 }

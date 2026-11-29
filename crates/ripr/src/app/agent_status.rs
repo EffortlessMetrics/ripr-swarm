@@ -1689,16 +1689,15 @@ fn pilot_incomplete_scope_recovery(root: &Path) -> Option<Option<String>> {
     if summary.pointer("/analysis_status").and_then(Value::as_str) != Some("incomplete") {
         return None;
     }
-    let limitations = summary.pointer("/analysis_scope/limitations")?.as_array()?;
-    if limitations.is_empty() {
-        return None;
-    }
-    Some(
+    let limitations = summary
+        .pointer("/analysis_scope/limitations")
+        .and_then(Value::as_array);
+    Some(limitations.and_then(|limitations| {
         limitations
             .iter()
             .find_map(|limitation| limitation.get("recovery_command").and_then(Value::as_str))
-            .map(str::to_string),
-    )
+            .map(str::to_string)
+    }))
 }
 
 /// The Python preview repair card a complete `ripr pilot` run recorded when
