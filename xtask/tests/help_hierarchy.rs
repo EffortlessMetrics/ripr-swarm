@@ -165,6 +165,67 @@ fn check_fast_is_discoverable_with_its_local_proof_boundary() -> Result<(), Stri
 }
 
 #[test]
+fn global_version_flag_prints_the_workspace_version() -> Result<(), String> {
+    let stdout = normalized(&rendered_help(&["--version"])?);
+    let Some(version) = stdout.strip_prefix("xtask ") else {
+        return Err(format!("version output missing xtask prefix: {stdout}"));
+    };
+    if !version.contains('.') || version == "0.1.0" {
+        return Err(format!(
+            "version output did not use the workspace version: {stdout}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn trailing_informational_flags_render_command_help() -> Result<(), String> {
+    for (args, usage) in [
+        (
+            &["publish-dry-run", "--help"][..],
+            "Usage: cargo xtask publish-dry-run",
+        ),
+        (
+            &["release-github-transaction-plan", "--help"][..],
+            "Usage: cargo xtask release-github-transaction-plan",
+        ),
+        (&["doctor", "--version"][..], "Usage: cargo xtask doctor"),
+    ] {
+        let stdout = normalized(&rendered_help(args)?);
+        if !stdout.contains(usage) {
+            return Err(format!(
+                "informational route for {args:?} lost `{usage}`\nstdout:\n{stdout}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn no_argument_commands_reject_unexpected_trailing_input() -> Result<(), String> {
+    for args in [
+        &["commands", "unexpected"][..],
+        &["publish-dry-run", "unexpected"][..],
+        &["publish-precheck", "unexpected"][..],
+    ] {
+        let stderr = normalized(&rendered_error(args)?);
+        if !stderr.contains("takes no arguments") || !stderr.contains("unexpected") {
+            return Err(format!(
+                "trailing-input refusal for {args:?} lost its cause\noutput:\n{stderr}"
+            ));
+        }
+    }
+
+    let stderr = normalized(&rendered_error(&["version"])?);
+    if !stderr.contains("cargo xtask --version") {
+        return Err(format!(
+            "bare-version refusal lost the supported flag\noutput:\n{stderr}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn unknown_and_retired_commands_route_to_exhaustive_help() -> Result<(), String> {
     for command in ["chek-pr", "goals"] {
         let stderr = normalized(&rendered_error(&[command])?);

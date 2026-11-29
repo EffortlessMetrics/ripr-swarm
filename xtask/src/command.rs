@@ -5,7 +5,7 @@ pub(crate) enum XtaskCommand {
     Shape,
     FixPr,
     InstallHooks(Vec<String>),
-    Commands,
+    Commands(Vec<String>),
     PrSummary,
     Proof(Vec<String>),
     PrReady(Vec<String>),
@@ -218,9 +218,10 @@ pub(crate) enum XtaskCommand {
     VscodeTest,
     VscodeTestE2e,
     Package,
-    PublishDryRun,
-    PublishPrecheck,
+    PublishDryRun(Vec<String>),
+    PublishPrecheck(Vec<String>),
     Help(Vec<String>),
+    Version,
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
     WorkCandidates(Vec<String>),
@@ -245,11 +246,17 @@ impl XtaskCommand {
             return Self::Help(Vec::new());
         };
         let rest: Vec<String> = args.collect();
+        if matches!(command.as_str(), "--version" | "-V") && rest.is_empty() {
+            return Self::Version;
+        }
+        if let Some(query) = informational_help_query(&command, &rest) {
+            return Self::Help(query);
+        }
         match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
             "install-hooks" => Self::InstallHooks(rest),
-            "commands" => Self::Commands,
+            "commands" => Self::Commands(rest),
             "pr-summary" => Self::PrSummary,
             "proof" => Self::Proof(rest),
             "pr-ready" => Self::PrReady(rest),
@@ -476,8 +483,8 @@ impl XtaskCommand {
             "vscode-test" => Self::VscodeTest,
             "vscode-test-e2e" => Self::VscodeTestE2e,
             "package" => Self::Package,
-            "publish-dry-run" => Self::PublishDryRun,
-            "publish-precheck" => Self::PublishPrecheck,
+            "publish-dry-run" => Self::PublishDryRun(rest),
+            "publish-precheck" => Self::PublishPrecheck(rest),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -562,6 +569,25 @@ impl XtaskCommand {
             other => Self::Unknown(other.to_string()),
         }
     }
+}
+
+fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String>> {
+    let last = rest.last()?;
+    if !matches!(last.as_str(), "--help" | "-h" | "--version" | "-V") {
+        return None;
+    }
+    if command == "help" {
+        return Some(Vec::new());
+    }
+
+    let mut query = vec![command.to_string()];
+    for argument in &rest[..rest.len() - 1] {
+        if argument.starts_with('-') {
+            break;
+        }
+        query.push(argument.clone());
+    }
+    Some(query)
 }
 
 pub(crate) fn print_help(args: &[String]) -> Result<(), String> {
@@ -3180,6 +3206,9 @@ const fn command_entry(
 
 pub(crate) fn unknown_command_message(command: &str) -> String {
     let normalized = command.trim();
+    if normalized == "version" {
+        return "unknown xtask command `version`. Did you mean `cargo xtask --version`? Run `cargo xtask help --all` for the full list.".to_string();
+    }
     // Retired commands: point users to the GitHub-based reconciliation flow.
     if matches!(
         normalized,
@@ -3242,7 +3271,77 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{XtaskCommand, command_catalog, help_message, levenshtein};
+
+    fn parse_args(args: &[&str]) -> XtaskCommand {
+        XtaskCommand::parse(args.iter().map(|arg| (*arg).to_string()))
+    }
+
+    #[test]
+    fn global_version_tokens_parse_to_the_version_surface() {
+        assert_eq!(parse_args(&["--version"]), XtaskCommand::Version);
+        assert_eq!(parse_args(&["-V"]), XtaskCommand::Version);
+    }
+
+    #[test]
+    fn bare_version_is_not_a_subcommand_but_points_to_the_flag() {
+        assert_eq!(
+            parse_args(&["version"]),
+            XtaskCommand::Unknown("version".to_string())
+        );
+        assert!(
+            super::unknown_command_message("version").contains("cargo xtask --version"),
+            "bare-version error must name the supported flag"
+        );
+    }
+
+    #[test]
+    fn trailing_help_routes_a_no_arg_release_command_to_help() {
+        assert_eq!(
+            parse_args(&["publish-dry-run", "--help"]),
+            XtaskCommand::Help(vec!["publish-dry-run".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["publish-precheck", "-h"]),
+            XtaskCommand::Help(vec!["publish-precheck".to_string()])
+        );
+    }
+
+    #[test]
+    fn trailing_informational_flags_never_enter_command_bodies() {
+        assert_eq!(
+            parse_args(&["release-github-transaction-plan", "--help"]),
+            XtaskCommand::Help(vec!["release-github-transaction-plan".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["doctor", "--version"]),
+            XtaskCommand::Help(vec!["doctor".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["check-pr", "-V"]),
+            XtaskCommand::Help(vec!["check-pr".to_string()])
+        );
+    }
+
+    #[test]
+    fn nested_help_query_preserves_leading_subcommand_tokens() {
+        assert_eq!(
+            parse_args(&["proof", "route", "--help"]),
+            XtaskCommand::Help(vec!["proof".to_string(), "route".to_string()])
+        );
+    }
+
+    #[test]
+    fn valued_version_arguments_remain_command_input() {
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "--version", "0.11.0"]),
+            XtaskCommand::BackSync(vec![
+                "verify".to_string(),
+                "--version".to_string(),
+                "0.11.0".to_string()
+            ])
+        );
+    }
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {

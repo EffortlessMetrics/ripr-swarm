@@ -27,12 +27,30 @@ fn unknown_command_error(command: &str) -> String {
     unknown_command_message(command)
 }
 
+fn reject_no_arguments(command: &str, args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cargo xtask {command} takes no arguments; unexpected argument(s): {}",
+            args.join(" ")
+        ))
+    }
+}
+
+fn version_message() -> Result<String, String> {
+    let version = crate::policy::workspace_package_version(include_str!("../../Cargo.toml"))?;
+    Ok(format!("xtask {version}"))
+}
+
 pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
     match command {
         XtaskCommand::Shape => workspace_gate::from_root(super::shape),
         XtaskCommand::FixPr => super::fix_pr(),
         XtaskCommand::InstallHooks(args) => super::install_hooks(&args),
-        XtaskCommand::Commands => super::commands_report(),
+        XtaskCommand::Commands(args) => {
+            reject_no_arguments("commands", &args).and_then(|()| super::commands_report())
+        }
         XtaskCommand::PrSummary => super::reports::pr_summary(),
         XtaskCommand::Proof(args) => super::reports::proof(&args),
         XtaskCommand::PrReady(args) => super::pr_ready(&args),
@@ -351,8 +369,10 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::Package => {
             super::run("cargo", &["package", "-p", "ripr", "--list"]).map(|_| ())
         }
-        XtaskCommand::PublishDryRun => super::publish_rehearsal::run(),
-        XtaskCommand::PublishPrecheck => super::publish_rehearsal::precheck(),
+        XtaskCommand::PublishDryRun(args) => reject_no_arguments("publish-dry-run", &args)
+            .and_then(|()| super::publish_rehearsal::run()),
+        XtaskCommand::PublishPrecheck(args) => reject_no_arguments("publish-precheck", &args)
+            .and_then(|()| super::publish_rehearsal::precheck()),
         XtaskCommand::IssueIntake(args) => super::reports::issue_intake(&args),
         XtaskCommand::WorkPortfolio(args) => super::work_portfolio::work_portfolio_command(&args),
         XtaskCommand::WorkCandidates(args) => super::work_portfolio::work_candidates_command(&args),
@@ -388,6 +408,10 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             super::work_adapter_identity::work_adapter_check_command(&args)
         }
         XtaskCommand::Help(args) => print_help_route(&args),
+        XtaskCommand::Version => {
+            println!("{}", version_message()?);
+            Ok(())
+        }
         XtaskCommand::Unknown(command) if matches!(command.as_str(), "--help" | "-h") => {
             front_door::print()
         }
@@ -399,6 +423,44 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
 mod tests {
     use super::execute;
     use crate::command::XtaskCommand;
+
+    #[test]
+    fn version_message_uses_workspace_product_version() -> Result<(), String> {
+        let message = super::version_message()?;
+        let Some(version) = message.strip_prefix("xtask ") else {
+            return Err(format!("version message missing xtask prefix: {message}"));
+        };
+        assert!(version.contains('.'));
+        assert_ne!(version, "0.1.0");
+        Ok(())
+    }
+
+    #[test]
+    fn no_argument_commands_reject_trailing_input_before_dispatch() -> Result<(), String> {
+        for (command, result) in [
+            (
+                "commands",
+                execute(XtaskCommand::Commands(vec!["unexpected".to_string()])),
+            ),
+            (
+                "publish-dry-run",
+                execute(XtaskCommand::PublishDryRun(vec!["unexpected".to_string()])),
+            ),
+            (
+                "publish-precheck",
+                execute(XtaskCommand::PublishPrecheck(vec![
+                    "unexpected".to_string(),
+                ])),
+            ),
+        ] {
+            let Err(error) = result else {
+                return Err(format!("{command} unexpectedly accepted trailing input"));
+            };
+            assert!(error.contains("takes no arguments"));
+            assert!(error.contains("unexpected"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn rust_repair_trust_report_is_reachable_from_dispatch() -> Result<(), String> {
