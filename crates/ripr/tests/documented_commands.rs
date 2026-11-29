@@ -609,3 +609,42 @@ fn docs_name_the_command_the_before_phase_prints() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn other_editors_lsp_guide_matches_the_lsp_workspace_root_contract() -> Result<(), String> {
+    let guide =
+        std::fs::read_to_string(Path::new(REPO_ROOT).join("docs/interop/other-editors-lsp.md"))
+            .map_err(|error| format!("cannot read docs/interop/other-editors-lsp.md: {error}"))?;
+    for expected in [
+        "single `initialize.workspaceFolders` entry",
+        "`rootUri` when the client sends no folders",
+    ] {
+        assert!(
+            guide.contains(expected),
+            "other-editors LSP guide lost the workspace-root mechanism `{expected}`"
+        );
+    }
+    assert!(
+        !guide.contains("pass `--root <path>`"),
+        "other-editors LSP guide again tells users to pass --root to ripr lsp"
+    );
+    assert!(
+        !ripr(&["lsp", "--help"])?.contains("--root"),
+        "ripr lsp help documents no --root flag"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["lsp", "--stdio", "--root", "/tmp"])
+        .output()
+        .map_err(|error| format!("failed to run ripr lsp --root: {error}"))?;
+    assert!(
+        !output.status.success(),
+        "ripr lsp unexpectedly accepted --root"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown lsp argument \"--root\""),
+        "ripr lsp --root refusal lost its argument name: {stderr}"
+    );
+    Ok(())
+}
