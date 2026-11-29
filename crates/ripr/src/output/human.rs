@@ -4630,7 +4630,7 @@ mod tests {
         let exposed = ExposureClass::Exposed.plain_label_with_stage();
         assert!(
             rendered.contains(&format!(
-                "    - … and 6 more omitted finding(s): 6 {exposed}; "
+                "    - … and 6 more omitted finding(s): 6 {exposed}. "
             )),
             "{rendered}"
         );
