@@ -67,8 +67,9 @@ pub(crate) fn binary_rendered_source_paths(
 /// The recovery text for the typed limitation on binary-rendered sources.
 pub(crate) const BINARY_SOURCE_RECOVERY: &str = "Git printed these source files as binary. \
      In a patch ripr loads from Git, the changed lines hold a NUL byte (a UTF-16 file, for \
-     example): save the file as UTF-8 text. A patch passed with --diff can also come from a \
-     `-diff` or `binary` attribute: make it with `git diff --text`.";
+     example) or the file could not be read again as text: save the file as UTF-8 text. A \
+     patch passed with --diff can also come from a `-diff` or `binary` attribute: make it \
+     with `git diff --text`.";
 
 /// The limitation detail naming the binary-rendered source files.
 /// Each path is escaped before the listing is bounded, so the detail stays

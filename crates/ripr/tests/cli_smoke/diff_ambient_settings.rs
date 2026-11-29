@@ -490,7 +490,9 @@ fn binary_source_limitation(json: &serde_json::Value) -> Option<String> {
 /// UTF-16 file is still named as unread (#15324) and the answer is the same
 /// on both checkouts. A Latin-1 source file is text to git, so it is text
 /// under the attribute too, and a deleted source file keeps its removed
-/// lines in the patch. The package sits below the repository top, so the
+/// lines in the patch. A directory whose name ends in ` b` and a symlink
+/// replaced by a regular file are read by their whole path and their own
+/// section. The package sits below the repository top, so the
 /// second read names its paths from the package root.
 #[test]
 fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
@@ -534,7 +536,26 @@ fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
         "pub fn gone() -> u32 {\n    1\n}\n",
     )?;
     fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0, 1, 2, 3])?;
+    fs::create_dir_all(root.join("src/feature b"))?;
+    fs::write(
+        root.join("src/feature b/logic.rs"),
+        "pub fn logic() -> u32 {\n    1\n}\n",
+    )?;
     fixture_git_ok(&top, &["add", "."])?;
+    // `src/link.rs` starts as a symlink, staged by mode so that no platform
+    // has to create one.
+    fs::write(top.join("link-target"), "lib.rs")?;
+    let target = fixture_git_output(&top, &["hash-object", "-w", "link-target"])?;
+    fs::remove_file(top.join("link-target"))?;
+    fixture_git_ok(
+        &top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{},member/src/link.rs", target.trim()),
+        ],
+    )?;
     fixture_git_ok(&top, &["commit", "-qm", "base"])?;
     let base = fixture_git_output(&top, &["rev-parse", "HEAD"])?
         .trim()
@@ -550,6 +571,14 @@ fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
     fs::write(root.join("src/latin.rs"), b"// th\xe9\npub fn latin() {}\n")?;
     fs::remove_file(root.join("src/gone.rs"))?;
     fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0, 3, 2, 1])?;
+    fs::write(
+        root.join("src/feature b/logic.rs"),
+        "pub fn logic() -> u32 {\n    2\n}\n",
+    )?;
+    fs::write(
+        root.join("src/link.rs"),
+        "pub fn link() -> u32 {\n    3\n}\n",
+    )?;
     fixture_git_ok(&top, &["add", "."])?;
     fixture_git_ok(&top, &["commit", "-qm", "change"])?;
 
@@ -572,7 +601,7 @@ fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
     );
 
     fs::write(top.join(".git/info/attributes"), "* binary\n")?;
-    assert_eq!(binary_sections(&top)?, 5, "the attribute hides the rest");
+    assert_eq!(binary_sections(&top)?, 7, "the attribute hides the rest");
     assert_eq!(
         analyzed(&root, &base)?,
         expected,

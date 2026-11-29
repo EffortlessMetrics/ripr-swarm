@@ -50,8 +50,34 @@ fn a_binary_patch_payload_an_added_file_and_a_deletion_are_read_again() {
     let deleted = b"diff --git a/src/old.rs b/src/old.rs\ndeleted file mode 100644\nindex 1..0\nBinary files a/src/old.rs and /dev/null differ\n";
     assert_eq!(paths(deleted), [["src/old.rs"]]);
     // A body line that quotes git's sentinel is not a rendering.
-    let quoting = b"diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-x\n+Binary files a and b differ\n";
+    let quoting = b"diff --git a/src/lib.rs b/src/lib.rs\nindex 1..2 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-x\n+Binary files a and b differ\n";
     assert!(paths(quoting).is_empty());
+}
+
+#[test]
+fn an_unquoted_path_that_holds_a_side_prefix_is_read_whole() {
+    let spaced = b"diff --git a/src/feature b/logic.rs b/src/feature b/logic.rs\nindex 1..2 100644\nBinary files a/src/feature b/logic.rs and b/src/feature b/logic.rs differ\n";
+    assert_eq!(paths(spaced), [["src/feature b/logic.rs"]]);
+}
+
+#[test]
+fn a_type_change_takes_the_section_with_the_same_mode_and_blob_lines() {
+    // A symlink replaced by a regular file: one `diff --git` line, twice.
+    let link_gone = b"diff --git a/src/link.rs b/src/link.rs\ndeleted file mode 120000\nindex 32bc..0000\n--- a/src/link.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-lib.rs\n\\ No newline at end of file\n";
+    let file_binary = b"diff --git a/src/link.rs b/src/link.rs\nnew file mode 100644\nindex 0000..de82\nBinary files /dev/null and b/src/link.rs differ\n";
+    let file_text = b"diff --git a/src/link.rs b/src/link.rs\nnew file mode 100644\nindex 0000..de82\n--- /dev/null\n+++ b/src/link.rs\n@@ -0,0 +1 @@\n+pub fn link() {}\n";
+    let first = patch(&[link_gone, file_binary]);
+    let sections = binary_source_sections(&first);
+    assert_eq!(sections.len(), 1);
+    assert_eq!(
+        take_text_sections(first.clone(), &sections, &patch(&[link_gone, file_text])),
+        patch(&[link_gone, file_text])
+    );
+    // A second read that holds only the other half is not taken.
+    assert_eq!(
+        take_text_sections(first.clone(), &sections, link_gone),
+        first
+    );
 }
 
 #[test]
@@ -99,7 +125,7 @@ fn a_text_section_replaces_the_binary_one_and_nothing_else_moves() {
 fn a_section_that_is_not_text_stays_binary() {
     let first = patch(&[BINARY_LIB, BINARY_RENAME]);
     let sections = binary_source_sections(&first);
-    let nul = b"diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\0\n+b\0\n";
+    let nul = b"diff --git a/src/lib.rs b/src/lib.rs\nindex 1..2 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\0\n+b\0\n";
     for second in [
         &nul[..],
         // Git answered binary again, or did not answer for the path.
@@ -114,7 +140,7 @@ fn a_section_that_is_not_text_stays_binary() {
         );
     }
     // Bytes that are not UTF-8 are text to git, so they are taken.
-    let latin1 = b"diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-// caf\xe9\n+// th\xe9\n";
+    let latin1 = b"diff --git a/src/lib.rs b/src/lib.rs\nindex 1..2 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-// caf\xe9\n+// th\xe9\n";
     assert_eq!(
         take_text_sections(first.clone(), &sections, latin1),
         patch(&[latin1, BINARY_RENAME])
