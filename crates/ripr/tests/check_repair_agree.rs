@@ -3282,6 +3282,45 @@ fn agent_status_rechecks_a_recorded_commit_before_echoing_it() -> Result<(), Str
     let fresh = withheld_message()?;
     assert!(fresh.contains(&commit), "fresh: {fresh}");
 
+    // The echo is rebuilt from the checked files under the current root,
+    // never copied: an artifact whose commit names another root and another
+    // file still yields the commit over exactly `files` here.
+    let summary_path = repo.0.join("target/ripr/pilot/pilot-summary.json");
+    let recorded = std::fs::read_to_string(&summary_path).map_err(|e| e.to_string())?;
+    let rewrite = |edit: &dyn Fn(&mut serde_json::Value)| -> Result<(), String> {
+        let mut summary: serde_json::Value =
+            serde_json::from_str(&recorded).map_err(|e| e.to_string())?;
+        edit(&mut summary["next"]["repair_start_premise"]);
+        std::fs::write(&summary_path, summary.to_string()).map_err(|e| e.to_string())
+    };
+    rewrite(&|premise| {
+        premise["commit_prerequisite_command"] = serde_json::json!(
+            "git -C /elsewhere --literal-pathspecs commit -m \"<message>\" -- src/other.rs"
+        );
+    })?;
+    let rebuilt = withheld_message()?;
+    let expected = format!(
+        "git -C {} --literal-pathspecs commit -m \"<message>\" -- src/lib.rs",
+        repo.canonical_root()?
+    );
+    assert_eq!(commit, expected, "precondition: pilot's own commit");
+    assert!(
+        rebuilt.contains(&format!("run `{expected}`, then"))
+            && !rebuilt.contains("/elsewhere")
+            && !rebuilt.contains("src/other.rs"),
+        "mismatched artifact: {rebuilt}"
+    );
+
+    // A recorded file in none of HEAD, the index or the worktree: the
+    // commit would fail, so status names a pilot rerun.
+    rewrite(&|premise| premise["files"] = serde_json::json!(["src/gone.rs"]))?;
+    let gone = withheld_message()?;
+    assert!(
+        !gone.contains("--literal-pathspecs commit") && gone.contains("rerun `ripr pilot --root"),
+        "missing file: {gone}"
+    );
+    std::fs::write(&summary_path, &recorded).map_err(|e| e.to_string())?;
+
     // Stale: staged "3", worktree "4", with no pilot rerun.
     repo.write("src/lib.rs", &format!("{CONST_NEW}// 3\n"))?;
     repo.git(&["add", "src/lib.rs"])?;
@@ -3298,5 +3337,47 @@ fn agent_status_rechecks_a_recorded_commit_before_echoing_it() -> Result<(), Str
         staged,
         "stale: status leaves the staged blob untouched"
     );
+
+    // Controls (review thread 4729679806): no hazard is not enough. Once the
+    // edit is committed, or reverted, HEAD, the index and the worktree agree,
+    // so the recorded commit would record nothing: status names a rerun.
+    for (case, settle) in [
+        (
+            "already committed",
+            &["commit", "-q", "--no-gpg-sign", "-am", "commit it"][..],
+        ),
+        ("reverted", &["checkout", "-q", "--", "src/lib.rs"][..]),
+    ] {
+        let control = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+        let json = pilot_json(&control)?;
+        assert_eq!(
+            json["next"]["repair_start_premise"]["state"], "commit_required",
+            "{case}: {json}"
+        );
+        control.git(settle)?;
+        let status = control.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+        assert!(
+            status.is_empty(),
+            "{case}: precondition, nothing to commit: {status:?}"
+        );
+        let text = control.ripr(&["agent", "status", "--root", ".", "--json"])?;
+        let report: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{case}: status json: {e}\n{text}"))?;
+        assert!(report["next_command"].is_null(), "{case}: {report}");
+        let message = report["warnings"]
+            .as_array()
+            .and_then(|warnings| {
+                warnings
+                    .iter()
+                    .find(|warning| warning["kind"] == "pilot_repair_start_premise_withheld")
+            })
+            .and_then(|warning| warning["message"].as_str())
+            .ok_or_else(|| format!("{case}: a withheld-premise warning: {report}"))?;
+        assert!(
+            !message.contains("--literal-pathspecs commit")
+                && message.contains("rerun `ripr pilot --root"),
+            "{case}: no commit that records nothing: {message}"
+        );
+    }
     Ok(())
 }

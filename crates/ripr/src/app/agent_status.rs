@@ -1662,7 +1662,13 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
 /// since pilot ran, so the commit is echoed only while the same
 /// path-commit check pilot ran (`edit_cage::path_commit_hazards`) still finds
 /// no hazard; otherwise, or when that check cannot run, status names a pilot
-/// rerun and no commit. `None` for any other summary, including
+/// rerun and no commit. The commit is echoed only over the listed files that
+/// still differ from HEAD (`edit_cage::paths_differing_from_head`); when every
+/// file was committed or reverted since, status names a pilot rerun. The
+/// echoed commit is rebuilt from the current root and exactly those files, with pilot's own builder
+/// ([`crate::app::commit_prerequisite_command`]), never copied from the
+/// artifact, so the command and the check cannot name different files or
+/// roots. `None` for any other summary, including
 /// `no_known_block` and `not_observed`, whose start stays in
 /// `next.repair_command`.
 fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentStatusWarning> {
@@ -1679,8 +1685,6 @@ fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentS
     let state = text_field("state")?;
     let message = match state {
         "commit_required" => {
-            let commit = text_field("commit_prerequisite_command")
-                .filter(|commit| commit.starts_with("git -C "));
             let files = premise
                 .get("files")
                 .and_then(Value::as_array)
@@ -1690,16 +1694,38 @@ fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentS
                         .map(|file| file.as_str().map(str::to_string))
                         .collect::<Option<Vec<_>>>()
                 })
-                .filter(|files| !files.is_empty());
-            let still_safe = files
-                .as_ref()
-                .is_some_and(|files| crate::edit_cage::path_commit_hazards(root, files).is_empty());
+                .filter(|files| {
+                    // Pilot prints a commit only for files inside the exact
+                    // root, each on one line.
+                    !files.is_empty()
+                        && files.iter().all(|file| {
+                            !file.is_empty()
+                                && file != ".."
+                                && !file.starts_with("../")
+                                && !Path::new(file).is_absolute()
+                                && !file.contains(['\n', '\r'])
+                        })
+                });
+            let commit = files.as_ref().and_then(|files| {
+                let root = std::fs::canonicalize(root).ok()?;
+                if !crate::edit_cage::path_commit_hazards(&root, files).is_empty() {
+                    return None;
+                }
+                // No hazard is not enough: the commit must still have
+                // something to record. Files already committed or reverted
+                // (equal to HEAD) are left out, and none left means a rerun.
+                let pending = crate::edit_cage::paths_differing_from_head(&root, files)?;
+                crate::app::commit_prerequisite_command(
+                    &bound_root(&crate::agent::loop_commands::root_path_display(&root)),
+                    &pending,
+                )
+            });
             match commit {
-                Some(commit) if still_safe => format!(
+                Some(commit) => format!(
                     "the last `ripr pilot` run withheld its repair start until your uncommitted changes are committed: run `{commit}`, then rerun `ripr pilot` to record the start"
                 ),
                 _ => format!(
-                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes were committed, but the commit it printed no longer records those files as they are (they were staged or changed since, or could not be read): rerun `{}` before committing anything",
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes were committed, but the commit it printed no longer applies to those files as they are (they were staged, changed, committed or reverted since, or could not be read): rerun `{}` before committing anything",
                     pilot_select_command(root_display)
                 ),
             }

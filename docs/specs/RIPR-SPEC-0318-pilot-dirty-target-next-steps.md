@@ -217,9 +217,13 @@ partial (timeout) summary is unchanged. `ripr agent status` never offers
 warning repeats pilot's reason. For `commit_required` that is the commit
 prerequisite, then a pilot rerun that records the start. The files may have
 changed since pilot ran, so status echoes the commit only while
-`path_commit_hazards` still finds no hazard in the recorded `files`.
-Otherwise, or when that check cannot run, it names a pilot rerun and no
-commit. `no_known_block`
+`path_commit_hazards` still finds no hazard in the recorded `files`, and
+only over the files that still differ from HEAD
+(`paths_differing_from_head`). It rebuilds the commit from the current
+root and those files with `commit_prerequisite_command`, so the command
+and the check name the same files. Otherwise (every file committed or
+reverted since, a hazard, or a check that cannot run) it names a pilot
+rerun and no commit. `no_known_block`
 and `not_observed` keep the start in `repair_command`, which status repeats
 as before.
 
@@ -240,7 +244,10 @@ git 2.43, both settings). An intent-to-add entry (`git add -N`, status
 hazard. A file staged empty and then edited (`AM`) still is. A worktree
 edit Git hides (`--skip-worktree`) prints no status record, and the commit
 says "nothing to commit"; a path whose status is silent while its worktree
-blob differs from the index is `unverified`.
+blob differs from the index is `unverified`. That also covers
+`--assume-unchanged`, whose path commit records the worktree copy although
+status cannot vouch for it. A listed file in none of HEAD, the index or the
+worktree fails the commit ("pathspec did not match") and is `unverified`.
 
 The edit cage reads each path's HEAD, worktree and index copies once
 (`path_copies`, with their modes and the intent-to-add flag from

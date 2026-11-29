@@ -16726,9 +16726,13 @@ Field contract:
   `next.repair_start_premise.state` withheld the start, #16409: it repeats
   pilot's reason, and for `commit_required` names the commit prerequisite
   and a pilot rerun. The commit is echoed only while the same path-commit
-  check still finds no hazard in the recorded `files`; a file staged or
-  changed since, or a check that cannot run, gets a pilot rerun and no
-  commit. The withheld start is never offered),
+  check still finds no hazard in the recorded `files`, and only over the
+  listed files that still differ from HEAD. It is rebuilt from the current
+  root and those files with pilot's builder, never copied from the
+  artifact. A file staged or changed since, a file in none of HEAD, the
+  index or the worktree, files all committed or reverted since, or a check
+  that cannot run gets a pilot rerun and no commit. The withheld start is
+  never offered),
   `pilot_withheld_static_limitations_no_repair_target`,
   `pilot_routed_to_check_no_repair_target`) then names the choices. A seam
   the repair eligibility gate refuses (or cannot verify) is not offered a
@@ -19775,9 +19779,11 @@ Field contract:
     index-only change whose worktree copy matches HEAD, and a staged
     `git add --chmod` the worktree file lacks), where the commit would
     replace the staged work or commit nothing; an untracked new file, where
-    the commit fails; a worktree edit Git hides (`--skip-worktree` or
-    `--assume-unchanged`), where the commit records nothing; or copies that
-    could not be read. The commit records
+    the commit fails; a worktree edit an index flag hides from status
+    (`--skip-worktree`, where the commit records nothing, or
+    `--assume-unchanged`, withheld as unverifiable); a listed file that is
+    in none of HEAD, the index or the worktree, where the commit fails; or
+    copies that could not be read. The commit records
     the worktree's executable bit when `core.filemode` is true and HEAD's
     mode (`100644` for a new file) when it is false, so a staged mode change
     the worktree does not carry is lost either way. An intent-to-add entry

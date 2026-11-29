@@ -893,9 +893,11 @@ struct EntryFacts {
     /// nothing.
     intent_to_add: bool,
     /// Status printed no record for the path: Git reports it clean. A
-    /// worktree copy that still differs from the index (a skip-worktree or
-    /// assume-unchanged entry) is then invisible to `git commit -- <path>`,
-    /// which commits nothing for it.
+    /// worktree copy that still differs from the index is then hidden by an
+    /// index flag (checked with git 2.43): for a skip-worktree entry,
+    /// `git commit -- <path>` records nothing ("nothing to commit"); for an
+    /// assume-unchanged entry it records the worktree copy, but status no
+    /// longer vouches for it, so the path is withheld as unverifiable.
     status_silent: bool,
 }
 
@@ -1044,11 +1046,17 @@ impl PathCopies {
             return worktree.is_none().then_some(PathCommitHazard::Unverified);
         }
         if index.is_none() && committed.is_none() {
-            return worktree.map(|_| PathCommitHazard::Untracked);
+            // Untracked: the commit fails. Nowhere at all (a recorded path
+            // since removed): it fails too ("pathspec did not match").
+            return Some(match worktree {
+                Some(_) => PathCommitHazard::Untracked,
+                None => PathCommitHazard::Unverified,
+            });
         }
         if entry.status_silent && index.is_some() && worktree != index {
-            // Git hides this worktree change (`--skip-worktree` or
-            // `--assume-unchanged`): the path commit would record nothing.
+            // An index flag hides this worktree change: `--skip-worktree`
+            // makes the path commit record nothing, and `--assume-unchanged`
+            // leaves status unable to vouch for what it records.
             return Some(PathCommitHazard::Unverified);
         }
         // A copy is its mode with its blob: a staged `--chmod` is staged work.
@@ -1101,6 +1109,42 @@ fn target_uncommitted(
         .then(|| UncommittedInlineTarget {
             commit_hazard: copies.commit_hazard(),
         }),
+    }
+}
+
+/// The `paths` entries (relative to the exact Git top-level `root`) that
+/// still differ from HEAD in the index or the worktree, by blob or mode, so
+/// that a path commit naming them has something to record (#16409). It reads
+/// the same copies as [`path_commit_hazards`]. `None` when the root, HEAD or
+/// any path's copies cannot be read; an empty list means every path already
+/// equals HEAD (committed or reverted since).
+pub(crate) fn paths_differing_from_head(root: &Path, paths: &[String]) -> Option<Vec<String>> {
+    let root = canonical_repository_root(root).ok()?;
+    let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .ok()
+        .filter(|head| !head.is_empty())?;
+    let mut differing = Vec::new();
+    for path in paths {
+        let copies = path_copies(&root, &head, path)?;
+        if copies.differs_from_head()? {
+            differing.push(path.clone());
+        }
+    }
+    Some(differing)
+}
+
+impl PathCopies {
+    /// Whether the index or the worktree copy differs from HEAD's, by blob
+    /// or by mode; `None` when the copies could not be read.
+    fn differs_from_head(&self) -> Option<bool> {
+        let index = self.index.as_ref().ok()?.as_deref();
+        let entry = self.entry.as_ref().ok()?;
+        let committed = entry_copy(entry.committed_mode.as_deref(), self.committed.as_deref());
+        Some(
+            entry_copy(entry.index_mode.as_deref(), index) != committed
+                || entry_copy(entry.recorded_mode.as_deref(), self.worktree.as_deref())
+                    != committed,
+        )
     }
 }
 
