@@ -923,7 +923,9 @@ fn operation_from_markers(
         })
         .collect::<Result<_, _>>()?;
     let [rebase_merge, rebase_apply, merge, cherry_pick, revert] = present.as_slice() else {
-        return Err(format!("unexpected git-path answer: {markers:?}"));
+        return Err(format!(
+            "unexpected git-path answer {markers:?}; run `git status` to check the repository state"
+        ));
     };
     // A conflicted rebase pick can leave `CHERRY_PICK_HEAD` beside the rebase
     // state; Git classifies it as the rebase, which a path commit runs under.
