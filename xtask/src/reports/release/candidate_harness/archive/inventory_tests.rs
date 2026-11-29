@@ -4,7 +4,8 @@
 //! requires the marker naming the admitted commit.
 use super::{
     ArchiveRules, archive_inventory, extract_archive, install_args, owned_cargo_config,
-    package_args, packaged_packages_in, qualified_command, revalidate_extracted_files,
+    package_args, packaged_packages_in, qualified_command, qualified_command_with_environment,
+    revalidate_extracted_files,
 };
 use crate::publish_stage::{PUBLISH_STAGE_MARKER, stage_workspace, strip_inline_test_modules};
 use std::collections::BTreeMap;
@@ -513,7 +514,14 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
     extract_archive(&contract_extracted, &contract_inventory)?;
 
     // Discriminating control: the pre-repair shape has no patch table, so the
-    // exact same offline install cannot resolve the unpublished contract.
+    // exact same offline install cannot resolve the unpublished contract. Give
+    // Cargo an empty home so a cached registry copy cannot weaken the control.
+    let cargo_home = root.join("isolated-cargo-home");
+    std::fs::create_dir(&cargo_home).map_err(io)?;
+    let cargo_home = cargo_home
+        .to_str()
+        .ok_or_else(|| "isolated Cargo home is not UTF-8".to_string())?;
+    let isolated_cargo = [("CARGO_HOME", cargo_home)];
     let no_patch_config = owned_cargo_config(root, "no-patch-install", None, &BTreeMap::new())?;
     let no_patch_args = install_args(
         &no_patch_config,
@@ -522,12 +530,13 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
         &root.join("no-patch-target"),
         None,
     );
-    match qualified_command(
+    match qualified_command_with_environment(
         Path::new("cargo"),
         &no_patch_args,
         &product_extracted,
         Duration::from_mins(2),
         "unpatched packaged install control",
+        &isolated_cargo,
     ) {
         Err(error) if error.contains("no matching package named `ripr-contract` found") => {}
         result => {
@@ -550,12 +559,13 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
         &install_target,
         None,
     );
-    qualified_command(
+    qualified_command_with_environment(
         Path::new("cargo"),
         &args,
         &product_extracted,
         Duration::from_mins(5),
         "patched packaged pair install",
+        &isolated_cargo,
     )?;
     revalidate_extracted_files(&product_extracted, &inventory)?;
     revalidate_extracted_files(&contract_extracted, &contract_inventory)?;
