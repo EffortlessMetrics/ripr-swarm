@@ -347,8 +347,8 @@ pub(super) fn parse_pr_comments_summary_options(args: &[String]) -> Result<Summa
     Ok(options)
 }
 
-// Mirrors the pr-ledger identity comparison: an unresolvable or abbreviated
-// recorded revision is missing evidence, not a mismatch.
+// Keeps the pr-ledger identity silence for unresolved revisions; hex case is
+// normalized because the parser and Git both accept either spelling.
 fn validate_summary_head_identity(guidance: &Value, head_sha: &str) -> Result<(), String> {
     let Some(recorded_head) = guidance.get("head").and_then(Value::as_str) else {
         return Ok(());
@@ -356,8 +356,10 @@ fn validate_summary_head_identity(guidance: &Value, head_sha: &str) -> Result<()
     if !is_comparable_revision(head_sha) || !is_comparable_revision(recorded_head) {
         return Ok(());
     }
-    if head_sha == recorded_head
-        || (is_full_sha(recorded_head) && recorded_head.starts_with(head_sha))
+    let asserted = head_sha.to_ascii_lowercase();
+    let recorded = recorded_head.to_ascii_lowercase();
+    if asserted == recorded
+        || (is_full_sha(recorded.as_str()) && recorded.starts_with(asserted.as_str()))
     {
         return Ok(());
     }
@@ -636,8 +638,10 @@ mod tests {
     fn summary_accepts_matching_prefix_and_unresolvable_guidance_heads() -> Result<(), String> {
         use std::fs;
         let full = "abcdef0123456789abcdef0123456789abcdef01";
+        let uppercase = full.to_ascii_uppercase();
         for (label, recorded, asserted) in [
             ("exact", Some(full), full),
+            ("uppercase", Some(full), uppercase.as_str()),
             ("prefix", Some(full), "abcdef0"),
             ("revision-name", Some("HEAD"), "abc123"),
             ("missing", None, "abc123"),
