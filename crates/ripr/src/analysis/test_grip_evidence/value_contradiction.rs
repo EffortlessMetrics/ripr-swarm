@@ -2299,8 +2299,10 @@ impl FoldPlan {
 }
 
 mod branch_index;
+mod branch_line;
 mod owner_fold;
 mod tuple_guard;
+pub(in crate::analysis) use branch_line::changed_line_reached;
 use owner_fold::{Folded, OwnerFold, literal_receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 

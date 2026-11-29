@@ -15347,9 +15347,12 @@ const REPAIR_PACKET_AUTHORITY_PATH: &str = "crates/ripr/src/analysis/repair_rout
 /// Declared compatibility consumers that legitimately read readiness
 /// internals: the evidence-record renderer (the PR 1 re-export site for the
 /// cross-language helpers) and the targeted-rerun parity comparison, which
-/// diffs producer readiness structs field by field.
-const REPAIR_PACKET_AUTHORITY_COMPAT_PATHS: [&str; 2] = [
+/// diffs producer readiness structs field by field. The evidence-record
+/// renderer's owner-local test module (#15193) asserts against the same
+/// internals.
+const REPAIR_PACKET_AUTHORITY_COMPAT_PATHS: [&str; 3] = [
     "crates/ripr/src/output/evidence_record.rs",
+    "crates/ripr/src/output/evidence_record/tests.rs",
     "crates/ripr/src/cli/rerun.rs",
 ];
 const REPAIR_PACKET_AUTHORITY_FORBIDDEN_CALLS: [&str; 2] =

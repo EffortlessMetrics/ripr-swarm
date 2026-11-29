@@ -871,8 +871,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// so it took a fresh number (#16016).
 /// `1.230`: a path-qualified pin is read as unpinned and a peeled bool
 /// payload is compared (#16400).
-/// `1.231`: the joined tree carries both `1.230` claims, so it takes a
-/// fresh number (#16016).
+/// `1.231`: a bare owner parameter or `let`-bound local returned as the changed
+/// tail reaches the return-value sink, and the matching owner-scoped name alone
+/// no longer confirms observation (#13037).
 pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.231";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
@@ -1150,8 +1151,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.231";
 /// so it took a fresh number (#16016).
 /// `0.232`: same path-qualified pin and peeled bool payload reading as full
 /// `1.230` (#16400).
-/// `0.233`: the joined tree carries both `0.232` claims, so it takes a
-/// fresh number (#16016).
+
+/// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.233";
 
 /// Compact-classified seam cache schema. This cache stores the same
@@ -1431,8 +1432,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.233";
 /// so it took a fresh number (#16016).
 /// `0.232`: same path-qualified pin and peeled bool payload reading as full
 /// `1.230` (#16400).
-/// `0.233`: the joined tree carries both `0.232` claims, so it takes a
-/// fresh number (#16016).
+
+/// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.233";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
@@ -6196,7 +6197,8 @@ mod tests {
         // 1.229 -> 1.230 (history-sync join): the joined tree took a fresh number (#16016).
         // 1.229 -> 1.230: a path-qualified pin is read as unpinned and a peeled
         // bool payload is compared (#16400).
-        // 1.230 -> 1.231: the joined tree takes a fresh number (#16016).
+
+        // 1.230 -> 1.231: bare-name return tails reach the return sink (#13037).
         assert_eq!(CACHE_SCHEMA_VERSION, "1.231");
         // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
         // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
@@ -6408,7 +6410,8 @@ mod tests {
         // 0.231 -> 0.232 (history-sync join): the joined tree took a fresh number (#16016).
         // 0.231 -> 0.232: same path-qualified pin and peeled bool payload
         // reading as full 1.230 (#16400).
-        // 0.232 -> 0.233: the joined tree takes a fresh number (#16016).
+
+        // 0.232 -> 0.233: same bare-name return tail rule as full 1.231 (#13037).
         assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.233");
         assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.233");
         // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).

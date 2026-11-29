@@ -15,6 +15,7 @@
     "after_class": "weakly_gripped",
     "before_artifact": {
       "path": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/before.repo-exposure.json",
+
       "sha256": "sha256:327ca13397b7ddfa3bf013744938f02d64f989d866b2afca8a731c0ee38877cc"
     },
     "before_class": "weakly_gripped",
@@ -32,6 +33,7 @@
     "seam_id": "67fc764ba37d77bd",
     "verify_artifact": {
       "path": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/agent-verify.json",
+
       "sha256": "sha256:7086b6ac14c4f00c687313ce3f961779452d2e410771754d3105d3ea3e41b9d5"
     },
     "workflow_artifact": null

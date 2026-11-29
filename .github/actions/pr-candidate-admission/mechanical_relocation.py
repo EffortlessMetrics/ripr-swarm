@@ -63,7 +63,10 @@ METADATA_EXACT = (
     "policy/network_allowlist.txt",
     "policy/no-panic-allowlist.toml",
     "policy/local_context_allowlist.txt",
+    "policy/architecture.txt",
+    "policy/cli_exit_literal_allowlist.toml",
 )
+ARCHITECTURE_PATH = "policy/architecture.txt"
 METADATA_PREFIXES = (
     (".ripr/traceability.d/", ".toml"),
     ("policy/process_allowlist.d/", ".txt"),
@@ -806,19 +809,23 @@ def baseline_after(text: str, removed: dict[str, int]) -> str:
 _FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
-def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str]) -> str:
+def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str], path: str = "") -> str:
     """Re-key a metadata file for `moves`, the one rewrite both `apply` and
     the verifier use: a quoted `"OWNER::NAME::rest"` reference becomes
     `"TARGET::rest"`; a quoted `"OWNER::fn"` follows a function defined only
     in the moved body (not in the owner afterwards); an `OWNER|pattern|..`
     row moves when its pattern occurs in the moved body and no longer in the
-    owner. Nothing else changes."""
+    owner. In `policy/architecture.txt` (`path`) only `!` exceptions move;
+    a deny rule keyed on the owner whose pattern moved is refused, since
+    moving it would lift the rule from the owner. Nothing else changes."""
     moved_fns = {
         id(m): sorted(set(_FN.findall(m.body)) - set(_FN.findall(owners_after[m.owner]))) for m in moves
     }
     out = []
     for line in text.splitlines(keepends=True):
         rows = _split_count_row(line, moves, owners_after)
+        if rows is None:
+            rows = _rekey_architecture_exception(line, moves, owners_after)
         if rows is not None:
             out.extend(rows)
             continue
@@ -830,32 +837,120 @@ def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str])
             new = new.replace(f'"{m.owner}::{m.name}::', f'"{m.target}::')
             for fn in moved_fns[id(m)]:
                 new = new.replace(f'"{m.owner}::{fn}"', f'"{m.target}::{fn}"')
-            if new.startswith(f"{m.owner}|"):
+            if new.startswith(f"{m.owner}|") and path == ARCHITECTURE_PATH:
+                parts = new.split("|")
+                if len(parts) >= 2 and parts[1] and parts[1] in m.body:
+                    raise Refusal(f"{m.owner}: the architecture deny rule for `{parts[1]}` is keyed on the owner")
+            elif new.startswith(f"{m.owner}|"):
                 parts = new.split("|")
                 if len(parts) >= 2 and parts[1] and parts[1] in m.body and parts[1] not in after:
                     new = m.target + new[len(m.owner) :]
         out.append(new)
-    return "".join(_rekey_test_intent(out, moves, moved_fns))
+    out = _rekey_test_intent(out, moves, moved_fns)
+    return "".join(_rekey_allow_blocks(out, moves, moved_fns, owners_after))
 
 
 def _split_count_row(line: str, moves: list[Move], owners_after: dict[str, str]) -> list[str] | None:
     """An exact-count allowlist row `OWNER|pattern|N|..` whose pattern now
-    occurs both in the owner and in a moved body: the count policies count
-    each tracked file, so the row splits into one row per file holding the
-    pattern, with that file's count (the total is kept). None otherwise."""
+    occurs in more than one file afterwards (the owner and a moved body, or
+    several moved bodies): the count policies count each tracked file, so the
+    row splits into one row per file holding the pattern, with that file's
+    count (the total is kept). None otherwise."""
     parts = line.rstrip("\n").split("|")
     if len(parts) < 3 or not parts[1] or not parts[2].isdigit():
         return None
     owner, pattern = parts[0], parts[1]
     holders = [m for m in moves if m.owner == owner and pattern in m.body]
-    if not holders or owner not in owners_after or pattern not in owners_after[owner]:
+    if not holders or owner not in owners_after:
         return None
-    counts = [(owner, owners_after[owner].count(pattern))] + [(m.target, m.body.count(pattern)) for m in holders]
+    left = owners_after[owner].count(pattern)
+    if not left and len(holders) < 2:
+        return None
+    counts = ([(owner, left)] if left else []) + [(m.target, m.body.count(pattern)) for m in holders]
     if sum(n for _, n in counts) != int(parts[2]):
         raise Refusal(f"{owner}: allowlist row for `{pattern}` counts {parts[2]}, not the {sum(n for _, n in counts)} occurrences it would split")
     rest = "|".join(parts[3:])
     tail = "\n" if line.endswith("\n") else ""
     return [f"{path}|{pattern}|{n}" + (f"|{rest}" if len(parts) > 3 else "") + tail for path, n in counts]
+
+
+def _rekey_architecture_exception(line: str, moves: list[Move], owners_after: dict[str, str]) -> list[str] | None:
+    """A scoped exception `!OWNER|pattern|reason` or `!cfg(test):OWNER|..`
+    (`policy/architecture.txt`) whose pattern occurs in a moved body.
+    check-architecture scans each tracked file, and a moved body is wholly
+    `#[cfg(test)]` content, so every target holding the pattern gets a plain
+    `!TARGET` row with the same reason. The owner row stays while the owner
+    still holds the pattern. A cfg(test)-scoped row whose pattern also stays
+    in the owner is refused: the residual may be production code. None when
+    the row is not such an exception."""
+    if not line.startswith("!"):
+        return None
+    parts = line.rstrip("\n").split("|")
+    if len(parts) < 3 or not parts[1]:
+        return None
+    key, pattern = parts[0][1:], parts[1]
+    scoped = key.startswith("cfg(test):")
+    owner = key[len("cfg(test):") :] if scoped else key
+    holders = [m for m in moves if m.owner == owner and pattern in m.body]
+    if not holders or owner not in owners_after:
+        return None
+    tail = "\n" if line.endswith("\n") else ""
+    rest = "|".join(parts[1:])
+    rows = []
+    if pattern in owners_after[owner]:
+        if scoped:
+            raise Refusal(f"{owner}: the cfg(test) architecture exception for `{pattern}` would both stay and move")
+        rows.append(line)
+    return rows + [f"!{m.target}|{rest}{tail}" for m in holders]
+
+
+_ALLOW_PATH = re.compile(r'(\s*path\s*=\s*)"([^"\\]+)"(\s*)')
+_ALLOW_CONTAINER = re.compile(r'\s*container\s*=\s*"([^"\\]+)"\s*')
+_ALLOW_LITERAL = re.compile(r"\s*literal\s*=\s*(-?\d+)\s*")
+
+
+def _rekey_allow_blocks(lines: list[str], moves: list[Move], moved_fns: dict[int, list[str]], owners_after: dict[str, str]) -> list[str]:
+    """An `[[allow]]` block (with its `[allow.*]` subtables) keyed by
+    `path = "OWNER"` follows the move when its subject moved:
+    `policy/no-panic-allowlist.toml` names the containing function
+    (`container = "fn"`), which must be defined in exactly one moved module and
+    no longer in the owner; `policy/cli_exit_literal_allowlist.toml` names a
+    `process::exit(literal)`, whose sites must all have left the owner for one
+    moved module. A block whose subject would split is refused; others are
+    unchanged."""
+    out = list(lines)
+    starts = [k for k, line in enumerate(out) if line.strip() == "[[allow]]"] + [len(out)]
+    for a, b in zip(starts, starts[1:]):
+        paths = [k for k in range(a, b) if _ALLOW_PATH.fullmatch(out[k].rstrip("\n"))]
+        if len(paths) != 1:
+            continue
+        k = paths[0]
+        pm = _ALLOW_PATH.fullmatch(out[k].rstrip("\n"))
+        assert pm is not None
+        owner = pm.group(2)
+        if owner not in owners_after or not any(m.owner == owner for m in moves):
+            continue
+        containers = [c.group(1) for line in out[a:b] if (c := _ALLOW_CONTAINER.fullmatch(line.rstrip("\n")))]
+        literals = [c.group(1) for line in out[a:b] if (c := _ALLOW_LITERAL.fullmatch(line.rstrip("\n")))]
+        if len(containers) == 1:
+            hits = [m for m in moves if m.owner == owner and containers[0] in moved_fns[id(m)]]
+            subject = f"`fn {containers[0]}`"
+        elif len(literals) == 1:
+            site = re.compile(rf"\bexit\(\s*{re.escape(literals[0])}\s*\)")
+            hits = [m for m in moves if m.owner == owner and site.search(m.body)]
+            # Any exit call left in the owner (another spelling of the literal
+            # such as `0x0` counts for the checker) keeps the pin in place.
+            if hits and re.search(r"\bexit\s*\(", owners_after[owner]):
+                raise Refusal(f"{owner}: `exit({literals[0]})` sites would stay in the owner and also move")
+            subject = f"`exit({literals[0]})`"
+        else:
+            continue
+        if len(hits) > 1:
+            raise Refusal(f"{owner}: the [[allow]] subject {subject} moves in more than one module")
+        if hits:
+            eol = out[k][len(out[k].rstrip("\n")) :]
+            out[k] = f'{pm.group(1)}"{hits[0].target}"{pm.group(3)}{eol}'
+    return out
 
 
 _INTENT_TEST = re.compile(r'\s*test\s*=\s*"([^"\\]+)"\s*')
@@ -1035,8 +1130,15 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
         head = read(path, "head")
         if base is None or head is None:
             raise Refusal(f"{path} is missing on one side")
-        if head != rewrite_metadata(base, moves, owners_after):
+        if head != rewrite_metadata(base, moves, owners_after, path):
             raise Refusal(f"{path} is not the base re-keyed for the relocated tests")
+    # A metadata file the diff leaves alone must need no re-keying either.
+    for path in METADATA_EXACT:
+        if path in metadata:
+            continue
+        base = read(path, "base")
+        if base is not None and rewrite_metadata(base, moves, owners_after, path) != base:
+            raise Refusal(f"{path} must be re-keyed for the relocated tests")
 
     if require_blob_sha:
         for entry in changed:
@@ -1155,7 +1257,7 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
         for meta in meta_files:
             if meta.exists():
                 before = meta.read_text(encoding="utf-8")
-                after = rewrite_metadata(before, moves, owners_after)
+                after = rewrite_metadata(before, moves, owners_after, meta.relative_to(repo).as_posix())
                 if after != before:
                     write(meta, after)
     except BaseException:
@@ -1543,7 +1645,95 @@ def self_test() -> None:
     kept_good = {**good, owner: (kept_owner, kept_head), "policy/process_allowlist.txt": (allow2, split)}
     assert run(kept_good).status == "validated", run(kept_good).detail
     refused({**kept_good, "policy/process_allowlist.txt": (allow2, allow2)}, "not the base re-keyed")
-    refused({**good, "policy/architecture.txt": ("a\n", "b\n")}, "not an owner, a new test file or relocation metadata")
+    refused({**good, "policy/architecture.txt": ("a\n", "b\n")}, "not the base re-keyed")
+    refused({**good, "policy/clippy-exceptions.toml": ("a\n", "b\n")}, "not an owner, a new test file or relocation metadata")
+    # A count row whose pattern leaves the owner for two moved modules splits
+    # across the two targets; a whole move to one target is refused.
+    two_owner = base_owner + "\n#[cfg(test)]\nmod more_tests {\n    // include_str\n}\n"
+    two_moves = plan_moves(owner, two_owner)
+    two_after = owner_after(two_owner, owner, {m.name for m in two_moves})
+    assert [m.name for m in two_moves] == ["tests", "more_tests"], two_moves
+    two_split = "".join(f"{m.target}|include_str|1|fixture read\n" for m in two_moves)
+    assert rewrite_metadata(allow2, two_moves, {owner: two_after}) == two_split
+    try:
+        rewrite_metadata(f"{owner}|include_str|3|fixture read\n", two_moves, {owner: two_after})
+    except Refusal as why:
+        assert "not the 2 occurrences" in str(why), why
+    else:
+        raise AssertionError("a two-target split with a wrong total was accepted")
+    # Architecture exceptions keyed on the owner: a moved pattern gets a plain
+    # `!TARGET` row; a whole-file row stays while the owner keeps the pattern;
+    # a cfg(test)-scoped row whose pattern stays is refused.
+    arch = f"crates/ripr/src/output/**|include_str|output must not\n!cfg(test):{owner}|include_str|#1: test reads a fixture\n"
+    assert rewrite_metadata(arch, [move], {owner: head_owner}) == arch.replace(f"!cfg(test):{owner}", f"!{target}")
+    assert run({**good, "policy/architecture.txt": (arch, arch.replace(f"!cfg(test):{owner}", f"!{target}"))}).status == "validated"
+    refused({**good, "policy/architecture.txt": (arch, arch)}, "not the base re-keyed")
+    whole = arch.replace("!cfg(test):", "!")
+    assert rewrite_metadata(whole, [move], {owner: kept_head}) == whole + f"!{target}|include_str|#1: test reads a fixture\n"
+    try:
+        rewrite_metadata(arch, [move], {owner: kept_head})
+    except Refusal as why:
+        assert "would both stay and move" in str(why), why
+    else:
+        raise AssertionError("a cfg(test) exception that stays in the owner was moved")
+    assert rewrite_metadata(arch.replace("include_str|#1", "serde_json|#1"), [move], {owner: head_owner}) == arch.replace("include_str|#1", "serde_json|#1")
+    # One moved module per holder; a deny rule keyed on the owner itself is
+    # refused (moving it would lift the rule from the owner), also when the
+    # diff leaves the file alone; any metadata file left alone must need no
+    # re-keying.
+    fan = rewrite_metadata(arch, two_moves, {owner: two_after}, ARCHITECTURE_PATH)
+    assert fan == arch.split("\n")[0] + "\n" + "".join(f"!{m.target}|include_str|#1: test reads a fixture\n" for m in two_moves), fan
+    deny = f"{owner}|include_str|deny\n"
+    try:
+        rewrite_metadata(deny, [move], {owner: head_owner}, ARCHITECTURE_PATH)
+    except Refusal as why:
+        assert "keyed on the owner" in str(why), why
+    else:
+        raise AssertionError("an owner-keyed deny rule was moved")
+    assert rewrite_metadata(deny, [move], {owner: head_owner}) == deny.replace(owner, target)
+    refused(good, "keyed on the owner", unchanged={ARCHITECTURE_PATH: deny})
+    refused(good, "must be re-keyed", unchanged={"policy/process_allowlist.txt": allow})
+    assert run(good, unchanged={"policy/process_allowlist.txt": f"crates/ripr/src/a.rs|include_str|1|x\n"}).status == "validated"
+    # `[[allow]]` blocks keyed by path follow their subject: the function that
+    # contains a no-panic site, or the `exit(literal)` sites of the CLI-exit pins.
+    panic_block = f'[[allow]]\nid = "p1"\npath = "{owner}"\nfamily = "unwrap"\n\n[allow.selector]\ncontainer = "reads"\n\n[[allow]]\nid = "p2"\npath = "{owner}"\n\n[allow.selector]\ncontainer = "shown"\n'
+    panic_after = rewrite_metadata(panic_block, [move], {owner: head_owner})
+    assert panic_after == panic_block.replace(f'path = "{owner}"', f'path = "{target}"', 1), panic_after
+    assert run({**good, "policy/no-panic-allowlist.toml": (panic_block, panic_after)}).status == "validated"
+    refused({**good, "policy/no-panic-allowlist.toml": (panic_block, panic_block)}, "not the base re-keyed")
+    stays = base_owner.replace("pub fn shown", "fn reads() {}\npub fn shown")
+    stays_after = owner_after(stays, owner, {"tests"})
+    assert rewrite_metadata(panic_block, plan_moves(owner, stays), {owner: stays_after}) == panic_block
+    twice = base_owner + "\n#[cfg(test)]\nmod more_tests {\n    fn reads() {}\n}\n"
+    twice_moves = plan_moves(owner, twice)
+    try:
+        rewrite_metadata(panic_block, twice_moves, {owner: owner_after(twice, owner, {m.name for m in twice_moves})})
+    except Refusal as why:
+        assert "moves in more than one module" in str(why), why
+    else:
+        raise AssertionError("a no-panic subject defined in two moved modules was re-keyed")
+    exit_owner = base_owner.replace("    // keeps its comment\n", "    // keeps its comment\n    // std::process::exit(0)\n", 1)
+    exit_moves = plan_moves(owner, exit_owner)
+    exit_after = owner_after(exit_owner, owner, {"tests"})
+    exit_block = f'schema_version = "1"\n\n[[allow]]\npath = "{owner}"\nliteral = 0\ncount = 1\n\n[[allow]]\npath = "{owner}"\nliteral = 7\ncount = 1\n'
+    exit_rekeyed = rewrite_metadata(exit_block, exit_moves, {owner: exit_after})
+    assert exit_rekeyed == exit_block.replace(f'path = "{owner}"', f'path = "{exit_moves[0].target}"', 1), exit_rekeyed
+    exit_files = {**good, owner: (exit_owner, exit_after), target: (None, target_text(exit_moves[0]))}
+    cli = "policy/cli_exit_literal_allowlist.toml"
+    assert run({**exit_files, cli: (exit_block, exit_rekeyed)}).status == "validated", run({**exit_files, cli: (exit_block, exit_rekeyed)}).detail
+    refused(exit_files, "must be re-keyed", unchanged={cli: exit_block})
+    try:
+        rewrite_metadata(exit_block, exit_moves, {owner: exit_after + "fn f() { std::process::exit(0x0) }\n"})
+    except Refusal as why:
+        assert "would stay in the owner and also move" in str(why), why
+    else:
+        raise AssertionError("an exit pin moved while another exit spelling stayed")
+    try:
+        rewrite_metadata(exit_block, exit_moves, {owner: exit_after + "fn f() { std::process::exit(0) }\n"})
+    except Refusal as why:
+        assert "would stay in the owner and also move" in str(why), why
+    else:
+        raise AssertionError("split exit(literal) sites were re-keyed")
 
     # Owners another file loads, and crate roots the transform does not model.
     loaded = "crates/ripr/src/output/loaded.rs"
