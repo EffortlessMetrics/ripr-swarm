@@ -7041,10 +7041,12 @@ fn class_attribute_text_literal_pins_only_through_a_tied_operand() -> Result<(),
             ),
             Some("message"),
         ),
+        // A nested definition's parameter of the same name is not followed
+        // into its scope, so the name fails closed everywhere in the test.
         (
-            "nested_parameter_shadows_the_error_text",
+            "nested_parameter_shares_the_name",
             format!(
-                "{raises}message = str(exc.value)\n    def check(message):\n        assert message == {text}\n    check({text})"
+                "{raises}message = str(exc.value)\n    def check(message):\n        return message\n    assert message == {text}"
             ),
             Some("message"),
         ),
