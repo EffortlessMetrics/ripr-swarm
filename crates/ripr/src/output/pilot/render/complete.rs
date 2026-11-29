@@ -331,11 +331,10 @@ fn render_pilot_summary_json_with_start(
 /// dirty-premise preflight says about the top seam's repair start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PilotRepairStartState {
-    /// Observed: the preflight names no file and no held inline target
-    /// differs from HEAD; `repair_command` carries the start. Not a clean
-    /// claim: the preflight defers dirty test-surface files (including the
-    /// selected external test file), symlinks, oversized and unreadable
-    /// files to the start's exact check, which can still refuse.
+    /// Observed: neither the preflight nor the start's exact surface check
+    /// (#16519) names a file, and no held inline target differs from HEAD;
+    /// `repair_command` carries the start. Not a clean claim: the start can
+    /// still refuse for reasons outside the dirty premise.
     NoKnownBlock,
     /// Observed: the start refuses until the named files are committed.
     CommitRequired,
@@ -441,7 +440,7 @@ impl RepairStartGate {
                 None,
                 Some(advisory.clone()),
             ),
-            Some(StartStep::Commit(commit)) => gate(
+            Some(StartStep::Commit(commit, _)) => gate(
                 PilotRepairStartState::CommitRequired,
                 merged_commit_files(files, target),
                 Some(commit.clone()),
@@ -559,7 +558,11 @@ fn observe_repair_start(
     let target = uncommitted_inline_target(context.root, entry, observe_premise);
     let premise =
         (observe_premise && repair_start_command(context.root, entry).is_some()).then(|| {
-            crate::app::seam_start_premise(context.root, target.as_ref().map(|t| t.path.as_str()))
+            crate::app::seam_start_premise(
+                context.root,
+                target.as_ref().map(|t| t.path.as_str()),
+                entry,
+            )
         });
     let step = repair_start_prerequisite(context.root, entry, premise.as_ref(), target.as_ref());
     RepairStartObservation {
@@ -625,8 +628,10 @@ impl RepairPrerequisite<'_> {
 #[derive(Clone, Debug)]
 enum StartStep {
     /// The shared copyable commit over every file the preflight names (all
-    /// inside the analyzed root), plus a held inline target.
-    Commit(String),
+    /// inside the analyzed root), plus a held inline target, and what it
+    /// records in the words "commit your {subject}"
+    /// ([`crate::app::commit_step_subject`], #16519).
+    Commit(String, &'static str),
     /// No start is printed; `ripr check`'s advisory for the same state.
     Withheld(String),
     /// No start and no commit are printed (#16409): `git commit -- <files>`
@@ -651,8 +656,10 @@ enum StartStep {
 /// start, the premise was not observed, or the preflight names no file. The
 /// preflight names deleted files and dirty files carrying an inline
 /// `#[cfg(test)]` module other than the held target too (#16408), so the
-/// commit also clears those files; symlinks, oversized or unreadable files
-/// and out-of-surface test files stay outside the preflight.
+/// commit also clears those files. The exact surface check adds the
+/// selected test file, out-of-surface test files, and oversized or
+/// unreadable files (#16519); a symlink among them reads as a path-commit
+/// hazard, so no commit is printed over it.
 fn repair_start_prerequisite(
     root: &std::path::Path,
     entry: &ClassifiedSeam,
@@ -707,7 +714,8 @@ fn repair_start_prerequisite(
     if files.is_empty() {
         return None;
     }
-    commit_step_command(root, &files).map(StartStep::Commit)
+    let subject = crate::app::commit_step_subject(&files);
+    commit_step_command(root, &files).map(|commit| StartStep::Commit(commit, subject))
 }
 
 /// The held inline target that differs from HEAD (#9553), with why a path
@@ -1049,7 +1057,7 @@ fn render_pilot_summary_md_with_target(
     let python_first_pr = python_card_first_pr_command(context.root);
     let python_verify = python_card.map(PythonRepairCard::verify_display);
     let markdown_commit = match prerequisite.start_step {
-        Some(StartStep::Commit(commit)) => Some(commit.clone()),
+        Some(StartStep::Commit(commit, subject)) => Some((commit.clone(), *subject)),
         _ => None,
     };
     // #16381: check's advisory replaces a start no commit can clear.
@@ -1065,11 +1073,11 @@ fn render_pilot_summary_md_with_target(
                 .first()
                 .map(|entry| repair_edit_scope(entry))
                 .unwrap_or_default();
-            if let Some(commit) = markdown_commit.as_ref() {
+            if let Some((commit, subject)) = markdown_commit.as_ref() {
                 // #16381: the printed start refuses this dirty premise, so
                 // its commit leads the block, ahead of the start.
                 out.push_str(&format!(
-                    "Commit your production change first ({COMMIT_FIRST_REASON}), then start the repair transaction for the top seam, add one focused test {scope}, and run the `continue --attempt ...` command it prints:\n\n",
+                    "Commit your {subject} first ({COMMIT_FIRST_REASON}), then start the repair transaction for the top seam, add one focused test {scope}, and run the `continue --attempt ...` command it prints:\n\n",
                 ));
                 vec![commit, command]
             } else {
@@ -1425,9 +1433,9 @@ fn render_pilot_terminal_unescaped(
         } else if let Some(command) = repair_command.as_deref() {
             // #16381: no runnable start ahead of the step it needs.
             match prerequisite.start_step {
-                Some(StartStep::Commit(commit)) => {
+                Some(StartStep::Commit(commit, subject)) => {
                     out.push_str(&format!(
-                        "  commit your production change first ({COMMIT_FIRST_REASON}): {commit}\n"
+                        "  commit your {subject} first ({COMMIT_FIRST_REASON}): {commit}\n"
                     ));
                     if let Some(form) = crate::output::markdown::powershell_text_variant(commit) {
                         out.push_str(&format!("  (PowerShell) {form}\n"));
@@ -1558,9 +1566,9 @@ fn render_pilot_terminal_unescaped(
             return out;
         }
         out.push_str("Next, in order:\n");
-        if let Some(StartStep::Commit(commit)) = prerequisite.start_step {
+        if let Some(StartStep::Commit(commit, subject)) = prerequisite.start_step {
             out.push_str(&format!(
-                "  Before step 1, commit your production change ({COMMIT_FIRST_REASON}):\n     {commit}\n"
+                "  Before step 1, commit your {subject} ({COMMIT_FIRST_REASON}):\n     {commit}\n"
             ));
             if let Some(form) = crate::output::markdown::powershell_text_variant(commit) {
                 out.push_str(&format!("     (PowerShell) {form}\n"));
@@ -3237,7 +3245,7 @@ mod start_step_tests {
         let required = gate(
             None,
             Some(dirty(&["src/lib.rs"])),
-            Some(StartStep::Commit(commit.to_string())),
+            Some(StartStep::Commit(commit.to_string(), "production change")),
         );
         assert_eq!(required.state, State::CommitRequired);
         assert!(required.withholds_start());

@@ -54,9 +54,10 @@ pub(crate) struct RepairRoute {
     /// screen states the commit-or-stash requirement instead of offering the
     /// repair start as a runnable next action.
     pub(crate) uncommitted_target: Option<String>,
-    /// Tracked production files that differ from HEAD and make the start
-    /// refuse with "commit first" today (#13636), from the before phase's own
-    /// dirty-premise preflight (`app::repair_attempt::seam_start_dirty_premise`).
+    /// Tracked files that differ from HEAD and make the start refuse until
+    /// they are committed (#13636): the before phase's own dirty-premise
+    /// preflight, then its exact surface check's test files
+    /// (`app::repair_attempt::seam_start_refused_files`, #16519).
     /// Every reported path is kept and spelled relative to the analyzed root,
     /// paths outside it as `../...`, as the gap-bound route spells them. A
     /// non-empty list means the start refuses; when set, the check screen
@@ -65,8 +66,16 @@ pub(crate) struct RepairRoute {
 }
 
 impl RepairRoute {
+    /// The subject of this route's commit step ([`commit_step_subject`]),
+    /// over the same files [`Self::commit_prerequisite`] commits.
+    pub(crate) fn commit_subject(&self) -> &'static str {
+        let mut files = self.uncommitted_files.clone();
+        files.extend(self.uncommitted_target.iter().cloned());
+        commit_step_subject(&files)
+    }
+
     /// The commit step that must precede `ripr repair` (#13636): every dirty
-    /// production file the start's preflight reported plus a held inline
+    /// file the start refuses over (`uncommitted_files`) plus a held inline
     /// target, so committing the named files clears the dirty-premise refusal
     /// this run observed. `None` when no dirty premise holds.
     pub(crate) fn commit_prerequisite(&self, root_display: &str) -> Option<String> {
@@ -80,6 +89,23 @@ impl RepairRoute {
             files.push(target.clone());
         }
         commit_prerequisite_command(root_display, &files)
+    }
+}
+
+/// What a printed commit step before a repair start records, in the words
+/// "Commit your {subject} first" (#16519): `production change` while every
+/// file is outside the test surface (the dirty-premise case, #13636), else
+/// `change`, because the start also refuses an uncommitted test file (the
+/// selected test file or one outside the packet's surface) and calling that a
+/// production change would misname it.
+pub(crate) fn commit_step_subject(files: &[String]) -> &'static str {
+    if files
+        .iter()
+        .any(|file| crate::analysis::is_test_surface_path(file))
+    {
+        "change"
+    } else {
+        "production change"
     }
 }
 
@@ -242,11 +268,12 @@ pub(crate) fn path_commit_unsafe(
 /// about whether the printed start can begin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SeamStartPremise {
-    /// The tracked production files the preflight names, all inside the
-    /// root, including deleted files and dirty files carrying an inline
-    /// `#[cfg(test)]` module other than the held target (#16408). Empty when
-    /// it names none; that does not promise the start begins (a dirty test
-    /// file outside the packet's surface can still refuse).
+    /// The tracked files the start refuses over until they are committed
+    /// (`seam_start_refused_files`): the production files the preflight
+    /// names, including deleted files and dirty files carrying an inline
+    /// `#[cfg(test)]` module other than the held target (#16408), then the
+    /// test-surface, symlinked, oversized or unreadable files the exact
+    /// surface check names (#16519). Empty when neither names a file.
     /// `commit_hazards` names each of those files that `git commit --
     /// <files>` would not record as the user has it (#16409), from the edit
     /// cage's own path probe; a surface prints no path commit over them.
@@ -263,16 +290,22 @@ pub(crate) enum SeamStartPremise {
     Unreadable(String),
 }
 
-/// The [`SeamStartPremise`] at `root` for a seam whose dirty held inline
-/// target is `held_target` (reported separately by the caller): an unreadable premise offers no start
+/// The [`SeamStartPremise`] at `root` for the seam `entry`, whose dirty held
+/// inline target is `held_target` (reported separately by the caller): an
+/// unreadable premise, or an exact surface check that could not run, offers no start
 /// ("could not validate the prerequisites"), as `ripr check` does. A clean
 /// premise below a subdirectory root that check's gate withholds, or a dirty
 /// premise at any root that is not the exact Git top-level (where the
 /// attempt refuses whatever is committed), names that top-level with check's
 /// subdirectory advisory instead of a commit step and start. Otherwise the
 /// premise is returned as is.
-pub(crate) fn seam_start_premise(root: &Path, held_target: Option<&str>) -> SeamStartPremise {
-    let Ok(files) = super::repair_attempt::seam_start_dirty_premise(root, held_target) else {
+pub(crate) fn seam_start_premise(
+    root: &Path,
+    held_target: Option<&str>,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> SeamStartPremise {
+    let Ok(files) = super::repair_attempt::seam_start_refused_files(root, held_target, entry)
+    else {
         return SeamStartPremise::Unreadable(
             RepairRouteRefusal::SeamRouteUnavailable {
                 reason: "could not validate the prerequisites for the repair start",

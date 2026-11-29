@@ -1707,12 +1707,15 @@ the human screen applies (the gap-bound route wins over the seam route, and a
 static-limited finding gets none). A blocked start names `uncommitted_file` or
 `uncommitted_files` and carries no `command`: a seam route names
 `uncommitted_file` for a held inline test target and `uncommitted_files` for the
-uncommitted production files `ripr repair` refuses to start over (#13636), and a
+uncommitted files `ripr repair` refuses to start over (#13636), and a
 gap route names `uncommitted_files`. Both routes spell the files relative to the
 analyzed root (files outside it as `../...`). The seam route lists the dirty files
-the start's early preflight refuses; a `ready` seam route can still be refused by
-the start's full check (for example a dirty production file carrying an inline
-test module), which names the files itself.
+the start's early preflight refuses, then those its exact surface check refuses
+(#16519): the selected external test file, test files outside the packet's
+surface, and oversized or unreadable files that differ from HEAD. The human
+screen then reads "Commit your change first" instead of "Commit your production
+change first". A `ready` seam route can still be refused for reasons outside the
+dirty premise, which the start names itself.
 When the check did not analyze those files (a committed-only run, or source or
 test changes it left unanalyzed), neither route prints a commit step and the
 route is refused instead. When no path commit records those files as the
@@ -19793,17 +19796,21 @@ Field contract:
   revert is in progress, #16440; otherwise `null`),
   and `withheld_repair_command` (the start withheld from `repair_command`, or
   `null` when `repair_command` carries it). States:
-  - `no_known_block` — the preflight names no file and no held inline target
-    differs from HEAD; `repair_command` carries the start. This is not a
-    clean claim: the preflight defers dirty test-surface files (the selected
-    external test file and other test files), symlinks, oversized and
-    unreadable files to the start's exact check, which can still refuse
-    them.
+  - `no_known_block` — neither the preflight nor the start's exact surface
+    check names a file, and no held inline target differs from HEAD;
+    `repair_command` carries the start. Since #16519 the exact surface check
+    (the selected external test file, test files outside the packet's
+    surface, symlinks, oversized and unreadable files) is asked before this
+    state is reported, and the files it names are committed by
+    `commit_required`. It is still not a clean claim: the start can refuse
+    for reasons outside the dirty premise, which it reports itself.
   - `commit_required` — the start refuses until `files` are committed: every
     file the preflight names (staged or unstaged tracked production files,
     deleted files, dirty files carrying another inline `#[cfg(test)]`
-    module), then a held inline target that differs from HEAD, each once. A
-    held target alone is enough. Every listed file is one `git commit --
+    module), then the files the start's exact surface check names (#16519:
+    the selected external test file and other test-surface, oversized or
+    unreadable files that differ from HEAD), then a held inline target that
+    differs from HEAD, each once. A held target alone is enough. Every listed file is one `git commit --
     <files>` records as the user has it: its staged copy equals its worktree
     copy or still equals HEAD (otherwise the state is `path_commit_unsafe`).
     `repair_command` is `null`; run `commit_prerequisite_command`, then

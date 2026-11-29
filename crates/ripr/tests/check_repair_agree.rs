@@ -1527,6 +1527,63 @@ fn check_never_prints_a_commit_over_a_file_staged_apart() -> Result<(), String> 
     Ok(())
 }
 
+/// #16519: the start refuses an uncommitted test file the dirty-premise
+/// preflight defers to its exact surface check: the selected test file ("The
+/// test file ... has uncommitted changes") or one outside the packet's surface
+/// ("Uncommitted: ..."). `ripr check` names that file's commit before the
+/// start, calls it a change rather than a production change, and blocks the
+/// JSON route. The printed start refuses today and begins after the printed
+/// commit.
+#[test]
+fn check_names_the_commit_a_dirty_test_file_needs_before_the_start() -> Result<(), String> {
+    const OTHER_TEST: &str = "#[test]\nfn other() {}\n";
+    for file in ["tests/t.rs", "tests/other.rs"] {
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_NEW,
+            CONST_TEST,
+            true,
+            &[("tests/other.rs", OTHER_TEST)],
+        )?;
+        let text = std::fs::read_to_string(repo.0.join(file)).map_err(|e| e.to_string())?;
+        repo.write(file, &format!("{text}// still editing\n"))?;
+        let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+        assert!(
+            check.contains("Commit your change first (the repair start refuses")
+                && !check.contains("production change"),
+            "{file}: check names the commit as a change:\n{check}"
+        );
+        let (commit_root, commit_files) = printed_commit(&check)?;
+        assert_eq!(commit_files, vec![file.to_string()], "{file}:\n{check}");
+        let json = repo.ripr(&["check", "--base", "HEAD~1", "--format", "json"])?;
+        let route = json_repair_route(&json)?;
+        assert_eq!(route["status"], "blocked_uncommitted", "{file}:\n{json}");
+        assert_eq!(
+            route["uncommitted_files"],
+            serde_json::json!([file]),
+            "{file}:\n{json}"
+        );
+        assert!(route.get("command").is_none(), "{file}:\n{json}");
+
+        let id = offered_repair_id(&check)
+            .ok_or_else(|| format!("{file}: check prints the start:\n{check}"))?;
+        let (code, refused) = repo.ripr_status(&["repair", &id, "--root", "."])?;
+        assert_ne!(code, Some(0), "{file}: the start refuses today:\n{refused}");
+        assert!(
+            refused.contains(file),
+            "{file}: it refuses that file:\n{refused}"
+        );
+        run_printed_commit(&repo, &commit_root, &commit_files)?;
+        let (code, started) = repo.ripr_status(&["repair", &id, "--root", "."])?;
+        assert_eq!(
+            code,
+            Some(0),
+            "{file}: after the printed commit the start begins:\n{started}"
+        );
+    }
+    Ok(())
+}
+
 /// #16518 review: a dirty premise at a standalone nested Cargo project (check's
 /// top-level gate keeps that root) prints no commit step: the attempt refuses
 /// every root that is not the exact Git top-level once a commit is due, and the
@@ -2379,8 +2436,8 @@ fn pilot_names_the_method_a_test_must_call() -> Result<(), String> {
 /// refuses ("commit first ... Nothing was started"), so its ordered list names
 /// the commit before the repair start, in the terminal and the saved Markdown
 /// summary alike. Staged and unstaged tracked production edits both hold the
-/// premise; a committed change and a dirty test file (the refusal's own
-/// allowance) do not.
+/// premise; a committed change does not. A dirty selected test file holds
+/// the start too (#16519), and its commit is named as a change.
 #[test]
 fn pilot_names_the_commit_step_before_a_repair_start_that_would_refuse() -> Result<(), String> {
     const COMMIT: &str = "--literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
@@ -2484,19 +2541,34 @@ fn pilot_names_the_commit_step_before_a_repair_start_that_would_refuse() -> Resu
         }
     }
 
-    // A dirty test file is the refusal's allowance: no commit step.
+    // #16519: the dirty-premise refusal allows a test file inside the
+    // packet's surface, but the start still refuses the selected test file
+    // while it differs from HEAD (#15265). Pilot names its commit as a
+    // change, and after that commit the printed start begins.
     let test_dirty = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
     test_dirty.write("tests/t.rs", &format!("{CONST_TEST}\n// still editing\n"))?;
     let pilot = test_dirty.ripr(&["pilot", "--root", "."])?;
     assert!(
-        pilot.contains("Next, in order:\n  1. ripr agent repair --root ")
-            && !pilot.contains("--literal-pathspecs commit"),
-        "a dirty test file adds no commit step:\n{pilot}"
+        pilot.contains("Before step 1, commit your change (")
+            && !pilot.contains("production change"),
+        "a dirty selected test file adds its commit step:\n{pilot}"
     );
+    let (commit_root, commit_files) = printed_commit(&pilot)?;
+    assert_eq!(commit_files, vec!["tests/t.rs".to_string()], "{pilot}");
     assert!(
-        !pilot_md(&test_dirty)?.contains("--literal-pathspecs commit"),
-        "a dirty test file adds no Markdown commit step"
+        pilot_md(&test_dirty)?.contains("--literal-pathspecs commit"),
+        "the Markdown names the same commit step"
     );
+    let start = pilot
+        .split_once("\n  1. ")
+        .and_then(|(_, rest)| rest.lines().next())
+        .ok_or_else(|| format!("pilot prints the start:\n{pilot}"))?;
+    let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+    let (code, refused) = test_dirty.ripr_status(&args)?;
+    assert_eq!(code, Some(2), "the start refuses today:\n{refused}");
+    run_printed_commit(&test_dirty, &commit_root, &commit_files)?;
+    let (code, started) = test_dirty.ripr_status(&args)?;
+    assert_eq!(code, Some(0), "after the commit it begins:\n{started}");
     Ok(())
 }
 
@@ -3092,8 +3164,29 @@ fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), Strin
     const INLINE_NEW: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
 
     let clean = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    // #16519: the preflight defers these files to the start's exact surface
+    // check, which refuses each until it is committed: the selected test
+    // file, a test file outside the packet's surface, a file too large to
+    // sniff, and a symlink.
     let tests_only = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
     tests_only.write("tests/t.rs", &format!("{CONST_TEST}\n// still editing\n"))?;
+    const OTHER_TEST: &str = "#[test]\nfn other() {}\n";
+    let other_test = Repo::create_with_base_files(
+        CONST_OLD,
+        CONST_NEW,
+        CONST_TEST,
+        true,
+        &[("tests/other.rs", OTHER_TEST)],
+    )?;
+    other_test.write("tests/other.rs", &format!("{OTHER_TEST}// still editing\n"))?;
+    let oversized = Repo::create_with_base_files(
+        CONST_OLD,
+        CONST_NEW,
+        CONST_TEST,
+        true,
+        &[("notes.txt", "small\n")],
+    )?;
+    oversized.write("notes.txt", &"x".repeat(300 * 1024))?;
     let unstaged = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
     let staged = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
     staged.git(&["add", "src/lib.rs"])?;
@@ -3106,7 +3199,9 @@ fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), Strin
 
     for (case, repo, blocked_files) in [
         ("clean", &clean, None),
-        ("tests-only", &tests_only, None),
+        ("selected test file", &tests_only, Some(vec!["tests/t.rs"])),
+        ("other test file", &other_test, Some(vec!["tests/other.rs"])),
+        ("oversized file", &oversized, Some(vec!["notes.txt"])),
         ("unstaged", &unstaged, Some(vec!["src/lib.rs"])),
         ("staged", &staged, Some(vec!["src/lib.rs"])),
         ("staged inline target", &inline, Some(vec!["src/lib.rs"])),
@@ -3138,12 +3233,11 @@ fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), Strin
                         && premise["files"] == serde_json::json!([]),
                     "{case}: an unblocked premise names no prerequisite: {json}"
                 );
-                if case == "clean" {
-                    // The committed control's start really begins.
-                    let args: Vec<&str> = start.split_whitespace().skip(1).collect();
-                    let (code, started) = repo.ripr_status(&args)?;
-                    assert_eq!(code, Some(0), "{case}: the start begins:\n{started}");
-                }
+                // #16519: every start printed with no known block really
+                // begins.
+                let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+                let (code, started) = repo.ripr_status(&args)?;
+                assert_eq!(code, Some(0), "{case}: the start begins:\n{started}");
                 assert!(
                     !human.terminal.contains("--literal-pathspecs commit")
                         && !human.terminal.contains("commit or stash them"),
@@ -3182,6 +3276,13 @@ fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), Strin
                         !text.contains("commit or stash them"),
                         "{case}: the {surface} prints the commit, not generic advice:\n{text}"
                     );
+                    // #16519: a test file is not called a production change.
+                    let names_test = files.iter().any(|file| file.starts_with("tests/"));
+                    assert_eq!(
+                        text.contains("production change"),
+                        !names_test,
+                        "{case}: the {surface} names what the commit records:\n{text}"
+                    );
                 }
                 // The withheld start refuses today; after the JSON's commit it begins.
                 let args: Vec<&str> = start.split_whitespace().skip(1).collect();
@@ -3197,6 +3298,48 @@ fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), Strin
             }
         }
     }
+    Ok(())
+}
+
+/// #16519: the start's exact surface check refuses a tracked symlink that
+/// differs from HEAD, which the dirty-premise preflight defers. Pilot offers
+/// no start: the symlink's copies cannot be read as file content, so no path
+/// commit is known to record it (`path_commit_unsafe`), and the start pilot
+/// withholds really refuses.
+#[cfg(unix)]
+#[test]
+fn a_dirty_tracked_symlink_gets_no_runnable_start() -> Result<(), String> {
+    // The symlink is committed before the change, so `HEAD~1` diffs only
+    // the change, as for the regular-file cases.
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_OLD, CONST_TEST)?;
+    std::os::unix::fs::symlink("a.txt", repo.0.join("link")).map_err(|e| e.to_string())?;
+    repo.git(&["add", "link"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "link"])?;
+    repo.write("src/lib.rs", CONST_NEW)?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "change"])?;
+    std::fs::remove_file(repo.0.join("link")).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink("b.txt", repo.0.join("link")).map_err(|e| e.to_string())?;
+    assert_eq!(repo.git_stdout(&["status", "--short"])?, " M link\n");
+
+    let json = pilot_json(&repo)?;
+    let next = &json["next"];
+    let premise = &next["repair_start_premise"];
+    assert_eq!(premise["state"], "path_commit_unsafe", "{json}");
+    assert_eq!(premise["files"], serde_json::json!(["link"]), "{json}");
+    assert!(
+        next["repair_command"].is_null() && premise["commit_prerequisite_command"].is_null(),
+        "no runnable start and no commit: {json}"
+    );
+    let start = premise["withheld_repair_command"]
+        .as_str()
+        .ok_or_else(|| format!("the withheld start is named: {json}"))?;
+    let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+    let (code, refused) = repo.ripr_status(&args)?;
+    assert_eq!(code, Some(2), "the withheld start refuses:\n{refused}");
+
+    // `ripr check` is not asserted here: with any tracked symlink in the
+    // tree it offers no gap for this change at all, so a "no start" check
+    // would not discriminate (#16646).
     Ok(())
 }
 
