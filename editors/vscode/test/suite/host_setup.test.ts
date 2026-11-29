@@ -103,7 +103,12 @@ suite('VS Code test host setup', () => {
     if (process.platform === 'win32') {
       for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
         if (entry.isFile()) {
-          fs.chmodSync(path.join(entry.parentPath, entry.name), 0o666);
+          try {
+            fs.chmodSync(path.join(entry.parentPath, entry.name), 0o666);
+          } catch {
+            // A file this cannot reach is left for the retrying removal
+            // below, which reports what remains.
+          }
         }
       }
     }

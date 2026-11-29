@@ -335,6 +335,24 @@ suite('Downloader Manifest Placement', () => {
     assert.deepStrictEqual(Object.keys(parent).length, 4, 'the parent environment is not modified');
   });
 
+  test('an archive the Windows extractor cannot expand is reported as a failure', async function () {
+    if (process.platform !== 'win32') {
+      this.skip();
+    }
+    this.timeout(60_000);
+    const workRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ripr-unexpandable-archive-'));
+    try {
+      const archivePath = path.join(workRoot, 'not-an-archive.zip');
+      await fs.promises.writeFile(archivePath, 'this file is not a zip archive');
+      const destination = path.join(workRoot, 'out');
+      await fs.promises.mkdir(destination);
+      await assert.rejects(expandZipArchive(archivePath, destination));
+      assert.deepStrictEqual(await fs.promises.readdir(destination), []);
+    } finally {
+      await fs.promises.rm(workRoot, { recursive: true, force: true });
+    }
+  });
+
   test('managed download installs a complete server from a single placement', async function () {
     this.timeout(60_000);
     const server = new ManifestFixtureServer();
