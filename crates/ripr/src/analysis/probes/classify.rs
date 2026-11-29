@@ -437,26 +437,36 @@ fn inline_tail_if_arm_edit(
     }
     let parse = last_file_parse(source)?;
     let root = parse.tree();
-    let tail_if = root
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter(|function| {
-            function
-                .ret_type()
-                .and_then(|ret| ret.ty())
-                .is_some_and(|ty| ty.syntax().text().to_string().trim() != "()")
-        })
-        .filter_map(|function| function.body()?.tail_expr())
-        .find_map(|tail| {
-            let ast::Expr::IfExpr(if_expr) = tail else {
-                return None;
-            };
-            let range = if_expr.syntax().text_range();
-            let start = usize::from(range.start());
-            let end = usize::from(range.end());
-            (line_range.start <= start && end <= line_range.end).then_some(if_expr)
-        })?;
+    // Start from the line's own covering node and climb to the innermost
+    // enclosing function, so each edit reads only its own ancestors instead of
+    // walking every function before it in the file.
+    let line_text_range = ra_ap_syntax::TextRange::new(
+        ra_ap_syntax::TextSize::try_from(line_range.start).ok()?,
+        ra_ap_syntax::TextSize::try_from(line_range.end).ok()?,
+    );
+    let covering = match root.syntax().covering_element(line_text_range) {
+        ra_ap_syntax::NodeOrToken::Node(node) => node,
+        ra_ap_syntax::NodeOrToken::Token(token) => token.parent()?,
+    };
+    let function = covering.ancestors().find_map(ast::Fn::cast)?;
+    let returns_value = function
+        .ret_type()
+        .and_then(|ret| ret.ty())
+        .is_some_and(|ty| ty.syntax().text().to_string().trim() != "()");
+    if !returns_value {
+        return None;
+    }
+    let ast::Expr::IfExpr(tail_if) = function.body()?.tail_expr()? else {
+        return None;
+    };
+    {
+        let range = tail_if.syntax().text_range();
+        let start = usize::from(range.start());
+        let end = usize::from(range.end());
+        if !(line_range.start <= start && end <= line_range.end) {
+            return None;
+        }
+    }
     let if_range = {
         let range = tail_if.syntax().text_range();
         usize::from(range.start())..usize::from(range.end())
@@ -579,9 +589,13 @@ fn plain_arm_value(value: &ast::Expr) -> bool {
                 .is_some_and(|op| matches!(op, ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_)))
         });
     // Control flow nested in the value (`Some(x?)`, `Some(return 1)`) can
-    // leave the function instead of producing the arm's value.
+    // leave the function instead of producing the arm's value, and a nested
+    // loop (`Some(loop {})`) may never produce it.
     let nested_control_flow = value.syntax().descendants().any(|node| {
         ast::TryExpr::can_cast(node.kind())
+            || ast::LoopExpr::can_cast(node.kind())
+            || ast::WhileExpr::can_cast(node.kind())
+            || ast::ForExpr::can_cast(node.kind())
             || ast::ReturnExpr::can_cast(node.kind())
             || ast::BreakExpr::can_cast(node.kind())
             || ast::ContinueExpr::can_cast(node.kind())
@@ -1645,6 +1659,19 @@ mod tests {
             )
             .is_none()
         );
+        // A loop nested in the old arm may never produce its value.
+        assert!(
+            inline_tail_if_arm_edit(
+                &source("if x % 2 == 0 { Some(2) } else { Some(0) }"),
+                2,
+                "if x % 2 == 0 { Some(loop {}) } else { Some(0) }"
+            )
+            .is_none()
+        );
+        // The innermost function owns the line: a nested function's tail
+        // `if` is found without reading the outer function's tail.
+        let nested = "pub fn outer(x: i32) -> i32 {\n    fn inner(x: i32) -> i32 {\n        if x > 0 { 3 } else { 2 }\n    }\n    inner(x)\n}\n";
+        assert!(inline_tail_if_arm_edit(nested, 3, "if x > 0 { 1 } else { 2 }").is_some());
         // A trailing comment on both lines still pairs.
         assert!(
             inline_tail_if_arm_edit(
