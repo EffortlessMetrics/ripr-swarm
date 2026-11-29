@@ -1436,7 +1436,8 @@ state (`top_gap`, `no_actionable_gap`, `preview_limited`, `static_limited`, or
 `missing_scope`), one selected finding digest when available, an omitted-finding
 count, and pointers to `--format human-full` and `--format json`.
 When every finding is on removed code, the block also prints a
-`Removed code` list of up to three rows (current-file location, removed code,
+`Removed code` list of up to three rows (file with `(old line N)` from
+`base_line`, or `(current line N)` when the finding has none, removed code,
 probe kind and what the class says about the old line), then an
 `N more: rerun with --format human-full` row for the rest.
 Each listed hidden finding includes its probe kind and bounded explanatory
@@ -3019,9 +3020,9 @@ The evidence-first fields are additive in schema `0.2`:
   head-side probes, and Perl resolves it from the observed change (below).
   - `base_deleted` — the expression was removed on the candidate side. The
     retained evidence is base-side and the finding is not a candidate edit
-    target; `probe.line` still records the projected new-side coordinate in
-    this slice, and consumer re-coordination of deleted-side evidence is
-    the #3212 projection slice.
+    target; `probe.line` records the projected new-side coordinate, which
+    every line of one removed run shares, and `base_line` (below) carries
+    the old-file line.
   - `moved_or_renamed` — the same expression re-appears elsewhere in the
     candidate file, but the producer cannot prove the exact candidate
     identity of the source; not a candidate edit target.
@@ -3030,6 +3031,18 @@ The evidence-first fields are additive in schema `0.2`:
     change); the explicit unknown, and
     the backward-compatibility value when reading artifacts written before
     the field existed.
+- `base_line` is an additive optional per-finding integer (#15335) that does
+  **not** bump `schema_version`. It is the old-file (base revision) line of
+  the source a `base_deleted` or `moved_or_renamed` finding is about, read
+  from the diff's removed line. It is emitted directly before
+  `source_currentness` and only when the producer named exactly one removed
+  line: Rust omits it when two removed lines of one run have the same text,
+  and no `candidate_current` finding carries it. `probe.line` is unchanged
+  and stays the current-file position, because editor, SARIF and `--at`
+  consumers need a line that exists in the candidate. `probe.file` is the
+  candidate path; in a renamed file `base_line` counts lines in the base
+  revision at its old path, which the report does not carry. Example:
+  `"base_line": 15, "source_currentness": "base_deleted"`.
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
   only when its source is on disk under the root after resolving symlinks
@@ -16338,8 +16351,14 @@ Field contract:
   Optional `recovery_guidance` at the same check and preflight levels keeps
   prerequisite instructions separate from the commands (for example, commit
   PR work or select a head with changes before rerunning an empty diff).
-- `commands.regenerate_gap_ledger` is always present so missing, stale,
-  wrong-root, malformed, and timeout states can point to a known refresh path.
+- `commands.regenerate_gap_ledger` is optional and names a refresh command
+  when one is safe to offer. In ordinary artifact-read mode, an explicitly
+  supplied malformed ledger, or one left unread because root or Git preflight
+  blocked, has no in-place regeneration command. The key is omitted and the
+  corresponding `artifacts[]` entry has a null `regeneration_command`. The
+  packet tells the caller to preserve the input and use a fresh output path
+  if regeneration is needed. A preflight block still reports its own reason
+  and setup recovery.
 - `artifacts[]` records artifact id, label, path, `present` or `missing`
   status, and optional regeneration command.
 - `authority.boundary` preserves the gate boundary. This packet never becomes
@@ -21177,7 +21196,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.228",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.229",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -21981,7 +22000,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.228",
+      "schema_version": "1.229",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

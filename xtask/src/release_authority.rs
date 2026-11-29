@@ -14,14 +14,20 @@ use std::path::{Path, PathBuf};
 use crate::exact_schema_json::Value;
 
 mod authorizer_policy;
+mod event_commands;
 mod github_reader;
+mod release_authorization_consumption;
+mod release_authorization_event;
 mod release_authorization_packet;
 mod release_authorization_record;
+mod release_authorization_tag;
 
 pub(crate) const USAGE: &str = "\
 cargo xtask release-authority render-packet --input <packet-draft.json> [--out <dir>]
 cargo xtask release-authority render-revocation --input <revocation-draft.json> [--out <dir>]
-cargo xtask release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]";
+cargo xtask release-authority render-consumption --input <consumption-draft.json> [--out <dir>]
+cargo xtask release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]";
 
 const DEFAULT_OUT: &str = "target/ripr/reports/release-authority";
 
@@ -29,7 +35,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     match args.split_first() {
         Some((sub, rest)) if sub == "render-packet" => render_packet(rest),
         Some((sub, rest)) if sub == "render-revocation" => render_revocation(rest),
+        Some((sub, rest)) if sub == "render-consumption" => render_consumption(rest),
         Some((sub, rest)) if sub == "verify-record" => verify_record(rest),
+        Some((sub, rest)) if sub == "prepare-tag" => event_commands::prepare_tag(rest),
         Some((flag, [])) if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -118,6 +126,20 @@ fn render_revocation(args: &[String]) -> Result<(), String> {
     println!("revocation_id: {revocation_id}");
     println!(
         "Wrote {}/revocation-comment.md. Nothing was posted.",
+        out.display()
+    );
+    Ok(())
+}
+
+fn render_consumption(args: &[String]) -> Result<(), String> {
+    let flags = Flags::parse(args, &["--input", "--out"])?;
+    let draft = read_bounded(flags.required("--input")?)?;
+    let (consumption_id, comment) = release_authorization_consumption::render_consumption(&draft)?;
+    let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
+    crate::write_report_in(&out, "consumption-comment.md", &comment)?;
+    println!("consumption_id: {consumption_id}");
+    println!(
+        "Wrote {}/consumption-comment.md. Nothing was posted.",
         out.display()
     );
     Ok(())

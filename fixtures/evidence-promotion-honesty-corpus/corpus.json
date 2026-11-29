@@ -23598,6 +23598,54 @@
       ]
     },
     {
+      "id": "rust_operator_closure_param_shadows_braced_struct",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_operator_closure_param_shadows_braced_struct",
+      "vector": "an_operator_on_a_closure_parameter_named_like_a_braced_struct_runs_that_values_impl",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "rust_operator_tuple_let_shadows_braced_struct",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_operator_tuple_let_shadows_braced_struct",
+      "vector": "an_operator_on_a_tuple_let_binder_named_like_a_braced_struct_runs_that_values_impl",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
+    },
+    {
       "id": "rust_return_value_inline_tail_if_arm_other_branch",
       "language": "rust",
       "tier": "pure",

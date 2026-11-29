@@ -10945,6 +10945,7 @@ pub(crate) fn classify_resolved_owner(
         alignment_reason: None,
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
+        base_line: None,
     })
 }
 

@@ -83,11 +83,12 @@ pub(crate) use python::{
 pub(crate) use toolchain_file::{repository_toolchain_path_pin, toolchain_path_pin_refusal};
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, TYPESCRIPT_PROJECT_MARKERS,
-    TYPESCRIPT_SOURCE_DIR_MARKERS, declared_typescript_handwritten_under,
-    detect_javascript_led_root, detect_typescript_project, is_detectable_package_source_name,
-    is_detectable_typescript_source_name, is_typescript_dir_pruned_from_discovery,
-    javascript_led_manifest_name, javascript_led_source_dir_marker_name,
+    JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, NestedDetectionInput,
+    TYPESCRIPT_PROJECT_MARKERS, TYPESCRIPT_SOURCE_DIR_MARKERS, TYPESCRIPT_WORKSPACE_CONTAINERS,
+    declared_typescript_handwritten_under, detect_javascript_led_root, detect_typescript_project,
+    is_detectable_package_source_name, is_detectable_typescript_source_name,
+    is_typescript_dir_pruned_from_discovery, javascript_led_manifest_name,
+    javascript_led_source_dir_marker_name, nested_typescript_detection_input,
     source_dir_contains_detectable_typescript, typescript_project_marker_name,
     typescript_source_dir_marker_name,
 };
@@ -112,6 +113,7 @@ mod typescript_absent {
     pub(crate) const TYPESCRIPT_SOURCE_DIR_MARKERS: &[&str] = &[];
     pub(crate) const JAVASCRIPT_LED_MANIFESTS: &[&str] = &[];
     pub(crate) const JAVASCRIPT_LED_SOURCE_DIRS: &[&str] = &[];
+    pub(crate) const TYPESCRIPT_WORKSPACE_CONTAINERS: &[&str] = &[];
 
     pub(crate) fn detect_typescript_project(_root: &Path) -> bool {
         false
@@ -152,11 +154,11 @@ mod typescript_absent {
 #[cfg(not(feature = "lang-typescript"))]
 pub(crate) use typescript_absent::{
     JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, TYPESCRIPT_PROJECT_MARKERS,
-    TYPESCRIPT_SOURCE_DIR_MARKERS, detect_javascript_led_root, detect_typescript_project,
-    is_detectable_package_source_name, is_detectable_typescript_source_name,
-    javascript_led_manifest_name, javascript_led_source_dir_marker_name,
-    source_dir_contains_detectable_typescript, typescript_project_marker_name,
-    typescript_source_dir_marker_name,
+    TYPESCRIPT_SOURCE_DIR_MARKERS, TYPESCRIPT_WORKSPACE_CONTAINERS, detect_javascript_led_root,
+    detect_typescript_project, is_detectable_package_source_name,
+    is_detectable_typescript_source_name, javascript_led_manifest_name,
+    javascript_led_source_dir_marker_name, source_dir_contains_detectable_typescript,
+    typescript_project_marker_name, typescript_source_dir_marker_name,
 };
 
 pub(crate) const CONFIG_FILE_NAME: &str = "ripr.toml";

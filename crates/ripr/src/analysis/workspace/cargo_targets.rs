@@ -1455,6 +1455,49 @@ fn explicit_crate_root_paths(value: &toml::Value, manifest_dir: &Path) -> BTreeS
     normalized
 }
 
+/// Workspace-relative crate roots that the owning packages' manifests name
+/// with `path = ...` (`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`,
+/// `[[example]]`) for the packages that own `files` (#10298). Macro
+/// visibility reads them as crate roots beside the layout roots. An
+/// unreadable or malformed manifest names none, which leaves such a file
+/// with no confirmed crate.
+pub(crate) fn declared_crate_roots_for_files<'a, I>(
+    workspace_root: &Path,
+    files: I,
+) -> BTreeSet<PathBuf>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    // The owner depends only on the file's directory (both lookups start
+    // at its parent), so each directory is walked once, not each file.
+    let mut owners: BTreeMap<PathBuf, Option<PathBuf>> = BTreeMap::new();
+    for file in files {
+        let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        owners.entry(directory).or_insert_with(|| {
+            // A layout guess without a manifest (`engine/src/` with no
+            // `engine/Cargo.toml`) names no targets; the manifest that
+            // does is the nearest one above.
+            let anchored = workspace_root.join(file);
+            owning_package_dir(workspace_root, &anchored)
+                .filter(|dir| dir.join("Cargo.toml").is_file())
+                .or_else(|| nearest_manifest_dir(workspace_root, &anchored))
+        });
+    }
+    let packages: BTreeSet<PathBuf> = owners.into_values().flatten().collect();
+    let mut roots = BTreeSet::new();
+    for package in packages {
+        let Ok(text) = crate::bounded_input::read_metadata_toml(package.join("Cargo.toml")) else {
+            continue;
+        };
+        let anchored = declared_crate_root_paths_from_manifest(&text, &package)
+            .into_iter()
+            .map(|relative| package.join(relative))
+            .collect::<BTreeSet<_>>();
+        roots.extend(strip_root(workspace_root, &anchored));
+    }
+    roots
+}
+
 /// Check named target roots even where source discovery skips their directory.
 /// A root outside the indexed inventory leaves its module edges unknown.
 pub(crate) fn explicit_target_roots_are_covered(
