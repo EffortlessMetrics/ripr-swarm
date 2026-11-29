@@ -12,8 +12,9 @@
 //! Each condition that cannot be established keeps the existing verdict:
 //!
 //! - the changed line and the line it replaced both record into the same
-//!   container, and neither recorded argument calls, assigns, awaits or
-//!   yields, so the edit cannot change other state the result may carry;
+//!   container, and neither recorded argument calls, assigns, awaits,
+//!   yields, divides or subscripts, so the edit cannot change other state
+//!   the result may carry or an exception a result pin would see;
 //! - for `self.name`, the owner is an undecorated, non-dunder method of a
 //!   class with no bases, keywords or decorators, so no inherited method
 //!   reads the container, and the container is seeded in `__init__` by a
@@ -37,14 +38,17 @@
 //! A single-underscore `self._name` is taken to be read only in its file. A
 //! public `self.name` or any module-level name can be read by an importer,
 //! so it also needs: no method of the class hands `self` on, the file is
-//! not a package `__init__`, no module-level code names the owner or a
-//! reader, no other production file imports the module (a plain import of
+//! not a package `__init__`, no module-level code or `def` header default
+//! names the owner, its class or a reader, the owner reaches no call into
+//! another module (whose functions may import the container lazily), no
+//! other production file imports the module (a plain import of
 //! a parent package counts), no conftest that declares a fixture or hook
 //! sits above any test, no related test uses a name it imports from any
 //! module but the owner's, `pytest` or `unittest` (a helper module, or code
 //! reaching the module through `sys.modules`), and no test, related or not,
 //! names the container or a reader or imports the module, the container, a
-//! reader, `*` or anything from a test directory.
+//! reader, `*` or anything from a test directory (a `tests` or `test`
+//! segment, or a directory that holds a test).
 //!
 //! A test that calls any reader keeps the existing verdict, even a reader
 //! that projects only the container's size. The gate does not judge whether
@@ -254,7 +258,9 @@ pub(super) fn python_self_container_reader_gap(
     }
     // `extend`, `extendleft` and `update` iterate their argument, which
     // consumes an iterator the method may still return or read.
-    if consumes_argument(new_line, &recorded.spelled()) {
+    if consumes_argument(new_line, &recorded.spelled())
+        || consumes_argument(old_line, &recorded.spelled())
+    {
         let names: Vec<&str> = [new_line, old_line]
             .iter()
             .flat_map(|text| argument_names(text))
@@ -288,15 +294,63 @@ pub(super) fn python_self_container_reader_gap(
     }
     if recorded.wide() {
         // `@register`, `atexit.register(dump)` or `__all__ = ["dump"]` at
-        // module level runs or exports them outside every test.
+        // module level runs or exports them outside every test, and so do
+        // default values in a `def` header (`def f(v=dump()):`). A module
+        // instance (`CLOCK = Clock()`) lets an importer reach a public
+        // attribute without naming the owner.
+        let class_name = class.map(|class| class.name.as_str());
+        let names_them = |text: &str| {
+            mentions_identifier(text, &owner.name)
+                || class_name.is_some_and(|class| mentions_identifier(text, class))
+                || readers
+                    .iter()
+                    .any(|reader| mentions_identifier(text, reader))
+        };
         let module_code_names_them = lines.iter().enumerate().any(|(index, text)| {
             function_at(index).is_none()
-                && (mentions_identifier(text, &owner.name)
-                    || readers
-                        .iter()
-                        .any(|reader| mentions_identifier(text, reader)))
-        });
+                && class.is_none_or(|class| index + 1 != class.start_line)
+                && names_them(text)
+        }) || functions
+            .iter()
+            .any(|function| names_them(&header_defaults(&lines, function)));
+        // A call into another module from the owner, or from a same-file
+        // function it reaches, may read the container through an import
+        // inside that module's functions, which no module-level import
+        // fact lists.
+        let mut reached = std::collections::BTreeSet::from([owner.name.as_str()]);
+        loop {
+            let more: Vec<&str> = functions
+                .iter()
+                .filter(|function| !reached.contains(function.name.as_str()))
+                .filter(|function| {
+                    functions.iter().any(|caller| {
+                        reached.contains(caller.name.as_str())
+                            && body(caller).any(|text| mentions_identifier(text, &function.name))
+                    })
+                })
+                .map(|function| function.name.as_str())
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            reached.extend(more);
+        }
+        let calls_out = functions
+            .iter()
+            .filter(|function| reached.contains(function.name.as_str()))
+            .any(|function| {
+                body(function).any(|text| {
+                    let code = text.trim_start();
+                    code.starts_with("import ")
+                        || code.starts_with("from ")
+                        || function
+                            .imports
+                            .iter()
+                            .any(|import| mentions_identifier(text, &import.alias))
+                })
+            });
         if module_code_names_them
+            || calls_out
             || !wide_container_is_unobserved(
                 name,
                 owner,
@@ -458,11 +512,22 @@ fn wide_container_is_unobserved(
     {
         return false;
     }
-    let test_roots: std::collections::BTreeSet<&str> = all_tests
+    // The dotted forms of every directory holding a test
+    // (`src/pkg/tests`: `src.pkg.tests`, `pkg.tests`, `tests`).
+    let test_dirs: std::collections::BTreeSet<String> = all_tests
         .iter()
-        .filter_map(|test| test.file.components().next())
-        .filter_map(|root| root.as_os_str().to_str())
+        .filter_map(|test| test.file.parent())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .flat_map(|dir| module_forms(&dir.join("__init__.py")))
         .collect();
+    let from_test_dir = |module: &str| {
+        module
+            .split('.')
+            .any(|segment| matches!(segment, "tests" | "test"))
+            || test_dirs
+                .iter()
+                .any(|dir| module.starts_with(&format!("{dir}.")))
+    };
     let module_of = |import: &PythonImport| {
         if import.source_module.is_empty() {
             import.imported.clone()
@@ -505,7 +570,7 @@ fn wide_container_is_unobserved(
                     || last_segment(&import.imported) == stem
                     || last_segment(&import.imported) == name
                     || readers.contains(last_segment(&import.imported))
-                    || test_roots.contains(module.split('.').next().unwrap_or(&module))
+                    || from_test_dir(&module)
             })
     })
 }
@@ -532,16 +597,45 @@ fn last_segment(path: &str) -> &str {
 }
 
 /// The recorded argument only computes a value: no call, assignment
-/// expression, `await` or `yield` that could change other state.
+/// expression, `await` or `yield` that could change other state, and no
+/// division, modulo or subscript whose exception (`10 // n` at `n == 0`,
+/// `table[key]`) a result pin would observe.
 fn has_inert_argument(line: &str) -> bool {
     let argument = line
         .split_once('(')
         .and_then(|(_, rest)| rest.rsplit_once(')'))
         .map_or("", |(argument, _)| argument);
+    let subscripts = argument.match_indices('[').any(|(start, _)| {
+        argument[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']'))
+    });
     !argument.contains('(')
         && !argument.contains(":=")
+        && !argument.contains('/')
+        && !argument.contains('%')
+        && !subscripts
         && !mentions_identifier(argument, "await")
         && !mentions_identifier(argument, "yield")
+}
+
+/// The text of a `def` header after its name, through the line that ends
+/// with `:`: the parameters, whose default values run when the function is
+/// defined.
+fn header_defaults(lines: &[&str], function: &PythonOwner) -> String {
+    let mut header = String::new();
+    for text in lines.iter().skip(function.start_line.saturating_sub(1)) {
+        let code = text.split('#').next().unwrap_or(text);
+        header.push_str(code);
+        header.push('\n');
+        if code.trim_end().ends_with(':') {
+            break;
+        }
+    }
+    header
+        .split_once('(')
+        .map_or_else(String::new, |(_, rest)| rest.to_string())
 }
 
 /// Whether a name the test binds (`c = Clock(1)`, `with .. as c`,

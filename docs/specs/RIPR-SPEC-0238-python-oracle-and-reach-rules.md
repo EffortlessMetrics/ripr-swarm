@@ -358,9 +358,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    same-file functions that name a reader. The existing verdict is kept
    when the readers cannot be listed: the name is a dunder; the line is
    added without an old side; the recorded argument on either side calls,
-   assigns (`:=`), awaits or yields, or, for the iterating `extend`,
-   `extendleft` and `update`, names something another line of the owner
-   uses; the owner is decorated or a dunder; for `self.name`, the class has
+   assigns (`:=`), awaits, yields, divides (`/`, `//`, `%`) or subscripts
+   (`table[key]`), any of which can raise where a result pin sees it, or,
+   when either side is the iterating `extend`, `extendleft` or `update`,
+   names something another line of the owner uses; the owner is decorated or a dunder; for `self.name`, the class has
    bases other than `object`, keywords or decorators, or the container is
    not seeded in `__init__` by a fresh empty collection (`[]`, `{}`,
    `set()`, `list()`, `dict()`, `deque()`) or is named outside a function
@@ -379,16 +380,20 @@ one changed raise only (#12952); the general class-only table row stays weak.
    a single-underscore one, can be read by any importer, so they also keep
    the existing verdict when: a method of the class names `self` other than
    as an attribute receiver; the owner's file is a package `__init__`;
-   module-level code of the file names the owner or a reader (a decorator
-   registration or an import-time call); another production file imports
+   module-level code of the file, or a default value in any `def` header,
+   names the owner, the owner's class or a reader (a decorator
+   registration, an import-time call or a module-level instance); the
+   owner, or a same-file function it calls, names an import of the file or
+   contains an import statement, since a function of another module may
+   import the container inside its body; another production file imports
    the module, a name from it, `*`, or a parent package with a plain
    `import src`; a conftest that declares a fixture or hook sits above any
    test; a related test uses a name it imports from any module other than
    the owner's, `pytest` or `unittest` (a helper module may read the
    container, as may code that reaches it through `sys.modules`); or any
    test, related or not, names the container or a reader, or imports the
-   module itself, the container, a reader, `*` or anything from a module
-   under a test directory. A reader in a file RIPR did not read is not
+   module itself, the container, a reader, `*`, a module with a `tests` or
+   `test` segment, or a module under a directory that holds a test. A reader in a file RIPR did not read is not
    seen, nor an unrelated test reaching the container through a production
    function that looks the module up by string.
 3. **A fluent helper chain is a custom helper.** A call statement whose

@@ -335,7 +335,8 @@ fn public_attribute_record_no_test_reads_is_weakly_exposed() -> Result<(), Strin
 /// Reads of a public container from outside the file or the related test
 /// keep the oracle verdict: another test reading the attribute or calling a
 /// reader, another production module importing this one, a helper module
-/// beside the tests, a method handing `self` on, and a conftest fixture.
+/// beside the tests, a method handing `self` on, a module-level instance an
+/// importer could reach, and a conftest fixture.
 #[test]
 fn public_attribute_hidden_reads_keep_the_oracle_verdict() -> Result<(), String> {
     let other_test = format!(
@@ -357,7 +358,13 @@ fn public_attribute_hidden_reads_keep_the_oracle_verdict() -> Result<(), String>
             "from src.clock import Clock\nfrom tests.helpers import recorded\n",
         )
     );
-    let cases: [HiddenReadCase<'_>; 6] = [
+    let cases: [HiddenReadCase<'_>; 7] = [
+        (
+            "module-instance",
+            format!("{}\n\nCLOCK = Clock(1)\n", public_clock()),
+            tests_then(""),
+            Vec::new(),
+        ),
         (
             "test-helper-module",
             public_clock(),
@@ -437,17 +444,30 @@ fn analyze_module(
 /// single-underscore spelling is not trusted to be file-local.
 #[test]
 fn module_container_record_no_test_reads_is_weakly_exposed() -> Result<(), String> {
-    for (label, source) in [
-        ("module", MODULE_PY.to_string()),
-        ("module-private", MODULE_PY.replace("LOG", "_REGISTRY")),
+    let colocated =
+        "from src.clock import tick\n\n\ndef test_smoke():\n    assert tick(0, 0) == 0\n";
+    for (label, source, extra) in [
+        ("module", MODULE_PY.to_string(), Vec::new()),
+        (
+            "module-private",
+            MODULE_PY.replace("LOG", "_REGISTRY"),
+            Vec::new(),
+        ),
+        // A test inside the production package imports production code,
+        // not a test helper.
+        (
+            "module-colocated-test",
+            MODULE_PY.to_string(),
+            vec![("src/tests/test_smoke.py", colocated)],
+        ),
     ] {
-        let finding = analyze_module(label, &source, MODULE_TESTS, &[])?;
+        let finding = analyze_module(label, &source, MODULE_TESTS, &extra)?;
         assert_eq!(
             finding.class,
             ExposureClass::WeaklyExposed,
             "{label}: {finding:?}"
         );
-        let container = if label == "module" {
+        let container = if label != "module-private" {
             "`LOG`"
         } else {
             "`_REGISTRY`"
@@ -467,12 +487,16 @@ fn module_container_record_no_test_reads_is_weakly_exposed() -> Result<(), Strin
 }
 
 /// Module-container shapes with a reader the gate cannot rule out keep the
-/// oracle verdict, including a helper module beside the tests and another
-/// production module reaching the container through `import src` or
-/// `sys.modules`.
+/// oracle verdict, including a helper module beside the tests, another
+/// production module reaching the container through `import src`,
+/// `sys.modules` or an import inside a function the owner calls, and a
+/// reader run by a `def` header default.
 #[test]
 fn module_container_hidden_reads_keep_the_oracle_verdict() -> Result<(), String> {
-    let other_test = format!("{MODULE_TESTS}\n\ndef test_dump():\n    assert dump() == []\n");
+    let other_test = format!(
+        "{}\n\ndef test_dump():\n    assert dump() == []\n",
+        MODULE_TESTS.replace("import tick", "import dump, tick")
+    );
     let importer = "from src.clock import LOG\n\n\ndef summary():\n    return list(LOG)\n";
     let conftest = "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef log():\n    yield\n";
     let helper = "from src.clock import LOG\n\n\ndef recorded():\n    return list(LOG)\n";
@@ -482,7 +506,46 @@ fn module_container_hidden_reads_keep_the_oracle_verdict() -> Result<(), String>
     let by_string =
         "import sys\n\n\ndef recorded():\n    return list(sys.modules[\"src.clock\"].LOG)\n";
     let helper_test = "from tests.helpers import recorded\n\n\ndef test_recorded():\n    assert recorded() == []\n";
-    let cases: [HiddenReadCase<'_>; 13] = [
+    let nested_helper_test = "from pkg.tests.helpers import recorded\n\n\ndef test_recorded():\n    assert recorded() == []\n";
+    let qa_helper_test =
+        "from qa.helpers import recorded\n\n\ndef test_recorded():\n    assert recorded() == []\n";
+    let lazy_reader = "def snapshot():\n    from src.clock import LOG\n\n    return list(LOG)\n";
+    let cases: [HiddenReadCase<'_>; 17] = [
+        (
+            "owner-calls-lazy-importer",
+            format!(
+                "{}\n\nfrom src import report\n",
+                MODULE_PY.replace("return hours + n", "return report.snapshot()")
+            ),
+            MODULE_TESTS.to_string(),
+            vec![("src/report.py", lazy_reader)],
+        ),
+        (
+            "header-default-reads",
+            format!("{MODULE_PY}\n\ndef initial(values=dump()):\n    return values\n"),
+            MODULE_TESTS.to_string(),
+            Vec::new(),
+        ),
+        (
+            "src-layout-test-helper",
+            MODULE_PY.to_string(),
+            MODULE_TESTS.to_string(),
+            vec![
+                ("src/pkg/tests/helpers.py", helper),
+                ("src/pkg/tests/test_other.py", nested_helper_test),
+            ],
+        ),
+        (
+            "test-dir-helper",
+            MODULE_PY.to_string(),
+            MODULE_TESTS.to_string(),
+            vec![
+                // Not a test path, so it is production code; it reaches the
+                // module by string, which no import fact names.
+                ("qa/helpers.py", by_string),
+                ("qa/test_other.py", qa_helper_test),
+            ],
+        ),
         (
             "test-helper-module",
             MODULE_PY.to_string(),
@@ -492,7 +555,7 @@ fn module_container_hidden_reads_keep_the_oracle_verdict() -> Result<(), String>
         (
             "package-import",
             MODULE_PY.to_string(),
-            uses_extra.to_string(),
+            MODULE_TESTS.to_string(),
             vec![("src/extra.py", package_import)],
         ),
         (
@@ -576,6 +639,50 @@ fn module_container_hidden_reads_keep_the_oracle_verdict() -> Result<(), String>
             MODULE_RECORD_LINE
         };
         let finding = analyze_files(label, &source, record_line, None, &tests, &extra)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Edits whose result a pin can observe keep the oracle verdict: a removed
+/// division or subscript that could raise, and an `extend` rewritten to
+/// `append` that no longer consumes an iterator the owner returns.
+#[test]
+fn observable_argument_edits_keep_the_oracle_verdict() -> Result<(), String> {
+    let consuming = MODULE_PY
+        .replace("LOG.append(n + 1)", "LOG.append(n)")
+        .replace("return hours + n", "return list(n)");
+    let cases = [
+        (
+            "removed-division",
+            MODULE_PY.replace("n + 1", "n"),
+            "    LOG.append(10 // n)",
+        ),
+        (
+            "removed-modulo",
+            MODULE_PY.replace("n + 1", "n"),
+            "    LOG.append(10 % n)",
+        ),
+        (
+            "removed-subscript",
+            MODULE_PY.replace("n + 1", "n"),
+            "    LOG.append(TABLE[n])",
+        ),
+        ("extend-to-append", consuming, "    LOG.extend(n)"),
+    ];
+    for (label, source, old_line) in cases {
+        let finding = analyze_files(
+            label,
+            &source,
+            MODULE_RECORD_LINE,
+            Some(old_line),
+            MODULE_TESTS,
+            &[],
+        )?;
         assert_eq!(
             finding.class,
             ExposureClass::Exposed,

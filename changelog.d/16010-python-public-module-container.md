@@ -6,6 +6,7 @@
   `weakly_exposed` when nothing outside the file can read the container: no
   other production file imports the module, the related test uses no name
   from another module, no test anywhere names the container or a reader or
-  imports a test helper module, no conftest declares a fixture or hook, and
-  nothing runs the owner at import time. Any of those keeps the existing
+  imports a test helper module, no conftest declares a fixture or hook,
+  nothing runs the owner or a reader at import time, and the owner calls
+  nothing from another module. Any of those keeps the existing
   verdict (#16010).

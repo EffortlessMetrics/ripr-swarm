@@ -6,4 +6,5 @@ tests = [
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::public_attribute_hidden_reads_keep_the_oracle_verdict",
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::module_container_record_no_test_reads_is_weakly_exposed",
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::module_container_hidden_reads_keep_the_oracle_verdict",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::observable_argument_edits_keep_the_oracle_verdict",
 ]
