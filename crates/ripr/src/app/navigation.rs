@@ -122,11 +122,20 @@ pub(crate) enum SeamStartPremise {
     /// `#[cfg(test)]` module other than the held target (#16408). Empty when
     /// it names none; that does not promise the start begins (a dirty test
     /// file outside the packet's surface can still refuse).
-    Dirty(Vec<String>),
-    /// No start may be printed: `ripr check`'s one-line advisory for the same
-    /// state (an unreadable premise, or a root whose start refuses whatever
-    /// is committed, #15488).
+    /// `commit_hazards` names each of those files that `git commit --
+    /// <files>` would not record as the user has it (#16409), from the edit
+    /// cage's own path probe; a surface prints no path commit over them.
+    Dirty {
+        files: Vec<String>,
+        commit_hazards: Vec<(String, crate::edit_cage::PathCommitHazard)>,
+    },
+    /// No start may be printed: `ripr check`'s one-line advisory for a root
+    /// whose start refuses whatever is committed (#15488).
     Withheld(String),
+    /// The preflight could not be read, so whether the start begins is not
+    /// established; no start may be printed, and `ripr check`'s one-line
+    /// advisory for the same state is shown. Never read as clean (#16409).
+    Unreadable(String),
 }
 
 /// The [`SeamStartPremise`] at `root` for a seam whose dirty held inline
@@ -139,7 +148,7 @@ pub(crate) enum SeamStartPremise {
 /// premise is returned as is.
 pub(crate) fn seam_start_premise(root: &Path, held_target: Option<&str>) -> SeamStartPremise {
     let Ok(files) = super::repair_attempt::seam_start_dirty_premise(root, held_target) else {
-        return SeamStartPremise::Withheld(
+        return SeamStartPremise::Unreadable(
             RepairRouteRefusal::SeamRouteUnavailable {
                 reason: "could not validate the prerequisites for the repair start",
             }
@@ -168,7 +177,15 @@ pub(crate) fn seam_start_premise(root: &Path, held_target: Option<&str>) -> Seam
             .advisory(""),
         );
     }
-    SeamStartPremise::Dirty(files)
+    let commit_hazards = if files.is_empty() {
+        Vec::new()
+    } else {
+        crate::edit_cage::path_commit_hazards(root, &files)
+    };
+    SeamStartPremise::Dirty {
+        files,
+        commit_hazards,
+    }
 }
 
 /// The gap-bound repair start the check pipeline computed for a TypeScript
