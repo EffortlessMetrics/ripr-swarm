@@ -1556,11 +1556,14 @@ pub(crate) fn ripr_fixture_binary_at(binary: PathBuf) -> Result<String, String> 
 }
 
 pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
-    // The default `target/debug/ripr` is relative to the workspace root, but
-    // Cargo runs xtask unit tests from `xtask/`; anchor it before either
-    // branch makes it absolute against the working directory (#16130 review).
+    // Without CARGO_TARGET_DIR, Cargo builds into the workspace root's
+    // `target/` whatever the working directory, but Cargo runs xtask unit
+    // tests from `xtask/`; anchor that default before either branch makes it
+    // absolute (#16130 review). A set CARGO_TARGET_DIR, even a relative one,
+    // resolves against the working directory for the nested build too, so it
+    // is left as is.
     let debug = ripr_debug_binary();
-    let debug = if debug.is_relative() {
+    let debug = if std::env::var_os("CARGO_TARGET_DIR").is_none() && debug.is_relative() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .ok_or("missing workspace root above the xtask manifest")?
