@@ -7042,6 +7042,13 @@ fn class_attribute_text_literal_pins_only_through_a_tied_operand() -> Result<(),
             Some("message"),
         ),
         (
+            "nested_parameter_shadows_the_error_text",
+            format!(
+                "{raises}message = str(exc.value)\n    def check(message):\n        assert message == {text}\n    check({text})"
+            ),
+            Some("message"),
+        ),
+        (
             "unpacked_call_result",
             format!("{raises}label, kind = pair(Length)\n    assert label == {text}"),
             Some("label"),

@@ -253,16 +253,16 @@ impl<'a> OperandTies<'a> {
         else {
             return ties;
         };
-        let mut bindings: Vec<(String, Binding<'_>)> = Vec::new();
+        let mut bindings: Vec<(String, Binding)> = Vec::new();
         super::module_constants::visit_statements(&module.body, &mut |statement| match statement {
             Stmt::Assign(assign) => {
                 for target in &assign.targets {
-                    bind_targets(target, Binding::Value(&assign.value), &mut bindings);
+                    bind_targets(target, Binding::Value(assign.value.as_ref().clone()), &mut bindings);
                 }
             }
             Stmt::AnnAssign(assign) => {
                 if let Some(value) = assign.value.as_deref() {
-                    bind_targets(&assign.target, Binding::Value(value), &mut bindings);
+                    bind_targets(&assign.target, Binding::Value(value.clone()), &mut bindings);
                 }
             }
             Stmt::With(with) => bind_with_items(&with.items, &mut bindings),
@@ -273,6 +273,15 @@ impl<'a> OperandTies<'a> {
             Stmt::AsyncFor(statement) => {
                 bind_targets(&statement.target, Binding::Opaque, &mut bindings)
             }
+            // A nested function or class binds its own name, and a nested
+            // function's parameters shadow the test's names inside it.
+            Stmt::FunctionDef(function) => {
+                bind_definition(function.name.as_str(), Some(&function.args), &mut bindings)
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                bind_definition(function.name.as_str(), Some(&function.args), &mut bindings)
+            }
+            Stmt::ClassDef(class) => bind_definition(class.name.as_str(), None, &mut bindings),
             Stmt::Import(import) => bind_aliases(&import.names, &mut bindings),
             Stmt::ImportFrom(import) => bind_aliases(&import.names, &mut bindings),
             Stmt::Try(statement) => bind_handlers(&statement.handlers, &mut bindings),
@@ -310,7 +319,7 @@ impl<'a> OperandTies<'a> {
         }
     }
 
-    fn binding_is_tied(&self, binding: &Binding<'_>) -> bool {
+    fn binding_is_tied(&self, binding: &Binding) -> bool {
         match binding {
             Binding::Caught => true,
             Binding::Opaque => false,
@@ -336,12 +345,13 @@ impl<'a> OperandTies<'a> {
 }
 
 /// What one binding of a test-local name reads.
-#[derive(Clone, Copy)]
-enum Binding<'a> {
+#[derive(Clone)]
+enum Binding {
     /// The error a `raises` block or an `except` clause catches.
     Caught,
     /// An expression of the test body.
-    Value(&'a Expr),
+    /// Owned: the statement walk lends each statement only for one call.
+    Value(Expr),
     /// An element of an unpacked value that cannot be told apart.
     Opaque,
 }
@@ -349,7 +359,7 @@ enum Binding<'a> {
 /// Every plain name `target` binds. A tuple or list target takes a tuple or
 /// list value element by element, so `actual, label = C.text, "x"` ties
 /// `actual` only; any other unpacking binds opaquely.
-fn bind_targets<'a>(target: &Expr, binding: Binding<'a>, out: &mut Vec<(String, Binding<'a>)>) {
+fn bind_targets(target: &Expr, binding: Binding, out: &mut Vec<(String, Binding)>) {
     let elements = match target {
         Expr::Name(name) => return out.push((name.id.to_string(), binding)),
         Expr::Tuple(tuple) => &tuple.elts,
@@ -357,7 +367,7 @@ fn bind_targets<'a>(target: &Expr, binding: Binding<'a>, out: &mut Vec<(String, 
         Expr::Starred(starred) => return bind_targets(&starred.value, Binding::Opaque, out),
         _ => return,
     };
-    let values = match binding {
+    let values = match &binding {
         Binding::Value(Expr::Tuple(tuple)) => Some(&tuple.elts),
         Binding::Value(Expr::List(list)) => Some(&list.elts),
         _ => None,
@@ -372,7 +382,7 @@ fn bind_targets<'a>(target: &Expr, binding: Binding<'a>, out: &mut Vec<(String, 
             if values.len() == elements.len() && !starred(elements) && !starred(values) =>
         {
             for (element, value) in elements.iter().zip(values) {
-                bind_targets(element, Binding::Value(value), out);
+                bind_targets(element, Binding::Value(value.clone()), out);
             }
         }
         _ => {
@@ -386,7 +396,7 @@ fn bind_targets<'a>(target: &Expr, binding: Binding<'a>, out: &mut Vec<(String, 
 
 /// `with pytest.raises(E) as exc` and `with self.assertRaises(E) as cm` bind
 /// the caught error; any other `with ... as name` binds from its context.
-fn bind_with_items<'a>(items: &'a [ast::WithItem], out: &mut Vec<(String, Binding<'a>)>) {
+fn bind_with_items(items: &[ast::WithItem], out: &mut Vec<(String, Binding)>) {
     for item in items {
         let Some(target) = item.optional_vars.as_deref() else {
             continue;
@@ -403,13 +413,31 @@ fn bind_with_items<'a>(items: &'a [ast::WithItem], out: &mut Vec<(String, Bindin
         let binding = if catches {
             Binding::Caught
         } else {
-            Binding::Value(&item.context_expr)
+            Binding::Value(item.context_expr.clone())
         };
         bind_targets(target, binding, out);
     }
 }
 
-fn bind_aliases(names: &[ast::Alias], out: &mut Vec<(String, Binding<'_>)>) {
+fn bind_definition(name: &str, args: Option<&ast::Arguments>, out: &mut Vec<(String, Binding)>) {
+    out.push((name.to_string(), Binding::Opaque));
+    let Some(args) = args else {
+        return;
+    };
+    let named = args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .map(|arg| &arg.def)
+        .chain(args.vararg.as_deref())
+        .chain(args.kwarg.as_deref());
+    for arg in named {
+        out.push((arg.arg.to_string(), Binding::Opaque));
+    }
+}
+
+fn bind_aliases(names: &[ast::Alias], out: &mut Vec<(String, Binding)>) {
     for alias in names {
         let bound = alias.asname.as_ref().unwrap_or(&alias.name);
         // `import a.b` binds `a`.
@@ -418,7 +446,7 @@ fn bind_aliases(names: &[ast::Alias], out: &mut Vec<(String, Binding<'_>)>) {
     }
 }
 
-fn bind_handlers(handlers: &[ast::ExceptHandler], out: &mut Vec<(String, Binding<'_>)>) {
+fn bind_handlers(handlers: &[ast::ExceptHandler], out: &mut Vec<(String, Binding)>) {
     for ast::ExceptHandler::ExceptHandler(handler) in handlers {
         if let Some(name) = &handler.name {
             out.push((name.to_string(), Binding::Caught));

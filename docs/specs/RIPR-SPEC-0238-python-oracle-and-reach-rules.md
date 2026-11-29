@@ -331,8 +331,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    parameter or another function's result. A name may read itself
    (`message = message.strip()`) once another binding ties it. A tuple or
    list target takes a tuple or list value element by element; any other
-   unpacking, a loop target, an import alias and a `:=` target bind
-   opaquely and tie nothing. The `match=` /
+   unpacking, a loop target, an import alias, a `:=` target and a nested
+   definition's name and parameters bind opaquely and tie nothing. An
+   augmented assignment is not read as a binding. The tie is by spelling:
+   any operand that mentions the owner class or an attribute of the changed
+   name counts, whatever value it finally yields. The `match=` /
    `assertRaisesRegex` pattern is tied to the caught error by its form.
    Otherwise the change is `weakly_exposed`
    with missing discriminator `class attribute <name> text "<new text>"`;
