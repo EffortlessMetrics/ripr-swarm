@@ -1505,6 +1505,10 @@ impl {header} for Own {{
         )
     };
     for source in [
+        // No import names `Display`: a glob or another file may supply a
+        // user trait of that name.
+        format!("mod custom;\nuse custom::*;\n{}", body("Display")),
+        body("Display"),
         // `Display` is bound to `Debug`: formatting with `{subject}` would
         // call a trait the owner need not implement.
         format!("use std::fmt::Debug as Display;\n{}", body("Display")),

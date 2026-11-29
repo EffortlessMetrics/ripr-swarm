@@ -2354,9 +2354,9 @@ fn std_roots_are_real_in(root: &ast::SourceFile, roots: &[String]) -> bool {
 }
 
 /// Whether a bare `name` in an impl header can be the `std::fmt` trait: the
-/// file declares no `trait name`, any `fmt` it names is the std module, and
-/// every import that binds `name` is that same trait from `std::fmt`,
-/// `core::fmt`, `alloc::fmt` or `fmt`.
+/// file declares no `trait name`, any `fmt` it names is the std module, at
+/// least one import binds `name`, and every import that binds it is that
+/// same trait from `std::fmt`, `core::fmt`, `alloc::fmt` or `fmt`.
 fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, name: &str) -> bool {
     let declares = root
         .syntax()
@@ -2366,7 +2366,8 @@ fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, name: &str) -> bool {
     if declares || !fmt_module_is_std_in(root) {
         return false;
     }
-    root.syntax()
+    let imports: Vec<ast::UseTree> = root
+        .syntax()
         .descendants()
         .filter_map(ast::UseTree::cast)
         .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
@@ -2381,8 +2382,13 @@ fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, name: &str) -> bool {
             };
             bound == name
         })
-        .all(|tree| {
-            let full = full_use_path(&tree);
+        .collect();
+    // No explicit import leaves the name unresolved: a glob (`use custom::*`)
+    // or another file can supply a user trait of that name, so a bare name
+    // counts only with positive evidence.
+    !imports.is_empty()
+        && imports.iter().all(|tree| {
+            let full = full_use_path(tree);
             ["std::fmt::", "core::fmt::", "alloc::fmt::", "fmt::"]
                 .iter()
                 .any(|prefix| {
