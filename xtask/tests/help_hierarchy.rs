@@ -202,6 +202,23 @@ fn trailing_informational_flags_render_command_help() -> Result<(), String> {
 }
 
 #[test]
+fn command_owned_help_is_not_replaced_by_catalog_help() -> Result<(), String> {
+    let stdout = normalized(&rendered_help(&["cache", "--help"])?);
+    for needle in [
+        "cargo xtask cache gc [--dry-run]",
+        "Relative paths, parent-directory traversal",
+        "--max-size-gb 20",
+    ] {
+        if !stdout.contains(needle) {
+            return Err(format!(
+                "cache-owned help lost `{needle}`\nstdout:\n{stdout}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn no_argument_commands_reject_unexpected_trailing_input() -> Result<(), String> {
     for args in [
         &["commands", "unexpected"][..],

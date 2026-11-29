@@ -571,13 +571,54 @@ impl XtaskCommand {
     }
 }
 
+const CATALOG_HELP_COMMANDS: &[&str] = &[
+    "bump-version",
+    "check-fast",
+    "check-pr",
+    "check-release-targets",
+    "ci-fast",
+    "doctor",
+    "dogfood",
+    "fix-pr",
+    "golden-drift",
+    "package",
+    "precommit",
+    "publish-dry-run",
+    "publish-precheck",
+    "shape",
+    "release-bind-server-descriptor",
+    "release-control",
+    "release-crates-io-transaction-observe",
+    "release-crates-io-transaction-plan",
+    "release-crates-io-transaction-rehearse",
+    "release-denominator",
+    "release-github-transaction-observe",
+    "release-github-transaction-plan",
+    "release-github-transaction-rehearse",
+    "release-ledger",
+    "release-manifest-proposal",
+    "release-readiness",
+    "release-scope",
+    "release-server-archive",
+    "release-server-manifest",
+    "release-upload-assets",
+];
+
 fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String>> {
     let last = rest.last()?;
-    if !matches!(last.as_str(), "--help" | "-h" | "--version" | "-V") {
+    let help = matches!(last.as_str(), "--help" | "-h");
+    let version = matches!(last.as_str(), "--version" | "-V");
+    if !help && !version {
         return None;
     }
     if command == "help" {
         return Some(Vec::new());
+    }
+    if version && command_declares_version_argument(command) {
+        return None;
+    }
+    if help && !CATALOG_HELP_COMMANDS.contains(&command) {
+        return None;
     }
 
     let mut query = vec![command.to_string()];
@@ -588,6 +629,12 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
         query.push(argument.clone());
     }
     Some(query)
+}
+
+fn command_declares_version_argument(command: &str) -> bool {
+    command_catalog().into_iter().any(|entry| {
+        known_command_root(entry.command) == command && entry.command.contains("--version")
+    })
 }
 
 pub(crate) fn print_help(args: &[String]) -> Result<(), String> {
@@ -3324,10 +3371,22 @@ mod tests {
     }
 
     #[test]
-    fn nested_help_query_preserves_leading_subcommand_tokens() {
+    fn command_owned_help_survives_the_front_door_intercept() {
         assert_eq!(
             parse_args(&["proof", "route", "--help"]),
-            XtaskCommand::Help(vec!["proof".to_string(), "route".to_string()])
+            XtaskCommand::Proof(vec!["route".to_string(), "--help".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["cache", "--help"]),
+            XtaskCommand::Cache(vec!["--help".to_string()])
+        );
+    }
+
+    #[test]
+    fn declared_version_arguments_stay_with_the_command_even_when_missing() {
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "--version"]),
+            XtaskCommand::BackSync(vec!["verify".to_string(), "--version".to_string()])
         );
     }
 
