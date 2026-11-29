@@ -529,20 +529,26 @@ pub(super) fn normalized(name: &str) -> String {
     name.replace('-', "_")
 }
 
+/// Names a fixture root. Darwin's clock reports microseconds, so parallel
+/// tests with the same label could read one timestamp, share a directory and
+/// remove each other's fixture (#16104); the serial keeps names distinct.
+#[cfg(test)]
+fn temp_workspace_root(label: &str, nanos: u128) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "ripr-drop-in-{label}-{}-{nanos}-{serial}",
+        std::process::id()
+    ))
+}
+
 #[cfg(test)]
 pub(crate) fn temp_workspace(label: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_nanos();
-    // Darwin's clock reports microseconds, so parallel tests with the same
-    // label could get one directory and remove each other's fixture (#16104).
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "ripr-drop-in-{label}-{}-{nanos}-{serial}",
-        std::process::id()
-    ));
+    let root = temp_workspace_root(label, nanos);
     for (path, text) in files {
         let path = root.join(path);
         if let Some(parent) = path.parent() {
@@ -560,6 +566,15 @@ mod tests {
 
     const KRATE: &str = "pretty_assertions";
     const FILE: &str = "src/lib.rs";
+
+    /// Two fixtures that read the same clock value still get distinct roots,
+    /// whatever the host's clock resolution (#16104).
+    #[test]
+    fn temp_workspace_roots_stay_distinct_for_one_timestamp() {
+        let first = temp_workspace_root("same-label", 1_000);
+        let second = temp_workspace_root("same-label", 1_000);
+        assert_ne!(first, second);
+    }
 
     /// The spec's audited-version table is a view of `AUDITED_PRELUDE_VERSIONS`:
     /// the code const is the one authority and this test fails on any drift in
