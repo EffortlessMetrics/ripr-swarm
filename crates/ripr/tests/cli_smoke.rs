@@ -848,6 +848,33 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// #16130: ripr's own `ripr.toml` enables the TypeScript and Python preview
+/// adapters. A build without either refuses that file at the checkout root by
+/// design (RIPR-SPEC-0026; an inherited file below the root degrades instead),
+/// so a test that analyzes the checkout itself asserts that refusal there in
+/// place of its full-build expectations. Returns whether it did.
+fn checkout_root_is_refused_by_reduced_build() -> Result<bool, String> {
+    if cfg!(all(feature = "lang-typescript", feature = "lang-python")) {
+        return Ok(false);
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(workspace_root())
+        .args(["config", "validate", "--root", "."])
+        .output()
+        .map_err(|error| format!("run ripr config validate: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success()
+        || !stderr.contains("ripr.toml: languages.enabled lists `")
+        || !stderr.contains("but this ripr binary was built without Cargo feature `lang-")
+    {
+        return Err(format!(
+            "a reduced build must refuse the checkout's own ripr.toml, naming the missing feature: status={:?} stderr={stderr}",
+            output.status.code()
+        ));
+    }
+    Ok(true)
+}
+
 fn sample_diff() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample/example.diff")
 }
@@ -2179,6 +2206,9 @@ fn help_json_is_deterministic_across_roots_env_and_side_effect_free() -> Result<
 
 #[test]
 fn isolated_installed_binary_version_contract_is_side_effect_free() -> Result<(), String> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     let root = unique_temp_workspace("version-installed");
     // Coverage runtimes own only this external directory; the product prefix
     // below remains a strict snapshot and rejects every non-harness mutation.
@@ -2571,6 +2601,9 @@ fn check_repo_formats_do_not_claim_the_unchanged_tests_index_tradeoff() -> Resul
 
 #[test]
 fn check_from_a_subcrate_discloses_workspace_root_and_honors_explicit_root() -> Result<(), String> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     let bin = env!("CARGO_BIN_EXE_ripr");
     let subcrate = workspace_root().join("crates/ripr");
     let implicit = run_command(
@@ -4376,6 +4409,9 @@ fn check_json_completed_run_carries_neither_status_nor_error() -> sample_output:
 
 #[test]
 fn check_json_diff_scope_oversized_emits_limited_artifact() -> Result<(), String> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     let root = workspace_root().display().to_string();
     let diff = sample_diff().display().to_string();
     let output = run_ripr_with_env(
@@ -5250,6 +5286,9 @@ fn check_json_malformed_suppression_policy_emits_refusal() -> Result<(), String>
 /// `analysis_failed` fallback rather than as zero bytes.
 #[test]
 fn check_json_unmigrated_analysis_failure_emits_analysis_failed() -> Result<(), String> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     let root = workspace_root().display().to_string();
     let output = run_ripr(&[
         "check",
@@ -8616,6 +8655,9 @@ fn agent_card_readiness_agrees_with_repair_target_admission()
 #[test]
 fn first_action_routes_live_unchanged_receipt_to_revise_focused_test()
 -> Result<(), Box<dyn std::error::Error>> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     let seam_id = "67fc764ba37d77bd";
     // Own directory: the improved-receipt chain above writes its own
     // verify pair and analysis outcome under `test-agent-verify`.
@@ -8724,6 +8766,9 @@ fn first_action_routes_live_unchanged_receipt_to_revise_focused_test()
 
 #[test]
 fn editor_agent_loop_fixture_outputs_match_expected() -> Result<(), Box<dyn std::error::Error>> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     let base = "fixtures/boundary_gap/expected/editor-agent-loop";
     let seam_id = "67fc764ba37d77bd";
 
@@ -26637,7 +26682,10 @@ fn explain_from_fails_closed_on_tampered_identity() -> sample_output::TestResult
 /// are supported: their base-to-worktree diff source is re-resolvable —
 /// see check_worktree_write_artifact_then_explain_reuse_and_drift_fails_closed.)
 #[test]
-fn check_write_artifact_rejects_unsupported_run_shapes() {
+fn check_write_artifact_rejects_unsupported_run_shapes() -> Result<(), String> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     let root = workspace_root().display().to_string();
     let dir = unique_temp_workspace("check-artifact-reject");
     let artifact = dir.join("last-check.json");
@@ -26658,6 +26706,7 @@ fn check_write_artifact_rejects_unsupported_run_shapes() {
         stderr.contains("repo-scoped"),
         "repo-scope limitation must be named:\n{stderr}"
     );
+    Ok(())
 }
 
 /// `check --worktree --write-artifact` records the base-to-worktree diff
@@ -29548,7 +29597,10 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
     Ok(())
 }
 #[test]
-fn check_committed_rejects_conflicting_diff_sources() {
+fn check_committed_rejects_conflicting_diff_sources() -> Result<(), String> {
+    if checkout_root_is_refused_by_reduced_build()? {
+        return Ok(());
+    }
     for (extra, expected) in [
         (
             vec!["--worktree"],
@@ -29591,6 +29643,7 @@ fn check_committed_rejects_conflicting_diff_sources() {
         String::from_utf8_lossy(&json_output.stdout),
         json_stderr
     );
+    Ok(())
 }
 
 /// RIPR-SPEC-0112 (default base, clean): a bare `ripr check` on a clean
