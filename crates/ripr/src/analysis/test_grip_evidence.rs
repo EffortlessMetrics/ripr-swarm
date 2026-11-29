@@ -5935,13 +5935,7 @@ fn helper_argument_boundary_pairing(
                         .any(|(call, arguments)| {
                             compared_helper_arguments(helper, oracle, &arguments).any(|arg| {
                                 super::classify::helper_argument_is_boundary_call(
-                                    probe,
-                                    owner,
-                                    test,
-                                    arg,
-                                    &call,
-                                    activation,
-                                    index,
+                                    probe, owner, test, arg, &call, activation, index,
                                 )
                             })
                         })
