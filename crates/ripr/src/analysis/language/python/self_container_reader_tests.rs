@@ -136,7 +136,11 @@ fn record_no_test_reads_is_weakly_exposed() -> Result<(), String> {
 /// `append(n + 1)` (#16569).
 #[test]
 fn record_a_test_reads_keeps_the_oracle_verdict() -> Result<(), String> {
-    let finding = analyze("named", CLOCK_PY, &tests_then("    assert c._seen == [3]\n"))?;
+    let finding = analyze(
+        "named",
+        CLOCK_PY,
+        &tests_then("    assert c._seen == [3]\n"),
+    )?;
     assert_eq!(finding.class, ExposureClass::Exposed, "named: {finding:?}");
     Ok(())
 }

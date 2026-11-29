@@ -234,9 +234,9 @@ pub(super) fn python_self_container_reader_gap(
                     .iter()
                     .find(|function| function.name == *name)
                     .is_some_and(|function| {
-                        value_readers
-                            .iter()
-                            .any(|reader| body(function).any(|text| mentions_identifier(text, reader)))
+                        value_readers.iter().any(|reader| {
+                            body(function).any(|text| mentions_identifier(text, reader))
+                        })
                     })
             })
             .collect();
@@ -294,8 +294,7 @@ pub(super) fn python_self_container_reader_gap(
         if !mentioned.is_empty() {
             // A size-only read confirms the edit only when the edit can
             // change the size; otherwise it is the gap this gate reports.
-            if !cardinality_preserving
-                || !mentioned.iter().all(|reader| size_only.contains(reader))
+            if !cardinality_preserving || !mentioned.iter().all(|reader| size_only.contains(reader))
             {
                 return None;
             }
