@@ -3161,11 +3161,11 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
     }
 
     /// #16574: deterministic poll-loop proof. Six scripted running responses
-    /// followed by exit must request the backoff schedule 1, 2, 4, 8, 16 and
-    /// 32 ms, with no elapsed-time assertion and no real child scheduler or
-    /// spawn time in the oracle. The pre-#5348 fixed 50 ms wait either records
-    /// 50 ms first or bypasses this injected sleeper entirely, so it fails the
-    /// exact sequence.
+    /// followed by exit under a deadline must request the backoff schedule 1,
+    /// 2, 4, 8, 16 and 32 ms, with no elapsed-time assertion and no real child
+    /// scheduler or spawn time in the oracle. The pre-#5348 fixed 50 ms wait
+    /// either records 50 ms first or bypasses this injected sleeper entirely,
+    /// so it fails the exact sequence.
     #[test]
     fn poll_child_requests_backoff_delays_for_a_scripted_running_then_exited_child()
     -> Result<(), String> {
@@ -3174,7 +3174,7 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         let mut requested = Vec::new();
         let wait = poll_child_with_limit_and_sleep(
             &mut child,
-            None,
+            Some(Duration::from_mins(2)),
             "scripted-running-then-exited-child",
             None,
             |delay| requested.push(delay),
