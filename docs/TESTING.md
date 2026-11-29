@@ -403,7 +403,9 @@ be paid down in scoped PRs rather than copied into new tests.
 ## VS Code Extension Tests
 
 The VS Code extension smoke tests run inside a real VS Code instance through
-`@vscode/test-electron`:
+`@vscode/test-electron`. Use Node 24 or later and npm 11 or later; the editor
+package pins `npm@11.21.3` through `packageManager`, and `corepack enable npm`
+makes plain `npm ci` use that pin:
 
 ```bash
 cd editors/vscode

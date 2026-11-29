@@ -35,6 +35,8 @@ jobs:
           cache-dependency-path: editors/vscode/package-lock.json
       - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
 
+      - name: Activate the pinned npm package manager
+        run: corepack enable npm
       - run: npm ci
       - run: sudo apt-get update && sudo apt-get install -y xvfb
       # Source observations and one native host smoke precede RIPR/xtask builds.

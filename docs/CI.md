@@ -1469,6 +1469,7 @@ The VS Code workflow currently runs:
 
 ```bash
 cd editors/vscode
+corepack enable npm
 npm ci
 npm run compile
 npm run package
@@ -1479,9 +1480,11 @@ The extension e2e (`vscode-e2e.yml`) runs as a job of an admitted `merge-ready` 
 
 The `test:e2e` step launches a headless VS Code instance via `@vscode/test-electron`, activates the extension in a fixture Rust workspace, and runs the smoke test suite. `xvfb-run` provides the virtual display required on Linux CI runners. The runner pins host user-data at `target/ripr/vscode-test-user-data` (logs under `logs/`). If the host fails — including before Mocha starts — it copies a size-capped, redacted log subset into `target/ripr/vscode-test-host-diagnostics/`. The vscode job uploads that directory only on `failure()`, with 5-day retention. Diagnostic collection cannot change the original test exit status and is not a root-cause fix.
 
-The VS Code extension build and extension publish workflows use Node 24. This
-is separate from the VS Code extension-host compatibility declared in
-`editors/vscode/package.json`.
+The VS Code extension build and extension publish workflows use Node 24. The
+reusable editor smoke proof also enables the extension package's pinned npm
+package manager before its explicit `npm ci`; the minimum source-build contract
+is Node 24 or later and npm 11 or later. This is separate from the VS Code
+extension-host compatibility declared in `editors/vscode/package.json`.
 
 The coverage workflow currently runs:
 
