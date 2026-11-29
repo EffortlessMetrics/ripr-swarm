@@ -739,6 +739,34 @@ impl ClassifiedProbeEvidence {
         } else {
             infect
         };
+        // #16524: a changed line inside one `if` branch runs only when the
+        // call selects that branch. When every related test's owner calls
+        // fold every condition on the path away from the line, the test runs
+        // the old and the new owner alike, whatever it asserts.
+        let infect = if infect.state == StageState::Yes
+            && context.workspace_complete
+            && !owner_has_other_callers
+            && !assertion_macros_rebound
+            && context.owner_sole_change.is_some()
+            && let Some(owner) = context.owner_fn
+            && !context.related_tests.is_empty()
+            && context.related_tests.iter().all(|(test, reason)| {
+                *reason == RelationReason::DirectOwnerCall
+                    && crate::analysis::test_grip_evidence::changed_line_reached(
+                        owner,
+                        context.probe.location.line,
+                        test,
+                        context.index,
+                    ) == Some(false)
+            }) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "Every related test calls the owner with arguments that select another branch than the changed line",
+            )
+        } else {
+            infect
+        };
 
         // #10980: when the whole-test contradiction withheld EVERY credited
         // activation path that establishes reach (#7007), the stage

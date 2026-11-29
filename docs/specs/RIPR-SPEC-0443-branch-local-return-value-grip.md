@@ -346,6 +346,46 @@ spelled through the package's own library path) and
 file declares a module with the library's name) pin the own-crate spelling
 there too.
 
+## Amendment (#16524): a call that takes the other branch does not infect a changed line
+
+`ripr check` read a changed literal field inside one `if` branch
+(`Point { x: dx, y: 0 }` to `y: 1` under `if dx > 0`) as `exposed`, for both
+its `field_construction` and its `return_value` finding, from a test whose
+only call `origin_shift(-1)` takes the `else` branch. The seam gate above
+already refused that test in the repo seam view; the probe classifier did
+not, so the changed line read as infected and observed.
+
+The infection stage now reads `weak` when every related test is a direct
+owner caller and `changed_line_reached` (`value_contradiction/branch_line.rs`)
+answers that no owner call in it can run the changed line. That holds only
+when all of these do:
+
+- the owner's only changed line is the probe's (`owner_sole_change`), the
+  workspace is complete, the owner has no other caller and no assertion
+  macro is rebound;
+- the owner is a unique free function in the test's own file whose
+  parameters are plain names of primitive integer type;
+- the owner body runs no user code a call could re-enter the owner through:
+  no call but a capitalized constructor, no method call, macro, closure,
+  nested item, index, `?`, `.await`, deref, arithmetic on an operand other
+  than a literal, a parameter or a constant, and no pattern that rebinds a
+  parameter's name;
+- every value the owner builds is `Some`/`Ok`/`Err` or a non-generic struct
+  of that file with primitive fields and only standard derives, and the file
+  implements no trait by hand and declares no macro, so equality, clone and
+  drop of the result run no user code;
+- the test holds only `let` statements and `assert!`/`assert_eq!`/
+  `assert_ne!` calls, and every call in it is a bare owner call with one
+  integer literal per parameter that fits the parameter's type;
+- `BranchIndex::line_reached` places the changed line in exactly one arm of
+  every `if` whose arms hold it, after that `if`'s condition and on no line
+  the other arm shares, and each call's literals fold a condition on that
+  path away from the line.
+
+Any shape outside these keeps today's reading. A call whose literals take the
+changed branch, a second call or test that does, or an argument the reader
+cannot fold leaves the finding `exposed`.
+
 ## Test Mapping
 
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::branch_local_return_value_seam_is_not_strongly_gripped_by_an_else_branch_test`
@@ -396,6 +436,12 @@ there too.
 - `crates/ripr/tests/computed_return_tail_crate_qualified.rs::an_explicit_library_name_is_the_spelling_that_counts`
 - `crates/ripr/tests/computed_return_tail_crate_qualified.rs::an_expected_name_bound_twice_resolves_to_the_binding_in_scope`
 - `crates/ripr/tests/computed_return_tail_crate_qualified.rs::a_let_bound_qualified_call_reads_like_the_bare_let_bound_call`
+- `crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_other_branch_does_not_confirm_the_changed_literal`
+- `crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_changed_branch_stays_exposed`
+- `crates/ripr/tests/changed_line_branch_16524.rs::an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path`
+- `crates/ripr/tests/changed_line_branch_16524.rs::an_argument_the_reader_cannot_fold_keeps_todays_credit`
+- `crates/ripr/tests/changed_line_branch_16524.rs::code_that_may_reenter_the_owner_keeps_todays_credit`
+- `crates/ripr/tests/changed_line_branch_16524.rs::a_line_the_reader_cannot_place_in_one_arm_keeps_todays_credit`
 
 ## Implementation Mapping
 
@@ -415,6 +461,10 @@ there too.
 - `crates/ripr/src/analysis/classifier/evidence.rs`: the `reached_tail_pin`
   admission; `crates/ripr/src/analysis/classify/reveal.rs`: its use in
   observation confirmation.
+- `crates/ripr/src/analysis/test_grip_evidence/value_contradiction/branch_line.rs`:
+  `changed_line_reached` (#16524); `branch_index.rs`: `BranchIndex::line_reached`;
+  `crates/ripr/src/analysis/classifier/evidence.rs`: the infection-stage
+  withhold that reads it.
 
 ## Metrics
 
