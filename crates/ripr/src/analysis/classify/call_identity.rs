@@ -192,10 +192,11 @@ pub(crate) struct CallIdentityMemos {
     /// from a crate outside the workspace. The answer depends on the file's
     /// syntax alone, so the per-(probe, test) receiver check reads it once.
     external_imports: Mutex<BTreeMap<(std::path::PathBuf, String), bool>>,
-    /// Per (owner file, owner module, owner name, test directory): the
-    /// re-exports of the owner through other members' roots (#15911). The
-    /// answer reads manifests and one root file per member, none of which
-    /// depend on the test beyond its package.
+    /// Per (owner file, owner module, owner name, test directory, whether
+    /// the test file is an integration-test root): the re-exports of the
+    /// owner through other members' roots (#15911). The answer reads
+    /// manifests and one root file per member, none of which depend on the
+    /// test beyond its package and that class.
     member_reexports: Mutex<BTreeMap<MemberReexportKey, Arc<MemberReexports>>>,
     /// Per (owner, test, source), the item bindings read from the test body
     /// (#13868). The tree walk depends on the body text, the owner name and
@@ -881,6 +882,8 @@ pub(crate) struct MemberReexports {
     /// Members whose root re-exports the owner itself under its own name
     /// (`pub use owner_crate::module::owner;`), with the owner's module.
     items: Vec<(String, Vec<String>)>,
+    /// The owner's own module, when it is established.
+    owner_module: Option<Vec<String>>,
 }
 
 impl MemberReexports {
@@ -892,7 +895,7 @@ impl MemberReexports {
             .filter(|prefix| {
                 !prefix
                     .first()
-                    .is_some_and(|member| crate_name_rebound(scope, member))
+                    .is_some_and(|member| member_rebound(scope, member))
             })
             .map(|prefix| path[prefix.len()..].to_vec())
     }
@@ -905,9 +908,38 @@ impl MemberReexports {
         };
         self.items
             .iter()
-            .find(|(name, _)| name == member && !crate_name_rebound(scope, member))
+            .find(|(name, _)| name == member && !member_rebound(scope, member))
             .map(|(_, module)| module.clone())
     }
+
+    /// Whether an import whose module path is `module` reaches the owner's
+    /// own module through a re-export: the member's item re-export, or its
+    /// crate re-export followed by exactly the owner's module. A path that
+    /// enters the owner's crate and ends in another module is not the owner.
+    fn import_names_owner(&self, module: &[String], scope: &NameScope) -> bool {
+        self.item_module(module, scope).is_some()
+            || self
+                .crate_module(module, scope)
+                .is_some_and(|found| self.owner_module.as_deref() == Some(found.as_slice()))
+    }
+}
+
+/// Whether `scope` binds `member` to something other than the member crate:
+/// a rebinding as [`crate_name_rebound`] reads it, or a `mod` of that name,
+/// which shadows the dependency for every path spelled in the scope.
+fn member_rebound(scope: &NameScope, member: &str) -> bool {
+    crate_name_rebound(scope, member) || scope.child_modules.contains(member)
+}
+
+/// Whether any walked scope rebinds the first segment of `path`. An import
+/// inside a function body reads a `mod` its enclosing module declares.
+fn first_segment_rebound(scopes: &NameScopes, path: &[String]) -> bool {
+    path.first().is_some_and(|member| {
+        scopes
+            .scopes
+            .iter()
+            .any(|scope| member_rebound(scope, member))
+    })
 }
 
 impl OwnerCallIdentity {
@@ -1304,7 +1336,12 @@ impl OwnerCallIdentity {
                                 // re-export of the owner (#15911).
                                 self.matches_module(
                                     use_target(module, base, &import_scope, crate_names).or_else(
-                                        || crate_names.reexports.item_module(module, &import_scope),
+                                        || {
+                                            crate_names
+                                                .reexports
+                                                .item_module(module, &import_scope)
+                                                .filter(|_| !first_segment_rebound(scopes, module))
+                                        },
                                     ),
                                 )
                             }
@@ -1470,7 +1507,7 @@ impl OwnerCallIdentity {
             let unbound = scopes
                 .scopes
                 .iter()
-                .all(|scope| !crate_name_rebound(scope, first));
+                .all(|scope| !member_rebound(scope, first));
             scopes
                 .scopes
                 .first()
@@ -3459,7 +3496,7 @@ pub(in crate::analysis) fn production_text_calls_owner(
 }
 
 /// Memo key for [`member_reexports`].
-type MemberReexportKey = (PathBuf, Option<Vec<String>>, String, PathBuf);
+type MemberReexportKey = (PathBuf, Option<Vec<String>>, String, PathBuf, bool);
 
 /// The re-exports of the owner through the library roots of other workspace
 /// members that `test`'s crate imports (#15911). Empty unless the owner's
@@ -3477,6 +3514,7 @@ fn member_reexports(
         owner_module.map(<[String]>::to_vec),
         owner_name.to_string(),
         test.file.parent().unwrap_or(Path::new("")).to_path_buf(),
+        integration_test_root(index, &test.file),
     );
     let memo = &index.call_identity_memos.member_reexports;
     if let Some(known) = memo.lock().ok().and_then(|memo| memo.get(&key).cloned()) {
@@ -3503,7 +3541,10 @@ fn read_member_reexports(
     let test_package = package_key_in(index, &test.file);
     let unit_test = !integration_test_root(index, &test.file);
     let name = owner_name.trim_start_matches("r#");
-    let mut found = MemberReexports::default();
+    let mut found = MemberReexports {
+        owner_module: owner_module.map(<[String]>::to_vec),
+        ..MemberReexports::default()
+    };
     for library in index.member_crates.library_root_files()? {
         if library == owner_root {
             continue;
@@ -3576,7 +3617,7 @@ fn root_reexports(source: &str, owner_as: &str, name: &str) -> Option<RootReexpo
             ast::Item::Module(module)
                 if module
                     .name()
-                    .is_some_and(|module| module.text() == owner_as) =>
+                    .is_some_and(|module| module.text().trim_start_matches("r#") == owner_as) =>
             {
                 return None;
             }
@@ -4141,8 +4182,8 @@ pub(super) fn name_bound_outside_owner_crate(
         // names the owner (#15911).
         if matches!(binding, UseBinding::Path(_))
             && path.split_last().is_some_and(|(_, module)| {
-                reexports.crate_module(module, scope).is_some()
-                    || reexports.item_module(module, scope).is_some()
+                reexports.import_names_owner(module, scope)
+                    && !first_segment_rebound(scopes, module)
             })
         {
             return false;

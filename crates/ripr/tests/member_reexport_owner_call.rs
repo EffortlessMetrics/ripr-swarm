@@ -131,9 +131,15 @@ impl Repo {
 
     /// The `ripr check` screen against `main`.
     fn check(&self) -> Result<String, String> {
+        self.check_with(&[])
+    }
+
+    /// The `ripr check` screen against `main`, with `extra` arguments.
+    fn check_with(&self, extra: &[&str]) -> Result<String, String> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
             .args(["check", "--base", "main"])
+            .args(extra)
             .output()
             .map_err(|e| e.to_string())?;
         Ok(text(&output))
@@ -258,6 +264,13 @@ fn a_member_item_of_the_same_name_is_not_the_owner() -> Result<(), String> {
         ),
     )?;
     not_noticed(
+        "raw-spelled module named as the dependency",
+        &Case::new(
+            "mod r#pricing_core {\n    pub fn discount(total: u32) -> u32 {\n        total\n    }\n}\npub use pricing_core::discount;\n",
+            &test_file("", ITEM_CALL),
+        ),
+    )?;
+    not_noticed(
         "own function",
         &Case::new(
             "pub fn discount(total: u32) -> u32 {\n    total\n}\n",
@@ -323,7 +336,166 @@ fn a_test_module_named_as_the_member_is_not_the_member() -> Result<(), String> {
                 ITEM_CALL,
             ),
         ),
+    )?;
+    // The module re-exports another function under the owner's name, so no
+    // same-named definition in the test file settles it.
+    const ALIAS_MODULE: &str = "pub fn alternate(n: u32) -> u32 {\n    n\n}\nmod facade {\n    pub use crate::alternate as discount;\n    pub mod pricing {\n        pub use crate::alternate as discount;\n    }\n}\n";
+    not_noticed(
+        "test module, imported item",
+        &Case::new(
+            FACADE_ITEM,
+            &test_file(
+                &format!("{ALIAS_MODULE}use facade::discount;\n"),
+                "discount(100)",
+            ),
+        ),
+    )?;
+    not_noticed(
+        "test module, item imported in the test body",
+        &Case::new(
+            FACADE_ITEM,
+            &format!(
+                "{ALIAS_MODULE}\n#[test]\nfn boundary() {{\n    use facade::discount;\n    assert_eq!(discount(100), 100);\n}}\n"
+            ),
+        ),
+    )?;
+    not_noticed(
+        "test module, imported through the crate name",
+        &Case::new(
+            FACADE_CRATE,
+            &test_file(
+                &format!("{ALIAS_MODULE}use facade::pricing::discount;\n"),
+                "discount(100)",
+            ),
+        ),
+    )?;
+    not_noticed(
+        "test module, qualified through the crate name",
+        &Case::new(FACADE_CRATE, &test_file(ALIAS_MODULE, CRATE_CALL)),
     )
+}
+
+/// A crate re-export says which crate a path enters, not which function it
+/// ends at: `alt::discount` is the owner crate's `other` under another name.
+#[test]
+fn a_crate_reexport_path_into_another_module_is_not_the_owner() -> Result<(), String> {
+    let core = |body: &str| {
+        format!(
+            "{body}pub fn other(total: u32) -> u32 {{\n    total\n}}\npub mod alt {{\n    pub use super::other as discount;\n}}\n"
+        )
+    };
+    for (name, test) in [
+        (
+            "imported",
+            test_file("use facade::pricing::alt::discount;\n", "discount(100)"),
+        ),
+        (
+            "qualified",
+            test_file("", "facade::pricing::alt::discount(100)"),
+        ),
+    ] {
+        let mut case =
+            Case::new(FACADE_CRATE, &test).with("libs/pricing-core/src/lib.rs", &core(CORE_OLD));
+        case.changed = core(CORE_NEW);
+        not_noticed(name, &case)?;
+    }
+    Ok(())
+}
+
+/// The test's package depends on the member alone: the member's re-export
+/// is its only route to the owner.
+#[test]
+fn a_package_that_depends_on_the_member_alone_is_noticed() -> Result<(), String> {
+    const MEMBER_ONLY: &str = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"libs/pricing-core\", \"libs/facade\"]\n\n[dependencies]\nfacade = { path = \"libs/facade\" }\n";
+    noticed(
+        "item",
+        &Case::new(FACADE_ITEM, &test_file("", ITEM_CALL)).with("Cargo.toml", MEMBER_ONLY),
+    )?;
+    noticed(
+        "imported item",
+        &Case::new(
+            FACADE_ITEM,
+            &test_file("use facade::discount;\n", "discount(100)"),
+        )
+        .with("Cargo.toml", MEMBER_ONLY),
+    )?;
+    noticed(
+        "crate",
+        &Case::new(FACADE_CRATE, &test_file("", CRATE_CALL)).with("Cargo.toml", MEMBER_ONLY),
+    )
+}
+
+/// The re-exporting member is the test's own package: an integration test,
+/// and a module file beside it, both name that library by its crate name.
+#[test]
+fn an_integration_test_of_the_reexporting_package_is_noticed() -> Result<(), String> {
+    const OWN_LIB: &str = "pub use pricing_core::discount;\n";
+    noticed(
+        "root",
+        &Case::new(FACADE_ITEM, &test_file("", "shop::discount(100)")).with("src/lib.rs", OWN_LIB),
+    )?;
+    noticed(
+        "module file",
+        &Case::new(FACADE_ITEM, "mod cases;\n")
+            .with("src/lib.rs", OWN_LIB)
+            .with("tests/cases.rs", &test_file("", "shop::discount(100)")),
+    )
+}
+
+/// An import the build leaves out binds nothing: the glob beside it
+/// supplies the test's own function.
+#[test]
+fn a_disabled_import_of_the_reexport_grants_nothing() -> Result<(), String> {
+    not_noticed(
+        "cfg-disabled import",
+        &Case::new(
+            FACADE_ITEM,
+            &test_file(
+                "mod local {\n    pub fn discount(total: u32) -> u32 {\n        total\n    }\n}\n#[cfg(any())]\nuse facade::discount;\nuse local::*;\n",
+                "discount(100)",
+            ),
+        ),
+    )
+}
+
+/// Committed-history mode reads the committed tree: an uncommitted edit that
+/// retargets the member's dependency at the owner does not credit a test
+/// whose committed call reaches another crate.
+#[test]
+fn an_uncommitted_dependency_retarget_grants_nothing_in_committed_mode() -> Result<(), String> {
+    const ROOT: &str = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"libs/pricing-core\", \"libs/facade\", \"libs/decoy\"]\n\n[dependencies]\nfacade = { path = \"libs/facade\" }\n";
+    let facade_toml = |package: &str| {
+        format!(
+            "[package]\nname = \"facade\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\npricing_api = {{ package = \"{package}\", path = \"../{package}\" }}\n"
+        )
+    };
+    let case = Case::new(
+        "pub use pricing_api::discount;\n",
+        &test_file("", ITEM_CALL),
+    )
+    .with("Cargo.toml", ROOT)
+    .with("libs/facade/Cargo.toml", &facade_toml("decoy"))
+    .with(
+        "libs/decoy/Cargo.toml",
+        "[package]\nname = \"decoy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .with(
+        "libs/decoy/src/lib.rs",
+        "pub fn discount(total: u32) -> u32 {\n    total\n}\n",
+    );
+    let repo = Repo::create(&case)?;
+    repo.write("libs/facade/Cargo.toml", &facade_toml("pricing-core"))?;
+    let check = repo.check_with(&["--committed"])?;
+    if !check.contains("Changed behavior: total >= 100") {
+        return Err(format!(
+            "the finding must be the changed comparison:\n{check}"
+        ));
+    }
+    if check.contains(NOT_NOTICED) {
+        Ok(())
+    } else {
+        Err(format!("the change must not read as noticed:\n{check}"))
+    }
 }
 
 /// A second hop is never followed: `outer` re-exports `facade`'s re-export.

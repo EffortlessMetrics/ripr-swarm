@@ -4390,7 +4390,11 @@ grants nothing when it cannot be that narrow: a root holding any glob `use`, an
 a `cfg`-gated, `::`-anchored or restricted-visibility `use`; an item leaf that
 is renamed; a name more than one `use` binds; a glob import of the member in
 the test; and a re-export that reaches the owner through a second member. Those
-keep the earlier reading. Tests: `crates/ripr/tests/member_reexport_owner_call.rs`.
+keep the earlier reading. In the test, a `mod` or rebinding of the member's name
+in any enclosing scope makes the path that module's, never the member's, and an
+imported path through a crate re-export names the owner only when the rest of
+the path is exactly the owner's module. A unit test inside the re-exporting
+package's own targets is not read through that package's library. Tests: `crates/ripr/tests/member_reexport_owner_call.rs`.
 
 Bare calls also consult memoized local pattern-binding facts at the captured
 call's file-absolute line. A local function pointer, closure, uninitialized
