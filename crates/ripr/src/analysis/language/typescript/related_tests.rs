@@ -3230,6 +3230,19 @@ pub(crate) fn reexport_owner_call_locals<'t>(
             if !contains_call_name(&test.body_text, local) {
                 return false;
             }
+            // Establish the re-export target before asking for binding facts:
+            // unrelated calls such as expect(...) otherwise build a shadow index
+            // even though their import cannot reach this owner (#10925).
+            if !reexport_index.resolve_to_owner(
+                test,
+                &import.source,
+                imported_name,
+                owner,
+                alias_map,
+                workspace_root,
+            ) {
+                return false;
+            }
             // Shadow guard (#4102): a test-body declaration of the local name
             // reaches the shadow, not the re-exported owner.
             // A body-local destructuring that names the local (`const { d }
@@ -3246,14 +3259,7 @@ pub(crate) fn reexport_owner_call_locals<'t>(
             if enclosing_scope_shadows(test, local) {
                 return false;
             }
-            reexport_index.resolve_to_owner(
-                test,
-                &import.source,
-                imported_name,
-                owner,
-                alias_map,
-                workspace_root,
-            )
+            true
         })
         .map(|import| import.local.as_str())
         .collect()
