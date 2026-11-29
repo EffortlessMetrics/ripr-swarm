@@ -115,6 +115,42 @@ fn markdown_path_limitation_spells_line_breaks_in_path_detail_and_recovery() -> 
     Ok(())
 }
 
+/// #16494: the bounded generated-file listing is prose even when carried in
+/// a JSON detail string; the dedicated structured path array stays raw.
+#[test]
+fn generated_skip_detail_spells_line_breaks_in_path_listing() -> Result<(), String> {
+    const HOSTILE_PATH: &str = "src/x\n```\necho forged\n.rs";
+    const ESCAPED_PATH: &str = "src/x\\n```\\necho forged\\n.rs";
+
+    let skip = GeneratedRustSkip::from_parts(
+        vec![std::path::PathBuf::from(HOSTILE_PATH)],
+        Vec::new(),
+        Vec::new(),
+    )
+    .ok_or("the generated-file fixture must produce a disclosure")?;
+    let json = render_repo_exposure_json_with_generated_skip(&[], None, None, None, Some(&skip));
+    let structured: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    let limitation = &structured["limitations"][0];
+    let detail = limitation["detail"]
+        .as_str()
+        .ok_or("the generated-file limitation must carry a detail string")?;
+
+    assert!(
+        detail.lines().all(|line| line != "echo forged"),
+        "the path tail is a line of its own in the prose detail\n{detail}"
+    );
+    assert!(
+        detail.contains(ESCAPED_PATH),
+        "the prose detail must spell the generated path on one line\n{detail}"
+    );
+    assert_eq!(
+        limitation["skipped_files"][0], HOSTILE_PATH,
+        "the structured path field keeps the raw name"
+    );
+    Ok(())
+}
+
 /// #16494: the Markdown parse-limit listing is prose too; a declined file's
 /// line-break name stays inside that one listing line.
 #[test]
