@@ -104,6 +104,7 @@ fn finding(related_tests: Vec<RelatedTest>, evidence: &[&str]) -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 

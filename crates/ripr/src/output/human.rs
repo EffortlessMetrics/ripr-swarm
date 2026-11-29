@@ -1405,7 +1405,14 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
         .findings
         .iter()
         .any(|finding| finding.related_tests_total() > finding.related_tests.len());
-    let related_tests_count = if !any_packed {
+    let related_tests_count = if !any_packed
+        && retained_related_tests > 0
+        && no_path_note::all_rows_lack_call_path(output)
+    {
+        format!(
+            "{retained_related_tests} related test(s) with no established call path to the changed code"
+        )
+    } else if !any_packed {
         format!("{retained_related_tests} statically linked related test(s)")
     } else {
         let rows = if output.findings.len() == 1 {
@@ -1691,7 +1698,14 @@ fn enable_snippet_advisories(
 
 fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
     let enabled_line = preview_enablement_toml(output, config);
-    format!("\nTo enable, add to ripr.toml:\n\n[languages]\n{enabled_line}\n")
+    // ripr.toml already writes a `[languages]` table: a second one is
+    // invalid TOML, so the hint names the line to set instead of a block to
+    // add (#15989).
+    if crate::config::languages_table_is_written(config) {
+        format!("\nTo enable, set this line under `[languages]` in ripr.toml:\n\n{enabled_line}\n")
+    } else {
+        format!("\nTo enable, add to ripr.toml:\n\n[languages]\n{enabled_line}\n")
+    }
 }
 
 /// The `--root` hint for a not-enabled Python advisory at a monorepo root
@@ -1998,6 +2012,7 @@ mod evidence_lines;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;
+mod no_path_note;
 mod sections;
 mod shared;
 mod triage;
@@ -10787,6 +10802,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -10837,6 +10853,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 

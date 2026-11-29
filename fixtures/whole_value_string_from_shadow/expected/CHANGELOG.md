@@ -442,3 +442,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — whole_value_string_from_shadow (34)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless whole_value_string_from_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`

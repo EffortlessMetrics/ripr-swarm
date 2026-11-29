@@ -337,34 +337,149 @@ pub(super) fn type_scope_is_clear(
         || file_declares_value_named(test, source, impl_type, index))
 }
 
-/// [`declares_value_named`] over the test file's masked source. A file whose
-/// raw text has no candidate declaration is answered without masking, and
-/// the masked copy is the file snapshot's memoized one (the same copy
-/// `test_module_shadows_type` reads), so no reading re-masks a large test
-/// file on every check (#12947).
+/// Whether the test file binds `name` as a value: [`declares_value_named`]
+/// over its masked source, or a pattern binder ([`binds_pattern_named`]). A
+/// file whose raw text has no candidate declaration skips the keyword reading
+/// without masking, and the masked copy and the pattern binders are the file
+/// snapshot's memoized ones (the masked copy is the one
+/// `test_module_shadows_type` reads), so no reading re-masks or re-walks a
+/// large test file on every check (#12947).
 fn file_declares_value_named(
     test: &TestSummary,
     source: &str,
     name: &str,
     index: &RustIndex,
 ) -> bool {
-    if !may_declare_value_named(source, name) {
+    if name.is_empty() || !source.contains(name) {
         return false;
     }
     // A caller supplying different source bytes must never borrow the
     // indexed snapshot.
-    let snapshot = index
+    let indexed = index
         .files()
         .get(&test.file)
         .filter(|facts| std::ptr::eq(facts.source.as_ref(), source))
         .and_then(|_| index.source_syntax.get(index, &test.file));
-    match snapshot {
-        Some(snapshot) => declares_value_named(
-            snapshot.masked_source(|| mask_comments_and_strings(source)),
-            name,
-        ),
-        None => declares_value_named(&mask_comments_and_strings(source), name),
+    let unindexed;
+    let snapshot: &crate::analysis::syntax::SourceSnapshot = match &indexed {
+        Some(snapshot) => snapshot,
+        None => {
+            unindexed = crate::analysis::syntax::SourceSnapshot::new(source);
+            &unindexed
+        }
+    };
+    let masked = || snapshot.masked_source(|| mask_comments_and_strings(source));
+    (may_declare_value_named(source, name) && declares_value_named(masked(), name))
+        || binds_pattern_named(snapshot.pattern_binders(), masked(), name)
+}
+
+/// Whether a pattern may bind `name` as a local value somewhere in the file
+/// (#15801). A braced struct lives only in the type namespace, so a closure
+/// or function parameter, a `for`, `match`, `if let` or `while let` binding,
+/// or a `let` pattern such as `let (a, Name)` or `let ref Name` can carry its
+/// name, and `Name(..)` in that scope then calls the local value.
+///
+/// Parsed code is read exactly: any identifier pattern of that name refuses.
+/// Macro arguments stay tokens, so a binder there is read from the text
+/// ([`binder_like_use`]), as is the whole file when it has no clean parse.
+/// The textual reading is skipped when the file declares a tuple or unit
+/// struct of the name: that struct owns the value name wherever the type is
+/// in scope (a binder of the name is then a compile error), and a unit
+/// struct's bare value (`assert_eq!(a, Name)`) must not read as a binder.
+/// Over-refusal only withholds the relation.
+fn binds_pattern_named(
+    binders: Option<&crate::analysis::syntax::PatternBinders>,
+    masked: &str,
+    name: &str,
+) -> bool {
+    if binders.is_some_and(|binders| binders.names.contains(name)) {
+        return true;
     }
+    if declares_value_struct(masked, name) {
+        return false;
+    }
+    masked.match_indices(name).any(|(at, _)| {
+        binders.is_none_or(|binders| {
+            let after = binders
+                .macro_ranges
+                .partition_point(|range| range.end <= at);
+            binders
+                .macro_ranges
+                .get(after)
+                .is_some_and(|range| range.start <= at)
+        }) && binder_like_use(masked, at, name)
+    })
+}
+
+/// Whether the masked source declares `struct name(..)` or `struct name;`,
+/// whose constructor or value owns `name` in the value namespace.
+fn declares_value_struct(masked: &str, name: &str) -> bool {
+    masked.match_indices(name).any(|(at, _)| {
+        ident_boundary(masked, at, at + name.len())
+            && masked[..at]
+                .strip_suffix("r#")
+                .unwrap_or(&masked[..at])
+                .trim_end()
+                .strip_suffix("struct")
+                .is_some_and(|head| !head.bytes().last().is_some_and(is_ident_byte))
+            && masked[at + name.len()..]
+                .trim_start()
+                .starts_with(['(', ';'])
+    })
+}
+
+/// Whether the whole-word `name` at `at` in masked text sits where a pattern
+/// could bind it: it is not the head of a call, literal, path, macro or
+/// generic (`Name(`, `Name {`, `Name::`, `Name!`, `Name<`), a field base
+/// (`Name.`) or a generic argument (`.., Name>`), and it follows `|`, `,`,
+/// `(`, `[`, `{`, `&`, `mut`, `ref`, `for` or `let`, is a braced `field: Name`
+/// before `}` or `,`, or is followed by `@`. This
+/// is a superset of the binder shapes a macro argument can hold (`|Name|`,
+/// `|a, Name: T|`, `Some(Name) =>`, `for Name in`, `(a, Name)`, `[Name, ..]`,
+/// `ref Name`, `mut Name`, `Name @ ..`); it also takes a bare value or type
+/// use in the same position, which only over-refuses.
+fn binder_like_use(masked: &str, at: usize, name: &str) -> bool {
+    if !ident_boundary(masked, at, at + name.len()) {
+        return false;
+    }
+    let after = masked[at + name.len()..].trim_start();
+    if after.starts_with('@') {
+        return true;
+    }
+    if after.starts_with(['(', '{', '!', '<', '.', '>']) || after.starts_with("::") {
+        return false;
+    }
+    let before = masked[..at].strip_suffix("r#").unwrap_or(&masked[..at]);
+    let before = before.trim_end();
+    before.ends_with(['|', ',', '(', '[', '&', '{'])
+        || ["mut", "ref", "for", "let"].iter().any(|keyword| {
+            before
+                .strip_suffix(keyword)
+                .is_some_and(|head| !head.bytes().last().is_some_and(is_ident_byte))
+        })
+        || (before.ends_with(':')
+            && !before.ends_with("::")
+            && after.starts_with(['}', ','])
+            && innermost_open_bracket(before) == Some('{'))
+}
+
+/// The bracket still open at the end of `text`, if any. A `field: Name`
+/// inside braces may be a struct pattern's binder; inside parentheses or
+/// after a closure's `|` it is a type annotation.
+fn innermost_open_bracket(text: &str) -> Option<char> {
+    let mut depth = 0usize;
+    text.chars().rev().find(|ch| match ch {
+        ')' | ']' | '}' => {
+            depth += 1;
+            false
+        }
+        '(' | '[' | '{' if depth == 0 => true,
+        '(' | '[' | '{' => {
+            depth -= 1;
+            false
+        }
+        _ => false,
+    })
 }
 
 /// Keywords that bind `name` in the value namespace right before it: a `fn`,
@@ -1163,6 +1278,12 @@ mod tests {
         assert!(!declares_value_named("let Key(v) = k;", "Key"));
         assert!(!declares_value_named("if let Key(v) = k {}", "Key"));
         assert!(!declares_value_named("let Key { v } = k;", "Key"));
+        assert!(!declares_value_named("if let Key::Fast = k {}", "Key"));
+        assert!(!declares_value_named(
+            "while let Key::Fast = next() {}",
+            "Key"
+        ));
+        assert!(!declares_value_named("let Key::Only = k;", "Key"));
         assert!(!declares_value_named("if let Key::Circle(r) = k {}", "Key"));
         assert!(!declares_value_named(
             "let Key::A = k else { return };",
@@ -1191,5 +1312,145 @@ mod tests {
             "Key"
         ));
         assert!(!may_declare_value_named("fn make() {}", "Key"));
+    }
+
+    /// The production reading of one file's text: its pattern binders and
+    /// masked source, as `file_declares_value_named` hands them over.
+    fn pattern_binds(source: &str, name: &str) -> bool {
+        let snapshot = crate::analysis::syntax::SourceSnapshot::new(source);
+        binds_pattern_named(
+            snapshot.pattern_binders(),
+            &mask_comments_and_strings(source),
+            name,
+        )
+    }
+
+    #[test]
+    fn a_pattern_binder_of_the_type_name_shadows_its_call_spelling() {
+        // #15801: every binder shape that is not `fn`/`const`/`static`/`let
+        // Name` refuses, in parsed code.
+        for body in [
+            "let f = |Key: fn(i32) -> Other| { let x: T = Key(1).into(); };",
+            "let f = |a: i32, Key| Key(a);",
+            "for Key in makers { let x: T = Key(1).into(); }",
+            "match maker { Key => { let x: T = Key(1).into(); } }",
+            "match maker { Some(Key) => {} None => {} }",
+            "if let Some(Key) = maker { let x: T = Key(1).into(); }",
+            "while let Some(Key) = makers.pop() {}",
+            "let (a, Key) = pair;",
+            "let ref Key = maker;",
+            "let [Key, ..] = makers;",
+            "let Wrap { maker: Key } = wrap;",
+            "let Wrap { Key } = wrap;",
+            "let r#Key @ _ = maker;",
+            "let Some(Key) = maker else { return; };",
+        ] {
+            let source = format!("struct Key {{ v: i32 }}\nfn t() {{\n    {body}\n}}\n");
+            assert!(pattern_binds(&source, "Key"), "binder not read: {body}");
+        }
+        assert!(pattern_binds(
+            "struct Key { v: i32 }\nfn t(Key: fn(i32) -> Other) { Key(1); }\n",
+            "Key"
+        ));
+        // Uses of the type that bind nothing keep the reading.
+        for body in [
+            "let k = Key { v: 1 };",
+            "let k: Key = make();",
+            "let ks: Vec<(i32, Key)> = Vec::new();",
+            "let f: fn(Key) -> Other = convert;",
+            "let Key { v } = k;",
+            "if let Key::Fast = k {}",
+            "if let Some(Key { v }) = maybe {}",
+            "let n = keyed(|k: Key| k.v);",
+            "let x = make::<Key>();",
+            "let key = Key::new(1);",
+        ] {
+            let source = format!("struct Key {{ v: i32 }}\nfn t() {{\n    {body}\n}}\n");
+            assert!(!pattern_binds(&source, "Key"), "over-read: {body}");
+        }
+        // A comment or string naming a binder binds nothing.
+        assert!(!pattern_binds(
+            "struct Key { v: i32 }\nfn t() { let s = \"|Key| 1\"; /* for Key in x */ }\n",
+            "Key"
+        ));
+    }
+
+    #[test]
+    fn a_binder_inside_macro_arguments_is_read_from_the_text() {
+        // Macro arguments are tokens to the parser, so the binder is found
+        // by its position.
+        for body in [
+            "assert_eq!(apply(|Key: fn(i32) -> Other| Key(1)), 2);",
+            "assert_eq!(apply(|a, Key| Key(a)), 2);",
+            "assert!(matches!(maker, Some(Key) if Key(1) == 2));",
+            "check!(for Key in makers { run(Key(1)); });",
+            "check!(let (a, Key) = pair);",
+            "check!(let ref Key = maker);",
+            "check!(|mut Key| Key(1));",
+            "check!(match m { [Key, ..] => 1, _ => 2 });",
+            "check!(match m { Key @ _ => 1 });",
+            "check!(|&Key| Key(1));",
+            "check!(let Wrap { maker: Key } = wrap);",
+            "check!(let Wrap { other, maker: Key, .. } = wrap);",
+            "check!(let Wrap { Key } = wrap);",
+            "check!(match m { Key => 1 });",
+        ] {
+            let source = format!("struct Key {{ v: i32 }}\nfn t() {{\n    {body}\n}}\n");
+            assert!(
+                pattern_binds(&source, "Key"),
+                "macro binder not read: {body}"
+            );
+        }
+        // Heads of a literal, call, path or generic, and a type after `:`,
+        // `->`, `<` or `as`, are no binders.
+        for body in [
+            "assert_eq!(Key { v: 1 }.v, 1);",
+            "assert_eq!(make(1, Key { v: 1 }), 1);",
+            "assert_eq!(Key::new(1).v, 1);",
+            "assert_eq!(apply(|k: Key| k.v), 1);",
+            "assert_eq!(make::<Key>().v, 1);",
+            "assert_eq!(size_of::<Map<u8, Key>>(), 8);",
+            "assert_eq!((|| -> Key { make() })().v, 1);",
+            "assert_eq!(apply(|a: Key, b: Key| a.v + b.v), 2);",
+            "assert_eq!({ let k: Key = make(); k.v }, 1);",
+        ] {
+            let source = format!("struct Key {{ v: i32 }}\nfn t() {{\n    {body}\n}}\n");
+            assert!(!pattern_binds(&source, "Key"), "over-read: {body}");
+        }
+        // An attribute's arguments are no macro arguments.
+        assert!(!pattern_binds(
+            "#[derive(Debug, Key)]\nstruct Key { v: i32 }\n",
+            "Key"
+        ));
+        // A tuple or unit struct owns the value name, so its bare value in
+        // a macro argument is the struct, not a binder.
+        assert!(!pattern_binds(
+            "struct Key;\nfn t() { assert_eq!(make(), Key); }\n",
+            "Key"
+        ));
+        assert!(!pattern_binds(
+            "struct Key(i32);\nfn t() { assert_eq!(wrap(1, Key), Key(1)); }\n",
+            "Key"
+        ));
+        assert!(declares_value_struct("pub struct r#Key (i32);", "Key"));
+        assert!(!declares_value_struct("struct Key { v: i32 }", "Key"));
+        assert!(!declares_value_struct("struct KeyRing(i32);", "Key"));
+        // A parsed identifier pattern still refuses beside such a struct.
+        assert!(pattern_binds(
+            "mod a { pub struct Key(i32); }\nfn t() { let f = |Key: fn(i32) -> i32| Key(1); }\n",
+            "Key"
+        ));
+    }
+
+    #[test]
+    fn a_file_without_a_clean_parse_is_read_from_the_text() {
+        let broken = "struct Key { v: i32 }\nfn t() { let f = |Key: fn(i32) -> Other| Key(1); \n";
+        let snapshot = crate::analysis::syntax::SourceSnapshot::new(broken);
+        assert!(snapshot.pattern_binders().is_none());
+        assert!(pattern_binds(broken, "Key"));
+        assert!(!pattern_binds(
+            "struct Key { v: i32 }\nfn t() { let k: Key = make(); \n",
+            "Key"
+        ));
     }
 }

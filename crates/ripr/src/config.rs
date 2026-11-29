@@ -83,11 +83,12 @@ pub(crate) use python::{
 pub(crate) use toolchain_file::{repository_toolchain_path_pin, toolchain_path_pin_refusal};
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, TYPESCRIPT_PROJECT_MARKERS,
-    TYPESCRIPT_SOURCE_DIR_MARKERS, declared_typescript_handwritten_under,
-    detect_javascript_led_root, detect_typescript_project, is_detectable_package_source_name,
-    is_detectable_typescript_source_name, is_typescript_dir_pruned_from_discovery,
-    javascript_led_manifest_name, javascript_led_source_dir_marker_name,
+    JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, NestedDetectionInput,
+    TYPESCRIPT_PROJECT_MARKERS, TYPESCRIPT_SOURCE_DIR_MARKERS, TYPESCRIPT_WORKSPACE_CONTAINERS,
+    declared_typescript_handwritten_under, detect_javascript_led_root, detect_typescript_project,
+    is_detectable_package_source_name, is_detectable_typescript_source_name,
+    is_typescript_dir_pruned_from_discovery, javascript_led_manifest_name,
+    javascript_led_source_dir_marker_name, nested_typescript_detection_input,
     source_dir_contains_detectable_typescript, typescript_project_marker_name,
     typescript_source_dir_marker_name,
 };
@@ -112,6 +113,7 @@ mod typescript_absent {
     pub(crate) const TYPESCRIPT_SOURCE_DIR_MARKERS: &[&str] = &[];
     pub(crate) const JAVASCRIPT_LED_MANIFESTS: &[&str] = &[];
     pub(crate) const JAVASCRIPT_LED_SOURCE_DIRS: &[&str] = &[];
+    pub(crate) const TYPESCRIPT_WORKSPACE_CONTAINERS: &[&str] = &[];
 
     pub(crate) fn detect_typescript_project(_root: &Path) -> bool {
         false
@@ -152,11 +154,11 @@ mod typescript_absent {
 #[cfg(not(feature = "lang-typescript"))]
 pub(crate) use typescript_absent::{
     JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, TYPESCRIPT_PROJECT_MARKERS,
-    TYPESCRIPT_SOURCE_DIR_MARKERS, detect_javascript_led_root, detect_typescript_project,
-    is_detectable_package_source_name, is_detectable_typescript_source_name,
-    javascript_led_manifest_name, javascript_led_source_dir_marker_name,
-    source_dir_contains_detectable_typescript, typescript_project_marker_name,
-    typescript_source_dir_marker_name,
+    TYPESCRIPT_SOURCE_DIR_MARKERS, TYPESCRIPT_WORKSPACE_CONTAINERS, detect_javascript_led_root,
+    detect_typescript_project, is_detectable_package_source_name,
+    is_detectable_typescript_source_name, javascript_led_manifest_name,
+    javascript_led_source_dir_marker_name, source_dir_contains_detectable_typescript,
+    typescript_project_marker_name, typescript_source_dir_marker_name,
 };
 
 pub(crate) const CONFIG_FILE_NAME: &str = "ripr.toml";
@@ -409,6 +411,30 @@ pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
                 .and_then(|languages| languages.get("enabled"))
                 .is_some()
         })
+}
+
+/// Whether the loaded `ripr.toml` writes a `[languages]` table: an explicit
+/// `enabled` list, or the bare `[languages]` header with other content. A
+/// second `[languages]` header in that file is invalid TOML, so an edit hint
+/// must name a line to set rather than a block to add (#15989). A file that
+/// reaches the table only through a `[languages.<name>]` header has no
+/// `[languages]` header of its own and may still gain one.
+pub(crate) fn languages_table_is_written(config: &RiprConfig) -> bool {
+    languages_enabled_is_explicit(config)
+        || config
+            .source_text()
+            .is_some_and(|text| text.lines().any(line_is_languages_header))
+}
+
+/// Whether `line` is the `[languages]` table header in any spelling TOML
+/// reads as that table: inner whitespace, a quoted key, a trailing comment.
+/// An array-of-tables or dotted header is another table.
+fn line_is_languages_header(line: &str) -> bool {
+    let code = line.split('#').next().unwrap_or(line).trim();
+    code.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .map(str::trim)
+        .is_some_and(|key| matches!(key, "languages" | "\"languages\"" | "'languages'"))
 }
 
 pub(crate) fn load_for_root(root: &Path) -> Result<RiprConfig, String> {

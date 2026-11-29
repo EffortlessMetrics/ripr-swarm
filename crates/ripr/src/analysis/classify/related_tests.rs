@@ -1456,6 +1456,14 @@ fn find_related_tests_with_candidates<'a>(
         {
             continue;
         }
+        // #16078: a test whose every call of the name is spelled through
+        // another crate (`pricing::discount(..)`, `std::thread::sleep(..)`)
+        // runs that crate's function. The call counts as no call of the
+        // owner; every other route relates the test as it would without it.
+        let calls_owner_by_name = calls_owner_by_name
+            && !owner_fn.is_some_and(|owner| {
+                super::call_identity::test_calls_only_name_other_crates(index, owner, test)
+            });
         let calls_owner = (calls_owner_by_name && !owner_is_out_of_reach) || dispatches_to_fmt;
         // #8999: `assert_eq!(a, b)` over two values of the owner's type runs
         // the owner's `PartialEq::eq` with no call fact naming it. A distinct
