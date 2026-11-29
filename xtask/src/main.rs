@@ -14964,6 +14964,13 @@ mod architecture_rule_tests {
             "crates/ripr/src/app/ripr_plus.rs",
             "crates/ripr/src/output/first_pr.rs",
         ];
+        // #15193 moves each owner's tests to its owner-local `tests.rs`, and
+        // the exception follows them there as a plain `!` row. Either layout
+        // keeps the exception off the production owner.
+        let test_file = |path: &str| match path.strip_suffix("/mod.rs") {
+            Some(dir) => format!("{dir}/tests.rs"),
+            None => format!("{}/tests.rs", path.trim_end_matches(".rs")),
+        };
         let records = records
             .into_iter()
             .filter(|record| {
@@ -14975,23 +14982,47 @@ mod architecture_rule_tests {
                     ) || selector
                         .strip_prefix("!cfg(test):")
                         .or_else(|| selector.strip_prefix('!'))
-                        .is_some_and(|path| paths.contains(&path)))
+                        .is_some_and(|path| {
+                            paths.contains(&path) || paths.iter().any(|owner| test_file(owner) == path)
+                        }))
             })
             .collect::<Vec<_>>();
-        let fixture = r#"#[cfg(test)] mod tests {
+        for path in paths {
+            assert!(
+                !records.iter().any(|record| record[0] == format!("!{path}")),
+                "{path} must not hold a whole-file crate::cli exception"
+            );
+        }
+        let inline = r#"#[cfg(test)] mod tests {
             const FIXTURE: &str = "use crate::cli::parse_options;";
             use crate::cli::parse_options;
         }"#;
-        let files = paths.map(|path| (path.to_owned(), fixture.to_owned()));
+        let moved = "const FIXTURE: &str = \"use crate::cli::parse_options;\";\nuse crate::cli::parse_options;\n";
+        let mut files = Vec::new();
+        for path in paths {
+            let scoped = records.iter().any(|record| record[0] == format!("!cfg(test):{path}"));
+            let relocated = records.iter().any(|record| record[0] == format!("!{}", test_file(path)));
+            assert!(scoped != relocated, "{path}: expected exactly one crate::cli test exception");
+            if scoped {
+                files.push((path.to_owned(), inline.to_owned()));
+            } else {
+                files.push((path.to_owned(), "#[cfg(test)]\nmod tests;\n".to_owned()));
+                files.push((test_file(path), moved.to_owned()));
+            }
+        }
         assert_eq!(
             architecture_rule_violations(&records, &files),
             Vec::<String>::new()
         );
 
-        // Same bytes on the same line after the item's closing brace.
-        for (index, path) in paths.iter().enumerate() {
+        // A production import in the owner itself stays denied.
+        for path in paths {
             let mut mixed = files.clone();
-            mixed[index].1.push_str(" use crate::cli::parse_options;");
+            let owner = mixed
+                .iter_mut()
+                .find(|(file, _)| file == path)
+                .ok_or_else(|| format!("{path} missing from the fixture"))?;
+            owner.1.push_str(" use crate::cli::parse_options;");
             let violations = architecture_rule_violations(&records, &mixed);
             assert_eq!(violations.len(), 1, "{path}: {violations:?}");
             assert!(
@@ -15002,9 +15033,9 @@ mod architecture_rule_tests {
             );
         }
 
-        let mut with_sibling = files.to_vec();
+        let mut with_sibling = files.clone();
         let sibling = "crates/ripr/src/output/first_pr/options.rs";
-        with_sibling.push((sibling.to_owned(), fixture.to_owned()));
+        with_sibling.push((sibling.to_owned(), inline.to_owned()));
         let violations = architecture_rule_violations(&records, &with_sibling);
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(violations[0].contains(sibling), "{violations:?}");
