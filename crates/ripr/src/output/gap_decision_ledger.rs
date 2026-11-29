@@ -5938,7 +5938,10 @@ mod tests {
         // downgrades an assignment in an arm no test enters; its weak card
         // names the `months >= 1 and diff < 1000` guard, one more
         // direct-aligned card.
-        if (direct, no_strong, orthogonal, family_selection) != (37, 37, 51, 2) {
+        // #15292: `python_related_test_changed_parameter_keyword` places no
+        // input at `age >= max_age`; its weak card names the boundary, one
+        // more direct-aligned card.
+        if (direct, no_strong, orthogonal, family_selection) != (38, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));
