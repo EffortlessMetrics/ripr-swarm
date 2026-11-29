@@ -211,7 +211,7 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     let narrow_out = src.join("target/ripr/pilot");
     let narrow = pilot(
         &repo,
-        &repo.root,
+        Path::new("/"),
         &["--root".to_string(), repo.path(&src)],
         None,
         &narrow_out,
@@ -385,6 +385,25 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
                     })
             })),
         "Check must keep the same typed producer limitation Pilot now projects: {check_json:#}"
+    );
+
+    std::fs::write(
+        repo.root.join("ripr.toml"),
+        "[languages]\nenabled = [\"python\"]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let rust_disabled_out = repo.root.join("rust-disabled-out");
+    let rust_disabled = pilot(
+        &repo,
+        &repo.root,
+        &["--root".to_string(), repo.path(&src)],
+        Some(&rust_disabled_out),
+        &rust_disabled_out,
+    )?;
+    assert!(
+        rust_disabled.summary.get("analysis_status").is_none(),
+        "disabling Rust must not inherit the Rust package-expansion limitation: {:#}",
+        rust_disabled.summary
     );
     Ok(())
 }

@@ -412,7 +412,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     } else {
         None
     };
-    let scope_limitations = pilot_scope_limitations(&input, &current_change)?;
+    let scope_limitations = pilot_scope_limitations(&input, &current_change, rust_enabled)?;
     let current_change = current_change
         .with_absent_file_limitations(absent_file_limitations)
         .with_evidence_limitations(folded.evidence_limitations)
@@ -1003,8 +1003,10 @@ fn load_pilot_current_change(
 fn pilot_scope_limitations(
     input: &CheckInput,
     change: &output::pilot::PilotCurrentChange,
+    rust_enabled: bool,
 ) -> Result<Vec<output::pilot::PilotScopeLimitation>, String> {
-    if !input.include_unchanged_tests
+    if !rust_enabled
+        || !input.include_unchanged_tests
         || !matches!(
             input.mode.analysis_mode(),
             analysis::AnalysisMode::Draft | analysis::AnalysisMode::Fast
