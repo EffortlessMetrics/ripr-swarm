@@ -5941,7 +5941,11 @@ mod tests {
         // downgrades an assignment in an arm no test enters; its weak card
         // names the `months >= 1 and diff < 1000` guard, one more
         // direct-aligned card.
-        if (direct, no_strong, orthogonal, family_selection) != (38, 37, 51, 2) {
+        // `python_public_container_record_unread_no_exposed_credit` (bound
+        // receiver) and `python_module_container_record_unread_no_exposed_credit`
+        // (owner name) are the same gap for `self.seen` and the module `LOG`,
+        // two more direct-aligned cards.
+        if (direct, no_strong, orthogonal, family_selection) != (40, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));
