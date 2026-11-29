@@ -288,11 +288,12 @@ fn canonical_deep(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 fn repo_root_anchor() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .filter(|root| root.is_dir())
-        .unwrap_or_else(|| PathBuf::from("."))
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let anchor = cwd
+        .ancestors()
+        .find(|ancestor| ancestor.join("fixtures/python-judged-pr-panel").is_dir())
+        .map(Path::to_path_buf);
+    anchor.unwrap_or(cwd)
 }
 
 fn path_overlaps(a: &Path, b: &Path) -> bool {
@@ -368,20 +369,47 @@ pub(crate) fn replay_inventory_at(
             records_dir.display()
         )
     })?;
-    for entry in fs::read_dir(records_dir).map_err(|error| {
-        format!(
-            "read replay records directory `{}`: {error}",
-            records_dir.display()
-        )
-    })? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        let cleared = if path.is_dir() {
-            fs::remove_dir_all(&path)
-        } else {
-            fs::remove_file(&path)
-        };
-        cleared.map_err(|error| format!("clear stale record `{}`: {error}", path.display()))?;
+    let owner_marker = records_dir.join(".python-judged-panel-replay-owned");
+    let entries = fs::read_dir(records_dir)
+        .map_err(|error| {
+            format!(
+                "read replay records directory `{}`: {error}",
+                records_dir.display()
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    for entry in &entries {
+        let path = entry.path();
+        let is_marker = path.file_name().and_then(|name| name.to_str())
+            == Some(".python-judged-panel-replay-owned");
+        let is_record_json =
+            path.is_file() && path.extension().and_then(|name| name.to_str()) == Some("json");
+        if !is_marker && !is_record_json {
+            return Err(format!(
+                "replay records directory `{}` contains `{}`, which is not a lane-owned JSON record; move it aside or choose another --out rather than deleting unrelated output",
+                records_dir.display(),
+                path.display()
+            ));
+        }
     }
+    for entry in entries {
+        let path = entry.path();
+        if path != owner_marker {
+            fs::remove_file(&path)
+                .map_err(|error| format!("clear stale record `{}`: {error}", path.display()))?;
+        }
+    }
+    fs::write(
+        &owner_marker,
+        "python-judged-panel replay records are generated here\n",
+    )
+    .map_err(|error| {
+        format!(
+            "write replay ownership marker `{}`: {error}",
+            owner_marker.display()
+        )
+    })?;
     let mut records = Vec::new();
     for case in &plans {
         match &case.plan {
@@ -2411,6 +2439,11 @@ mod tests {
         let (_, records_dir) = replay(&fixture, &envelopes, None)?;
         let broad_count = fs::read_dir(&records_dir)
             .map_err(|error| error.to_string())?
+            .filter(|entry| {
+                entry.as_ref().is_ok_and(|item| {
+                    item.path().extension().and_then(|name| name.to_str()) == Some("json")
+                })
+            })
             .count();
         if broad_count != 4 {
             return Err(format!(
@@ -2433,11 +2466,25 @@ mod tests {
         }
         let limited_count = fs::read_dir(&records_dir)
             .map_err(|error| error.to_string())?
+            .filter(|entry| {
+                entry.as_ref().is_ok_and(|item| {
+                    item.path().extension().and_then(|name| name.to_str()) == Some("json")
+                })
+            })
             .count();
         if limited_count != 3 {
             return Err(format!(
                 "limited run must keep exactly its own 3 records, found {limited_count}"
             ));
+        }
+
+        fs::write(records_dir.join("unrelated.txt"), "not lane output")
+            .map_err(|error| format!("write unrelated output fixture: {error}"))?;
+        let error = replay(&fixture, &envelopes, None)
+            .err()
+            .ok_or("unrelated records-dir output must be refused")?;
+        if !error.contains("not a lane-owned JSON record") {
+            return Err(format!("unrelated-output refusal drifted: {error}"));
         }
         Ok(())
     }
