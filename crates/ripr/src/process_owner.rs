@@ -654,7 +654,8 @@ impl OwnedProcess {
             } else if self.group_settled_without_signal {
                 Err(
                     "owned group answered EPERM after its leader exited, so no signal was \
-                     delivered, and the primary reap exceeded its budget"
+                     delivered, and the primary reap exceeded its budget; check whether any \
+                     helper processes are still running before retrying"
                         .to_string(),
                 )
             } else {
