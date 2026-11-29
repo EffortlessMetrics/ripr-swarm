@@ -5698,6 +5698,8 @@ impl OwnerReturnPin {
     /// #7894 review: the bare owner call a whole-value field refusal
     /// evaluates. `awaited_call_shape` admitted `helper(owner(..))` only for a
     /// verified polling helper, so the call inside is the owner call itself.
+    /// The call is then read through [`Self::closed_call_text`], so an
+    /// admitted module-path call is read as the bare call too (#16400).
     fn polled_call_text<'a>(&self, call: &'a str) -> &'a str {
         let call = call.trim();
         let call = if self.awaited {
@@ -5708,6 +5710,10 @@ impl OwnerReturnPin {
         self.closed_call_text(call).trim_end_matches(".await")
     }
 
+    /// #16400: an admitted module-path call (`mycrate::fee(4)`) is read as the
+    /// bare `fee(4)` too. Every caller asks only whether neither version
+    /// returns the pinned value, so this reading can withhold credit but never
+    /// grant it.
     fn closed_call_text<'a>(&self, call: &'a str) -> &'a str {
         let call = call.trim();
         match &self.call {
@@ -5715,7 +5721,8 @@ impl OwnerReturnPin {
                 .strip_prefix(type_name.as_str())
                 .and_then(|rest| rest.trim_start().strip_prefix("::"))
                 .map_or(call, str::trim_start),
-            _ => call,
+            PinCall::Bare => strip_module_path(call, &self.name),
+            PinCall::Method { .. } => call,
         }
         .trim_end_matches(".unwrap()")
     }
@@ -5963,10 +5970,14 @@ impl OwnerReturnPin {
                         if path_base_name(self_ty) == Some(type_name)
                 ),
             });
+        // #16447 review: the closed reader folds integer arithmetic by the
+        // type's spelling, so a file that binds an integer type name
+        // (`type u32 = u8;`) leaves the neither-version check unread.
         let closed_owner = probe
             .before
             .as_deref()
             .filter(|_| matches!(call, PinCall::Bare))
+            .filter(|_| owner_file_keeps_integer_names(owner, index))
             .and_then(|before| {
                 super::owner_value::ClosedChange::read(&owner.body, name, changed_line, before)
             });
@@ -6223,22 +6234,22 @@ impl OwnerReturnPin {
                 .find(|candidate| candidate.name.as_deref() == Some(field))
                 .map(|candidate| candidate.ty.clone())
         });
-        let closed =
-            probe
-                .before
-                .as_deref()
-                .zip(field_ty.as_deref())
-                .and_then(|(before, field_ty)| {
-                    super::owner_value::ClosedChange::read_field(
-                        &owner.body,
-                        &owner.name,
-                        changed_line,
-                        before,
-                        field,
-                        field_ty,
-                    )
-                    .map(Box::new)
-                });
+        let closed = probe
+            .before
+            .as_deref()
+            .zip(field_ty.as_deref())
+            .filter(|_| owner_file_keeps_integer_names(owner, index))
+            .and_then(|(before, field_ty)| {
+                super::owner_value::ClosedChange::read_field(
+                    &owner.body,
+                    &owner.name,
+                    changed_line,
+                    before,
+                    field,
+                    field_ty,
+                )
+                .map(Box::new)
+            });
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses
@@ -6591,11 +6602,17 @@ impl OwnerReturnPin {
     /// return fails at baseline and is withheld, as `ripr check` withholds a
     /// literal neither version returns (#12716). Anything the closed subset
     /// cannot evaluate keeps the reading.
+    /// The owner's file must leave every integer type name unbound, as for
+    /// the diff path (#16447 review).
     pub(in crate::analysis) fn with_current_owner_literal_check(
         mut self,
         owner: &FunctionSummary,
+        index: &RustIndex,
     ) -> Self {
-        if self.closed_owner.is_none() && matches!(self.call, PinCall::Bare) {
+        if self.closed_owner.is_none()
+            && matches!(self.call, PinCall::Bare)
+            && owner_file_keeps_integer_names(owner, index)
+        {
             self.closed_owner = super::owner_value::ClosedChange::current(&owner.body, &self.name);
         }
         self
@@ -9062,6 +9079,32 @@ enum CallShape<'a> {
     /// associated-function call; holds `T`. A module path never has a
     /// CamelCase segment ([`path_call_prefix`]), so the two never overlap.
     Associated(&'a str),
+}
+
+/// #16400: `call` without a leading module path of plain identifier
+/// segments (`mycrate::`, `::mycrate::`, `crate::fees::`) before `name(`.
+/// Any other text before the owner's name is returned unchanged, so the
+/// closed subset keeps refusing it.
+fn strip_module_path<'a>(call: &'a str, name: &str) -> &'a str {
+    let Some(at) = call.find(&format!("::{name}(")) else {
+        return call;
+    };
+    let path = &call[..at];
+    let path = path.strip_prefix("::").unwrap_or(path);
+    let plain_segment = |segment: &str| {
+        segment
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    };
+    if !path.is_empty() && path.split("::").all(plain_segment) {
+        &call[at + 2..]
+    } else {
+        call
+    }
 }
 
 /// #12716: the one bare owner call in an assertion's text, for a pin whose
