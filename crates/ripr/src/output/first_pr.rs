@@ -2840,7 +2840,12 @@ fn missing_discriminator_for_gap(kind: &str, suggested_assertion: Option<&str>) 
             "Error discriminator assertion for the changed behavior.".to_string()
         }
         _ => suggested_assertion
-            .map(|assertion| format!("Assertion or output proof shaped as `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Assertion or output proof shaped as {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| {
                 "Specific assertion or output proof that observes the changed behavior.".to_string()
             }),
@@ -2855,28 +2860,56 @@ fn focused_proof_intent(
 ) -> String {
     let target = target_file
         .or(related_test)
-        .map(|target| format!(" in `{target}`"))
+        .map(|target| format!(" in {}", crate::output::markdown::code_span(target)))
         .unwrap_or_default();
     match repair_route {
         "AddOutputGolden" => suggested_assertion
-            .map(|assertion| format!("Add or update the output proof{target} so `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add or update the output proof{target} so {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add or update the output proof{target}.")),
         "AddBoundaryAssertion" => suggested_assertion
-            .map(|assertion| format!("Add a focused boundary assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused boundary assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused boundary assertion{target}.")),
         "StrengthenExistingTest" => suggested_assertion
             .map(|assertion| {
-                format!("Strengthen the existing related test{target}: `{assertion}`.")
+                format!(
+                    "Strengthen the existing related test{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
             })
             .unwrap_or_else(|| format!("Strengthen the existing related test{target}.")),
         "AddValueAssertion" => suggested_assertion
-            .map(|assertion| format!("Add a focused value assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused value assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused value assertion{target}.")),
         "AddErrorDiscriminator" => suggested_assertion
-            .map(|assertion| format!("Add a focused error-path assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused error-path assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused error-path assertion{target}.")),
         _ => suggested_assertion
-            .map(|assertion| format!("Add the focused proof{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add the focused proof{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add the focused proof{target}.")),
     }
 }
@@ -3779,6 +3812,36 @@ mod tests {
             ),
             "Choose a head with changes or rerun after committing PR work: `ripr first-pr --root . --base origin/main --head HEAD`."
         );
+    }
+
+    #[test]
+    fn start_here_markdown_keeps_backtick_assertion_inside_code_spans() -> Result<(), String> {
+        let repo = temp_repo("first-pr-backtick-assertion")?;
+        let ledger = repo.join(DEFAULT_GAP_LEDGER);
+        let mut ledger_value = ledger_with_repairable_gap();
+        let assertion = "Assert the owner result or effect at `years == 5` first. Optional pytest shape: assert result == 90";
+        ledger_value["records"][0]["repair_route"]["assertion_shape"] = json!(assertion);
+        write_json(&ledger, ledger_value)?;
+
+        let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+        let intent = packet["selected"]["focused_proof_intent"]
+            .as_str()
+            .ok_or("missing focused proof intent")?;
+        let safe_assertion = format!("``{assertion}``");
+        assert!(
+            intent.contains(&safe_assertion),
+            "the JSON-carried intent keeps the embedded backtick inside a wider span: {intent}"
+        );
+        let markdown = render_start_here_markdown(&packet);
+        assert!(
+            markdown.contains(&format!("- Focused proof intent: {intent}")),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains(&format!("- Assertion: {safe_assertion}\n")),
+            "the repair detail uses the same safe span: {markdown}"
+        );
+        cleanup(&repo)
     }
 
     #[test]
