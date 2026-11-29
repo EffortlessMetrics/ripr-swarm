@@ -3772,6 +3772,7 @@ fn invalid_receipt_movement_message(record: &GapRecord) -> Option<String> {
         "regressed",
         "worsened",
         "resolved",
+        "closed",
         "changed",
         "missing_receipt",
         "not_applicable",
@@ -4218,7 +4219,10 @@ mod tests {
         assert!(markdown.starts_with("# RIPR Gap Decision Ledger"));
         assert!(markdown.contains("gate candidates=`1`"));
         assert!(markdown.contains("unknown: `2`"), "{markdown}");
-        assert!(markdown.contains("unchanged=`1`"), "{markdown}");
+        assert!(
+            markdown.contains("unchanged_after_attempt=`1`"),
+            "{markdown}"
+        );
         assert!(
             markdown
                 .contains("Gate-decision artifacts remain the only configured pass/fail authority")

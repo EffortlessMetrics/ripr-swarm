@@ -94,7 +94,7 @@ pub(crate) fn render_gap_decision_ledger_markdown(report: &GapDecisionLedgerRepo
         report.summary.ripr_zero_target_count, report.summary.ripr_plus_target_count
     ));
     out.push_str(&format!(
-        "- Receipts: improved=`{}`, unchanged=`{}`\n",
+        "- Receipts: improved=`{}`, unchanged_after_attempt=`{}`\n",
         report.summary.receipt_improved_total, report.summary.receipt_unchanged_after_attempt_total
     ));
     out.push_str(&format!(

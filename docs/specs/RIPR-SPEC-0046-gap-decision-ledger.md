@@ -295,14 +295,15 @@ whether movement is:
 - `improved`;
 - `unchanged` (routing projections may present the resulting state as
   `unchanged_after_attempt`);
-- `resolved`;
+- `resolved` (legacy inputs may spell closure `closed`);
 - `regressed` (legacy inputs may spell this `worsened`);
 - `missing_receipt`;
 - `not_applicable`.
 
 `unchanged_after_attempt` is routing/status vocabulary, not the canonical raw
-receipt movement token. Ledger readers canonicalize the receipt movement
-before feeding the published summary counters.
+receipt movement token. Readers accept it only as a legacy input alias and
+canonicalize receipt movement before feeding the published summary counters;
+writers and new producers use `unchanged`.
 
 Verification commands should regenerate the evidence needed to reassess the
 same gap decision.
