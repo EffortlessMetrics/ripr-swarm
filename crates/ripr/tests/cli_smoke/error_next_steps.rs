@@ -582,14 +582,43 @@ fn first_pr_spellings_protect_an_explicit_malformed_gap_ledger() -> TestResult {
 }
 
 #[test]
+fn scratch_io_errors_name_the_operation_and_path() -> TestResult {
+    let missing = unique_temp_workspace("err-io-diagnostic").join("missing ledger.json");
+    let error = match super::read_path(&missing) {
+        Ok(_) => return Err("missing-path read unexpectedly succeeded".into()),
+        Err(error) => error,
+    };
+    let text = error.to_string();
+    assert!(text.contains("read"), "{text}");
+    assert!(text.contains(&missing.display().to_string()), "{text}");
+    assert!(text.contains("No such file"), "{text}");
+
+    let error = super::snapshot_tree(&missing)
+        .err()
+        .ok_or("missing snapshot root")?;
+    let text = error.to_string();
+    assert!(text.contains("read directory"), "{text}");
+    assert!(text.contains(&missing.display().to_string()), "{text}");
+
+    let unwritable = missing.join("child");
+    let error = super::write_path(&unwritable, b"x")
+        .err()
+        .ok_or("unwritable path")?;
+    let text = error.to_string();
+    assert!(text.contains("write"), "{text}");
+    assert!(text.contains(&unwritable.display().to_string()), "{text}");
+    Ok(())
+}
+
+#[test]
 fn first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration() -> TestResult {
     let (scratch, _cleanup) = scratch("err-first-pr-uninspected-ledger")?;
     let root = scratch.join("fixture");
-    std::fs::create_dir(&root)?;
+    super::create_dir_path(&root)?;
     init_producer_fixture_repo(&root)?;
     let ledger = root.join("supplied ledger.json");
     let original = b"{malformed JSON\n";
-    std::fs::write(&ledger, original)?;
+    super::write_path(&ledger, original)?;
     let before = super::snapshot_tree(&root)?;
     for command in ["first-pr", "start-here"] {
         let reports = scratch.join(format!("{command} reports"));
@@ -605,7 +634,7 @@ fn first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration() -> Tes
         let write = ripr(&root, &args)?;
         assert_eq!(write.status.code(), Some(0), "{}", stderr(&write));
         let packet: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(reports.join("start-here.json"))?)?;
+            serde_json::from_slice(&super::read_path(&reports.join("start-here.json"))?)?;
         assert_eq!(packet["selected"]["state"], "blocked_artifact");
         let message = packet["selected"]["message"]
             .as_str()
@@ -623,7 +652,7 @@ fn first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration() -> Tes
             .find(|entry| entry["id"] == "gap_ledger")
             .ok_or("missing ledger artifact")?;
         assert_eq!(gap["regeneration_command"], serde_json::Value::Null);
-        let markdown = std::fs::read_to_string(reports.join("start-here.md"))?;
+        let markdown = super::read_to_string_path(&reports.join("start-here.md"))?;
         assert!(
             markdown.contains(&format!("ripr {command} --root")),
             "{markdown}"
@@ -644,12 +673,12 @@ fn first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration() -> Tes
         assert!(!diagnostic.contains("ripr reports gap-ledger"));
         assert_eq!(super::snapshot_tree(&reports)?, outputs);
         assert_eq!(super::snapshot_tree(&root)?, before);
-        assert_eq!(std::fs::read(&ledger)?, original);
+        assert_eq!(super::read_path(&ledger)?, original);
     }
 
     // A valid, parsed blocked ledger still gets its normal refresh command.
     let valid = br#"{"status":"blocked","warnings":["valid blocked control"],"records":[]}"#;
-    std::fs::write(&ledger, valid)?;
+    super::write_path(&ledger, valid)?;
     let output = ripr(
         &root,
         &[
@@ -663,8 +692,8 @@ fn first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration() -> Tes
         ],
     )?;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let packet: serde_json::Value = serde_json::from_slice(&std::fs::read(
-        scratch.join("valid-control/start-here.json"),
+    let packet: serde_json::Value = serde_json::from_slice(&super::read_path(
+        &scratch.join("valid-control/start-here.json"),
     )?)?;
     assert_eq!(packet["selected"]["state"], "blocked_artifact");
     assert!(
@@ -676,7 +705,7 @@ fn first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration() -> Tes
         packet["commands"]["regenerate_gap_ledger"].is_string(),
         "{packet}"
     );
-    assert_eq!(std::fs::read(&ledger)?, valid);
+    assert_eq!(super::read_path(&ledger)?, valid);
     Ok(())
 }
 
