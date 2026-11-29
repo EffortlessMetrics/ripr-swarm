@@ -2123,3 +2123,24 @@ Command:
 Updated:
 - `expected/lsp-diagnostics.json`
 
+## Pending — boundary_gap (45)
+
+Reason:
+RIPR-SPEC-0068 #16016: the public import carried this fixture's PR-guidance
+expectation from a tree whose evidence serialization predates the domain
+types' move into `ripr-contract`, so its pinned `evidence_digest` and
+`projection_sha256` no longer matched the projection the imported code
+renders. Re-pinning moves those two derived digests only; every projected
+field (class, severity, file, line, related test, summary) and every rendered
+comment is byte-identical to the previous expectation.
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/pr-guidance/capped/comments.json`
+- `expected/pr-guidance/changed-test-skip/comments.json`
+- `expected/pr-guidance/exact-line/comments.json`
+- `expected/pr-guidance/owner-function-line/comments.json`
+- `expected/pr-guidance/same-file-line/comments.json`
+- `expected/pr-guidance/summary-only/comments.json`
