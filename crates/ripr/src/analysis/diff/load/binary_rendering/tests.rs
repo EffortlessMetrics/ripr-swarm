@@ -1,0 +1,127 @@
+use super::{BinarySourceSection, binary_source_sections, take_text_sections, text_pathspecs};
+
+const TEXT_LIB: &[u8] =
+    b"diff --git a/src/lib.rs b/src/lib.rs\nindex 1..2 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
+const BINARY_LIB: &[u8] =
+    b"diff --git a/src/lib.rs b/src/lib.rs\nindex 1..2 100644\nBinary files a/src/lib.rs and b/src/lib.rs differ\n";
+const BINARY_LOGO: &[u8] =
+    b"diff --git a/logo.png b/logo.png\nindex 3..4 100644\nBinary files a/logo.png and b/logo.png differ\n";
+const BINARY_RENAME: &[u8] = b"diff --git a/src/one.rs b/src/uno.rs\nsimilarity index 90%\nrename from src/one.rs\nrename to src/uno.rs\nindex 5..6 100644\nBinary files a/src/one.rs and b/src/uno.rs differ\n";
+const TEXT_RENAME: &[u8] = b"diff --git a/src/one.rs b/src/uno.rs\nsimilarity index 90%\nrename from src/one.rs\nrename to src/uno.rs\nindex 5..6 100644\n--- a/src/one.rs\n+++ b/src/uno.rs\n@@ -7 +7 @@\n-c\n+d\n";
+
+fn patch(sections: &[&[u8]]) -> Vec<u8> {
+    sections.concat()
+}
+
+fn paths(patch: &[u8]) -> Vec<Vec<String>> {
+    binary_source_sections(patch)
+        .into_iter()
+        .map(|section| section.paths)
+        .collect()
+}
+
+#[test]
+fn only_a_binary_rendered_source_section_is_read_again() {
+    let patch = patch(&[BINARY_LOGO, BINARY_LIB, TEXT_LIB, BINARY_RENAME]);
+    let sections = binary_source_sections(&patch);
+    assert_eq!(
+        sections,
+        [
+            BinarySourceSection {
+                bytes: BINARY_LOGO.len()..BINARY_LOGO.len() + BINARY_LIB.len(),
+                paths: vec!["src/lib.rs".to_string()],
+            },
+            BinarySourceSection {
+                bytes: patch.len() - BINARY_RENAME.len()..patch.len(),
+                paths: vec!["src/one.rs".to_string(), "src/uno.rs".to_string()],
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_binary_patch_payload_is_a_binary_rendering_and_a_deletion_is_not_read() {
+    let payload = b"diff --git a/src/lib.rs b/src/lib.rs\nindex 1..2 100644\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n";
+    assert_eq!(paths(payload), [["src/lib.rs"]]);
+    let quoted = b"diff --git \"a/src/caf\\303\\251.rs\" \"b/src/caf\\303\\251.rs\"\nindex 1..2 100644\nBinary files \"a/src/caf\\303\\251.rs\" and \"b/src/caf\\303\\251.rs\" differ\n";
+    assert_eq!(paths(quoted), [["src/caf\u{e9}.rs"]]);
+    let added = b"diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\nindex 0..2\nBinary files /dev/null and b/src/new.rs differ\n";
+    assert_eq!(paths(added), [["src/new.rs"]]);
+    let deleted = b"diff --git a/src/old.rs b/src/old.rs\ndeleted file mode 100644\nindex 1..0\nBinary files a/src/old.rs and /dev/null differ\n";
+    assert!(paths(deleted).is_empty());
+    // A body line that quotes git's sentinel is not a rendering.
+    let quoting = b"diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-x\n+Binary files a and b differ\n";
+    assert!(paths(quoting).is_empty());
+}
+
+#[test]
+fn pathspecs_are_literal_and_anchored_where_git_spells_the_paths() {
+    let sections = binary_source_sections(&patch(&[BINARY_LIB, BINARY_RENAME]));
+    assert_eq!(
+        text_pathspecs(&sections, true),
+        [
+            ":(literal)src/lib.rs",
+            ":(literal)src/one.rs",
+            ":(literal)src/uno.rs"
+        ]
+    );
+    assert_eq!(
+        text_pathspecs(&sections[..1], false),
+        [":(top,literal)src/lib.rs"]
+    );
+    let many: Vec<u8> = (0..200)
+        .flat_map(|n| {
+            format!(
+                "diff --git a/src/f{n}.rs b/src/f{n}.rs\nBinary files a/src/f{n}.rs and b/src/f{n}.rs differ\n"
+            )
+            .into_bytes()
+        })
+        .collect();
+    let many = binary_source_sections(&many);
+    assert_eq!(many.len(), 200);
+    assert!(text_pathspecs(&many, true).is_empty());
+}
+
+#[test]
+fn a_text_section_replaces_the_binary_one_and_nothing_else_moves() {
+    let first = patch(&[BINARY_LOGO, BINARY_LIB, BINARY_RENAME, BINARY_LOGO]);
+    let sections = binary_source_sections(&first);
+    // The second read is ordered differently and holds a section the first
+    // did not ask for.
+    let second = patch(&[TEXT_RENAME, BINARY_LOGO, TEXT_LIB]);
+    assert_eq!(
+        take_text_sections(first, &sections, &second),
+        patch(&[BINARY_LOGO, TEXT_LIB, TEXT_RENAME, BINARY_LOGO])
+    );
+}
+
+#[test]
+fn a_section_that_is_not_text_stays_binary() {
+    let first = patch(&[BINARY_LIB, BINARY_RENAME]);
+    let sections = binary_source_sections(&first);
+    let nul = b"diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\0\n+b\0\n";
+    for second in [
+        &nul[..],
+        // Git answered binary again, or did not answer for the path.
+        BINARY_LIB,
+        b"",
+    ] {
+        assert_eq!(
+            take_text_sections(first.clone(), &sections, second),
+            first,
+            "{:?}",
+            String::from_utf8_lossy(second)
+        );
+    }
+    // Bytes that are not UTF-8 are text to git, so they are taken.
+    let latin1 = b"diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-// caf\xe9\n+// th\xe9\n";
+    assert_eq!(
+        take_text_sections(first.clone(), &sections, latin1),
+        patch(&[latin1, BINARY_RENAME])
+    );
+    // One section taken, the other left.
+    assert_eq!(
+        take_text_sections(first.clone(), &sections, &patch(&[nul, TEXT_RENAME])),
+        patch(&[BINARY_LIB, TEXT_RENAME])
+    );
+}

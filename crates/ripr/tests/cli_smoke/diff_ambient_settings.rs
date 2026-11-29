@@ -32,8 +32,8 @@ fn numbered(prefix: &str) -> String {
         .collect()
 }
 
-/// The identity and changed-line count `ripr check` reports for the range.
-fn analyzed(root: &Path, base: &str) -> TestResult<(String, u64)> {
+/// `ripr check --format json` for the committed range.
+fn check_json(root: &Path, base: &str) -> TestResult<serde_json::Value> {
     let output = run_command(
         env!("CARGO_BIN_EXE_ripr"),
         Some(root),
@@ -47,7 +47,12 @@ fn analyzed(root: &Path, base: &str) -> TestResult<(String, u64)> {
             "--quiet",
         ],
     )?;
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// The identity and changed-line count `ripr check` reports for the range.
+fn analyzed(root: &Path, base: &str) -> TestResult<(String, u64)> {
+    let json = check_json(root, base)?;
     let outcome = &json["analysis_outcome"]["outcome"];
     let identity = outcome["identity"]["input_identity"]
         .as_str()
@@ -393,6 +398,213 @@ fn ci_packet_diff_capture_ignores_ambient_git_diff_settings() -> TestResult {
             "{setting}={value} changed the captured pr.diff"
         );
         fixture_git_ok(&root, &["config", "--unset", setting])?;
+    }
+    Ok(())
+}
+
+/// The ways a setting outside the repository makes git print a source file
+/// as binary: an attribute line for the private attributes file, plus an
+/// optional config key and value.
+const BINARY_RENDERINGS: [(&str, Option<(&str, &str)>); 3] = [
+    ("*.rs -diff\n", None),
+    ("*.rs binary\n", None),
+    ("*.rs diff=opaque\n", Some(("diff.opaque.binary", "true"))),
+];
+
+/// Replace the repository's private attributes with `attributes` and set
+/// the optional config key.
+fn use_private_attributes(
+    root: &Path,
+    attributes: &str,
+    config: Option<(&str, &str)>,
+) -> TestResult {
+    fs::write(root.join(".git/info/attributes"), attributes)?;
+    if let Some((key, value)) = config {
+        fixture_git_ok(root, &["config", key, value])?;
+    }
+    Ok(())
+}
+
+/// A `-diff` or `binary` attribute, or a driver marked binary, makes git
+/// print `Binary files differ` for a source file (#14230). The private
+/// attributes file and `core.attributesFile` are not part of the repository,
+/// so the loader reads such a file again as text: the same range gives the
+/// same identity and the same changed lines. The fixture's two renames are
+/// among the files read again.
+#[test]
+fn a_personal_binary_attribute_does_not_change_the_analyzed_input() -> TestResult {
+    let (_cleanup, root, base) = ambient_fixture("personal-binary-attribute")?;
+    let range = format!("{base}...HEAD");
+    let zero_context = |root: &Path| fixture_git_output(root, &["diff", "--unified=0", &range]);
+    assert!(
+        !zero_context(&root)?.contains("Binary files "),
+        "plain git already prints a binary file"
+    );
+    let expected = analyzed(&root, &base)?;
+    assert!(expected.1 > 0, "the fixture analyzed no changed lines");
+    for (attributes, config) in BINARY_RENDERINGS {
+        use_private_attributes(&root, attributes, config)?;
+        // Pin the stimulus: git prints no hunk for any source file.
+        let raw = zero_context(&root)?;
+        assert!(
+            raw.contains("Binary files ") && !raw.contains("@@ -"),
+            "{attributes:?} does not discriminate: {raw}"
+        );
+        assert_eq!(
+            analyzed(&root, &base)?,
+            expected,
+            "{attributes:?} changed the analyzed input"
+        );
+    }
+    // The same attribute from the user's own attributes file.
+    use_private_attributes(&root, "", None)?;
+    let personal = root.join(".git/personal-attributes");
+    fs::write(&personal, "*.rs -diff\n")?;
+    let personal = personal.to_string_lossy().replace('\\', "/");
+    fixture_git_ok(&root, &["config", "core.attributesFile", &personal])?;
+    assert!(
+        zero_context(&root)?.contains("Binary files "),
+        "core.attributesFile does not discriminate"
+    );
+    assert_eq!(
+        analyzed(&root, &base)?,
+        expected,
+        "core.attributesFile changed the analyzed input"
+    );
+    Ok(())
+}
+
+/// The source files of `json`'s binary-rendering limitation, as one detail
+/// string, or `None` when the run carries no such limitation.
+fn binary_source_limitation(json: &serde_json::Value) -> Option<String> {
+    json["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()?
+        .iter()
+        .filter_map(|limitation| limitation["bounded_detail"].as_str())
+        .find(|detail| detail.contains("rendered by git as binary"))
+        .map(str::to_string)
+}
+
+/// The text read is taken only for text (#14230). A UTF-16 source file and
+/// an image stay as git printed them with or without the attribute, so the
+/// UTF-16 file is still named as unread (#15324) and the answer is the same
+/// on both checkouts. A Latin-1 source file is text to git, so it is text
+/// under the attribute too. The package sits below the repository top, so the
+/// second read names its paths from the package root.
+#[test]
+fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
+    let top = unique_external_workspace("binary-attribute-not-text")?;
+    let _cleanup = DeclaredHunkScratch(top.clone());
+    let root = top.join("member");
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    fixture_git_ok(&top, &["init", "-q"])?;
+    for (key, value) in [
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+        ("user.name", "Ambient"),
+        ("user.email", "ambient@example.invalid"),
+    ] {
+        fixture_git_ok(&top, &["config", key, value])?;
+    }
+    let utf16 = |text: &str| -> Vec<u8> {
+        std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn fee(amount: u32) -> u32 {\n    amount + 1\n}\n",
+    )?;
+    fs::write(
+        root.join("src/wide.rs"),
+        utf16("pub fn wide() -> u32 {\n    1\n}\n"),
+    )?;
+    fs::write(
+        root.join("src/latin.rs"),
+        b"// caf\xe9\npub fn latin() {}\n",
+    )?;
+    fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0, 1, 2, 3])?;
+    fixture_git_ok(&top, &["add", "."])?;
+    fixture_git_ok(&top, &["commit", "-qm", "base"])?;
+    let base = fixture_git_output(&top, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn fee(amount: u32) -> u32 {\n    amount + 2\n}\n",
+    )?;
+    fs::write(
+        root.join("src/wide.rs"),
+        utf16("pub fn wide() -> u32 {\n    2\n}\n"),
+    )?;
+    fs::write(root.join("src/latin.rs"), b"// th\xe9\npub fn latin() {}\n")?;
+    fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0, 3, 2, 1])?;
+    fixture_git_ok(&top, &["add", "."])?;
+    fixture_git_ok(&top, &["commit", "-qm", "change"])?;
+
+    let range = format!("{base}...HEAD");
+    // `--numstat` writes `-\t-\t<path>` for a file git takes for binary.
+    let binary_sections = |top: &Path| -> TestResult<usize> {
+        Ok(fixture_git_output(top, &["diff", "--numstat", &range])?
+            .lines()
+            .filter(|line| line.starts_with("-\t-\t"))
+            .count())
+    };
+    assert_eq!(binary_sections(&top)?, 2, "the image and the UTF-16 file");
+    let plain = check_json(&root, &base)?;
+    let expected = analyzed(&root, &base)?;
+    assert!(expected.1 > 0, "the UTF-8 source file was not analyzed");
+    let unread = binary_source_limitation(&plain).ok_or("the UTF-16 file is not disclosed")?;
+    assert!(
+        unread.ends_with("src/wide.rs") && !unread.contains("lib.rs"),
+        "{unread}"
+    );
+
+    fs::write(top.join(".git/info/attributes"), "* binary\n")?;
+    assert_eq!(binary_sections(&top)?, 4, "the attribute hides the rest");
+    assert_eq!(
+        analyzed(&root, &base)?,
+        expected,
+        "the attribute changed the analyzed input"
+    );
+    assert_eq!(
+        binary_source_limitation(&check_json(&root, &base)?),
+        Some(unread),
+        "the attribute changed which file is named as unread"
+    );
+    Ok(())
+}
+
+/// The recorded `pr.diff` takes the same text read, so a personal `binary`
+/// attribute does not turn its source hunks into binary payloads (#14230).
+#[test]
+fn ci_packet_diff_capture_ignores_a_personal_binary_attribute() -> TestResult {
+    let (_cleanup, root, base) = ambient_fixture("ci-packet-binary-attribute")?;
+    fixture_git_ok(&root, &["update-ref", "refs/remotes/origin/main", &base])?;
+    let range = format!("{base}...HEAD");
+    let plain = |root: &Path| fixture_git_output(root, &["diff", "--binary", &range]);
+    assert!(!plain(&root)?.contains("GIT binary patch"));
+    let expected = captured_pr_diff(&root)?;
+    assert!(
+        String::from_utf8_lossy(&expected).contains("@@ -"),
+        "the capture holds no hunk"
+    );
+    for (attributes, config) in BINARY_RENDERINGS {
+        use_private_attributes(&root, attributes, config)?;
+        let raw = plain(&root)?;
+        assert!(
+            raw.contains("GIT binary patch") && !raw.contains("@@ -"),
+            "{attributes:?} does not discriminate: {raw}"
+        );
+        assert!(
+            captured_pr_diff(&root)? == expected,
+            "{attributes:?} changed the captured pr.diff"
+        );
     }
     Ok(())
 }

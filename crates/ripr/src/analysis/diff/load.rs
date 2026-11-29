@@ -5,6 +5,7 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
 mod section_heading;
@@ -3141,6 +3142,63 @@ fn run_git_diff_bytes(
     git_timeout: Option<Duration>,
     max_stdout_bytes: Option<usize>,
 ) -> Result<Vec<u8>, CoreError> {
+    let patch = run_git_diff_once(
+        root,
+        range,
+        extra_args,
+        unified,
+        git_timeout,
+        max_stdout_bytes,
+        None,
+    )?;
+    // A source file git printed as binary is read again as text (#14230):
+    // the attribute behind it can live outside the repository.
+    let binary_sources = binary_rendering::binary_source_sections(&patch);
+    if binary_sources.is_empty() {
+        return Ok(patch);
+    }
+    let pathspecs =
+        binary_rendering::text_pathspecs(&binary_sources, extra_args.contains(&"--relative"));
+    match run_git_diff_once(
+        root,
+        range,
+        extra_args,
+        unified,
+        git_timeout,
+        max_stdout_bytes,
+        Some(&pathspecs),
+    ) {
+        Ok(text_patch) => Ok(binary_rendering::take_text_sections(
+            patch,
+            &binary_sources,
+            &text_patch,
+        )),
+        Err(err)
+            if err.is_git_invocation_timeout()
+                || crate::git::is_git_not_found_on_path(&err.to_string())
+                || err.is_analysis_cancelled() =>
+        {
+            Err(err)
+        }
+        // Any other failure of the second read (the text exceeds the stdout
+        // limit, say) leaves the first patch, where the file is disclosed as
+        // binary.
+        Err(_) => Ok(patch),
+    }
+}
+
+/// One `git diff` under the pinned presentation. `text_pathspecs`, when
+/// given, makes it the second read of [`run_git_diff_bytes`]: `--text`,
+/// limited to those paths (to every path when the list is empty).
+fn run_git_diff_once(
+    root: &Path,
+    range: &str,
+    extra_args: &[&str],
+    unified: &str,
+    git_timeout: Option<Duration>,
+    max_stdout_bytes: Option<usize>,
+    text_pathspecs: Option<&[String]>,
+) -> Result<Vec<u8>, CoreError> {
     // Delegate the spawn to the shared git authority (#1921, #2303), which
     // spawns with `current_dir(root)`. A missing root never reaches the
     // spawn: `load_diff_with_effective_base` rejects non-directories up
@@ -3241,7 +3299,16 @@ fn run_git_diff_bytes(
         unified_arg.as_str(),
         "--inter-hunk-context=0",
     ]);
+    // `--text` outranks a `-diff` or `binary` attribute and a driver's
+    // `binary` setting; it comes last so it also outranks `--binary`.
+    if text_pathspecs.is_some() {
+        args.push("--text");
+    }
     args.push(range);
+    if let Some(pathspecs) = text_pathspecs.filter(|pathspecs| !pathspecs.is_empty()) {
+        args.push("--");
+        args.extend(pathspecs.iter().map(String::as_str));
+    }
     let output = match max_stdout_bytes {
         Some(limit) => crate::git::run_git_output_with_optional_deadline_and_limit(
             root,
