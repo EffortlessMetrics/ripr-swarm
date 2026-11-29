@@ -345,10 +345,12 @@ dependencies (`ripr-contract`) in one multi-package `cargo package`. Its archive
 inventory accepts an ordinary entry only when it is the committed blob or, under
 `crates/ripr/src`, exactly the inline-test strip of that blob; it accepts a dirty
 Cargo VCS record only together with the marker naming the admitted commit and at
-least one stripped entry. The qualified `cargo install --offline` of the
-extracted crate still needs `ripr-contract` from a registry, so the real
-candidate cannot be installed by this producer before `ripr-contract` is
-published.
+least one stripped entry. The qualified `cargo install --offline` revalidates both retained archives,
+extracts the product and dependency archives inside the owned package boundary
+outside the source checkout, and uses `[patch.crates-io]` to bind the exact
+extracted `ripr-contract` package for the locked install. The real candidate
+therefore does not need public `ripr-contract` registry resolution before
+qualification evidence production (#16567).
 
 From the stage the crate measured 7,384,939 bytes on 2026-11-19 (3,100,821
 bytes, about 29.6%, under the limit; 728 inline test modules, 19,361,471

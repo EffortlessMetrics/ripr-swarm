@@ -239,7 +239,14 @@ after movement succeeds but discloses `historical_noncurrent`.
   inline-test strip of its committed blob. Such an archive is accepted only
   with all of: a dirty Cargo VCS record, the `.ripr-publish-stage` marker
   naming the admitted commit, at least one stripped entry and no strippable
-  entry left unstripped; any other difference is refused (#15204). Archive and installed executable bytes are revalidated before
+  entry left unstripped; any other difference is refused (#15204). Produced
+  committed path-dependency archives are retained and inventoried under the
+  same admitted-source rules, revalidated at consumption, extracted outside the
+  source checkout, and bound into the locked offline install through Cargo
+  `[patch.crates-io]` path entries; required dependency compiler artifacts must
+  come from those extracted manifests, and custody evidence carries both
+  product and dependency archive identities with the installed executable
+  identity (#16567). Archive and installed executable bytes are revalidated before
   consumption by installed doctor and the authentic chain. Controller-owned
   reports disclose `qualification_mode`, custody and the exclusive evidence
   root. Without the group, the command remains unqualified legacy smoke;
