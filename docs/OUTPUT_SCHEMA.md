@@ -19678,9 +19678,11 @@ Field contract:
 - `language_routes` — additive; `null` only when not collected. `state` is
   `not_detected` (no TypeScript, JavaScript, Python or Perl files outside the
   default-ignored directories), `supplementary` (Rust seams exist; the ranking
-  stands and the terminal and Markdown are unchanged), or `required` (pilot's
-  Rust scan produced no seams, so an empty `top_actionable_seams` is not a clean
-  result for these languages). Each `routes[]` entry carries `language`,
+  and Rust repair route stand, while terminal and Markdown disclose the unrouted
+  languages as scope evidence rather than claiming whole-repository coverage),
+  or `required` (pilot's Rust scan produced no seams, so an empty
+  `top_actionable_seams` is not a clean result for these languages). Each
+  `routes[]` entry carries `language`,
   `file_count`, `language_status` (`preview` when this binary includes the
   adapter, otherwise `unavailable`), `enabled` (listed in the effective
   `[languages] enabled`; JavaScript follows `typescript`), `route`

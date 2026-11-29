@@ -3282,6 +3282,10 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
     let supplementary = PilotLanguageRoutes::from_discovered(root, true, &enabled, false, &files);
     assert_eq!(supplementary.state, PilotLanguageRoutesState::Supplementary);
     assert_eq!(supplementary.routes, required.routes);
+    assert_eq!(
+        supplementary.disclosure(),
+        Some(supplementary.routes.as_slice())
+    );
     assert!(supplementary.required().is_none());
     assert!(supplementary.supported_headline_route().is_none());
 }
@@ -3715,7 +3719,7 @@ fn explicitly_disabled_typescript_invents_no_rebuild_step() -> Result<(), String
 }
 
 #[test]
-fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), String> {
+fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Result<(), String> {
     use crate::domain::LanguageId;
 
     let artifacts = pilot_artifacts();
@@ -3725,31 +3729,68 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
     ]);
     let root = Path::new(".");
 
-    // Rust seams exist: terminal and Markdown are byte-identical to a run
-    // without language routes, and JSON lists the routes as supplementary.
-    let entries = [classified_with(
-        SeamGripClass::WeaklyGripped,
-        "src/pricing.rs",
-        88,
-        vec![missing()],
-        vec![related_test()],
-    )];
+    // Rust seams exist: terminal and Markdown disclose the unrouted files as
+    // scope evidence instead of presenting the Rust-only ranking as complete,
+    // and JSON lists the routes as supplementary.
+    let entries = [
+        classified_with(
+            SeamGripClass::WeaklyGripped,
+            "src/pricing.rs",
+            88,
+            vec![missing()],
+            vec![related_test()],
+        ),
+        classified_in_owner(SeamGripClass::WeaklyGripped, "src/tax.rs", "tax::rate", 42),
+    ];
     let supplementary =
         PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], false, &files);
+    let no_change = PilotCurrentChange::NoChange {
+        base: None,
+        working_tree: false,
+    };
     let with_routes = PilotSummaryContext {
         language_routes: Some(&supplementary),
+        current_change: Some(&no_change),
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         ..pilot_context(&artifacts)
     };
-    assert_eq!(
-        render_pilot_terminal(&entries, with_routes),
+    let terminal = render_pilot_terminal(&entries, with_routes);
+    assert_ne!(
+        terminal,
         render_pilot_terminal(&entries, pilot_context(&artifacts))
     );
-    assert_eq!(
-        render_pilot_summary_md(&entries, with_routes),
+    assert!(
+        terminal.contains(
+            "gaps to fix in the Rust files; pilot did not scan 1 TypeScript file, 1 Perl file"
+        ),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("Not scanned by pilot (it scans Rust):\n  typescript: 1 file"),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("to fix in the whole repo"), "{terminal}");
+    assert!(
+        terminal.contains("scope: the repository's Rust files"),
+        "terminal scope must not claim the unrouted languages: {terminal}"
+    );
+    let md = render_pilot_summary_md(&entries, with_routes);
+    assert_ne!(
+        md,
         render_pilot_summary_md(&entries, pilot_context(&artifacts))
+    );
+    assert!(md.contains("- Actionable seams in the Rust files:"), "{md}");
+    assert!(
+        md.contains("- Scope: the repository's Rust files"),
+        "Markdown scope must not claim the unrouted languages: {md}"
+    );
+    assert!(
+        md.contains("## Languages Outside The Rust Seam Scan")
+            && md.contains("- `typescript`: 1 file")
+            && md.contains("- `perl`: 1 file"),
+        "{md}"
     );
     let json = render_pilot_summary_json(&entries, with_routes);
     assert!(json.contains("\"state\": \"supplementary\""), "{json}");

@@ -42,7 +42,8 @@ pub(crate) enum PilotLanguageRoutesState {
     /// No TypeScript, JavaScript, Python or Perl files were found.
     NotDetected,
     /// Rust seams exist, so the pilot ranking stands. Other languages are
-    /// listed in `pilot-summary.json` only; the human output is unchanged.
+    /// supplementary scope disclosure: they do not replace the Rust repair
+    /// route, but human output must not omit them or claim whole-repo coverage.
     Supplementary,
     /// Pilot's Rust seam scan produced no seams. An empty ranking says
     /// nothing about these languages, so the human output names each route.
@@ -263,8 +264,17 @@ impl PilotLanguageRoutes {
             .then_some(self.unanalyzed.as_slice())
     }
 
-    /// The routes the human output must show: only when pilot found no Rust
-    /// seams, so Rust users' output is unchanged.
+    /// The routes the human output must show. Detection of unrouted source is
+    /// a scope fact whether or not Rust seams also ranked: a mixed repository
+    /// cannot present the Rust-only ranking as whole-repository coverage
+    /// (#16344).
+    pub(crate) fn disclosure(&self) -> Option<&[PilotLanguageRoute]> {
+        (!self.routes.is_empty()).then_some(self.routes.as_slice())
+    }
+
+    /// The routes that replace an empty Rust ranking's next step. When Rust
+    /// seams exist, language routes are supplementary disclosure rather than
+    /// the primary route.
     pub(crate) fn required(&self) -> Option<&[PilotLanguageRoute]> {
         (self.state == PilotLanguageRoutesState::Required).then_some(self.routes.as_slice())
     }

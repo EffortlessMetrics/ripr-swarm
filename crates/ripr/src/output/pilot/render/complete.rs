@@ -448,6 +448,12 @@ fn render_pilot_summary_md_with_target(
 ) -> String {
     let actionable_total = actionable_total(classified);
     let commands = PilotCommands::new(context);
+    let unscanned = unanalyzed_routes(context);
+    let actionable_scope = if unscanned.is_empty() {
+        ""
+    } else {
+        " in the Rust files"
+    };
 
     let mut out = String::new();
     out.push_str("# RIPR Pilot Summary\n\n");
@@ -500,12 +506,12 @@ fn render_pilot_summary_md_with_target(
             limit.analyzed, limit.total
         ));
         out.push_str(&format!(
-            "- Actionable seams: at least {}, showing up to {}\n",
+            "- Actionable seams{actionable_scope}: at least {}, showing up to {}\n",
             actionable_total, context.max_seams
         ));
     } else {
         out.push_str(&format!(
-            "- Actionable seams: {} total, showing up to {}\n",
+            "- Actionable seams{actionable_scope}: {} total, showing up to {}\n",
             actionable_total, context.max_seams
         ));
     }
@@ -671,7 +677,7 @@ fn render_pilot_summary_md_with_target(
     if let Some(excluded) = rust_excluded(context) {
         push_rust_exclusion_md(&mut out, excluded);
     }
-    if let Some(routes) = required_routes(context) {
+    if let Some(routes) = disclosure_routes(context) {
         push_language_routes_md(&mut out, routes);
     }
 
@@ -936,6 +942,7 @@ fn render_pilot_terminal_unescaped(
     prerequisite: RepairPrerequisite<'_>,
 ) -> String {
     let commands = PilotCommands::new(context);
+    let unscanned = unanalyzed_routes(context);
 
     let mut out = String::new();
     out.push_str("RIPR pilot complete.\n\n");
@@ -972,8 +979,8 @@ fn render_pilot_terminal_unescaped(
             crate::output::repo_exposure::PILOT_REPO_EXPOSURE_BYTES_ENV
         ));
     }
-    // #15278: the total is the whole repo's, so it says so beside a
-    // `ripr check` count of the change, and the hint says where
+    // #15278: the total is the inventory's, so it says its actual language
+    // scope beside a `ripr check` count of the change, and the hint says where
     // `--max-seams` adds entries: the terminal always shows one.
     // #9368: the terminal shows the top 1 seam; without the total and a
     // pointer to the ranked list, one unexplained pick out of an undisclosed
@@ -989,13 +996,22 @@ fn render_pilot_terminal_unescaped(
             format!("{actionable}")
         };
         let noun = if actionable == 1 { "gap" } else { "gaps" };
+        let ranking_scope = if unscanned.is_empty() {
+            "in the whole repo".to_string()
+        } else {
+            format!("in the Rust files; {}", unscanned_scope_note(&unscanned))
+        };
         if actionable > 1 {
             out.push_str(&format!(
-                "  {totals} {noun} to fix in the whole repo (`ripr check` counts only your change); showing the top 1 (the ranked list is in {brief}; --max-seams N lists more there)\n",
+                "  {totals} {noun} to fix {ranking_scope} (`ripr check` counts only your change); showing the top 1 (the ranked list is in {brief}; --max-seams N lists more there)\n",
                 brief = display_path(&context.artifacts.pilot_summary_md)
             ));
-        } else {
+        } else if unscanned.is_empty() {
             out.push_str(&format!("  {totals} {noun} to fix; showing it\n"));
+        } else {
+            out.push_str(&format!(
+                "  {totals} {noun} to fix {ranking_scope}; showing the gap\n"
+            ));
         }
     }
     let withheld = withheld_static_limitations(classified);
@@ -1188,7 +1204,6 @@ fn render_pilot_terminal_unescaped(
         push_rust_exclusion_terminal(&mut out, excluded);
     }
     let routes = required_routes(context);
-    let unscanned = unanalyzed_routes(context);
     if !unscanned.is_empty() {
         push_language_routes_terminal(&mut out, &unscanned);
     }
@@ -1381,12 +1396,17 @@ fn dirty_target_precondition(file: &str) -> String {
 }
 
 /// What pilot's ranking covers: change-first when there is a current change,
-/// else the whole repository (with the reason when the change could not be
-/// loaded). `None` when change data was not collected. `ranked` names the
+/// else the analyzed repository scope (with the reason when the change could
+/// not be loaded). `None` when change data was not collected. `ranked` names the
 /// seam owners the scope line claims were ranked; it must match what the
 /// recommendation below actually is (#9857).
 fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Option<String> {
     let change = context.current_change?;
+    let repository_scope = if unanalyzed_routes(context).is_empty() {
+        "whole repository"
+    } else {
+        "the repository's Rust files"
+    };
     Some(if change.is_changed() {
         match change.base() {
             Some(base) if code => {
@@ -1398,9 +1418,9 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
             None => format!("change-first ({ranked} on changed lines rank first)"),
         }
     } else if let Some(reason) = change.unavailable_reason() {
-        format!("whole repository (current change unavailable: {reason})")
+        format!("{repository_scope} (current change unavailable: {reason})")
     } else {
-        "whole repository".to_string()
+        repository_scope.to_string()
     })
 }
 
@@ -1937,12 +1957,19 @@ fn unanalyzed_label(unanalyzed: &[(&'static str, usize)]) -> String {
         .join(", ")
 }
 
-/// Routes the human output must show: present only when pilot's Rust seam
-/// scan produced no seams, so output for Rust seams stays unchanged.
+/// Routes that replace an empty Rust ranking's next step.
 fn required_routes<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [PilotLanguageRoute]> {
     context
         .language_routes
         .and_then(PilotLanguageRoutes::required)
+}
+
+/// Routes the human output must disclose as unranked scope, whether the Rust
+/// ranking is empty or already has findings (#16344).
+fn disclosure_routes<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [PilotLanguageRoute]> {
+    context
+        .language_routes
+        .and_then(PilotLanguageRoutes::disclosure)
 }
 
 /// Whether the repository has no Rust source at all.
@@ -1963,7 +1990,7 @@ fn python_preview_is_unscanned(
             .any(|route| route.language == LanguageId::Python)
 }
 
-/// Required routes minus languages pilot actually analyzed: a Python run that
+/// Disclosed routes minus languages pilot actually analyzed: a Python run that
 /// produced findings already prints its own "Python preview" block, so
 /// listing Python under "Not scanned" would contradict it.
 fn unanalyzed_routes(context: PilotSummaryContext<'_>) -> Vec<PilotLanguageRoute> {
@@ -1973,7 +2000,7 @@ fn unanalyzed_routes(context: PilotSummaryContext<'_>) -> Vec<PilotLanguageRoute
             PilotPythonFirstUseStatus::Ready | PilotPythonFirstUseStatus::NoRepairCards
         )
     });
-    required_routes(context)
+    disclosure_routes(context)
         .unwrap_or_default()
         .iter()
         .filter(|route| !(python_analyzed && route.language == LanguageId::Python))
@@ -2281,6 +2308,27 @@ fn file_count_label(count: usize) -> String {
     } else {
         format!("{count} files")
     }
+}
+
+fn language_file_count_label(route: &PilotLanguageRoute) -> String {
+    if route.file_count == 1 {
+        format!("1 {} file", route.language.display_name())
+    } else {
+        format!(
+            "{} {} files",
+            route.file_count,
+            route.language.display_name()
+        )
+    }
+}
+
+fn unscanned_scope_note(routes: &[PilotLanguageRoute]) -> String {
+    let files = routes
+        .iter()
+        .map(language_file_count_label)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("pilot did not scan {files}")
 }
 
 fn push_language_routes_terminal(out: &mut String, routes: &[PilotLanguageRoute]) {

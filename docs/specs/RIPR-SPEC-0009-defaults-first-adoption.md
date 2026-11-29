@@ -339,11 +339,13 @@ seams and found none" explanation stays secondary. Disabled preview languages
 still list the route in the languages section. JSON `language_routes` and
 `current_change.top_recommendation_in_change` are unchanged (#3906, #7665).
 When a zero-finding Python route is listed as unscanned, the Markdown summary omits the Python preview section exactly as the terminal does, so the two renderers agree (#11297).
-When Rust seams exist, the human output is unchanged and other languages are
-listed only in `pilot-summary.json` `language_routes`.
+When Rust seams exist, other languages remain supplementary to the Rust repair
+route, but terminal, Markdown and `pilot-summary.json` all disclose them; the
+ranked-gap scope is the Rust seam scan rather than whole-repository coverage.
 
-Pilot's ranking is repo-wide, but a developer who just ran `ripr check` on a
-branch reads its top recommendation as the next step for that change. Pilot
+Pilot's Rust ranking is repository-wide within its disclosed language scope,
+but a developer who just ran `ripr check` on a branch reads its top
+recommendation as the next step for that change. Pilot
 therefore loads the current change (the default base, resolved as `ripr check`
 resolves it, against the live working tree when it has uncommitted tracked
 changes, otherwise `<base>...HEAD`), ranks actionable seams on its changed
@@ -741,8 +743,10 @@ names the check route.
 
 Given a workspace with Rust seams and other-language files,
 when a user runs ripr pilot,
-then the terminal and Markdown output are unchanged and pilot-summary.json
-lists the other languages under language_routes with state supplementary.
+then the terminal and Markdown name the other-language files pilot did not
+scan, limit the ranked-gap scope to the Rust seam scan rather than claiming
+whole-repository coverage, and pilot-summary.json lists the other languages
+under language_routes with state supplementary.
 ```
 
 ### Pilot discloses absent changed-file coverage and recovery
@@ -1040,7 +1044,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/output/pilot/tests.rs::pilot_summary_json_projects_python_first_use_repair_card`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_markdown_and_terminal_use_python_repair_card_when_no_seam_ranked`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_language_routes_state_follows_rust_seams_and_discovered_languages`
-- `crates/ripr/src/output/pilot/tests.rs::pilot_renderers_show_language_routes_only_without_rust_seams`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_renderers_disclose_language_routes_with_or_without_rust_seams`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_headline_names_supported_language_check_route_when_no_rust_seams`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_markdown_python_preview_matches_terminal_unscanned_gate`
 - `crates/ripr/tests/cli_smoke.rs::pilot_writes_default_packet_outputs_for_boundary_gap_fixture`
@@ -1064,7 +1068,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/tests/cli_smoke.rs::pilot_names_typescript_diff_first_route_when_repo_has_no_rust_seams`
 - `crates/ripr/tests/cli_smoke.rs::pilot_names_python_check_route_when_repo_has_no_rust_seams`
 - `crates/ripr/tests/cli_smoke.rs::pilot_says_perl_is_unavailable_when_repo_has_no_rust_seams`
-- `crates/ripr/tests/cli_smoke.rs::pilot_keeps_rust_output_byte_identical_when_rust_seams_exist`
+- `crates/ripr/tests/cli_smoke.rs::pilot_discloses_unscanned_languages_when_rust_seams_exist`
 - `crates/ripr/src/output/outcome/mod.rs::tests::targeted_test_outcome_report_buckets_seam_movement`
 - `crates/ripr/src/output/outcome/mod.rs::tests::targeted_test_outcome_json_and_markdown_are_structured`
 - `crates/ripr/src/output/outcome/mod.rs::tests::targeted_test_outcome_from_repo_exposure_json_parses_static_evidence`

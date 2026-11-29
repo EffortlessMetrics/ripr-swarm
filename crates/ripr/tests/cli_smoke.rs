@@ -24521,7 +24521,7 @@ fn pilot_default_packet_lands_under_the_root_not_the_working_directory() -> Resu
 }
 
 #[test]
-fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), String> {
+fn pilot_discloses_unscanned_languages_when_rust_seams_exist() -> Result<(), String> {
     let root = pilot_language_fixture_repo(
         "pilot-lang-rs",
         &[
@@ -24570,13 +24570,38 @@ fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), 
     run_git(&root, &["commit", "-m", "add typescript"])?;
     let (mixed_stdout, mixed_md, mixed_summary, _) = run_pilot_language_fixture(&root, &out_dir)?;
 
-    assert_eq!(
+    assert_ne!(
         mixed_stdout, rust_stdout,
-        "mixed repo changed the Rust terminal output"
+        "mixed repo must disclose its narrower terminal scope"
     );
-    assert_eq!(
+    assert!(
+        mixed_stdout.contains("in the Rust files; pilot did not scan 1 TypeScript file"),
+        "terminal headline must limit the ranking scope: {mixed_stdout}"
+    );
+    assert!(
+        !mixed_stdout.contains("to fix in the whole repo"),
+        "terminal must not claim whole-repo coverage: {mixed_stdout}"
+    );
+    assert!(
+        mixed_stdout.contains("Not scanned by pilot (it scans Rust):\n  typescript: 1 file"),
+        "terminal must name the unscanned TypeScript input: {mixed_stdout}"
+    );
+    assert_ne!(
         mixed_md, rust_md,
-        "mixed repo changed the Rust markdown output"
+        "mixed repo must disclose its narrower Markdown scope"
+    );
+    assert!(
+        mixed_md.contains("- Actionable seams in the Rust files:"),
+        "Markdown count must limit the ranking scope: {mixed_md}"
+    );
+    assert!(
+        mixed_md.contains("## Languages Outside The Rust Seam Scan")
+            && mixed_md.contains("- `typescript`: 1 file"),
+        "Markdown must name the unscanned TypeScript input: {mixed_md}"
+    );
+    assert!(
+        !rust_stdout.contains("pilot did not scan") && !rust_md.contains("Languages Outside"),
+        "Rust-only control changed: terminal={rust_stdout}\nmarkdown={rust_md}"
     );
     assert_eq!(mixed_summary["language_routes"]["state"], "supplementary");
     let routes = mixed_summary["language_routes"]["routes"]
@@ -24588,6 +24613,27 @@ fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), 
     assert_eq!(
         mixed_summary["top_actionable_seams"], rust_summary["top_actionable_seams"],
         "mixed repo must keep the Rust ranking"
+    );
+
+    let root_arg = root.display().to_string();
+    let out_arg = out_dir.display().to_string();
+    let json_output = run_ripr(&[
+        "pilot", "--root", &root_arg, "--out", &out_arg, "--format", "json",
+    ]);
+    assert_success(&json_output);
+    let json_stdout = String::from_utf8_lossy(&json_output.stdout).into_owned();
+    let saved_json = std::fs::read_to_string(out_dir.join("pilot-summary.json"))
+        .map_err(|err| format!("read mixed pilot summary json: {err}"))?;
+    assert_eq!(
+        json_stdout, saved_json,
+        "JSON stdout must be the canonical saved summary"
+    );
+    let json_summary: serde_json::Value = serde_json::from_str(&json_stdout)
+        .map_err(|err| format!("parse pilot JSON stdout: {err}"))?;
+    assert_eq!(json_summary["language_routes"]["state"], "supplementary");
+    assert_eq!(
+        json_summary["language_routes"]["routes"][0]["file_count"],
+        1
     );
 
     ignore_remove_dir_all(&root);
