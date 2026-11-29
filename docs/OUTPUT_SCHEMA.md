@@ -19845,7 +19845,13 @@ Field contract:
     `advisory` names the operation once with its own `--continue` and
     `--abort` commands, and `inspect_command` is `git -C <root> status`. A
     rebase stop keeps `commit_required`, because Git records a path commit
-    there and keeps the rebase state.
+    there and keeps the rebase state. That holds unless a merge or pick
+    marker exists beside it, because Git's own guard checks those first. A
+    `MERGE_HEAD` (for example `git rebase -r` stopped on a merge) reads as a
+    merge. A `CHERRY_PICK_HEAD` reads as a rebase when it equals
+    `REBASE_HEAD` under `rebase-merge`, and otherwise as a cherry-pick (for
+    example a `git cherry-pick` run at an edit stop). A revert begun at a
+    rebase stop still blocks.
   - `start_withheld` — the start refuses whatever is committed here (a root
     that is not the exact Git top-level, #15488), or its prerequisite cannot
     be printed as one command; `repair_command` is `null`.

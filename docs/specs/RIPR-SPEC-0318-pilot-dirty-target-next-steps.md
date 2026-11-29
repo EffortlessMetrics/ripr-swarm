@@ -305,12 +305,28 @@ no repair start offered: no commit ripr can print records your files as they are
 ```
 
 A rebase stop (edit or conflicted pick) keeps the commit step, because Git
-records a path commit there and keeps the rebase state. Markers that cannot
-be read leave every file unverified. `a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit`
+records a path commit there and keeps the rebase state. That holds only
+while no merge or pick marker exists beside the rebase state; ripr reads
+them in the order of Git's own partial-commit guard:
+- A `MERGE_HEAD` is a merge (for example `git rebase -r` stopped on a
+  conflicted merge, "during a merge").
+- A `CHERRY_PICK_HEAD` is a rebase when it equals `REBASE_HEAD` under
+  `rebase-merge` ("during a rebase"), and a cherry-pick otherwise ("during a
+  cherry-pick"; measured with Git 2.43 on #16440).
+- A revert begun at a rebase stop still blocks.
+
+The state is then `path_commit_unsafe` and names that operation. Markers or
+a present head that cannot be read leave every file unverified. `a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit`
 pins check, pilot (terminal, Markdown, JSON) and agent-status replay for a
 real conflicted merge, cherry-pick and revert, with ordinary and rebase
 edit-stop controls, and that the marker and the staged resolution are
-untouched.
+untouched. It also covers a conflicted `git cherry-pick` at a rebase edit
+stop and a rebase pick that leaves `CHERRY_PICK_HEAD` equal to `REBASE_HEAD`.
+In both, check, the pilot terminal and pilot JSON print no commit and name
+the operation, and Git refuses the path commit the earlier classifier
+printed. The edit-cage unit test `operation_markers_decide_the_path_commit_operation`
+pins the order (merge under a rebase, `rebase-apply` with equal heads, a
+stop with no `REBASE_HEAD`, unreadable heads).
 
 ## Required Evidence
 

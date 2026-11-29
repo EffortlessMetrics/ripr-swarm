@@ -1846,6 +1846,89 @@ fn a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit() -> Result<(
             "{operation}: the outputs leave {marker} and the staged resolution untouched"
         );
     }
+
+    // `CHERRY_PICK_HEAD` beside a rebase state: Git refuses the path commit,
+    // naming a rebase when it equals `REBASE_HEAD` ("cannot do a partial
+    // commit during a rebase") and a cherry-pick otherwise. The cherry-pick
+    // case is a real conflicted `git cherry-pick` run at a rebase edit stop.
+    // Git 2.43 leaves no `CHERRY_PICK_HEAD` at its own conflicted rebase
+    // picks, so the rebase-pick case sets it to `REBASE_HEAD` as older Git
+    // does.
+    for (case, name) in [
+        ("cherry-pick during a rebase", "cherry-pick"),
+        ("rebase pick", "rebase"),
+    ] {
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_OLD,
+            CONST_TEST,
+            false,
+            &[("src/side.rs", "pub fn side() -> u8 {\n    0\n}\n")],
+        )?;
+        let main = repo.git_stdout(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let side = |text: &str, message: &str| -> Result<(), String> {
+            repo.write(
+                "src/side.rs",
+                &format!("pub fn side() -> u8 {{\n    {text}\n}}\n"),
+            )?;
+            repo.git(&["commit", "-q", "--no-gpg-sign", "-am", message])
+        };
+        repo.git(&["checkout", "-q", "-b", "other"])?;
+        side("5", "other")?;
+        repo.git(&["checkout", "-q", main.trim()])?;
+        side("1", "one")?;
+        repo.git(&[
+            "-c",
+            "sequence.editor=sed -i 1s/^pick/edit/",
+            "rebase",
+            "-q",
+            "-i",
+            "HEAD~1",
+        ])?;
+        if name == "cherry-pick" {
+            if repo.git(&["cherry-pick", "other"]).is_ok() {
+                return Err(format!("{case}: precondition, a cherry-pick conflict"));
+            }
+            repo.write("src/side.rs", "pub fn side() -> u8 {\n    9\n}\n")?;
+            repo.git(&["add", "src/side.rs"])?;
+        } else {
+            let rebase_head = repo.git_stdout(&["rev-parse", "REBASE_HEAD"])?;
+            repo.git(&["update-ref", "CHERRY_PICK_HEAD", rebase_head.trim()])?;
+        }
+        repo.write("src/lib.rs", CONST_NEW)?;
+        let cherry = repo.git_stdout(&["rev-parse", "CHERRY_PICK_HEAD"])?;
+        let rebase = repo.git_stdout(&["rev-parse", "REBASE_HEAD"])?;
+        assert!(
+            repo.0.join(".git/rebase-merge").exists() && (cherry == rebase) == (name == "rebase"),
+            "{case}: precondition, the rebase state and the pick marker"
+        );
+        let effect = format!(
+            "a {name} is in progress (Git refuses a commit naming files until it is finished); finish it with `git {name} --continue` or abort it with `git {name} --abort`"
+        );
+        let check = repo.ripr(&["check", "--base", "HEAD"])?;
+        let pilot = human_pilot(&repo)?;
+        let json = pilot_json(&repo)?;
+        for (surface, text) in [("check", &check), ("pilot terminal", &pilot.terminal)] {
+            assert!(
+                !text.contains("--literal-pathspecs commit") && text.contains(&effect),
+                "{case}: {surface} names the {name} and prints no commit:\n{text}"
+            );
+        }
+        assert_eq!(
+            json["next"]["repair_start_premise"]["state"], "path_commit_unsafe",
+            "{case}: {json}"
+        );
+        assert!(json["next"]["repair_command"].is_null(), "{case}: {json}");
+        // The commit the earlier classifier printed really is refused here.
+        repo.write("src/lib.rs", &format!("{CONST_NEW}// edit\n"))?;
+        let refused = repo.git(&["commit", "-q", "-m", "p", "--", "src/lib.rs"]);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains(&format!("during a {name}"))),
+            "{case}: Git refuses the path commit: {refused:?}"
+        );
+    }
     Ok(())
 }
 
