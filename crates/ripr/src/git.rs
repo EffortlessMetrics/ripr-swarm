@@ -1935,11 +1935,40 @@ pub(crate) fn poll_child(
     }
 }
 
+trait PollChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    fn terminate_tree(&mut self) -> Result<(), String>;
+}
+
+impl PollChild for OwnedProcess {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        OwnedProcess::try_wait(self)
+    }
+
+    fn terminate_tree(&mut self) -> Result<(), String> {
+        OwnedProcess::terminate_tree(self)
+    }
+}
+
 fn poll_child_with_limit(
     child: &mut OwnedProcess,
     timeout: Option<Duration>,
     describe: &str,
     stdout_limit: Option<(&AtomicBool, usize)>,
+) -> Result<ChildWait, CoreError> {
+    poll_child_loop(child, timeout, describe, stdout_limit, |delay| {
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+    })
+}
+
+fn poll_child_loop(
+    child: &mut impl PollChild,
+    timeout: Option<Duration>,
+    describe: &str,
+    stdout_limit: Option<(&AtomicBool, usize)>,
+    mut sleep: impl FnMut(Duration),
 ) -> Result<ChildWait, CoreError> {
     let deadline = timeout.map(|limit| Instant::now() + limit);
     let mut backoff = crate::process_owner::PollBackoff::new();
@@ -1979,7 +2008,8 @@ fn poll_child_with_limit(
                         ))),
                     };
                 }
-                backoff.sleep(deadline);
+                let delay = backoff.clamped_delay(deadline, Instant::now());
+                sleep(delay);
             }
             Err(err) => {
                 return Ok(terminate_then_classify(
@@ -3059,15 +3089,97 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         }
     }
 
+    #[cfg(any(unix, windows))]
+    fn successful_exit_status() -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(0)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(0)
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    struct ScriptedRunningThenExitedChild {
+        running_polls: usize,
+        exit_status: std::process::ExitStatus,
+        terminate_calls: usize,
+    }
+
+    #[cfg(any(unix, windows))]
+    impl ScriptedRunningThenExitedChild {
+        fn running_for(running_polls: usize) -> Self {
+            Self {
+                running_polls,
+                exit_status: successful_exit_status(),
+                terminate_calls: 0,
+            }
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    impl PollChild for ScriptedRunningThenExitedChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+            if self.running_polls == 0 {
+                return Ok(Some(self.exit_status));
+            }
+            self.running_polls -= 1;
+            Ok(None)
+        }
+
+        fn terminate_tree(&mut self) -> Result<(), String> {
+            self.terminate_calls += 1;
+            Ok(())
+        }
+    }
+
+    /// #16574: probe the poll loop without process spawn or scheduler time in
+    /// the measurement. The scripted child stays running for four polls and
+    /// then exits; the recorded sleep requests must be the exponential 1, 2,
+    /// 4, 8 ms schedule. Restoring the pre-#5348 fixed 50 ms wait records
+    /// 50 ms for the first request and fails this test without any wall-clock
+    /// bound.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn poll_child_requests_exponential_backoff_for_a_scripted_fast_exit() -> Result<(), String> {
+        let mut child = ScriptedRunningThenExitedChild::running_for(4);
+        let mut requested_delays = Vec::new();
+        let wait = poll_child_loop(
+            &mut child,
+            Some(Duration::from_mins(2)),
+            "scripted-fast-child",
+            None,
+            |delay| requested_delays.push(delay),
+        )
+        .map_err(|error| error.to_string())?;
+        if !matches!(wait, ChildWait::Exited(status) if status.success()) {
+            return Err("scripted fast child did not exit successfully".to_string());
+        }
+        assert_eq!(
+            requested_delays.as_slice(),
+            &[
+                Duration::from_millis(1),
+                Duration::from_millis(2),
+                Duration::from_millis(4),
+                Duration::from_millis(8),
+            ]
+        );
+        assert_eq!(child.terminate_calls, 0);
+        Ok(())
+    }
+
     /// #5348: a child that exits in a few milliseconds must not cost a full
     /// 50 ms poll interval. Up to 20 trials, stopping at the first under the
     /// bound, absorb load spikes. The child sleeps 10 ms so the first
     /// `try_wait` sees it running unless the test thread stalls for longer;
     /// an `exit 0` child could be reaped before that first poll and pass
-    /// without exercising the backoff. Negative experiment: with the
-    /// pre-#5348 fixed 50 ms sleep restored in `poll_child`, each such trial
-    /// takes >= 50 ms (observed: fastest of 20 was 50.5 ms). Unix only: a Windows `cmd`
-    /// start can itself take tens of milliseconds.
+    /// without exercising the backoff. The timer starts after spawn so process
+    /// creation time is outside the measured poll loop (#16574). Unix only: a
+    /// Windows `cmd` start can itself take tens of milliseconds.
     #[cfg(unix)]
     #[test]
     fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> {
@@ -3085,9 +3197,9 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            let started = Instant::now();
             let mut child =
                 OwnedProcess::spawn(command).map_err(|err| format!("spawn fast child: {err}"))?;
+            let started = Instant::now();
             let wait = poll_child(&mut child, Some(Duration::from_mins(2)), "fast-child");
             let elapsed = started.elapsed();
             if !matches!(wait, ChildWait::Exited(status) if status.success()) {
