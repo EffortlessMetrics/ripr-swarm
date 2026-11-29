@@ -8,6 +8,9 @@ use crate::agent::command_specs::{command_display_is_nonblank, command_displays_
 use crate::agent::loop_commands::shell_arg_for;
 use crate::domain::{CommandRole, CommandSpec};
 use crate::output::gap_source_subject::{self, GapSourceSubject};
+use crate::output::receipt_lifecycle::{
+    receipt_movement_is_improved, receipt_movement_is_recognized, receipt_movement_is_unchanged,
+};
 use crate::output::receipt_write::receipt_write_command;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -3720,21 +3723,17 @@ fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
         if record.kind == "MissingOutputContract" {
             summary.missing_output_contract_total += 1;
         }
-        if record
+        if let Some(movement) = record
             .receipt
             .as_ref()
             .and_then(|receipt| receipt.movement.as_deref())
-            == Some("improved")
         {
-            summary.receipt_improved_total += 1;
-        }
-        if record
-            .receipt
-            .as_ref()
-            .and_then(|receipt| receipt.movement.as_deref())
-            == Some("unchanged_after_attempt")
-        {
-            summary.receipt_unchanged_after_attempt_total += 1;
+            if receipt_movement_is_improved(movement) {
+                summary.receipt_improved_total += 1;
+            }
+            if receipt_movement_is_unchanged(movement) {
+                summary.receipt_unchanged_after_attempt_total += 1;
+            }
         }
     }
     summary
@@ -3795,6 +3794,18 @@ fn validate_record(record: &GapRecord, warnings: &mut Vec<String>) {
     if record.scope == "artifact_missing" && record.regeneration_commands.is_empty() {
         warnings.push(format!(
             "gap record {} has artifact_missing scope but no regeneration_commands",
+            fallback_gap_id(record)
+        ));
+    }
+    if let Some(movement) = record
+        .receipt
+        .as_ref()
+        .and_then(|receipt| receipt.movement.as_deref())
+        .filter(|movement| !movement.trim().is_empty())
+        && !receipt_movement_is_recognized(movement)
+    {
+        warnings.push(format!(
+            "gap record {} has unknown receipt movement `{movement}`",
             fallback_gap_id(record)
         ));
     }
@@ -7577,6 +7588,61 @@ mod tests {
         assert!(warnings.is_empty());
     }
 
+    #[test]
+    fn validate_record_warns_on_unknown_receipt_movement() {
+        let record = GapRecord {
+            gap_id: "gap:unknown-receipt-movement".to_string(),
+            source_currentness: Some("candidate_current".to_string()),
+            kind: "NoActionAlreadyObserved".to_string(),
+            repairability: "no_action".to_string(),
+            receipt: Some(GapReceipt {
+                movement: Some("invented_future_movement".to_string()),
+                ..GapReceipt::default()
+            }),
+            ..GapRecord::default()
+        };
+        let mut warnings = Vec::new();
+        validate_record(&record, &mut warnings);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("unknown receipt movement")
+                    && warning.contains("invented_future_movement")),
+            "expected unknown receipt movement warning, got {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn validate_record_accepts_recognized_receipt_movements() {
+        for movement in [
+            "improved",
+            "unchanged",
+            "missing_receipt",
+            "not_applicable",
+            "changed",
+            "resolved",
+            "unchanged_after_attempt",
+        ] {
+            let record = GapRecord {
+                gap_id: format!("gap:receipt-{movement}"),
+                source_currentness: Some("candidate_current".to_string()),
+                kind: "NoActionAlreadyObserved".to_string(),
+                repairability: "no_action".to_string(),
+                receipt: Some(GapReceipt {
+                    movement: Some(movement.to_string()),
+                    ..GapReceipt::default()
+                }),
+                ..GapRecord::default()
+            };
+            let mut warnings = Vec::new();
+            validate_record(&record, &mut warnings);
+            assert!(
+                warnings.is_empty(),
+                "recognized movement {movement} warned: {warnings:?}"
+            );
+        }
+    }
+
     // ── summarize_records counters ───────────────────────────────────────────
 
     #[test]
@@ -7659,7 +7725,7 @@ mod tests {
                 kind: "MissingValueAssertion".to_string(),
                 repairability: "no_action".to_string(),
                 receipt: Some(GapReceipt {
-                    movement: Some("unchanged_after_attempt".to_string()),
+                    movement: Some("unchanged".to_string()),
                     ..GapReceipt::default()
                 }),
                 ..GapRecord::default()
