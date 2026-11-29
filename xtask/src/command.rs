@@ -577,6 +577,7 @@ const CATALOG_HELP_COMMANDS: &[&str] = &[
     "check-pr",
     "check-release-targets",
     "ci-fast",
+    "commands",
     "doctor",
     "dogfood",
     "fix-pr",
@@ -3368,6 +3369,10 @@ mod tests {
         assert_eq!(
             parse_args(&["check-pr", "-V"]),
             XtaskCommand::Help(vec!["check-pr".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["commands", "--help"]),
+            XtaskCommand::Help(vec!["commands".to_string()])
         );
         assert_eq!(
             parse_args(&["back-sync", "verify", "-V"]),
