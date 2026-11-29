@@ -59,9 +59,10 @@ fn static_limit_kinds_all_is_a_gap_free_ordinal_sequence() {
             StaticLimitKind::RustFutureNeverPolled => 36,
             StaticLimitKind::ActivationBoundaryInputUnresolved => 37,
             StaticLimitKind::RustGatedDoctestUnread => 38,
+            StaticLimitKind::RustUnownedLiteralReaderUnresolved => 39,
         }
     }
-    const COUNT: usize = 39;
+    const COUNT: usize = 40;
     assert_eq!(StaticLimitKind::ALL.len(), COUNT);
     let ordinals: Vec<usize> = StaticLimitKind::ALL.iter().copied().map(ordinal).collect();
     assert_eq!(
