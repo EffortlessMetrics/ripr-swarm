@@ -1032,6 +1032,18 @@ fn bare_name_returned_tail(
     if !is_identifier || probe.after.as_deref().map(code).as_deref() != Some(name.as_str()) {
         return None;
     }
+    // A prefix `-`/`!` deleted from the same name (`-x` to `x`) is the
+    // #14815 unary-tail reading's shape: it admits the sink only after it
+    // establishes the base-side owner from the diff, refusing a `cfg`-gated
+    // base (#14952). Leave that shape to it rather than admit the sink here
+    // without that check (#16162 hosted base_owner_cfg_gates).
+    if probe.before.as_deref().map(code).is_some_and(|before| {
+        before
+            .strip_prefix(['-', '!'])
+            .is_some_and(|operand| operand.trim() == name)
+    }) {
+        return None;
+    }
     let parse = parse_clean_source_file(&owner.body)?;
     let tree = parse.tree();
     let mut items = tree.syntax().children().filter_map(ast::Item::cast);
