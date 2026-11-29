@@ -1436,8 +1436,7 @@ state (`top_gap`, `no_actionable_gap`, `preview_limited`, `static_limited`, or
 `missing_scope`), one selected finding digest when available, an omitted-finding
 count, and pointers to `--format human-full` and `--format json`.
 When every finding is on removed code, the block also prints a
-`Removed code` list of up to three rows (file with `(old line N)` from
-`base_line`, or `(current line N)` when the finding has none, removed code,
+`Removed code` list of up to three rows (current-file location, removed code,
 probe kind and what the class says about the old line), then an
 `N more: rerun with --format human-full` row for the rest.
 Each listed hidden finding includes its probe kind and bounded explanatory
@@ -2590,9 +2589,7 @@ Envelope (`schema_version = "ripr-check-artifact-v2"`):
 - `owner_opt_outs` records the producing check’s decisions after suppression
   policy. An empty array means that no finding was withheld by an owner.
 - The identity gate is fail-closed: any mismatch on `diff_bytes_hash`,
-  `root`, `mode`, `enabled_languages`, `uncompiled_configured_languages`
-  (present only when an inherited `ripr.toml` enables a language the binary
-  lacks), `analysis_options.*`,
+  `root`, `mode`, `enabled_languages`, `analysis_options.*`,
   `config_identity_version`, `config_identity_hash`, or `analyzer_version`
   is a typed error naming every mismatched field. Scope flags passed
   alongside `--from` (`--diff`, `--base`) are assertions verified against
@@ -3022,9 +3019,9 @@ The evidence-first fields are additive in schema `0.2`:
   head-side probes, and Perl resolves it from the observed change (below).
   - `base_deleted` — the expression was removed on the candidate side. The
     retained evidence is base-side and the finding is not a candidate edit
-    target; `probe.line` records the projected new-side coordinate, which
-    every line of one removed run shares, and `base_line` (below) carries
-    the old-file line.
+    target; `probe.line` still records the projected new-side coordinate in
+    this slice, and consumer re-coordination of deleted-side evidence is
+    the #3212 projection slice.
   - `moved_or_renamed` — the same expression re-appears elsewhere in the
     candidate file, but the producer cannot prove the exact candidate
     identity of the source; not a candidate edit target.
@@ -3033,22 +3030,6 @@ The evidence-first fields are additive in schema `0.2`:
     change); the explicit unknown, and
     the backward-compatibility value when reading artifacts written before
     the field existed.
-- `base_line` is an additive optional per-finding integer (#15335) that does
-  **not** bump `schema_version`. It is the old-file (base revision) line of
-  the source a `base_deleted` or `moved_or_renamed` finding is about, read
-  from the diff's removed line. It is emitted directly before
-  `source_currentness` and only when the producer named exactly one removed
-  line: Rust omits it when two removed lines of one run have the same text,
-  and no `candidate_current` finding carries it. `probe.line` is unchanged
-  and stays the current-file position, because editor, SARIF and `--at`
-  consumers need a line that exists in the candidate. `probe.file` is the
-  candidate path; in a renamed file `base_line` counts lines in the base
-  revision at its old path, which the report does not carry. Example:
-  `"base_line": 15, "source_currentness": "base_deleted"`.
-  The detail surfaces print the same value: the `source:` line of
-  `--format human-full`, LSP hover and the agent format's `stop=` reason end
-  with `(old line N)`, and the MCP gap document carries `base_line` beside
-  its `location` ([MCP brief](interop/mcp.md)).
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
   only when its source is on disk under the root after resolving symlinks
@@ -3786,8 +3767,7 @@ JSON fields:
   `typescript_workspace_read_limited`, or
   `rust_future_never_polled`, or
   `activation_boundary_input_unresolved`, or
-  `rust_gated_doctest_unread`, or
-  `rust_unowned_literal_reader_unresolved`.
+  `rust_gated_doctest_unread`.
 - `rust_field_match_selector_unresolved`: a plain owner-parameter field selects a changed statement-free tail match. A strong oracle in a directly calling test exists, but the field value at that invocation and whether an assertion observes that invocation's return are unresolved. The match header and unique direct-arm lines may carry this metadata; computed selectors, local bindings, nested matches, guarded arms and ambiguous same-line subjects are excluded. This does not establish an `Option` type, same-invocation proof, coverage, or absence of a test gap. Finding/probe IDs, classes, RIPR stages, missing discriminators and raw class counts are unchanged. The existing typed-limitation contract withholds canonical repair-gap projection and can change repair readiness and derived gate routing; this names uncertainty, not resolved test debt. Inspect the existing call/assertion before adding a test. The optional kind uses the existing wire shape/version; consumers still require their own producer compatibility qualification.
 - `static_limitation` is an additive optional per-finding object emitted only
   when a finding with `static_limit_kind` also carries a complete structured
@@ -4675,7 +4655,6 @@ written by earlier versions, retain the summary-based classification.
 - `rust_future_never_polled` -- (RIPR-SPEC-0240, additive, #13702) Every test that reaches the changed `async fn` owner is a plain synchronous `#[test]` (no async test attribute such as `#[tokio::test]` or `#[async_std::test]`) whose every owner call builds a future and drops it unpolled: a bare statement, the sole argument of `std::mem::drop(..)`/`core::mem::drop(..)` (or of a bare `drop(..)` when no user-defined `drop` is indexed or brought into the test's file), or a `let` initializer bound to `_` or to a name the test never mentions again, in a body with no `.await`, `async` block, `block_on`, `block_in_place`, `Runtime`, `Handle`, `spawn` or `poll` spelling. The owner's body never runs in those tests, so reach is not claimed: the reach stage becomes `unknown` ("future created but never polled"), infection becomes `unknown` when it reads `yes` or `weak` (propagation, read from the owner's own code, is kept), stale reach and infection evidence lines are dropped, and a `weakly_exposed`, `reachable_unrevealed`, `infection_unknown` or `propagation_unknown` finding becomes `static_unknown` with stop reason `gap_evidence_unresolved`. Every related test, whatever its relation, must be one of those direct-call tests, and every spelling of the owner's name in the indexed files must be its declaration, one of those test bodies or a plain `use` leaf. An awaited call, a call driven by an executor, an async test attribute, a mention inside a macro, a closure whose tail expression is the call, a `use … as …` alias or `macro_rules!` naming the owner, a user-defined `drop`, another function naming the owner, or a helper relation keeps today's reading; a closure whose body drops the call as a statement (`let c = || { fetch_len("abc"); }; c();`) still drops the future unpolled and is named. Nothing is credited and no runtime is chosen; repair does not start. The optional kind uses the existing wire shape/version and makes no coverage claim.
 - `activation_boundary_input_unresolved` -- (RIPR-SPEC-0068, additive, #14951) A changed Rust predicate boundary compares an operand that binds to no owner argument ripr can read from a test call (local, computed such as `cents % 100 > 49`, iterator-derived or closure-derived). The repo seam's activate-stage summary leads with this token and the evidence record's static-limitation `category` is read from it, with the sub-case in `repair_route`. A `check` finding carries it only when its owner is `no_static_path` with reach `no`, the reach summary ends with `(unreferenced in workspace)`, at least one test is related, and the shared decision finds the boundary input unresolved; the class, stages and related tests are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `rust_gated_doctest_unread` -- (RIPR-SPEC-0240, additive, #14935) A Rust `reachable_unrevealed` finding with reach `weak` (no indexed test is seen calling the owner) whose owner's cfg gate requires a custom cfg name on (not a `feature`/target pair or a built-in name such as `unix`), where a runnable fenced doc example in the same doctested library was refused by a gate on that name (a doc-text `cfg_attr` inside the fence that runs the example only with the name on, or an item `cfg` that requires it on) and documents a public production function. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach, related tests and stages are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
-- `rust_unowned_literal_reader_unresolved` -- (RIPR-SPEC-0240, additive, #13843) A Rust `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` whose probe has no owner, whose line no indexed function spans, whose base and head text differ only inside string literals, and whose related tests are all proximity relations (`same_test_file`, a name token). The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach, related tests and stages are unchanged, and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 
 Reserved `flow_sink` values:
 
@@ -21204,7 +21183,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.230",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.232",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22008,7 +21987,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.230",
+      "schema_version": "1.232",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

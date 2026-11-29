@@ -849,10 +849,13 @@ pub(crate) struct CachedSeamLimitInfo {
 /// pin beside legacy token matching (#7894).
 /// `1.229`:
 /// a target a manifest names with `path` is a crate root for macro
-/// visibility (#10298).
+/// visibility (#10298); 1.227 is claimed in flight (#16466).
 /// `1.230`: a path-qualified pin is read as unpinned and a peeled bool
 /// payload is compared (#16400).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.230";
+/// `1.232`: a strong oracle related only by file or module proximity, with
+/// no reach evidence, cannot supply a `Yes` discriminator; identity stays on the
+/// selected oracle (#12010). 1.231 is claimed in flight (#16466).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.232";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1117,7 +1120,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.230";
 /// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
 /// `0.232`: same path-qualified pin and peeled bool payload reading as full
 /// `1.230` (#16400).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.232";
+/// `0.234`: same one-oracle sink identity as full `1.232` (#12010).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.234";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1384,7 +1388,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.232";
 /// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
 /// `0.232`: same path-qualified pin and peeled bool payload reading as full
 /// `1.230` (#16400).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.232";
+/// `0.234`: same one-oracle sink identity as full `1.232` (#12010).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.234";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -6073,7 +6078,8 @@ mod tests {
         // 1.228 -> 1.229: manifest-named targets are macro-visibility crate roots (#10298).
         // 1.229 -> 1.230: a path-qualified pin is read as unpinned and a peeled
         // bool payload is compared (#16400).
-        assert_eq!(CACHE_SCHEMA_VERSION, "1.230");
+        // 1.230 -> 1.232: proximity-only oracles lack sink identity (#12010).
+        assert_eq!(CACHE_SCHEMA_VERSION, "1.232");
         // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
         // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
         // #3731 semantic transition as the outer classified-seam cache,
@@ -6277,8 +6283,9 @@ mod tests {
         // 0.230 -> 0.231: same manifest-named-root macro visibility as full 1.229 (#10298).
         // 0.231 -> 0.232: same path-qualified pin and peeled bool payload
         // reading as full 1.230 (#16400).
-        assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
-        assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
+        // 0.232 -> 0.234: same one-oracle sink identity as full 1.232 (#12010).
+        assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.234");
+        assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.234");
         // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
     }
 

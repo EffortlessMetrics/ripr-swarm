@@ -512,7 +512,7 @@ pub(in crate::analysis) fn reveal_outcome(
         &near_owner,
     );
     let observe = build_observe_evidence(analysis.matched_any, analysis.refused_context);
-    let discriminate = if analysis.refused_context && !analysis.matched_any {
+    let mut discriminate = if analysis.refused_context && !analysis.matched_any {
         StageEvidence::new(
             StageState::No,
             Confidence::Medium,
@@ -558,6 +558,22 @@ pub(in crate::analysis) fn reveal_outcome(
         )
     };
 
+    // #12010: proximity and token coincidence cannot supply the identity of
+    // the strongest oracle. Keep identity on that same assertion alongside
+    // strength and confirmation; independent witnesses cannot be combined.
+    if discriminate.state == StageState::Yes && !analysis.strongest_identity {
+        let linkage = analysis
+            .strongest_reason
+            .map_or("unknown", RelationReason::as_str);
+        discriminate = StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            format!(
+                "Discriminator uncredited: strongest oracle reaches only through {linkage} linkage without sink-level evidence (identity_unresolved)"
+            ),
+        );
+    }
+
     RevealOutcome {
         observe,
         discriminate,
@@ -597,6 +613,9 @@ struct RevealAssertionAnalysis {
     /// strength. A weaker token match must not upgrade an unrelated exact
     /// oracle, even when both assertions are in the same related test.
     strongest_observation_confirmed: bool,
+    /// Identity belongs to the selected assertion, never a separate weaker row.
+    strongest_identity: bool,
+    strongest_reason: Option<RelationReason>,
     matched_any: bool,
     /// #6692: some credited assertion pinned the owner's return value.
     owner_pin_credited: bool,
@@ -2633,6 +2652,8 @@ fn analyze_related_assertions(
     let mut strongest_kind = OracleKind::Unknown;
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
+    let mut strongest_identity = false;
+    let mut strongest_reason = None;
     let mut matched_any = false;
     let mut owner_pin_credited = false;
     let mut removed_variant_pin_credited = false;
@@ -3455,19 +3476,46 @@ fn analyze_related_assertions(
                 if owner_value_masked && relative_strength.rank() > OracleStrength::Weak.rank() {
                     relative_strength = OracleStrength::Weak;
                 }
+                let identity = matches!(
+                    reason,
+                    RelationReason::DirectOwnerCall
+                        | RelationReason::HelperOwnerCall
+                        | RelationReason::AssertionTargetAffinity
+                        | RelationReason::OwnerNamedTest
+                ) || owner_return_pin_holds(
+                    &assertion_context,
+                    assertion,
+                    owner_pinned,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                ) || wrapper_pinned
+                    || implicit_observer == Some(true)
+                    || recording_double_read
+                    || field_collection_read
+                    || collection_argument_read
+                    || out_parameter_confirmed
+                    // RIPR-SPEC-0094 (#6297, #7063): a test related only by
+                    // file or module proximity that calls something the index
+                    // shows may run the owner keeps the sink identity its
+                    // confirmation already relies on. Proximity with no reach
+                    // evidence stays unresolved.
+                    || (is_proximity_only(*reason)
+                        && (return_admission.proximity_may_reach_owner)(test));
                 // Keep strength, kind, and confirmation on one assertion.
                 // An equally strong confirmed oracle wins over an unrelated
                 // one regardless of encounter order; a weaker oracle cannot.
                 if relative_strength.rank() > strongest.rank()
                     || (relative_strength.rank() == strongest.rank()
                         && observation_confirmed
-                        && !strongest_observation_confirmed)
+                        && (!strongest_observation_confirmed || (identity && !strongest_identity)))
                 {
                     strongest = relative_strength.clone();
                     strongest_kind = assertion.kind.clone();
                     strongest_proximity_only = is_proximity_only(*reason);
                     strongest_observation_confirmed = observation_confirmed;
                     strongest_owner_value_masked = owner_value_masked;
+                    strongest_identity = identity;
+                    strongest_reason = Some(*reason);
                 }
                 related.push(RelatedTest {
                     name: test.name.clone(),
@@ -3534,6 +3582,8 @@ fn analyze_related_assertions(
         strongest_kind,
         strongest_proximity_only,
         strongest_observation_confirmed,
+        strongest_identity,
+        strongest_reason,
         matched_any,
         owner_pin_credited,
         removed_variant_pin_credited,
@@ -6832,6 +6882,8 @@ pub(in crate::analysis) fn is_inline_expect_snapshot(assertion: &OracleFact) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod sink_identity_tests;
 
     /// RIPR-SPEC-0228 rule 2: the field collection is read after the owner
     /// call on the same, unrebound binding; comments and strings never call.
@@ -10665,7 +10717,7 @@ return Err(\"typed pin\".into());
         );
         let test = test_with_assertions("max_header_size", vec![exact_error]);
         let (_, proximity, _) = reveal_evidence(&probe, &[(&test, RelationReason::SameTestFile)]);
-        assert_eq!(proximity.state, StageState::Yes, "{proximity:?}");
+        assert_eq!(proximity.state, StageState::Weak, "{proximity:?}");
         assert!(
             !proximity.summary.contains("error variant"),
             "proximity-linked assertion kind was named: {proximity:?}"
@@ -10673,6 +10725,7 @@ return Err(\"typed pin\".into());
         // Discriminating alternate: the same assertion reached by a call
         // keeps its kind-specific wording.
         let (_, called, _) = reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
+        assert_eq!(called.state, StageState::Yes);
         assert_eq!(
             called.summary, "Strong oracle found: exact error variant assertion",
             "{called:?}"
@@ -10691,10 +10744,10 @@ return Err(\"typed pin\".into());
         );
         let test = test_with_assertions("max_header_size", vec![exact_error]);
         let (_, proximity, _) = reveal_evidence(&probe, &[(&test, RelationReason::SameTestFile)]);
-        assert_eq!(proximity.state, StageState::Yes, "{proximity:?}");
+        assert_eq!(proximity.state, StageState::Weak, "{proximity:?}");
         assert_eq!(
             proximity.summary,
-            "Strong oracle found: assertion kind not established (test linked by file, module or name proximity only)",
+            "Discriminator uncredited: strongest oracle reaches only through same_test_file linkage without sink-level evidence (identity_unresolved)",
             "{proximity:?}"
         );
     }
@@ -12929,10 +12982,10 @@ return Err(\"typed pin\".into());
                 None,
             );
             assert_eq!(implicit.state, StageState::Yes);
-            // A solitary proximity observer retains the prior reading.
+            // A solitary proximity observer has no sink identity (#12010).
             let (_, alone, _) =
                 reveal_evidence(&probe, &[(&sibling, RelationReason::SameTestFile)]);
-            assert_eq!(alone.state, StageState::Yes);
+            assert_eq!(alone.state, StageState::Weak);
             // Direct/helper relations confirm without a shared token.
             for reason in [
                 RelationReason::DirectOwnerCall,
@@ -12947,7 +13000,7 @@ return Err(\"typed pin\".into());
                 );
                 assert_eq!(direct.state, StageState::Yes);
             }
-            // Actual token confirmation remains independent of kind.
+            // Token confirmation alone still cannot bind this sibling to the sink.
             let token = test_with_assertions(
                 "effect_named",
                 vec![oracle(
@@ -12964,8 +13017,10 @@ return Err(\"typed pin\".into());
                 ],
                 &|_| true,
             );
+            // A sibling the index shows may run the owner keeps its
+            // RIPR-SPEC-0094 identity (#12010 adaptation).
             assert_eq!(confirmed.state, StageState::Yes);
-            // The established opaque-macro allowance remains explicit.
+            // Opaque macro reach alone cannot establish sink identity either.
             let mut opaque = sibling.clone();
             opaque.body = "fixture_setup!();".into();
             let (_, allowed, _) = reveal_evidence(
@@ -12975,7 +13030,7 @@ return Err(\"typed pin\".into());
                     (&opaque, RelationReason::SameTestFile),
                 ],
             );
-            assert_eq!(allowed.state, StageState::Yes);
+            assert_eq!(allowed.state, StageState::Weak);
         }
     }
 
@@ -13309,10 +13364,9 @@ return Err(\"typed pin\".into());
         assert_eq!(reaching_only.state, StageState::Weak);
         assert_ne!(reaching_only.summary, PROXIMITY_CONFIRMATION_WITHHELD);
 
-        // Alone, the same-file test still confirms: proximity keeps crediting
-        // when no related test reaches the owner by a call.
+        // Alone, the same-file test still lacks sink identity (#12010).
         let (_, alone, _) = reveal_evidence(&probe, &[(&naming, RelationReason::SameTestFile)]);
-        assert_eq!(alone.state, StageState::Yes, "{}", alone.summary);
+        assert_eq!(alone.state, StageState::Weak, "{}", alone.summary);
 
         // A seam callee call runs the callee, not the owner, so it does not
         // withhold the same-file confirmation either.
@@ -13325,7 +13379,7 @@ return Err(\"typed pin\".into());
         );
         assert_eq!(
             beside_seam.state,
-            StageState::Yes,
+            StageState::Weak,
             "{}",
             beside_seam.summary
         );
@@ -13440,12 +13494,12 @@ return Err(\"typed pin\".into());
                 reveal_evidence(&probe, &[(&other_owner, RelationReason::SameTestFile)]);
             assert_eq!(
                 alone.state,
-                StageState::Yes,
+                StageState::Weak,
                 "{expression}: {}",
                 alone.summary
             );
 
-            // A same-file test that may run the owner keeps confirming.
+            // Possible reach alone does not bind the changed sink (#12010).
             let (_, may_reach, _, _) = reveal_evidence_with_expression(
                 &probe,
                 &probe.expression,
@@ -13578,7 +13632,8 @@ return Err(\"typed pin\".into());
         );
 
         // A return value that names no error variant keeps the #4486
-        // same-file credit beside a reaching test.
+        // same-file credit beside a reaching test: the index shows the
+        // sibling may run the owner (RIPR-SPEC-0094 identity, #12010).
         let ok_probe = probe(ProbeFamily::ReturnValue, "return Ok(amount + 1);");
         let same_file_ok = test_with_assertions(
             "refund_adds_one",

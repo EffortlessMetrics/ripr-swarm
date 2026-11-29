@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A strong Rust oracle in a test linked to the changed function only by sharing its test file or module no longer reports the discriminator as found unless that test calls something that may run the function; the stage reads weak with `identity_unresolved`. Identity, strength and confirmation are taken from one selected oracle, so two tests can no longer combine them (#12010).

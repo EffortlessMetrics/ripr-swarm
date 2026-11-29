@@ -225,3 +225,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — owner_self_body_same_name_with_caller_control (19)
+
+Reason:
+RIPR-SPEC-0108: #12010 one-oracle sink identity; a strong oracle related only by file or module proximity, with no reach evidence, cannot supply a Yes discriminator
+
+Command:
+`cargo xtask goldens bless owner_self_body_same_name_with_caller_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

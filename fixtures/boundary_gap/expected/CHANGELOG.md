@@ -1,5 +1,18 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.232 for one-oracle sink identity (#12010)
+
+A strong Rust oracle related to the changed function only by file or module
+proximity, with no evidence that its test may run the function, no longer
+supplies a `Yes` discriminator; identity, strength and confirmation stay on
+the selected oracle. That bumps the analyzer cache schema to 1.232 (1.231 is
+claimed in flight). Move the portable unchanged-attempt snapshots to
+1.232, recompute the `raw_json_placeholder_v1` artifact content commitment,
+then the dependent verify commitments and receipt byte hashes. Weak grip,
+unchanged movement, historical currentness, incomplete receipt status and
+fail-closed first-action routing remain the same. No other fixture output is
+regenerated.
+
 ## Pending — corpus cache generation 1.230 for qualified pins and peeled bool payloads (#16400)
 
 A path-qualified pin such as `mycrate::fee(4)` is now read as unpinned, and a
