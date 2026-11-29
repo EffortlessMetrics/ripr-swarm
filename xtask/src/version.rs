@@ -4,6 +4,16 @@ use std::process::Command;
 
 const WORKSPACE_MANIFEST: &str = "Cargo.toml";
 const EXTENSION_MANIFEST: &str = "editors/vscode/package.json";
+
+pub(crate) fn workspace_version() -> Result<String, String> {
+    section_version(include_str!("../../Cargo.toml"), "workspace.package")
+}
+
+pub(crate) fn print_workspace_version() -> Result<(), String> {
+    println!("xtask {}", workspace_version()?);
+    Ok(())
+}
+
 const EXTENSION_LOCKFILE: &str = "editors/vscode/package-lock.json";
 const NPM_LAUNCHER_MANIFEST: &str = "packaging/npm/launcher/package.json";
 

@@ -387,6 +387,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::WorkAdapterCheck(args) => {
             super::work_adapter_identity::work_adapter_check_command(&args)
         }
+        XtaskCommand::Version => super::version::print_workspace_version(),
         XtaskCommand::Help(args) => print_help_route(&args),
         XtaskCommand::Unknown(command) if matches!(command.as_str(), "--help" | "-h") => {
             front_door::print()
@@ -399,6 +400,24 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
 mod tests {
     use super::execute;
     use crate::command::XtaskCommand;
+
+    #[test]
+    fn receipt_mutating_help_dispatches_to_help_instead_of_the_command_body() -> Result<(), String>
+    {
+        execute(XtaskCommand::parse([
+            "publish-dry-run".to_string(),
+            "--help".to_string(),
+        ]))
+    }
+
+    #[test]
+    fn release_transaction_help_dispatches_to_help_instead_of_usage_failure() -> Result<(), String>
+    {
+        execute(XtaskCommand::parse([
+            "release-github-transaction-rehearse".to_string(),
+            "--help".to_string(),
+        ]))
+    }
 
     #[test]
     fn rust_repair_trust_report_is_reachable_from_dispatch() -> Result<(), String> {

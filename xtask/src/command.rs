@@ -220,6 +220,7 @@ pub(crate) enum XtaskCommand {
     Package,
     PublishDryRun,
     PublishPrecheck,
+    Version,
     Help(Vec<String>),
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
@@ -238,6 +239,24 @@ pub(crate) enum XtaskCommand {
     Unknown(String),
 }
 
+fn discovery_request(args: &[String]) -> bool {
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let args = &args[..end];
+    args.iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+        || matches!(args.last().map(String::as_str), Some("--version" | "-V"))
+}
+
+fn cataloged_command_root(command: &str) -> bool {
+    known_commands()
+        .into_iter()
+        .map(known_command_root)
+        .any(|known| known == command)
+}
+
 impl XtaskCommand {
     pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Self {
         let mut args = args.into_iter();
@@ -245,11 +264,16 @@ impl XtaskCommand {
             return Self::Help(Vec::new());
         };
         let rest: Vec<String> = args.collect();
-        match command.as_str() {
+        let is_discovery_request = discovery_request(&rest);
+        if command != "help" && cataloged_command_root(&command) && is_discovery_request {
+            return Self::Help(vec![command]);
+        }
+        let parsed = match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
             "install-hooks" => Self::InstallHooks(rest),
-            "commands" => Self::Commands,
+            "commands" if rest.is_empty() => Self::Commands,
+            "commands" => Self::Unknown(format!("commands {}", rest.join(" "))),
             "pr-summary" => Self::PrSummary,
             "proof" => Self::Proof(rest),
             "pr-ready" => Self::PrReady(rest),
@@ -476,8 +500,10 @@ impl XtaskCommand {
             "vscode-test" => Self::VscodeTest,
             "vscode-test-e2e" => Self::VscodeTestE2e,
             "package" => Self::Package,
-            "publish-dry-run" => Self::PublishDryRun,
-            "publish-precheck" => Self::PublishPrecheck,
+            "publish-dry-run" if rest.is_empty() => Self::PublishDryRun,
+            "publish-dry-run" => Self::Unknown(format!("publish-dry-run {}", rest.join(" "))),
+            "publish-precheck" if rest.is_empty() => Self::PublishPrecheck,
+            "publish-precheck" => Self::Unknown(format!("publish-precheck {}", rest.join(" "))),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -559,8 +585,13 @@ impl XtaskCommand {
                 )),
             },
             "help" => Self::Help(rest),
+            "--version" | "-V" | "version" if rest.is_empty() => Self::Version,
             other => Self::Unknown(other.to_string()),
+        };
+        if command != "help" && !matches!(parsed, Self::Unknown(_)) && is_discovery_request {
+            return Self::Help(vec![command]);
         }
+        parsed
     }
 }
 
@@ -3242,7 +3273,10 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{
+        XtaskCommand, command_catalog, help_message, known_command_root, known_commands,
+        levenshtein,
+    };
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {
@@ -3309,6 +3343,96 @@ mod tests {
         assert!(enforced.contains("CI enforced: true"));
         let advisory = help_message(&["check-supply-chain".to_string()])?;
         assert!(advisory.contains("CI enforced: false"));
+        Ok(())
+    }
+
+    #[test]
+    fn every_cataloged_command_routes_help_before_command_parsing() {
+        for command in known_commands() {
+            let root = known_command_root(command).to_string();
+            for flag in ["--help", "-h"] {
+                assert_eq!(
+                    XtaskCommand::parse([root.clone(), flag.to_string()]),
+                    XtaskCommand::Help(vec![root.clone()]),
+                    "{root} {flag} must not reach the command body"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn global_version_spellings_parse_as_version_information() {
+        for spelling in ["--version", "-V", "version"] {
+            assert_eq!(
+                XtaskCommand::parse([spelling.to_string()]),
+                XtaskCommand::Version
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_version_routes_to_help_without_capturing_declared_values() {
+        assert_eq!(
+            XtaskCommand::parse(["publish-dry-run".to_string(), "--version".to_string()]),
+            XtaskCommand::Help(vec!["publish-dry-run".to_string()])
+        );
+        assert_eq!(
+            XtaskCommand::parse([
+                "release-readiness".to_string(),
+                "--version".to_string(),
+                "0.11.0".to_string(),
+            ]),
+            XtaskCommand::ReleaseReadiness(vec!["--version".to_string(), "0.11.0".to_string(),])
+        );
+    }
+
+    #[test]
+    fn discovery_tokens_after_the_child_command_separator_are_not_intercepted() {
+        assert_eq!(
+            XtaskCommand::parse([
+                "windows-advisory-run".to_string(),
+                "--timeout-minutes".to_string(),
+                "1".to_string(),
+                "--log".to_string(),
+                "log".to_string(),
+                "--status".to_string(),
+                "status".to_string(),
+                "--".to_string(),
+                "child".to_string(),
+                "-h".to_string(),
+            ]),
+            XtaskCommand::WindowsAdvisoryRun(vec![
+                "--timeout-minutes".to_string(),
+                "1".to_string(),
+                "--log".to_string(),
+                "log".to_string(),
+                "--status".to_string(),
+                "status".to_string(),
+                "--".to_string(),
+                "child".to_string(),
+                "-h".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn selected_no_arg_commands_reject_unrecognized_trailing_args() {
+        for command in ["publish-dry-run", "publish-precheck", "commands"] {
+            assert!(
+                matches!(
+                    XtaskCommand::parse([command.to_string(), "--bogus".to_string()]),
+                    XtaskCommand::Unknown(_)
+                ),
+                "{command} must not execute with an unrecognized trailing argument"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_version_is_read_from_the_release_manifest() -> Result<(), String> {
+        let version = crate::version::workspace_version()?;
+        assert!(!version.is_empty());
+        assert!(include_str!("../../Cargo.toml").contains(&format!("version = \"{version}\"")));
         Ok(())
     }
 
