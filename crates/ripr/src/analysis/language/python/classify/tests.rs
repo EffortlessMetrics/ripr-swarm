@@ -6957,13 +6957,19 @@ fn class_attribute_text_change_reads_required_message_comparisons() -> Result<()
 // the operand.
 #[test]
 fn class_attribute_text_literal_pins_only_through_a_tied_operand() -> Result<(), String> {
-    let common = "import pytest\nfrom src.subject import Length, ValidationError\n\ndef describe():\n    return \"Longer than maximum length 1.\"\n\ndef test_long():\n    ";
+    // `test_ok` observes the owner's output, so the class turns on the
+    // text gate alone rather than on the orthogonal-oracle refusal.
+    let common = "import pytest\nfrom src.subject import Length, ValidationError\n\ndef describe():\n    return \"Longer than maximum length 1.\"\n\ndef test_ok():\n    assert Length(max=3)(\"abc\") == \"abc\"\n\ndef test_long():\n    ";
     let raises = "with pytest.raises(ValidationError) as exc:\n        Length(max=1)(\"ab\")\n    ";
     let text = "\"Longer than maximum length 1.\"";
+    // The membership cases use a fragment: the new text's placeholder could
+    // still render the full sentence up to its final `.`, so the full
+    // sentence does not read as rejected under a substring match.
+    let fragment = "\"than maximum length\"";
     let mut mismatches = Vec::new();
     for (case, body, untied) in [
         // Tied: the caught error, a local bound from it, the attribute itself,
-        // a value built from the owner class, and an `except` name.
+        // a value built from the owner class, and membership in the error.
         (
             "caught_error",
             format!("{raises}assert str(exc.value) == {text}"),
@@ -6988,11 +6994,11 @@ fn class_attribute_text_literal_pins_only_through_a_tied_operand() -> Result<(),
         ),
         (
             "membership_in_caught_error",
-            format!("{raises}assert {text} in str(exc.value)"),
+            format!("{raises}assert {fragment} in str(exc.value)"),
             None,
         ),
         // Not tied: a literal local, another function's result, a name
-        // rebound away from the error, and a tuple target of a literal.
+        // rebound away from the error, and membership in an unrelated text.
         (
             "literal_local",
             format!("label = {text}\n    {raises}assert label == {text}"),
@@ -7012,7 +7018,7 @@ fn class_attribute_text_literal_pins_only_through_a_tied_operand() -> Result<(),
         ),
         (
             "membership_in_an_unrelated_text",
-            format!("page = describe()\n    {raises}assert {text} in page"),
+            format!("page = describe()\n    {raises}assert {fragment} in page"),
             Some("page"),
         ),
     ] {
