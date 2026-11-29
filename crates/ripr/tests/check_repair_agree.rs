@@ -1547,6 +1547,251 @@ fn check_at_a_standalone_nested_root_names_the_top_level_not_a_commit() -> Resul
     Ok(())
 }
 
+/// #16440 / #16570: a path commit cannot run under every Git operation.
+/// Checked with git 2.43: during a merge or a cherry-pick Git refuses it
+/// ("cannot do a partial commit during a merge"), and during a conflicted
+/// revert it succeeds but clears `REVERT_HEAD`, ending the revert. With the
+/// production change uncommitted and a staged conflict resolution in
+/// `src/side.rs`, `ripr check` and `ripr pilot` print no commit and no start,
+/// name the operation with its own continue and abort commands, offer `git
+/// status` read-only, and leave the operation state and the staged
+/// resolution untouched. Controls: an ordinary checkout and a rebase edit
+/// stop (where Git records a path commit and keeps the rebase) still print
+/// the commit.
+#[test]
+fn a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit() -> Result<(), String> {
+    // Build the operation over a clean tree, then leave the production change
+    // uncommitted beside it. `marker` is the state file the operation keeps.
+    let build = |operation: &str| -> Result<(Repo, Option<&'static str>), String> {
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_OLD,
+            CONST_TEST,
+            false,
+            &[("src/side.rs", "pub fn side() -> u8 {\n    0\n}\n")],
+        )?;
+        let main = repo.git_stdout(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let main = main.trim();
+        let side = |text: &str, message: &str| -> Result<(), String> {
+            repo.write(
+                "src/side.rs",
+                &format!("pub fn side() -> u8 {{\n    {text}\n}}\n"),
+            )?;
+            repo.git(&["commit", "-q", "--no-gpg-sign", "-am", message])
+        };
+        let resolve = || -> Result<(), String> {
+            repo.write("src/side.rs", "pub fn side() -> u8 {\n    9\n}\n")?;
+            repo.git(&["add", "src/side.rs"])
+        };
+        let marker = match operation {
+            "merge" | "cherry-pick" => {
+                repo.git(&["checkout", "-q", "-b", "other"])?;
+                side("1", "other")?;
+                repo.git(&["checkout", "-q", main])?;
+                side("2", "main")?;
+                let args: &[&str] = if operation == "merge" {
+                    &["-c", "core.editor=true", "merge", "-q", "other"]
+                } else {
+                    &["cherry-pick", "other"]
+                };
+                if repo.git(args).is_ok() {
+                    return Err(format!("{operation}: precondition, a conflict"));
+                }
+                resolve()?;
+                Some(if operation == "merge" {
+                    "MERGE_HEAD"
+                } else {
+                    "CHERRY_PICK_HEAD"
+                })
+            }
+            "revert" => {
+                side("1", "one")?;
+                side("2", "two")?;
+                if repo.git(&["revert", "--no-edit", "HEAD~1"]).is_ok() {
+                    return Err("revert: precondition, a conflict".to_string());
+                }
+                resolve()?;
+                Some("REVERT_HEAD")
+            }
+            "rebase edit stop" => {
+                side("1", "one")?;
+                repo.git(&[
+                    "-c",
+                    "sequence.editor=sed -i 1s/^pick/edit/",
+                    "rebase",
+                    "-q",
+                    "-i",
+                    "HEAD~1",
+                ])?;
+                assert!(
+                    repo.0.join(".git/rebase-merge").exists(),
+                    "precondition: the rebase stopped at the edit"
+                );
+                None
+            }
+            "rebase conflict stop" => {
+                repo.git(&["checkout", "-q", "-b", "other"])?;
+                side("1", "other")?;
+                repo.git(&["checkout", "-q", main])?;
+                side("2", "main")?;
+                repo.git(&["checkout", "-q", "other"])?;
+                if repo.git(&["rebase", main]).is_ok() {
+                    return Err("rebase: precondition, a conflict".to_string());
+                }
+                assert!(
+                    repo.0.join(".git/rebase-merge").exists(),
+                    "precondition: the rebase stopped at the conflicted pick"
+                );
+                resolve()?;
+                None
+            }
+            _ => None,
+        };
+        repo.write("src/lib.rs", CONST_NEW)?;
+        Ok((repo, marker))
+    };
+
+    for operation in ["ordinary", "rebase edit stop", "rebase conflict stop"] {
+        let (repo, _) = build(operation)?;
+        let check = repo.ripr(&["check", "--base", "HEAD"])?;
+        let pilot = human_pilot(&repo)?;
+        for (surface, text) in [("check", &check), ("pilot", &pilot.terminal)] {
+            assert!(
+                text.contains("--literal-pathspecs commit -m \"<message>\" --")
+                    && !text.contains("in progress ("),
+                "{operation} control: {surface} keeps the commit step:\n{text}"
+            );
+        }
+        if operation != "ordinary" {
+            continue;
+        }
+        // Agent status re-checks pilot's recorded commit (#16409): a merge
+        // begun after pilot recorded `commit_required` blocks the echo.
+        let status_message = || -> Result<String, String> {
+            let text = repo.ripr(&["agent", "status", "--root", ".", "--json"])?;
+            let status: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| format!("status json: {e}\n{text}"))?;
+            assert!(status["next_command"].is_null(), "{status}");
+            status["warnings"]
+                .as_array()
+                .and_then(|warnings| {
+                    warnings
+                        .iter()
+                        .find(|warning| warning["kind"] == "pilot_repair_start_premise_withheld")
+                })
+                .and_then(|warning| warning["message"].as_str())
+                .map(str::to_string)
+                .ok_or_else(|| format!("a withheld-premise warning: {status}"))
+        };
+        let recorded = status_message()?;
+        assert!(
+            recorded.contains("--literal-pathspecs commit"),
+            "control: status echoes the recorded commit: {recorded}"
+        );
+        let main = repo.git_stdout(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+        repo.git(&["checkout", "-q", "-b", "other"])?;
+        repo.write("src/side.rs", "pub fn side() -> u8 {\n    1\n}\n")?;
+        repo.git(&[
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "other",
+            "--",
+            "src/side.rs",
+        ])?;
+        repo.git(&["checkout", "-q", main.trim()])?;
+        repo.write("src/side.rs", "pub fn side() -> u8 {\n    2\n}\n")?;
+        repo.git(&[
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "main",
+            "--",
+            "src/side.rs",
+        ])?;
+        if repo
+            .git(&["-c", "core.editor=true", "merge", "-q", "other"])
+            .is_ok()
+        {
+            return Err("status: precondition, a merge conflict".to_string());
+        }
+        repo.write("src/side.rs", "pub fn side() -> u8 {\n    9\n}\n")?;
+        repo.git(&["add", "src/side.rs"])?;
+        let merging = status_message()?;
+        assert!(
+            !merging.contains("--literal-pathspecs commit")
+                && merging.contains("rerun `ripr pilot"),
+            "status must not echo the commit during a merge: {merging}"
+        );
+    }
+
+    for (operation, effect) in [
+        (
+            "merge",
+            "a merge is in progress (Git refuses a commit naming files until it is finished); finish it with `git merge --continue` or abort it with `git merge --abort`",
+        ),
+        (
+            "cherry-pick",
+            "a cherry-pick is in progress (Git refuses a commit naming files until it is finished); finish it with `git cherry-pick --continue` or abort it with `git cherry-pick --abort`",
+        ),
+        (
+            "revert",
+            "a revert is in progress (a commit naming files would end the revert and drop its state); finish it with `git revert --continue` or abort it with `git revert --abort`",
+        ),
+    ] {
+        let (repo, marker) = build(operation)?;
+        let marker = marker.ok_or("an operation keeps a marker")?;
+        let marker_path = repo.0.join(".git").join(marker);
+        assert!(marker_path.exists(), "{operation}: precondition, {marker}");
+        let resolution = repo.git_stdout(&["rev-parse", ":src/side.rs"])?;
+        let inspect = format!("git -C {} status", repo.canonical_root()?);
+
+        let check = repo.ripr(&["check", "--base", "HEAD"])?;
+        let pilot = human_pilot(&repo)?;
+        let json = pilot_json(&repo)?;
+        for (surface, text) in [
+            ("check", &check),
+            ("pilot terminal", &pilot.terminal),
+            ("pilot markdown", &pilot.markdown),
+        ] {
+            assert!(
+                !text.contains("--literal-pathspecs commit")
+                    && !text.contains("\n  ripr repair ")
+                    && !text.contains("1. ripr agent repair"),
+                "{operation}: {surface} prints no commit and no start:\n{text}"
+            );
+            assert!(
+                text.contains(effect) && text.contains(&format!("`{inspect}`")),
+                "{operation}: {surface} names the operation and `git status`:\n{text}"
+            );
+        }
+        assert!(
+            check.contains(&format!(
+                "finish or abort the {operation} and rerun `ripr check`"
+            )),
+            "{operation}: check names its own rerun:\n{check}"
+        );
+        let premise = &json["next"]["repair_start_premise"];
+        assert_eq!(
+            premise["state"], "path_commit_unsafe",
+            "{operation}: {json}"
+        );
+        assert!(
+            json["next"]["repair_command"].is_null()
+                && premise["commit_prerequisite_command"].is_null()
+                && premise["inspect_command"] == serde_json::json!(inspect),
+            "{operation}: JSON withholds the commit and the start: {json}"
+        );
+        assert!(
+            marker_path.exists() && repo.git_stdout(&["rev-parse", ":src/side.rs"])? == resolution,
+            "{operation}: the outputs leave {marker} and the staged resolution untouched"
+        );
+    }
+    Ok(())
+}
+
 /// The `finding_routes[0].repair` object of a `ripr check --format json`
 /// run. `text` is stdout followed by stderr; only the first JSON value is read.
 fn json_repair_route(text: &str) -> Result<serde_json::Value, String> {

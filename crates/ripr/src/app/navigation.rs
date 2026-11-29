@@ -125,6 +125,9 @@ pub(crate) struct PathCommitUnsafe {
     pub(crate) reasons: String,
     /// The read-only command that shows the user what a commit would lose.
     pub(crate) inspect: String,
+    /// What the user does before rerunning: commit, add or unstage the files,
+    /// or finish or abort the Git operation a path commit cannot run under.
+    pub(crate) remedy: String,
 }
 
 impl PathCommitUnsafe {
@@ -133,8 +136,8 @@ impl PathCommitUnsafe {
     /// are committed, added or unstaged).
     pub(crate) fn advisory(&self, rerun: &str) -> String {
         format!(
-            "no repair start offered: no commit ripr can print records your files as they are: {}; inspect them with `{}`, then commit, add or unstage them yourself and rerun `{rerun}`",
-            self.reasons, self.inspect
+            "no repair start offered: no commit ripr can print records your files as they are: {}; inspect them with `{}`, then {} and rerun `{rerun}`",
+            self.reasons, self.inspect, self.remedy
         )
     }
 }
@@ -165,6 +168,29 @@ pub(crate) fn path_commit_unsafe(
         .map(|(file, _)| file.as_str())
         .collect();
     let all: Vec<&str> = hazards.iter().map(|(file, _)| file.as_str()).collect();
+    // #16440: an in-progress merge, cherry-pick or revert blocks every path
+    // commit at once, so it is named once, with Git's own next steps, and the
+    // inspect command is `git status`, which names the operation.
+    if let Some(operation) = hazards.iter().find_map(|(_, hazard)| match hazard {
+        PathCommitHazard::OperationInProgress(operation) => Some(*operation),
+        _ => None,
+    }) {
+        let (name, finish, abort) = operation.name_and_steps();
+        let effect = match operation {
+            crate::edit_cage::PathCommitOperation::Revert => {
+                "a commit naming files would end the revert and drop its state"
+            }
+            _ => "Git refuses a commit naming files until it is finished",
+        };
+        return PathCommitUnsafe {
+            files: all.into_iter().map(str::to_string).collect(),
+            reasons: format!(
+                "a {name} is in progress ({effect}); finish it with `{finish}` or abort it with `{abort}`"
+            ),
+            inspect: format!("git -C {} status", shell_arg(root_display)),
+            remedy: format!("finish or abort the {name}"),
+        };
+    }
     let inspect = if staged.is_empty() {
         format!(
             "git -C {} --literal-pathspecs status --short --untracked-files=all -- {}",
@@ -196,6 +222,8 @@ pub(crate) fn path_commit_unsafe(
             PathCommitHazard::Unverified => format!(
                 "`{file}`'s staged and working copies could not be read (a commit naming it is not known to be safe)"
             ),
+            // Handled above: an operation is named once for every file.
+            PathCommitHazard::OperationInProgress(_) => String::new(),
         })
         .collect::<Vec<_>>()
         .join("; ");
@@ -203,6 +231,7 @@ pub(crate) fn path_commit_unsafe(
         files: all.into_iter().map(str::to_string).collect(),
         reasons,
         inspect,
+        remedy: "commit, add or unstage them yourself".to_string(),
     }
 }
 

@@ -350,7 +350,10 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   and that the staged blob is untouched (#16518);
   `lsp_lifecycle.rs::a_warm_premise_memo_never_reprints_a_commit_after_the_file_is_staged_apart`
   pins that a commit cached as safe is not reprinted once the file is staged
-  apart inside the memo window, with the unchanged-index repeat as control.
+  apart inside the memo window, with the unchanged-index repeat as control;
+  `lsp_lifecycle.rs::real_seam_start_prints_no_commit_during_a_merge` pins
+  the merge advisory on the inert start and the hover and that `MERGE_HEAD`
+  and the staged resolution are untouched (#16440).
 - `tests.rs::retained_code_actions_disclose_health_on_the_public_handler`
   verifies inert action identity/diagnostic preservation across shared health
   states, kind filtering, active refresh recovery and fail-closed resolve.
@@ -530,7 +533,8 @@ client supports:
   (`git -C <root> --literal-pathspecs commit -m "<message>" -- <files>`);
   the seam hover names the same commit before the start line (#13636). When
   no path commit records those files as the user has them (a file staged
-  apart from its worktree copy, a staged-only mode change, an untracked file;
+  apart from its worktree copy, a staged-only mode change, an untracked file,
+  a merge, cherry-pick or revert in progress (#16440);
   `edit_cage::path_commit_hazards`), neither the commit nor the start is
   offered: the inert start's reason and the hover name the shared reasons and
   the read-only inspect command `ripr check` and `ripr pilot` print for the
