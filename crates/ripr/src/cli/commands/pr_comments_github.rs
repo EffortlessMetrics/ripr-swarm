@@ -347,10 +347,40 @@ pub(super) fn parse_pr_comments_summary_options(args: &[String]) -> Result<Summa
     Ok(options)
 }
 
+// Mirrors the pr-ledger identity comparison: an unresolvable or abbreviated
+// recorded revision is missing evidence, not a mismatch.
+fn validate_summary_head_identity(guidance: &Value, head_sha: &str) -> Result<(), String> {
+    let Some(recorded_head) = guidance.get("head").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    if !is_comparable_revision(head_sha) || !is_comparable_revision(recorded_head) {
+        return Ok(());
+    }
+    if head_sha == recorded_head
+        || (is_full_sha(recorded_head) && recorded_head.starts_with(head_sha))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{SUMMARY} pr identity mismatch: --head-sha `{head_sha}` names a different commit than the guidance head `{recorded_head}`; regenerate the guidance for this pull request head or pass the matching --head-sha"
+    ))
+}
+
+fn is_comparable_revision(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 40
+        && value.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+fn is_full_sha(value: &str) -> bool {
+    value.len() == 40 && is_comparable_revision(value)
+}
+
 pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     let options = parse_pr_comments_summary_options(args)?;
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
     let guidance = read_json(&options.root.join(&options.pr_guidance), SUMMARY)?;
+    validate_summary_head_identity(&guidance, &options.head_sha)?;
     let pages = match options.raw.as_deref() {
         None => Value::Array(Vec::new()),
         Some(raw) if raw.as_os_str() == "-" => {
@@ -546,6 +576,89 @@ mod tests {
                 .map(|elapsed| elapsed.as_nanos())
                 .unwrap_or(0)
         ))
+    }
+
+    fn write_summary_guidance(root: &Path, head: Option<&str>) -> Result<(), String> {
+        let head_json = head.map_or_else(String::new, |head| format!("\"head\": \"{head}\","));
+        std::fs::write(
+            root.join("guidance.json"),
+            format!(
+                "{{\"schema_version\": \"0.2\", {head_json} \"comments\": [{{\"seam\": {{\"file\": \"src/lib.rs\", \"line\": 1}}, \"owner\": \"owner\", \"kind\": \"exposed\", \"missing_discriminator\": \"assert the boundary\"}}], \"summary\": {{\"summary_only\": 0}}, \"analysis_outcome\": {{\"analysis_complete\": true}}}}"
+            ),
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    fn run_summary(root: &Path, head_sha: &str) -> Result<(), String> {
+        super::pr_comments_summary(&strings(&[
+            "--root",
+            &root.display().to_string(),
+            "--pr-guidance",
+            "guidance.json",
+            "--pull-request",
+            "7",
+            "--head-sha",
+            head_sha,
+        ]))
+    }
+
+    #[test]
+    fn summary_refuses_a_guidance_head_mismatch_before_writing() -> Result<(), String> {
+        use std::fs;
+        let root = scratch("summary-head-mismatch");
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let recorded = "1111111111111111111111111111111111111111";
+        let asserted = "2222222222222222222222222222222222222222";
+        write_summary_guidance(&root, Some(recorded))?;
+
+        let result = run_summary(&root, asserted);
+        let wrote_manifest = root.join("target/ripr/review/summary/summary.tsv").exists();
+        let wrote_request = root
+            .join("target/ripr/review/summary/summary-request.json")
+            .exists();
+        let _ = fs::remove_dir_all(&root);
+
+        let error = result
+            .err()
+            .ok_or_else(|| "summary accepted a fabricated head sha".to_string())?;
+        assert!(
+            error.contains("pr identity mismatch")
+                && error.contains(asserted)
+                && error.contains(recorded),
+            "mismatch error lost the identities: {error}"
+        );
+        assert!(!wrote_manifest, "mismatch wrote a replayable manifest");
+        assert!(!wrote_request, "mismatch wrote a replayable request");
+        Ok(())
+    }
+
+    #[test]
+    fn summary_accepts_matching_prefix_and_unresolvable_guidance_heads() -> Result<(), String> {
+        use std::fs;
+        let full = "abcdef0123456789abcdef0123456789abcdef01";
+        for (label, recorded, asserted) in [
+            ("exact", Some(full), full),
+            ("prefix", Some(full), "abcdef0"),
+            ("revision-name", Some("HEAD"), "abc123"),
+            ("missing", None, "abc123"),
+        ] {
+            let root = scratch(&format!("summary-head-{label}"));
+            fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+            write_summary_guidance(&root, recorded)?;
+            let result = run_summary(&root, asserted);
+            let request =
+                fs::read_to_string(root.join("target/ripr/review/summary/summary-request.json"))
+                    .map_err(|error| error.to_string());
+            let _ = fs::remove_dir_all(&root);
+            result?;
+            let request = request?;
+            let attribution: String = asserted.chars().take(7).collect();
+            assert!(
+                request.contains(&attribution),
+                "{label}: summary request lost the asserted head attribution `{attribution}`: {request}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
