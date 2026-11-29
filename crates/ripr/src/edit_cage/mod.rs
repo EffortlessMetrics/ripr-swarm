@@ -897,23 +897,31 @@ fn path_commit_operation(root: &Path) -> Result<Option<PathCommitOperation>, Str
             "REVERT_HEAD",
         ],
     )?;
-    operation_from_markers(&markers, |path| root.join(path).exists())
+    operation_from_markers(&markers, |path| {
+        root.join(path)
+            .try_exists()
+            .map_err(|err| format!("check {path}: {err}"))
+    })
 }
 
 /// [`path_commit_operation`]'s decision over `rev-parse --git-path`'s answer
-/// (one path per marker, in the order asked) and a presence test. Any other
-/// answer shape is an error, so the caller withholds the commit.
+/// (one path per marker, in the order asked) and a fallible presence test.
+/// Any other answer shape, a blank row, or a presence test that cannot
+/// answer is an error, so the caller withholds the commit.
 fn operation_from_markers(
     markers: &str,
-    exists: impl Fn(&str) -> bool,
+    exists: impl Fn(&str) -> Result<bool, String>,
 ) -> Result<Option<PathCommitOperation>, String> {
     let present: Vec<bool> = markers
         .lines()
         .map(|path| {
             let path = path.trim();
-            !path.is_empty() && exists(path)
+            if path.is_empty() {
+                return Err(format!("blank git-path row: {markers:?}"));
+            }
+            exists(path)
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let [rebase_merge, rebase_apply, merge, cherry_pick, revert] = present.as_slice() else {
         return Err(format!("unexpected git-path answer: {markers:?}"));
     };
@@ -4238,7 +4246,7 @@ mod tests {
         let answer = ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD";
         let with = |present: &'static [&'static str]| {
             operation_from_markers(answer, move |path| {
-                present.iter().any(|marker| path.ends_with(marker))
+                Ok(present.iter().any(|marker| path.ends_with(marker)))
             })
         };
         assert_eq!(with(&[]), Ok(None));
@@ -4254,11 +4262,28 @@ mod tests {
         assert_eq!(with(&["rebase-merge", "CHERRY_PICK_HEAD"]), Ok(None));
         assert_eq!(with(&["rebase-apply", "MERGE_HEAD"]), Ok(None));
         let unexpected = |answer: &str| {
-            operation_from_markers(answer, |_| true)
+            operation_from_markers(answer, |_| Ok(true))
                 .map_err(|error| error.starts_with("unexpected git-path answer"))
         };
         assert_eq!(unexpected(".git/MERGE_HEAD"), Err(true));
         assert_eq!(unexpected(""), Err(true));
+        // A blank row inside a five-row answer, and a presence test that
+        // cannot answer, are errors too: neither establishes "no operation".
+        let blank =
+            ".git/rebase-merge\n.git/rebase-apply\n\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD";
+        assert_eq!(
+            operation_from_markers(blank, |_| Ok(false))
+                .map_err(|error| error.starts_with("blank git-path row")),
+            Err(true)
+        );
+        assert_eq!(
+            operation_from_markers(answer, |path| if path.ends_with("MERGE_HEAD") {
+                Err("permission denied".to_string())
+            } else {
+                Ok(false)
+            }),
+            Err("permission denied".to_string())
+        );
     }
     use super::*;
     use crate::testing::fixture_git::fixture_git_ok as git_ok;
