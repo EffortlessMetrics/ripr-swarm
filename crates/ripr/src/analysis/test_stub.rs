@@ -2278,8 +2278,8 @@ fn format_trait_spec(
 const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
 
 /// The crate roots (`std`, `core`, `alloc`) the impl's trait is reached
-/// through: the trait path's own first segment, and the first segment of
-/// each import that binds `fmt` or the trait's bare name.
+/// through: the trait path's own first segment, or, for a `fmt::` or bare
+/// path, the first segment of each import that binds `fmt` or the name.
 fn roots_reached(root: &ast::SourceFile, trait_path: &str, trait_name: &str) -> Vec<String> {
     let mut roots: Vec<String> = Vec::new();
     let mut add = |path: &str| {
@@ -2288,7 +2288,12 @@ fn roots_reached(root: &ast::SourceFile, trait_path: &str, trait_name: &str) -> 
             roots.push(first.to_string());
         }
     };
-    add(trait_path);
+    // A path that already starts at a root (`std::fmt::Display`) does not
+    // resolve through any import.
+    let first = trait_path.split("::").next().unwrap_or_default();
+    if STD_ROOTS.contains(&first) {
+        return vec![first.to_string()];
+    }
     for tree in root
         .syntax()
         .descendants()

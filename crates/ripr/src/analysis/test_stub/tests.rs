@@ -1551,6 +1551,11 @@ impl {header} for Own {{
         // A crate's own `mod core` does not touch a trait reached through
         // `std`.
         format!("mod core {{}}\nuse std::fmt;\n{}", body("fmt::Display")),
+        // An unrelated `core` import does not touch a fully pathed trait.
+        format!(
+            "mod core {{ pub mod fmt {{}} }}\nuse core::fmt;\n{}",
+            body("std::fmt::Display")
+        ),
     ] {
         let seam = seam_at(
             "src/lib.rs",
