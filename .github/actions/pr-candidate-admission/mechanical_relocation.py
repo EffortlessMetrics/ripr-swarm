@@ -656,7 +656,9 @@ def seed_refusal(moves: list["Move"], exists: Callable[[str, str], bool]) -> str
 
 
 _INCLUDE_READ = re.compile(
-    r'\binclude_(?:str|bytes)\s*!\s*\(\s*(?P<manifest>concat\s*!\s*\(\s*env\s*!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*)?"(?P<path>[^"\\]+)"'
+    r'\binclude_(?:str|bytes)\s*!\s*[(\[{]\s*'
+    r'(?P<manifest>concat\s*!\s*[(\[{]\s*env\s*!\s*[(\[{]\s*"CARGO_MANIFEST_DIR"\s*[)\]}]\s*,\s*)?'
+    r'r?(?P<hashes>#*)"(?P<path>[^"\\]+)"(?P=hashes)'
 )
 
 
@@ -675,22 +677,26 @@ def include_readers(repo: Path, owners: Iterable[str]) -> list[tuple[str, str, i
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        for target, line in included_sources(reader, text):
+        package = posixpath.dirname(reader)
+        while package and not (repo / package / "Cargo.toml").is_file():
+            package = posixpath.dirname(package)
+        for target, line in included_sources(reader, text, package):
             if target in wanted and target != reader:
                 found.append((target, reader, line))
     return sorted(found)
 
 
-def included_sources(reader: str, text: str) -> list[tuple[str, int]]:
+def included_sources(reader: str, text: str, package: str | None = None) -> list[tuple[str, int]]:
     """`(path, line)` for each literal `include_str!`/`include_bytes!` in
     `reader`: relative to the reader's directory, or with
-    `concat!(env!("CARGO_MANIFEST_DIR"), "..")` relative to its package root."""
+    `concat!(env!("CARGO_MANIFEST_DIR"), "..")` relative to its package root
+    (`package`, the nearest directory holding `Cargo.toml`, when known)."""
     out = []
     for m in _INCLUDE_READ.finditer(text):
         if m.group("manifest"):
-            root = reader
+            root = package if package is not None else posixpath.dirname(reader)
             for marker in ("/src/", "/tests/", "/benches/", "/examples/"):
-                if marker in f"/{reader}":
+                if package is None and marker in f"/{reader}":
                     root = f"/{reader}".split(marker, 1)[0].lstrip("/")
                     break
             target = posixpath.normpath(posixpath.join(root, m.group("path").lstrip("/")))
@@ -1785,6 +1791,11 @@ def self_test() -> None:
     reader_text = 'const A: &str = include_str!("../../crates/ripr/src/output/foo.rs");\nlet b = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/output/foo.rs"));\nlet c = include_bytes!("foo.rs");\n'
     assert included_sources("xtask/src/a.rs", reader_text) == [("crates/ripr/src/output/foo.rs", 1), ("xtask/src/output/foo.rs", 2), ("xtask/src/foo.rs", 3)]
     assert included_sources("crates/ripr/tests/t.rs", reader_text)[1] == ("crates/ripr/src/output/foo.rs", 2)
+    # A build script's package root is its own directory; raw strings and
+    # bracket delimiters read sources too.
+    assert included_sources("crates/ripr/build.rs", reader_text, "crates/ripr")[1] == ("crates/ripr/src/output/foo.rs", 2)
+    odd = 'let d = include_str![r#"../output/foo.rs"#];\nlet e = include_bytes!(r"foo.rs");\n'
+    assert included_sources("crates/ripr/src/x/a.rs", odd) == [("crates/ripr/src/output/foo.rs", 1), ("crates/ripr/src/x/foo.rs", 2)]
     # `[[allow]]` blocks keyed by path follow their subject: the function that
     # contains a no-panic site, or the `exit(literal)` sites of the CLI-exit pins.
     panic_block = f'[[allow]]\nid = "p1"\npath = "{owner}"\nfamily = "unwrap"\n\n[allow.selector]\ncontainer = "reads"\n\n[[allow]]\nid = "p2"\npath = "{owner}"\n\n[allow.selector]\ncontainer = "shown"\n'
@@ -2108,13 +2119,18 @@ def main() -> int:
         return 0
     if args.command == "apply":
         try:
+            # Scanned before writing: a reader inside a module that moves in
+            # this same run is no longer in a tracked file afterwards.
+            before = include_readers(args.repo, args.owners)
             moves = apply(args.repo, args.owners, rustfmt=not args.no_rustfmt)
         except Refusal as why:
             print(json.dumps({"status": "refused", "detail": str(why)}))
             return 1
         print(json.dumps([{"owner": m.owner, "module": m.name, "target": m.target, "lines": m.body_lines} for m in moves]))
-        readers = include_readers(args.repo, {m.owner for m in moves})
-        for owner, reader, line in readers:
+        moved = {m.owner for m in moves}
+        for owner, reader, line in before:
+            if owner not in moved:
+                continue
             print(f"apply: check {reader}:{line}, which reads {owner} with include_str!/include_bytes!", file=sys.stderr)
         return 0
     verdict = verify(git_changed(args.repo, args.base, args.head), git_reader(args.repo, args.base, args.head))
