@@ -983,7 +983,9 @@ mod tests {
         let _seam_limit_mutators = crate::analysis::hold_seam_limit_mutators();
         let root = temp_dir("export-history");
         fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
-        let config = crate::config::RiprConfig::default();
+        // Seed with the config `cache export` loads for this root: under the
+        // checkout an ancestor `ripr.toml` applies (#16130).
+        let config = crate::config::load_for_root(&root)?;
         let source_cache = crate::analysis::seam_cache::cache_base_dir(&root);
         for value in [3, 5, 7] {
             fs::write(
@@ -1098,9 +1100,11 @@ mod tests {
             b"pub fn threshold(x: u32) -> bool { x > 3 }\n",
         )
         .map_err(|error| error.to_string())?;
+        // Seed with the config `cache export` loads for this root: the
+        // checkout's root `ripr.toml` is an ancestor of `target/` (#16130).
         crate::analysis::inventory_classified_seams_report_at_with_config(
             &relative,
-            &crate::config::RiprConfig::default(),
+            &crate::config::load_for_root(&relative)?,
         )?;
         let output = root.join("export");
         run(&[

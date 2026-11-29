@@ -29,7 +29,7 @@ Finding 1: NOTE ./src/lib.rs:5
 Changed
   before: Err(SchemaError {method:None,path:String::new(),expected:String::new(),observed:String::new()})
   expr:   Err(SchemaError {method:None,path:String::new(),expected:String::new(),observed:String::new()})
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 5)
 Change type
   error handling changed
   family: error_path
@@ -87,7 +87,7 @@ Finding 3: NOTE ./src/lib.rs:5
 Changed
   before: Err(SchemaError {method:None,path:String::new(),expected:String::new(),observed:String::new()})
   expr:   Err(SchemaError {method:None,path:String::new(),expected:String::new(),observed:String::new()})
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 5)
 Change type
   a returned value changed
   family: return_value

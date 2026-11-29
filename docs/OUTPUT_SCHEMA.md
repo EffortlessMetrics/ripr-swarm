@@ -2590,7 +2590,9 @@ Envelope (`schema_version = "ripr-check-artifact-v2"`):
 - `owner_opt_outs` records the producing check’s decisions after suppression
   policy. An empty array means that no finding was withheld by an owner.
 - The identity gate is fail-closed: any mismatch on `diff_bytes_hash`,
-  `root`, `mode`, `enabled_languages`, `analysis_options.*`,
+  `root`, `mode`, `enabled_languages`, `uncompiled_configured_languages`
+  (present only when an inherited `ripr.toml` enables a language the binary
+  lacks), `analysis_options.*`,
   `config_identity_version`, `config_identity_hash`, or `analyzer_version`
   is a typed error naming every mismatched field. Scope flags passed
   alongside `--from` (`--diff`, `--base`) are assertions verified against
@@ -3043,6 +3045,10 @@ The evidence-first fields are additive in schema `0.2`:
   candidate path; in a renamed file `base_line` counts lines in the base
   revision at its old path, which the report does not carry. Example:
   `"base_line": 15, "source_currentness": "base_deleted"`.
+  The detail surfaces print the same value: the `source:` line of
+  `--format human-full`, LSP hover and the agent format's `stop=` reason end
+  with `(old line N)`, and the MCP gap document carries `base_line` beside
+  its `location` ([MCP brief](interop/mcp.md)).
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
   only when its source is on disk under the root after resolving symlinks
@@ -21196,7 +21202,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.229",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.230",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22000,7 +22006,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.229",
+      "schema_version": "1.230",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",
