@@ -971,7 +971,9 @@ mod tests {
         fs::write(
             root.join("g.json"),
             r#"{"head": "HEAD", "run_receipt": {"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-                "comments": [], "summary": {"summary_only": 0},
+                "comments": [{"seam": {"file": "src/lib.rs", "line": 1}, "owner": "owner",
+                    "kind": "exposed", "missing_discriminator": "assert the boundary"}],
+                "summary": {"summary_only": 0},
                 "analysis_outcome": {"analysis_complete": true}}"#,
         )
         .map_err(|err| err.to_string())?;
@@ -994,6 +996,8 @@ mod tests {
         let matching = super::pr_comments_summary(&args("aaaaaaaa"));
         let control_manifest =
             fs::read_to_string(root.join("target/ripr/review/summary/summary.tsv"));
+        let control_request =
+            fs::read_to_string(root.join("target/ripr/review/summary/summary-request.json"));
         let _ = fs::remove_dir_all(&root);
 
         assert!(
@@ -1009,7 +1013,16 @@ mod tests {
             "a request was written for a mismatched head"
         );
         matching?;
-        assert_eq!(control_manifest.map_err(|err| err.to_string())?, "");
+        assert!(
+            !control_manifest.map_err(|err| err.to_string())?.is_empty(),
+            "a finding should produce a summary request manifest"
+        );
+        assert!(
+            control_request
+                .map_err(|err| err.to_string())?
+                .contains("aaaaaaa"),
+            "the matching-head control lost its head attribution"
+        );
         Ok(())
     }
 
