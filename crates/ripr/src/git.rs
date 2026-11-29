@@ -1960,17 +1960,25 @@ fn poll_child_with_limit(
     describe: &str,
     stdout_limit: Option<(&AtomicBool, usize)>,
 ) -> Result<ChildWait, CoreError> {
-    poll_child_with_limit_and_sleep(child, timeout, describe, stdout_limit, std::thread::sleep)
+    poll_child_with_limit_and_clock(
+        child,
+        timeout,
+        describe,
+        stdout_limit,
+        std::thread::sleep,
+        Instant::now,
+    )
 }
 
-fn poll_child_with_limit_and_sleep(
+fn poll_child_with_limit_and_clock(
     child: &mut impl PolledChild,
     timeout: Option<Duration>,
     describe: &str,
     stdout_limit: Option<(&AtomicBool, usize)>,
     mut sleep: impl FnMut(Duration),
+    mut now: impl FnMut() -> Instant,
 ) -> Result<ChildWait, CoreError> {
-    let deadline = timeout.map(|limit| Instant::now() + limit);
+    let deadline = timeout.map(|limit| now() + limit);
     let mut backoff = crate::process_owner::PollBackoff::new();
     loop {
         match child.try_wait() {
@@ -1984,7 +1992,7 @@ fn poll_child_with_limit_and_sleep(
                         || child.terminate_tree(),
                     ));
                 }
-                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                if deadline.is_some_and(|deadline| now() >= deadline) {
                     let timeout_ms = timeout.map_or(0, |limit| limit.as_millis());
                     return Ok(terminate_then_classify(
                         describe,
@@ -2008,7 +2016,7 @@ fn poll_child_with_limit_and_sleep(
                         ))),
                     };
                 }
-                let delay = backoff.clamped_delay(deadline, Instant::now());
+                let delay = backoff.clamped_delay(deadline, now());
                 if !delay.is_zero() {
                     sleep(delay);
                 }
@@ -3161,23 +3169,25 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
     }
 
     /// #16574: deterministic poll-loop proof. Six scripted running responses
-    /// followed by exit under a deadline must request the backoff schedule 1,
-    /// 2, 4, 8, 16 and 32 ms, with no elapsed-time assertion and no real child
-    /// scheduler or spawn time in the oracle. The pre-#5348 fixed 50 ms wait
-    /// either records 50 ms first or bypasses this injected sleeper entirely,
-    /// so it fails the exact sequence.
+    /// followed by exit under a controlled deadline must request the backoff
+    /// schedule 1, 2, 4, 8, 16 and 32 ms, with no elapsed-time assertion and
+    /// no real child scheduler, spawn time or live clock in the oracle. The
+    /// pre-#5348 fixed 50 ms wait either records 50 ms first or bypasses this
+    /// injected sleeper entirely, so it fails the exact sequence.
     #[test]
     fn poll_child_requests_backoff_delays_for_a_scripted_running_then_exited_child()
     -> Result<(), String> {
         let running_polls = 6;
         let mut child = ScriptedRunningThenExitedChild::new(running_polls);
         let mut requested = Vec::new();
-        let wait = poll_child_with_limit_and_sleep(
+        let now = Instant::now();
+        let wait = poll_child_with_limit_and_clock(
             &mut child,
             Some(Duration::from_mins(2)),
             "scripted-running-then-exited-child",
             None,
             |delay| requested.push(delay),
+            || now,
         );
         match wait {
             Ok(ChildWait::Exited(status)) if status.success() => {}
