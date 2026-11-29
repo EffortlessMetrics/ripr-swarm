@@ -11,5 +11,7 @@ tests = [
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::stage_evidence_is_accepted_only_all_together",
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::a_staged_archive_with_strippable_source_left_unstripped_is_refused",
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::only_a_staged_package_is_allowed_dirty_and_path_dependencies_are_packaged",
+  "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::packaged_package_specs_require_exact_committed_path_dependencies",
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::a_real_multi_package_publish_stage_archive_passes_the_inventory",
+  "xtask/src/policy/release_targets/candidate_registry/tests/source_fixture.rs::real_packaged_contract_pair_install_binds_dependency_archive_custody",
 ]
