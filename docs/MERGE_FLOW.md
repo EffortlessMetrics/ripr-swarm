@@ -425,8 +425,17 @@ only a head that matches it:
   a function defined only in the moved body, name the test file, a
   `.ripr/test_intent.toml` block's `path` follows its `test` only when that
   function moved, an allowlist row moves only when its pattern left the
-  owner, and an exact-count row (process and network allowlists) whose pattern
-  stays in both files splits into one row per file with that file's count;
+  owner, and an exact-count row (process and network allowlists,
+  allow-attributes) whose pattern ends up in more than one file splits into
+  one row per file with that file's count;
+- an architecture exception keyed on the owner (`!OWNER` or
+  `!cfg(test):OWNER`) gains a plain `!TARGET` row with the same reason for each
+  moved module holding its pattern, since a moved body is wholly `#[cfg(test)]`
+  content, and the owner row stays only while the owner still holds the
+  pattern (a `cfg(test)`-scoped one that would both stay and move is refused);
+  an `[[allow]]` block keyed by `path` follows its subject when that subject
+  moved to exactly one module: the containing function of a no-panic entry,
+  or every `process::exit(literal)` site of a CLI-exit pin;
 - a module relocated under its own name (loaded through the transform's
   `#[path]`) adds exactly its target to `policy/relocation-indirect-owners.txt`,
   and no other relocation changes that list;
