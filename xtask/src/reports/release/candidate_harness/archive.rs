@@ -36,12 +36,46 @@ pub(crate) struct AttributedArchive {
     path: PathBuf,
     bytes: Vec<u8>,
     inventory: BTreeMap<String, ArchiveFile>,
+    dependencies: BTreeMap<String, DependencyArchive>,
     staged: bool,
 }
 
 struct ArchiveFile {
     bytes: Vec<u8>,
     mode: u32,
+}
+
+/// One path dependency packaged beside the product archive. The product
+/// archive fields remain on `AttributedArchive` for its existing consumers;
+/// dependency custody uses the same retained-file and inventory rules.
+struct DependencyArchive {
+    package_name: String,
+    package_prefix: String,
+    version: String,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    inventory: BTreeMap<String, ArchiveFile>,
+}
+
+impl DependencyArchive {
+    fn revalidate(&self) -> Result<(), String> {
+        revalidate_retained_file(
+            &self.path,
+            &self.bytes,
+            "produced dependency archive bytes changed after attribution",
+        )
+    }
+
+    fn custody_json(&self, archive_source: &str) -> serde_json::Value {
+        serde_json::json!({
+            "package_name": self.package_name,
+            "package_version": self.version,
+            "package_prefix": self.package_prefix,
+            "archive": self.path,
+            "archive_sha256": format!("{:x}", Sha256::digest(&self.bytes)),
+            "archive_source": archive_source,
+        })
+    }
 }
 
 impl AttributedArchive {
@@ -55,13 +89,19 @@ impl AttributedArchive {
         let stage = publish_stage_for(&source, owned_root)?;
         let workspace = stage.as_deref().unwrap_or_else(|| source.root());
         let manifest = workspace.join("Cargo.toml");
-        let config = owned_cargo_config(owned_root, "package", None)?;
+        let no_patches = BTreeMap::new();
+        let config = owned_cargo_config(owned_root, "package", None, &no_patches)?;
+        let packages = packaged_packages(&source)?;
+        let package_names = packages
+            .iter()
+            .map(|package| package.name.clone())
+            .collect::<Vec<_>>();
         let args = package_args(
             &config,
             &manifest,
             &target,
             stage.is_some(),
-            &packaged_packages(&source)?,
+            &package_names,
             qualified_cargo_jobs(),
         );
         qualified_command(
@@ -75,19 +115,43 @@ impl AttributedArchive {
         if let Some(stage) = &stage {
             crate::publish_stage::verify_stage(stage)?;
         }
-        let path = target.join("package").join(format!(
-            "{}-{}.crate",
-            source.package_name(),
-            source.version()
-        ));
-        let bytes =
-            std::fs::read(&path).map_err(|error| format!("read produced archive: {error}"))?;
-        let inventory = archive_inventory(&bytes, &ArchiveRules::of(&source)?)?;
+        let mut product = None;
+        let mut dependencies = BTreeMap::new();
+        for package in &packages {
+            let path = target
+                .join("package")
+                .join(format!("{}-{}.crate", package.name, package.version));
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("read produced {} archive: {error}", package.name))?;
+            let inventory =
+                archive_inventory(&bytes, &ArchiveRules::of_package(&source, package)?)?;
+            if package.name == source.package_name() {
+                product = Some((path, bytes, inventory));
+            } else if dependencies
+                .insert(
+                    package.name.clone(),
+                    DependencyArchive {
+                        package_name: package.name.clone(),
+                        package_prefix: package.prefix.clone(),
+                        version: package.version.clone(),
+                        path,
+                        bytes,
+                        inventory,
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!("duplicate packaged dependency {}", package.name));
+            }
+        }
+        let (path, bytes, inventory) =
+            product.ok_or_else(|| "packaged set omits the product archive".to_string())?;
         let archive = Self {
             source,
             path,
             bytes,
             inventory,
+            dependencies,
             staged: stage.is_some(),
         };
         archive.revalidate()?;
@@ -100,7 +164,11 @@ impl AttributedArchive {
             &self.path,
             &self.bytes,
             "produced archive bytes changed after attribution",
-        )
+        )?;
+        for dependency in self.dependencies.values() {
+            dependency.revalidate()?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -116,32 +184,29 @@ impl AttributedArchive {
         std::fs::create_dir_all(&package_boundary)
             .map_err(|error| format!("create owned Cargo package boundary: {error}"))?;
         let extracted = package_boundary.join("extracted");
-        std::fs::create_dir(&extracted)
-            .map_err(|error| format!("create owned extraction root: {error}"))?;
-        for (path, file) in &self.inventory {
-            let output = extracted.join(path);
-            if let Some(parent) = output.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("create owned package directory: {error}"))?;
-            }
-            std::fs::write(&output, &file.bytes)
-                .map_err(|error| format!("write attributed package entry: {error}"))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&output, std::fs::Permissions::from_mode(file.mode))
-                    .map_err(|error| format!("restore attributed package permissions: {error}"))?;
-            }
-            #[cfg(not(unix))]
-            let _mode = file.mode;
+        let product_extracted = extracted.clone();
+        extract_archive(&product_extracted, &self.inventory)?;
+        let dependency_base = package_boundary.join("dependencies");
+        std::fs::create_dir(&dependency_base)
+            .map_err(|error| format!("create owned dependency extraction root: {error}"))?;
+        let mut patch_paths = BTreeMap::new();
+        let mut dependency_roots = BTreeMap::new();
+        for dependency in self.dependencies.values() {
+            let root = dependency_base.join(format!(
+                "{}-{}",
+                dependency.package_name, dependency.version
+            ));
+            extract_archive(&root, &dependency.inventory)?;
+            patch_paths.insert(dependency.package_name.clone(), root.clone());
+            dependency_roots.insert(dependency.package_name.clone(), root);
         }
         let install_root = owned_root.join("installed");
         let target_root = owned_root.join("install-target");
-        let toolchain = InstallToolchain::observe(&extracted)?;
-        let config = owned_cargo_config(owned_root, "install", Some(&toolchain))?;
+        let toolchain = InstallToolchain::observe(&product_extracted)?;
+        let config = owned_cargo_config(owned_root, "install", Some(&toolchain), &patch_paths)?;
         let args = install_args(
             &config,
-            &extracted,
+            &product_extracted,
             &install_root,
             &target_root,
             qualified_cargo_jobs(),
@@ -149,14 +214,20 @@ impl AttributedArchive {
         let output = qualified_command_with_environment(
             Path::new("cargo"),
             &args,
-            &extracted,
+            &product_extracted,
             INSTALL_TIMEOUT,
             "qualified cargo install",
             &toolchain.environment(),
         )?;
-        toolchain.revalidate(&extracted)?;
+        toolchain.revalidate(&product_extracted)?;
         self.revalidate()?;
-        revalidate_extracted_files(&extracted, &self.inventory)?;
+        revalidate_extracted_files(&product_extracted, &self.inventory)?;
+        for dependency in self.dependencies.values() {
+            let root = dependency_roots
+                .get(&dependency.package_name)
+                .ok_or_else(|| "dependency extraction root missing".to_string())?;
+            revalidate_extracted_files(root, &dependency.inventory)?;
+        }
         let binary = install_root.join("bin").join(format!(
             "{}{}",
             self.source.package_name(),
@@ -169,7 +240,7 @@ impl AttributedArchive {
         }
         let producer = InstallProducer::from_output(
             &output.stdout,
-            &extracted,
+            &product_extracted,
             &target_root,
             self.source.package_name(),
             toolchain,
@@ -189,6 +260,29 @@ impl AttributedArchive {
         installed.revalidate()?;
         Ok(installed)
     }
+}
+
+fn extract_archive(root: &Path, inventory: &BTreeMap<String, ArchiveFile>) -> Result<(), String> {
+    std::fs::create_dir(root)
+        .map_err(|error| format!("create owned package extraction root: {error}"))?;
+    for (path, file) in inventory {
+        let output = root.join(path);
+        if let Some(parent) = output.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("create owned package directory: {error}"))?;
+        }
+        std::fs::write(&output, &file.bytes)
+            .map_err(|error| format!("write attributed package entry: {error}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&output, std::fs::Permissions::from_mode(file.mode))
+                .map_err(|error| format!("restore attributed package permissions: {error}"))?;
+        }
+        #[cfg(not(unix))]
+        let _mode = file.mode;
+    }
+    Ok(())
 }
 
 fn revalidate_extracted_files(
@@ -313,7 +407,7 @@ mod tests {
         }
         std::fs::create_dir(&root).map_err(|error| error.to_string())?;
         let fixture = OwnedExtraction(root);
-        let config_path = owned_cargo_config(&fixture.0, "install", None)?;
+        let config_path = owned_cargo_config(&fixture.0, "install", None, &BTreeMap::new())?;
         let raw = std::fs::read_to_string(&config_path).map_err(|error| error.to_string())?;
         let parsed: toml::Value = toml::from_str(&raw).map_err(|error| error.to_string())?;
         assert_eq!(
@@ -560,11 +654,21 @@ impl InstalledCandidate {
     }
 
     pub(crate) fn custody_json(&self) -> serde_json::Value {
+        let archive_source = if self.archive.staged {
+            "publish_stage"
+        } else {
+            "admitted_checkout"
+        };
         serde_json::json!({"source": self.archive.source.custody_json(),
+            "archive_package_name": self.archive.source.package_name(),
+            "archive_package_version": self.archive.source.version(),
             "archive_sha256": format!("{:x}", Sha256::digest(&self.archive.bytes)),
+            "dependency_archives": self.archive.dependencies.values()
+                .map(|dependency| dependency.custody_json(archive_source))
+                .collect::<Vec<_>>(),
             "executable_sha256": format!("{:x}", Sha256::digest(&self.executable_bytes)),
             "archive": self.archive.path, "executable": self.binary,
-            "archive_source": if self.archive.staged { "publish_stage" } else { "admitted_checkout" },
+            "archive_source": archive_source,
             "archive_entry_contract": "ordinary entries are committed blobs, or for the stripped source root exactly the inline-test strip of one; a dirty Cargo VCS record requires the stage marker naming the admitted commit",
             "installed_executable": self.installed_binary,
             "compiler_artifact": self.producer.artifact,
@@ -581,6 +685,7 @@ fn owned_cargo_config(
     root: &Path,
     phase: &str,
     toolchain: Option<&InstallToolchain>,
+    patch_paths: &BTreeMap<String, PathBuf>,
 ) -> Result<PathBuf, String> {
     let temporary = root.join(format!("{phase}-temporary"));
     std::fs::create_dir(&temporary)
@@ -615,6 +720,36 @@ fn owned_cargo_config(
         toml::Value::Table(win_target),
     );
     config.insert("target".to_string(), toml::Value::Table(target));
+    if !patch_paths.is_empty() {
+        let owned_root = root
+            .canonicalize()
+            .map_err(|error| format!("resolve owned Cargo patch root: {error}"))?;
+        let mut crates_io = toml::map::Map::new();
+        for (name, path) in patch_paths {
+            let path = path
+                .canonicalize()
+                .map_err(|error| format!("resolve packaged dependency path {name}: {error}"))?;
+            if !path.is_dir() {
+                return Err(format!(
+                    "packaged dependency path {name} is not a directory"
+                ));
+            }
+            if !path.starts_with(&owned_root) {
+                return Err(format!(
+                    "packaged dependency path {name} escapes its owned root"
+                ));
+            }
+            let path = path
+                .to_str()
+                .ok_or_else(|| format!("packaged dependency path {name} is not UTF-8"))?;
+            let mut entry = toml::map::Map::new();
+            entry.insert("path".to_string(), toml::Value::String(path.to_string()));
+            crates_io.insert(name.clone(), toml::Value::Table(entry));
+        }
+        let mut patch = toml::map::Map::new();
+        patch.insert("crates-io".to_string(), toml::Value::Table(crates_io));
+        config.insert("patch".to_string(), toml::Value::Table(patch));
+    }
     if let Some(toolchain) = toolchain {
         toolchain.configure(&mut config)?;
     }
@@ -797,24 +932,140 @@ fn package_args(
     args
 }
 
-/// The candidate package and its committed path dependencies, for one
-/// multi-package `cargo package`.
-fn packaged_packages(source: &AdmittedSource) -> Result<Vec<String>, String> {
-    let manifest_path = format!("{}Cargo.toml", source.package_prefix());
-    let manifest = source
-        .committed_file(&manifest_path)
-        .ok_or_else(|| "candidate source lacks committed package Cargo.toml".to_string())?;
-    packages_of_manifest(manifest, source.package_name())
+/// One workspace package whose archive must remain in custody. `prefix` is
+/// the repository-relative package directory ending in `/` (empty for a root
+/// package), and `version` is the package's own version rather than a caller's
+/// release string.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PackagedPackage {
+    name: String,
+    prefix: String,
+    version: String,
 }
 
-fn packages_of_manifest(manifest: &[u8], package_name: &str) -> Result<Vec<String>, String> {
-    let manifest: toml::Value = toml::from_str(
+/// The candidate package and its committed path dependencies, for one
+/// multi-package `cargo package`.
+fn packaged_packages(source: &AdmittedSource) -> Result<Vec<PackagedPackage>, String> {
+    packaged_packages_in(
+        source.committed_blobs(),
+        source.package_prefix(),
+        source.package_name(),
+        source.version(),
+    )
+}
+
+fn packaged_packages_in(
+    blobs: &BTreeMap<String, Vec<u8>>,
+    package_prefix: &str,
+    package_name: &str,
+    version: &str,
+) -> Result<Vec<PackagedPackage>, String> {
+    let manifest_path = format!("{package_prefix}Cargo.toml");
+    let manifest = blobs
+        .get(&manifest_path)
+        .ok_or_else(|| "candidate source lacks committed package Cargo.toml".to_string())?;
+    let manifest = parse_manifest(manifest)?;
+    let identity = package_identity(&manifest, version, "candidate package")?;
+    if identity != (package_name.to_string(), version.to_string()) {
+        return Err("committed package identity differs from admitted package".to_string());
+    }
+    let mut packages = BTreeMap::new();
+    packages.insert(
+        package_name.to_string(),
+        PackagedPackage {
+            name: package_name.to_string(),
+            prefix: package_prefix.to_string(),
+            version: version.to_string(),
+        },
+    );
+    for (name, dependency) in path_dependencies(&manifest, package_prefix)? {
+        let dependency_manifest_path = format!("{}Cargo.toml", dependency.prefix);
+        let dependency_manifest = blobs
+            .get(&dependency_manifest_path)
+            .ok_or_else(|| format!("path dependency {name} lacks committed Cargo.toml"))?;
+        let dependency_manifest = parse_manifest(dependency_manifest)?;
+        let dependency_identity =
+            package_identity(&dependency_manifest, version, "path dependency package")?;
+        if dependency_identity.0 != name {
+            return Err(format!(
+                "path dependency package name differs from its dependency declaration: {name}"
+            ));
+        }
+        let requirement = dependency
+            .requirement
+            .ok_or_else(|| format!("path dependency {name} has no registry version requirement"))?;
+        if requirement != format!("={}", dependency_identity.1) {
+            return Err(format!(
+                "path dependency {name} requirement is not exact for its committed version"
+            ));
+        }
+        let package = PackagedPackage {
+            name: name.clone(),
+            prefix: dependency.prefix,
+            version: dependency_identity.1,
+        };
+        if let Some(existing) = packages.get(&name) {
+            if existing.prefix != package.prefix || existing.version != package.version {
+                return Err(format!(
+                    "path dependency {name} conflicts with another package"
+                ));
+            }
+            return Err(format!(
+                "path dependency {name} repeats the product package"
+            ));
+        }
+        packages.insert(name, package);
+    }
+    Ok(packages.into_values().collect())
+}
+
+struct PathDependency {
+    prefix: String,
+    requirement: Option<String>,
+}
+
+fn parse_manifest(manifest: &[u8]) -> Result<toml::Value, String> {
+    toml::from_str(
         std::str::from_utf8(manifest)
             .map_err(|error| format!("package manifest UTF-8: {error}"))?,
     )
-    .map_err(|error| format!("package manifest TOML: {error}"))?;
-    let mut packages = std::collections::BTreeSet::new();
-    let mut tables = vec![&manifest];
+    .map_err(|error| format!("package manifest TOML: {error}"))
+}
+
+fn package_identity(
+    manifest: &toml::Value,
+    inherited_version: &str,
+    context: &str,
+) -> Result<(String, String), String> {
+    let package = manifest
+        .get("package")
+        .ok_or_else(|| format!("{context} manifest lacks package"))?;
+    let name = package
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| format!("{context} package name missing"))?;
+    let version = package
+        .get("version")
+        .and_then(toml::Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            package
+                .get("version")
+                .and_then(|value| value.get("workspace"))
+                .and_then(toml::Value::as_bool)
+                .filter(|workspace| *workspace)
+                .map(|_| inherited_version.to_string())
+        })
+        .ok_or_else(|| format!("{context} package version missing"))?;
+    Ok((name.to_string(), version))
+}
+
+fn path_dependencies(
+    manifest: &toml::Value,
+    package_prefix: &str,
+) -> Result<BTreeMap<String, PathDependency>, String> {
+    let mut packages: BTreeMap<String, PathDependency> = BTreeMap::new();
+    let mut tables = vec![manifest];
     if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
         tables.extend(targets.values());
     }
@@ -825,17 +1076,60 @@ fn packages_of_manifest(manifest: &[u8], package_name: &str) -> Result<Vec<Strin
     });
     for dependencies in dependency_tables {
         for (key, value) in dependencies {
-            if value.get("path").is_some() {
-                let name = value
-                    .get("package")
+            let Some(path) = value.get("path").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let name = value
+                .get("package")
+                .and_then(toml::Value::as_str)
+                .unwrap_or(key)
+                .to_string();
+            let dependency = PathDependency {
+                prefix: dependency_prefix(package_prefix, path)
+                    .map_err(|error| format!("path dependency {name}: {error}"))?,
+                requirement: value
+                    .get("version")
                     .and_then(toml::Value::as_str)
-                    .unwrap_or(key);
-                packages.insert(name.to_string());
+                    .map(str::to_string),
+            };
+            if let Some(existing) = packages.get(&name) {
+                if existing.prefix != dependency.prefix
+                    || existing.requirement != dependency.requirement
+                {
+                    return Err(format!("path dependency {name} is ambiguous"));
+                }
+            } else {
+                packages.insert(name, dependency);
             }
         }
     }
-    packages.insert(package_name.to_string());
-    Ok(packages.into_iter().collect())
+    Ok(packages)
+}
+
+fn dependency_prefix(package_prefix: &str, path: &str) -> Result<String, String> {
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains(':') {
+        return Err("path is not an ordinary workspace-relative path".to_string());
+    }
+    let mut parts = package_prefix
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err("path escapes the workspace".to_string());
+                }
+            }
+            ordinary => parts.push(ordinary),
+        }
+    }
+    if parts.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!("{}/", parts.join("/")))
+    }
 }
 
 /// What a produced archive may hold, taken only from the admitted source.
@@ -848,12 +1142,15 @@ struct ArchiveRules<'a> {
 }
 
 impl<'a> ArchiveRules<'a> {
-    fn of(source: &'a AdmittedSource) -> Result<Self, String> {
+    fn of_package(
+        source: &'a AdmittedSource,
+        package: &'a PackagedPackage,
+    ) -> Result<Self, String> {
         Ok(Self {
-            package_name: source.package_name(),
-            version: source.version(),
+            package_name: &package.name,
+            version: &package.version,
             source_sha: source.source_sha()?,
-            package_prefix: source.package_prefix(),
+            package_prefix: &package.prefix,
             blobs: source.committed_blobs(),
         })
     }
