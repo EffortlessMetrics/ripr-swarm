@@ -36,7 +36,7 @@ Support-tier impact:
 
 Policy impact:
 
-- Register this spec in `.ripr/traceability.toml`.
+- Register this spec in `.ripr/traceability.d/RIPR-SPEC-0456.toml`.
 - No schema version bump. No new wire shape: the spot-check receipt stays
   `ripr-mutation-spot-check-v2`; invalid input is refused before a receipt is
   written.
