@@ -607,14 +607,15 @@ const CATALOG_HELP_COMMANDS: &[&str] = &[
 fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String>> {
     let last = rest.last()?;
     let help = matches!(last.as_str(), "--help" | "-h");
-    let version = matches!(last.as_str(), "--version" | "-V");
+    let long_version = last == "--version";
+    let version = long_version || last == "-V";
     if !help && !version {
         return None;
     }
     if command == "help" {
         return Some(Vec::new());
     }
-    if version && command_declares_version_argument(command) {
+    if long_version && command_declares_version_argument(command) {
         return None;
     }
     if help && !CATALOG_HELP_COMMANDS.contains(&command) {
@@ -3367,6 +3368,10 @@ mod tests {
         assert_eq!(
             parse_args(&["check-pr", "-V"]),
             XtaskCommand::Help(vec!["check-pr".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "-V"]),
+            XtaskCommand::Help(vec!["back-sync".to_string(), "verify".to_string()])
         );
     }
 
