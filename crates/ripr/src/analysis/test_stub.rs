@@ -2168,12 +2168,6 @@ fn logical_split(seam: &RepoSeam) -> Option<String> {
     ))
 }
 
-/// The tail of a "write the value `owner` should return" fill-in. A boundary
-/// names the condition that tells the change apart (`when total == 100`). A
-/// changed return value only names the changed code, so the tail names the
-/// inputs the test chooses and quotes the change after them: "should return
-/// when 43" or "should return when self.items.sum() >= self.limit" does not
-/// read as a sentence and suggests a condition the change does not state.
 /// " for `a`, `b` and `c`": the inputs a return-value test chooses, or
 /// nothing when it chooses none.
 fn chosen_inputs_text(inputs: &[String]) -> String {
@@ -2190,6 +2184,12 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
     }
 }
 
+/// The tail of a "write the value `owner` should return" fill-in. A boundary
+/// names the condition that tells the change apart (`when total == 100`). A
+/// changed return value only names the changed code, so the tail names the
+/// inputs the test chooses and quotes the change after them: "should return
+/// when 43" or "should return when self.items.sum() >= self.limit" does not
+/// read as a sentence and suggests a condition the change does not state.
 fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description } if !description.trim().is_empty() => {
