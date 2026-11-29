@@ -121,7 +121,7 @@ pub(crate) fn head_identity_mismatch(guidance: &Value, head_sha: &str) -> Option
     if !is_comparable_revision(head_sha) || !is_full_sha(recorded) {
         return None;
     }
-    if head_sha == recorded || recorded.starts_with(head_sha) {
+    if recorded[..head_sha.len()].eq_ignore_ascii_case(head_sha) {
         return None;
     }
     Some(format!(
@@ -316,6 +316,7 @@ mod tests {
         });
         assert_eq!(head_identity_mismatch(&guidance, RECORDED_HEAD), None);
         assert_eq!(head_identity_mismatch(&guidance, "aaaaaaaa"), None);
+        assert_eq!(head_identity_mismatch(&guidance, "AAAAAAAA"), None);
         let mismatch = head_identity_mismatch(&guidance, OTHER_HEAD);
         assert!(
             mismatch.as_deref().is_some_and(|err| {
