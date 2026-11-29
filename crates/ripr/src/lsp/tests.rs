@@ -24865,11 +24865,15 @@ fn explicit_refresh_waits_for_an_unresolved_settings_pull() -> Result<(), String
     // invalidated that run and replaced it with a deferred-seam one. The
     // command now reaches the scheduler only once the pull has settled.
     work_done_progress_runtime()?.block_on(async {
-        let root = unique_lsp_test_root("refresh-waits-for-pull")?;
-        let (service, _socket) =
-            LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
         let backend = service.inner();
         backend.initialize_test_workspace_root();
+        // Leave work active so the released refresh queues and returns on
+        // scheduler acceptance (#8733) instead of running an analysis whose
+        // client requests nobody answers in this harness.
+        let first = work_done_progress_request(backend, 1)?;
+        let first_request = started_request(&first)?;
+        backend.mark_attempt_running_for_test(&first_request);
         if !backend.begin_config_pull_for_test() {
             return Err("the test must own the in-flight pull slot".to_string());
         }
@@ -24897,7 +24901,9 @@ fn explicit_refresh_waits_for_an_unresolved_settings_pull() -> Result<(), String
         }
 
         backend.set_config_pull_state_for_test(super::state::ConfigPullState::Applied);
-        tokio::time::timeout(Duration::from_mins(1), &mut refresh)
+        // Shorter than the five-second bound, so the settled state and not
+        // the bound is what released the refresh.
+        tokio::time::timeout(Duration::from_secs(3), &mut refresh)
             .await
             .map_err(|elapsed| {
                 format!("the refresh did not answer after the pull settled: {elapsed}")
