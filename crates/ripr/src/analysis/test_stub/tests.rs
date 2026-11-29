@@ -1518,6 +1518,11 @@ impl {header} for Own {{
             body("core::fmt::Display")
         ),
         format!("extern crate mine as core;\n{}", body("core::fmt::Display")),
+        // `fmt` imported through a rebound root.
+        format!(
+            "mod core {{ pub mod fmt {{ {user_trait} }} }}\nuse core::fmt;\n{}",
+            body("fmt::Display")
+        ),
     ] {
         let seam = seam_at(
             "src/lib.rs",
@@ -1540,6 +1545,12 @@ impl {header} for Own {{
         format!("use core::fmt::Debug;\n{}", body("Debug")),
         body("core::fmt::Display"),
         format!("extern crate alloc;\n{}", body("std::fmt::Display")),
+        format!("extern crate std;\n{}", body("std::fmt::Display")),
+        format!("use std::fmt::{{self, Display}};\n{}", body("Display")),
+        format!("use ::std::fmt::Display;\n{}", body("Display")),
+        // A crate's own `mod core` does not touch a trait reached through
+        // `std`.
+        format!("mod core {{}}\nuse std::fmt;\n{}", body("fmt::Display")),
     ] {
         let seam = seam_at(
             "src/lib.rs",

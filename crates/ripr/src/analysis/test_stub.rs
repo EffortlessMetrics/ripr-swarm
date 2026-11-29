@@ -2263,7 +2263,7 @@ fn format_trait_spec(
     // rebinds `std`, `core` or `alloc` (`mod std`, `use mine as core`).
     let parse = parse_clean_source_file(source)?;
     let root = parse.tree();
-    if !std_roots_are_real_in(&root) {
+    if !std_roots_are_real_in(&root, &roots_reached(&root, trait_path, trait_name)) {
         return None;
     }
     let names_std_trait = match trait_path.strip_prefix("fmt::") {
@@ -2275,11 +2275,45 @@ fn format_trait_spec(
     names_std_trait.then_some(spec)
 }
 
-/// Whether `std`, `core` and `alloc` name the real crates in this file: no
-/// `mod std`, no `extern crate other as core`, and no `use` that binds one
-/// of those names to another path.
-fn std_roots_are_real_in(root: &ast::SourceFile) -> bool {
-    const ROOTS: [&str; 3] = ["std", "core", "alloc"];
+const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
+
+/// The crate roots (`std`, `core`, `alloc`) the impl's trait is reached
+/// through: the trait path's own first segment, and the first segment of
+/// each import that binds `fmt` or the trait's bare name.
+fn roots_reached(root: &ast::SourceFile, trait_path: &str, trait_name: &str) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut add = |path: &str| {
+        let first = path.split("::").next().unwrap_or_default();
+        if STD_ROOTS.contains(&first) && !roots.iter().any(|seen| seen == first) {
+            roots.push(first.to_string());
+        }
+    };
+    add(trait_path);
+    for tree in root
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+    {
+        let full = full_use_path(&tree);
+        let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+        let bound = match tree.rename().and_then(|rename| rename.name()) {
+            Some(alias) => alias.text().to_string(),
+            None => full.rsplit("::").next().unwrap_or_default().to_string(),
+        };
+        if bound == "fmt" || bound == trait_name {
+            add(&full);
+        }
+    }
+    roots
+}
+
+/// Whether each of `roots` names the real crate in this file: no `mod std`,
+/// no `extern crate other as core`, and no `use` that binds the name to
+/// another path. A root the impl does not reach is not checked, so a
+/// crate's own `mod core` does not refuse `impl fmt::Display`.
+fn std_roots_are_real_in(root: &ast::SourceFile, roots: &[String]) -> bool {
+    let checked = |name: &str| roots.iter().any(|reached| reached == name);
     let declares = root
         .syntax()
         .descendants()
@@ -2287,7 +2321,7 @@ fn std_roots_are_real_in(root: &ast::SourceFile) -> bool {
         .any(|module| {
             module
                 .name()
-                .is_some_and(|n| ROOTS.contains(&n.text().to_string().as_str()))
+                .is_some_and(|n| checked(&n.text().to_string()))
         });
     let renamed_crate = root
         .syntax()
@@ -2299,9 +2333,7 @@ fn std_roots_are_real_in(root: &ast::SourceFile) -> bool {
                 .and_then(|rename| rename.name())
                 .map(|alias| alias.text().to_string());
             let crate_name = krate.name_ref().map(|name| name.text().to_string());
-            alias.is_some_and(|alias| {
-                ROOTS.contains(&alias.as_str()) && Some(&alias) != crate_name.as_ref()
-            })
+            alias.is_some_and(|alias| checked(&alias) && Some(&alias) != crate_name.as_ref())
         });
     let rebound_by_use = root
         .syntax()
@@ -2315,7 +2347,7 @@ fn std_roots_are_real_in(root: &ast::SourceFile) -> bool {
                 Some(alias) => alias.text().to_string(),
                 None => full.rsplit("::").next().unwrap_or_default().to_string(),
             };
-            ROOTS.contains(&bound.as_str()) && full != bound
+            checked(&bound) && full != bound
         });
     !declares && !renamed_crate && !rebound_by_use
 }
