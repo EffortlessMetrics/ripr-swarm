@@ -4188,6 +4188,11 @@ fn operand_reads_owner_call(operand: &str, owner: &str) -> bool {
     if super::owner_pin::is_whole_free_owner_call(operand, owner) {
         return true;
     }
+    // #14206: a method on the owner's result carries the owner's value, so
+    // the assertion observes the owner the way the call itself does.
+    if operand_reads_owner_result_method(operand, owner) {
+        return true;
+    }
     if let Some((left, right)) = super::activation::comparison_operands(operand) {
         return super::owner_pin::is_whole_free_owner_call(left.trim(), owner)
             || super::owner_pin::is_whole_free_owner_call(right.trim(), owner);
@@ -4202,6 +4207,43 @@ fn operand_reads_owner_call(operand: &str, owner: &str) -> bool {
     )
     .and_then(|arguments| arguments.first().cloned())
     .is_some_and(|scrutinee| super::owner_pin::is_whole_free_owner_call(scrutinee.trim(), owner))
+}
+
+/// Whether the operand reads the owner's result through a method call on that
+/// result: `owner(..).method(..)`.
+///
+/// #14206: RIPR-SPEC-0094 lists a method of the owner's result among the
+/// shapes that carry the owner's value, so the assertion observes the owner.
+/// The method's receiver must be the WHOLE owner call: a method named after
+/// the owner on another receiver (`order.owner(..)`) and an associated call
+/// (`Type::owner(..)`) stay refused.
+fn operand_reads_owner_result_method(operand: &str, owner: &str) -> bool {
+    let operand = operand.trim();
+    let Some(dot) = first_top_level_dot(operand) else {
+        return false;
+    };
+    let base = operand[..dot].trim();
+    let rest = operand[dot..].trim_start();
+    rest.starts_with('.') && super::owner_pin::is_whole_free_owner_call(base, owner)
+}
+
+/// The offset of the first `.` that separates a receiver from a method call.
+fn first_top_level_dot(operand: &str) -> Option<usize> {
+    let bytes = operand.as_bytes();
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'.' if depth == 0 && bytes.get(index + 1) != Some(&b'.') => {
+                return Some(index);
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
 }
 
 fn has_word(text: &str, word: &str) -> bool {

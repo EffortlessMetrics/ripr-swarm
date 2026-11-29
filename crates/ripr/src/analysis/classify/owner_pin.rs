@@ -10406,6 +10406,20 @@ fn inline_method_receiver(receiver: &str) -> bool {
 /// with a plain identifier receiver and nothing chained after the call.
 fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     let operand = operand.trim();
+    // #14206: a `?` postfix propagates the owner's own result, so the value
+    // an assertion reads through it is still the owner's value. RIPR-SPEC-0094
+    // lists `?` among the shapes that carry the owner result.
+    let operand = match operand.strip_suffix('?') {
+        Some(base) => {
+            let base = base.trim_end();
+            if base.ends_with(')') || base.ends_with('}') {
+                base
+            } else {
+                operand
+            }
+        }
+        None => operand,
+    };
     if let Some(inner) = unsafe_block_value(operand) {
         return owner_call_shape(inner, name);
     }
