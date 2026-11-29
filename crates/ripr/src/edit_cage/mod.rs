@@ -4253,11 +4253,12 @@ mod tests {
         );
         assert_eq!(with(&["rebase-merge", "CHERRY_PICK_HEAD"]), Ok(None));
         assert_eq!(with(&["rebase-apply", "MERGE_HEAD"]), Ok(None));
-        assert!(matches!(
-            operation_from_markers(".git/MERGE_HEAD", |_| true),
-            Err(_)
-        ));
-        assert!(matches!(operation_from_markers("", |_| true), Err(_)));
+        let unexpected = |answer: &str| {
+            operation_from_markers(answer, |_| true)
+                .map_err(|error| error.starts_with("unexpected git-path answer"))
+        };
+        assert_eq!(unexpected(".git/MERGE_HEAD"), Err(true));
+        assert_eq!(unexpected(""), Err(true));
     }
     use super::*;
     use crate::testing::fixture_git::fixture_git_ok as git_ok;
