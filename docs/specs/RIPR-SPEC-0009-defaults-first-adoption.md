@@ -713,6 +713,12 @@ then ripr cancels promptly and writes the timeout partial summary without
 running for multiples of the stated budget alone,
 and `ripr help pilot` states the total default wall budget including the
 extension and cancel grace.
+
+Given a run that completes only inside the automatic extension,
+when ripr writes the complete pilot summaries,
+then terminal and Markdown name the default plus extension separately and the
+JSON summary records `timeout_extension_ms`; an explicit budget of the same
+total keeps the plain control wording and omits that field (#16532).
 ```
 
 ### Pilot names languages its Rust scan did not rank
