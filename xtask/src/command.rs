@@ -235,6 +235,8 @@ pub(crate) enum XtaskCommand {
     WorkIntakeCheck(Vec<String>),
     WorkPlanCheck(Vec<String>),
     WorkAdapterCheck(Vec<String>),
+    Version,
+    UnexpectedArgs { command: String, args: Vec<String> },
     Unknown(String),
 }
 
@@ -245,6 +247,26 @@ impl XtaskCommand {
             return Self::Help(Vec::new());
         };
         let rest: Vec<String> = args.collect();
+        if rest.is_empty() && matches!(command.as_str(), "--version" | "-V" | "version") {
+            return Self::Version;
+        }
+        if command != "help"
+            && rest.len() == 1
+            && matches!(rest[0].as_str(), "--help" | "-h" | "--version" | "-V")
+        {
+            return Self::Help(vec![command]);
+        }
+        if !rest.is_empty()
+            && matches!(
+                command.as_str(),
+                "commands" | "publish-dry-run" | "publish-precheck"
+            )
+        {
+            return Self::UnexpectedArgs {
+                command,
+                args: rest,
+            };
+        }
         match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
@@ -3178,6 +3200,30 @@ const fn command_entry(
     }
 }
 
+pub(crate) fn unexpected_arguments_message(command: &str, args: &[String]) -> String {
+    let unexpected = args
+        .iter()
+        .map(|arg| format!("`{arg}`"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let usages = command_catalog()
+        .into_iter()
+        .filter(|entry| known_command_root(entry.command) == command)
+        .map(|entry| format!("Usage: cargo xtask {}", entry.command))
+        .collect::<Vec<_>>();
+    let usage = if usages.is_empty() {
+        format!("Usage: cargo xtask {command}")
+    } else {
+        usages.join("\n")
+    };
+    let noun = if args.len() == 1 {
+        "argument"
+    } else {
+        "arguments"
+    };
+    format!("unexpected {noun} for `cargo xtask {command}`: {unexpected}\n{usage}")
+}
+
 pub(crate) fn unknown_command_message(command: &str) -> String {
     let normalized = command.trim();
     // Retired commands: point users to the GitHub-based reconciliation flow.
@@ -3242,7 +3288,67 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{XtaskCommand, command_catalog, help_message, levenshtein};
+
+    fn parse_argv(argv: &[&str]) -> XtaskCommand {
+        XtaskCommand::parse(argv.iter().map(|arg| (*arg).to_string()))
+    }
+
+    #[test]
+    fn lone_help_and_version_meta_flags_route_to_help_before_dispatch() {
+        for command in [
+            "release-github-transaction-plan",
+            "release-crates-io-transaction-rehearse",
+            "publish-dry-run",
+            "check-fast",
+            "doctor",
+        ] {
+            for flag in ["--help", "-h", "--version", "-V"] {
+                assert_eq!(
+                    parse_argv(&[command, flag]),
+                    XtaskCommand::Help(vec![command.to_string()]),
+                    "{command} {flag}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn top_level_version_has_a_version_route() {
+        for arg in ["--version", "-V", "version"] {
+            assert_eq!(parse_argv(&[arg]), XtaskCommand::Version, "{arg}");
+        }
+    }
+
+    #[test]
+    fn declared_subcommand_version_arguments_keep_their_values() {
+        assert_eq!(
+            parse_argv(&["release-readiness", "--version", "0.11.0"]),
+            XtaskCommand::ReleaseReadiness(vec!["--version".to_string(), "0.11.0".to_string()])
+        );
+        assert_eq!(
+            parse_argv(&["back-sync", "verify", "--version", "0.11.0"]),
+            XtaskCommand::BackSync(vec![
+                "verify".to_string(),
+                "--version".to_string(),
+                "0.11.0".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn no_arg_commands_do_not_ignore_trailing_input() {
+        for command in ["commands", "publish-dry-run", "publish-precheck"] {
+            assert_eq!(
+                parse_argv(&[command, "junk"]),
+                XtaskCommand::UnexpectedArgs {
+                    command: (*command).to_string(),
+                    args: vec!["junk".to_string()],
+                },
+                "{command} trailing input must not enter the command body"
+            );
+        }
+    }
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {

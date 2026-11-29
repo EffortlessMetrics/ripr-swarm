@@ -1,4 +1,6 @@
-use crate::command::{XtaskCommand, print_help, unknown_command_message};
+use crate::command::{
+    XtaskCommand, print_help, unexpected_arguments_message, unknown_command_message,
+};
 
 #[path = "check_fast_strict.rs"]
 mod check_fast_strict;
@@ -388,6 +390,10 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             super::work_adapter_identity::work_adapter_check_command(&args)
         }
         XtaskCommand::Help(args) => print_help_route(&args),
+        XtaskCommand::Version => super::version::print_version(),
+        XtaskCommand::UnexpectedArgs { command, args } => {
+            Err(unexpected_arguments_message(&command, &args))
+        }
         XtaskCommand::Unknown(command) if matches!(command.as_str(), "--help" | "-h") => {
             front_door::print()
         }

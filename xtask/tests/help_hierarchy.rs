@@ -44,6 +44,24 @@ fn normalized(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn run_xtask_in(root: &std::path::Path, args: &[&str]) -> Result<Output, String> {
+    xtask_bin::output(|command| {
+        command.args(args).current_dir(root);
+    })
+    .map_err(|error| format!("failed to run xtask {args:?}: {error}"))
+}
+
+fn unique_test_root(name: &str) -> Result<std::path::PathBuf, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("xtask-help-{name}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    Ok(root)
+}
+
 #[test]
 fn default_help_routes_through_the_bounded_contributor_path() -> Result<(), String> {
     let mut rendered = Vec::new();
@@ -161,6 +179,174 @@ fn check_fast_is_discoverable_with_its_local_proof_boundary() -> Result<(), Stri
             ));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn lone_meta_flags_render_command_help_without_dispatching_the_body() -> Result<(), String> {
+    let root = unique_test_root("meta-help")?;
+    for args in [
+        &["release-github-transaction-plan", "--help"][..],
+        &["release-crates-io-transaction-rehearse", "-h"][..],
+        &["check-fast", "--version"][..],
+        &["publish-dry-run", "--help"][..],
+        &["publish-precheck", "--help"][..],
+    ] {
+        let output = run_xtask_in(&root, args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "xtask {args:?} failed\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let stdout = normalized(
+            &String::from_utf8(output.stdout)
+                .map_err(|error| format!("xtask {args:?} emitted non-UTF-8 stdout: {error}"))?,
+        );
+        let usage = format!("Usage: cargo xtask {}", args[0]);
+        if !stdout.contains(&usage) {
+            return Err(format!(
+                "xtask {args:?} did not render its command help\nstdout:\n{stdout}"
+            ));
+        }
+    }
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn workspace_version() -> Result<&'static str, String> {
+    let mut in_workspace_package = false;
+    for line in include_str!("../../Cargo.toml").lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_workspace_package = trimmed == "[workspace.package]";
+            continue;
+        }
+        if !in_workspace_package {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "version" {
+            let version = value.trim().trim_matches('"');
+            if version.is_empty() {
+                return Err("workspace version is empty".to_string());
+            }
+            return Ok(version);
+        }
+    }
+    Err("workspace package version missing from Cargo.toml".to_string())
+}
+
+#[test]
+fn top_level_version_prints_the_workspace_release_version() -> Result<(), String> {
+    let expected = format!("xtask {}", workspace_version()?);
+    for args in [&["--version"][..], &["-V"][..], &["version"][..]] {
+        let output = run_xtask(args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "xtask {args:?} failed\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let stdout = String::from_utf8(output.stdout)
+            .map_err(|error| format!("xtask {args:?} emitted non-UTF-8 stdout: {error}"))?;
+        if stdout.trim_end() != expected {
+            return Err(format!(
+                "xtask {args:?} printed {stdout:?}, expected {expected:?}"
+            ));
+        }
+        if !output.stderr.is_empty() {
+            return Err(format!(
+                "xtask {args:?} wrote stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn publish_dry_run_meta_and_invalid_suffix_preserve_the_publish_receipt() -> Result<(), String> {
+    let root = unique_test_root("publish-receipt")?;
+    let receipt_dir = root.join("target").join("package");
+    std::fs::create_dir_all(&receipt_dir).map_err(|error| error.to_string())?;
+    let receipt = receipt_dir.join("publish-receipt.json");
+    for (args, should_succeed) in [
+        (&["publish-dry-run", "--help"][..], true),
+        (&["publish-dry-run", "-h"][..], true),
+        (&["publish-dry-run", "junk"][..], false),
+    ] {
+        std::fs::write(&receipt, b"sentinel-receipt\n").map_err(|error| error.to_string())?;
+        let output = run_xtask_in(&root, args)?;
+        if output.status.success() != should_succeed {
+            return Err(format!(
+                "xtask {args:?} success={}\nstdout:\n{}\nstderr:\n{}",
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let retained = std::fs::read(&receipt).map_err(|error| error.to_string())?;
+        if retained != b"sentinel-receipt\n" {
+            return Err(format!("xtask {args:?} changed the seeded publish receipt"));
+        }
+    }
+    let scratch_entries = std::fs::read_dir(root.join("target"))
+        .map_err(|error| error.to_string())?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("ripr-publish-rehearsal-"))
+        })
+        .count();
+    if scratch_entries != 0 {
+        return Err(format!(
+            "publish help/invalid suffix created {scratch_entries} rehearsal scratch directories"
+        ));
+    }
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn commands_rejects_trailing_input_before_writing_the_catalog() -> Result<(), String> {
+    let root = unique_test_root("commands-arity")?;
+    let output = run_xtask_in(&root, &["commands", "junk"])?;
+    if output.status.success() {
+        return Err("xtask commands junk unexpectedly succeeded".to_string());
+    }
+    let rendered = normalized(&format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ));
+    for needle in [
+        "unexpected argument for `cargo xtask commands`: `junk`",
+        "Usage: cargo xtask commands",
+    ] {
+        if !rendered.contains(needle) {
+            return Err(format!(
+                "commands arity failure lost `{needle}`\noutput:\n{rendered}"
+            ));
+        }
+    }
+    for artifact in ["commands.md", "commands.json"] {
+        let path = root
+            .join("target")
+            .join("ripr")
+            .join("reports")
+            .join(artifact);
+        if path.exists() {
+            return Err(format!("commands junk wrote {}", path.display()));
+        }
+    }
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     Ok(())
 }
 
