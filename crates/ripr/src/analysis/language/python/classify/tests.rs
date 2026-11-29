@@ -6951,6 +6951,95 @@ fn class_attribute_text_change_reads_required_message_comparisons() -> Result<()
     Ok(())
 }
 
+// #15646: a literal pins the changed text only through an operand tied to the
+// changed attribute, the owner class or an error the test catches. The same
+// literal compared with any other value pins nothing, and the reason names
+// the operand.
+#[test]
+fn class_attribute_text_literal_pins_only_through_a_tied_operand() -> Result<(), String> {
+    let common = "import pytest\nfrom src.subject import Length, ValidationError\n\ndef describe():\n    return \"Longer than maximum length 1.\"\n\ndef test_long():\n    ";
+    let raises = "with pytest.raises(ValidationError) as exc:\n        Length(max=1)(\"ab\")\n    ";
+    let text = "\"Longer than maximum length 1.\"";
+    let mut mismatches = Vec::new();
+    for (case, body, untied) in [
+        // Tied: the caught error, a local bound from it, the attribute itself,
+        // a value built from the owner class, and an `except` name.
+        (
+            "caught_error",
+            format!("{raises}assert str(exc.value) == {text}"),
+            None,
+        ),
+        (
+            "local_from_caught_error",
+            format!("{raises}message = str(exc.value)\n    assert message == {text}"),
+            None,
+        ),
+        (
+            "attribute_read",
+            format!("{raises}assert Length.message_max == \"Longer than maximum length {{max}}.\""),
+            None,
+        ),
+        (
+            "built_from_the_owner",
+            format!(
+                "{raises}rendered = Length(max=1).message_max.format(max=1)\n    assert rendered == {text}"
+            ),
+            None,
+        ),
+        (
+            "membership_in_caught_error",
+            format!("{raises}assert {text} in str(exc.value)"),
+            None,
+        ),
+        // Not tied: a literal local, another function's result, a name
+        // rebound away from the error, and a tuple target of a literal.
+        (
+            "literal_local",
+            format!("label = {text}\n    {raises}assert label == {text}"),
+            Some("label"),
+        ),
+        (
+            "other_function_result",
+            format!("{raises}assert describe() == {text}"),
+            Some("describe()"),
+        ),
+        (
+            "rebound_away_from_the_error",
+            format!(
+                "{raises}message = str(exc.value)\n    message = {text}\n    assert message == {text}"
+            ),
+            Some("message"),
+        ),
+        (
+            "membership_in_an_unrelated_text",
+            format!("page = describe()\n    {raises}assert {text} in page"),
+            Some("page"),
+        ),
+    ] {
+        let tests = format!("{common}{body}\n");
+        let finding = classify_length_change(&tests)?;
+        let reason = missing_boundary(
+            &finding,
+            "class attribute `message_max` text \"Longer than the maximum length {max}.\"",
+        );
+        let ok = match untied {
+            None => finding.class == ExposureClass::Exposed,
+            Some(operand) => {
+                finding.class == ExposureClass::WeaklyExposed
+                    && reason.is_some_and(|reason| {
+                        reason
+                            .contains(&format!("does not tie `{operand}` to `Length.message_max`"))
+                    })
+            }
+        };
+        if !ok {
+            mismatches.push(format!("{case}: {finding:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    Ok(())
+}
+
 // #15646: an empty new text has no placeholder, so it renders only as the
 // empty string and an equality on the old text tells the two apart.
 #[test]

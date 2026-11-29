@@ -321,8 +321,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    rejects nothing (an empty new text rejects every non-empty literal). A literal shorter than four characters pins only through
    whole-text equality. Call arguments,
    assert messages, `!=`, `not in` and two-constant comparisons pin
-   nothing. Otherwise the change is `weakly_exposed`
-   with missing discriminator `class attribute <name> text "<new text>"`.
+   nothing. A compared literal pins only when its other operand is tied to
+   the changed text (#15646): it reads an attribute of the changed name, names
+   the owner class, or reads a test-body name bound to the error a
+   `pytest.raises` / `assertRaises` block or an `except` clause catches, or
+   bound from an expression that does one of these. A name with any other
+   binding in the test body is not tied, so `label = "old text"` followed by
+   `assert label == "old text"` pins nothing, and neither does a fixture
+   parameter or another function's result. The `match=` /
+   `assertRaisesRegex` pattern is tied to the caught error by its form.
+   Otherwise the change is `weakly_exposed`
+   with missing discriminator `class attribute <name> text "<new text>"`;
+   when a literal told the texts apart on an operand that is not tied, the
+   reason names that operand.
    A decorated or multi-line constant keeps the existing verdict.
    Class-attribute value (#16009): when the changed line is a one-line
    `name = value` or `name: T = value` directly in a class body with a

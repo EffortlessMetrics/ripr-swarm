@@ -21,7 +21,7 @@
 use super::PythonOwner;
 use super::related_tests::PythonRelatedCandidate;
 use super::source_facts::parse_module_result;
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 
 /// Why a class-attribute text edit is not discriminated.
@@ -56,25 +56,57 @@ pub(super) fn python_class_attr_pin_gap(
     }
     let old = tokens(&old_text);
     let new = tokens(&new_text);
+    // #15646: a literal pins only through an operand tied to the changed
+    // attribute, the owner class or an error the test catches. The first
+    // matching literal on any other operand is kept for the reason.
+    let mut untied: Option<String> = None;
     let pinned = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
-        .flat_map(|candidate| candidate.test.assertions.iter())
-        .flat_map(|assertion| pinning_literals(&assertion.text, &assertion.gate_text))
-        .any(|pin| {
-            let literal: Vec<char> = pin.text.chars().collect();
-            // The old text must fit with the half-fixed rule; the new text only
-            // needs one fixed character (none when it is all placeholders), so
-            // a placeholder-heavy new text that could still produce the
-            // literal does not read as rejecting it.
-            // A short literal is ambiguous as a fragment, but whole-text
-            // equality with it is exact.
-            (literal.len() >= 4 || (pin.whole && !literal.is_empty()))
-                && text_matches(&old, &literal, &pin, true)
-                && !text_matches(&new, &literal, &pin, false)
+        .any(|candidate| {
+            let ties = OperandTies::new(&candidate.test.body_text, &name, &owner.name);
+            candidate.test.assertions.iter().any(|assertion| {
+                pinning_literals(&assertion.text, &assertion.gate_text)
+                    .into_iter()
+                    .any(|pin| {
+                        let literal: Vec<char> = pin.text.chars().collect();
+                        // The old text must fit with the half-fixed rule; the
+                        // new text only needs one fixed character (none when
+                        // it is all placeholders), so a placeholder-heavy new
+                        // text that could still produce the literal does not
+                        // read as rejecting it.
+                        // A short literal is ambiguous as a fragment, but
+                        // whole-text equality with it is exact.
+                        let tells_apart = (literal.len() >= 4
+                            || (pin.whole && !literal.is_empty()))
+                            && text_matches(&old, &literal, &pin, true)
+                            && !text_matches(&new, &literal, &pin, false);
+                        match &pin.operand {
+                            _ if !tells_apart => false,
+                            Some(operand) if !ties.expr_is_tied(operand) => {
+                                untied.get_or_insert_with(|| pin.operand_text.clone());
+                                false
+                            }
+                            _ => true,
+                        }
+                    })
+            })
         });
     if pinned {
         return None;
+    }
+    if let Some(operand) = untied {
+        return Some(ClassAttrPinGap {
+            discriminator: format!("class attribute `{name}` text {new_text:?}"),
+            reason: format!(
+                "a related assertion compares `{operand}` with text the old `{name}` text {old_text:?} accepts and the new text {new_text:?} rejects, but static evidence does not tie `{operand}` to `{}.{name}` or to an error the test catches",
+                owner.name
+            ),
+            next_step: format!(
+                "Compare the text read from `{}.{name}`, or from the error the test catches, so the assertion observes the changed text.",
+                owner.name
+            ),
+        });
     }
     Some(ClassAttrPinGap {
         discriminator: format!("class attribute `{name}` text {new_text:?}"),
@@ -197,6 +229,134 @@ fn text_matches(tokens: &[Token], literal: &[char], pin: &PinLiteral, strict: bo
     })
 }
 
+/// Which names of one test body can carry the changed text (#15646): a name
+/// bound to the error a `pytest.raises` / `assertRaises` block or an `except`
+/// clause catches, or bound from an expression that reads the changed
+/// attribute, names the owner class or reads another such name. A name with
+/// any binding that does none of these is not tied, so a later rebinding to
+/// an unrelated value fails closed.
+struct OperandTies<'a> {
+    attribute: &'a str,
+    owner: &'a str,
+    names: std::collections::BTreeSet<String>,
+}
+
+impl<'a> OperandTies<'a> {
+    fn new(body_text: &str, attribute: &'a str, owner: &'a str) -> Self {
+        let mut ties = Self {
+            attribute,
+            owner,
+            names: std::collections::BTreeSet::new(),
+        };
+        let Ok(Mod::Module(module)) =
+            parse_module_result(Path::new("<class-attr-ties>"), body_text)
+        else {
+            return ties;
+        };
+        // `(name, Some(value))` binds from an expression; `(name, None)` binds
+        // the caught error.
+        let mut bindings: Vec<(String, Option<Expr>)> = Vec::new();
+        super::module_constants::visit_statements(&module.body, &mut |statement| match statement {
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    bind_targets(target, Some(assign.value.as_ref()), &mut bindings);
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                if let Some(value) = assign.value.as_deref() {
+                    bind_targets(&assign.target, Some(value), &mut bindings);
+                }
+            }
+            Stmt::With(with) => bind_with_items(&with.items, &mut bindings),
+            Stmt::AsyncWith(with) => bind_with_items(&with.items, &mut bindings),
+            Stmt::Try(statement) => bind_handlers(&statement.handlers, &mut bindings),
+            Stmt::TryStar(statement) => bind_handlers(&statement.handlers, &mut bindings),
+            _ => {}
+        });
+        // Grow to a fixed point: each round admits the names whose every
+        // binding is tied through the names admitted so far.
+        loop {
+            let mut next = std::collections::BTreeSet::new();
+            for (name, _) in &bindings {
+                let tied = bindings
+                    .iter()
+                    .filter(|(bound, _)| bound == name)
+                    .all(|(_, value)| value.as_ref().is_none_or(|value| ties.expr_is_tied(value)));
+                if tied {
+                    next.insert(name.clone());
+                }
+            }
+            if next == ties.names {
+                return ties;
+            }
+            ties.names = next;
+        }
+    }
+
+    /// Whether `expr` reads the changed attribute, names the owner class or
+    /// reads a tied name.
+    fn expr_is_tied(&self, expr: &Expr) -> bool {
+        let mut tied = false;
+        super::module_constants::walk_expr(expr, &mut |node| match node {
+            Expr::Attribute(attribute) if attribute.attr.as_str() == self.attribute => tied = true,
+            Expr::Name(name)
+                if name.id.as_str() == self.owner || self.names.contains(name.id.as_str()) =>
+            {
+                tied = true
+            }
+            _ => {}
+        });
+        tied
+    }
+}
+
+/// Every plain name `target` binds, each from `value`.
+fn bind_targets(target: &Expr, value: Option<&Expr>, out: &mut Vec<(String, Option<Expr>)>) {
+    match target {
+        Expr::Name(name) => out.push((name.id.to_string(), value.cloned())),
+        Expr::Tuple(tuple) => {
+            for element in &tuple.elts {
+                bind_targets(element, value, out);
+            }
+        }
+        Expr::List(list) => {
+            for element in &list.elts {
+                bind_targets(element, value, out);
+            }
+        }
+        Expr::Starred(starred) => bind_targets(&starred.value, value, out),
+        _ => {}
+    }
+}
+
+/// `with pytest.raises(E) as exc` and `with self.assertRaises(E) as cm` bind
+/// the caught error; any other `with ... as name` binds from its context.
+fn bind_with_items(items: &[ast::WithItem], out: &mut Vec<(String, Option<Expr>)>) {
+    for item in items {
+        let Some(target) = item.optional_vars.as_deref() else {
+            continue;
+        };
+        let catches = matches!(
+            &item.context_expr,
+            Expr::Call(call) if super::expr_full_name(&call.func).is_some_and(|callee| {
+                matches!(
+                    callee.rsplit('.').next(),
+                    Some("raises" | "assertRaises" | "assertRaisesRegex")
+                )
+            })
+        );
+        bind_targets(target, (!catches).then_some(&item.context_expr), out);
+    }
+}
+
+fn bind_handlers(handlers: &[ast::ExceptHandler], out: &mut Vec<(String, Option<Expr>)>) {
+    for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+        if let Some(name) = &handler.name {
+            out.push((name.to_string(), None));
+        }
+    }
+}
+
 /// A literal an assertion pins the changed text with.
 struct PinLiteral {
     text: String,
@@ -205,6 +365,11 @@ struct PinLiteral {
     /// The literal must equal the whole text (`==`, `assertEqual`), not just
     /// occur in it (`in`, `assertIn`, a `match=` search).
     whole: bool,
+    /// The expression the literal is compared with. `None` for a `match=` /
+    /// `assertRaisesRegex` pattern, which is tied to the caught error by form.
+    operand: Option<Expr>,
+    /// The operand's source text, for the reason.
+    operand_text: String,
 }
 
 /// The literals that can tell the old text from the new: the `match=` /
@@ -223,12 +388,14 @@ fn pinning_literals(text: &str, gate_text: &str) -> Vec<PinLiteral> {
             text: pattern,
             regex: true,
             whole: false,
+            operand: None,
+            operand_text: String::new(),
         });
     }
     // The gate text keeps only an `and` chain's strongest conjuncts; the
     // assertion's own text still holds a weaker one the test also requires
     // (`assert f() == 1 and "text" in C.message`).
-    for statement in gate_statements(gate_text)
+    for (source, statement) in gate_statements(gate_text)
         .into_iter()
         .chain(gate_statements(text))
     {
@@ -240,10 +407,18 @@ fn pinning_literals(text: &str, gate_text: &str) -> Vec<PinLiteral> {
             Stmt::Expr(expression) => Vec::from_iter(assert_equal_literal(&expression.value)),
             _ => Vec::new(),
         };
-        out.extend(literals.into_iter().map(|(text, whole)| PinLiteral {
-            text,
-            regex: false,
-            whole,
+        out.extend(literals.into_iter().map(|(text, whole, operand)| {
+            let operand_text = source
+                .get(operand.range().start().to_usize()..operand.range().end().to_usize())
+                .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            PinLiteral {
+                text,
+                regex: false,
+                whole,
+                operand: Some(operand.clone()),
+                operand_text,
+            }
         }));
     }
     out
@@ -255,9 +430,15 @@ fn pinning_literals(text: &str, gate_text: &str) -> Vec<PinLiteral> {
 /// enclosing parentheses (`assert (\n    x\n    == "..."\n)`) is read inside
 /// one pair. Text that still does not parse is read one physical line at a
 /// time, and a line that does not parse is skipped.
-fn gate_statements(gate_text: &str) -> Vec<Stmt> {
+fn gate_statements(gate_text: &str) -> Vec<(String, Stmt)> {
     let parse = |text: &str| match parse_module_result(Path::new("<class-attr-pin>"), text) {
-        Ok(Mod::Module(module)) => Some(module.body),
+        Ok(Mod::Module(module)) => Some(
+            module
+                .body
+                .into_iter()
+                .map(|statement| (text.to_string(), statement))
+                .collect::<Vec<_>>(),
+        ),
         _ => None,
     };
     let whole = gate_text.trim();
@@ -288,7 +469,7 @@ fn positive_conjuncts(test: &Expr) -> Vec<&Expr> {
 
 /// The string operand of `x == "..."`, `"..." == x` (whole text) or
 /// `"..." in x` (substring). Two constants compare nothing the owner made.
-fn compared_literal(test: &Expr) -> Option<(String, bool)> {
+fn compared_literal(test: &Expr) -> Option<(String, bool, &Expr)> {
     let Expr::Compare(compare) = test else {
         return None;
     };
@@ -298,10 +479,11 @@ fn compared_literal(test: &Expr) -> Option<(String, bool)> {
     match op {
         ast::CmpOp::Eq => match (str_constant(&compare.left), str_constant(right)) {
             (Some(_), Some(_)) | (None, None) => None,
-            (Some(text), None) | (None, Some(text)) => Some((text, true)),
+            (Some(text), None) => Some((text, true, right)),
+            (None, Some(text)) => Some((text, true, compare.left.as_ref())),
         },
         ast::CmpOp::In if !is_literal_value(right) => {
-            str_constant(&compare.left).map(|text| (text, false))
+            str_constant(&compare.left).map(|text| (text, false, right))
         }
         _ => None,
     }
@@ -309,7 +491,7 @@ fn compared_literal(test: &Expr) -> Option<(String, bool)> {
 
 /// The string argument of `self.assertEqual(x, "...")` (whole text) or
 /// `self.assertIn("...", x)` (substring).
-fn assert_equal_literal(value: &Expr) -> Option<(String, bool)> {
+fn assert_equal_literal(value: &Expr) -> Option<(String, bool, &Expr)> {
     let Expr::Call(call) = value else {
         return None;
     };
@@ -324,11 +506,12 @@ fn assert_equal_literal(value: &Expr) -> Option<(String, bool)> {
         if is_literal_value(second) {
             return None;
         }
-        return str_constant(first).map(|text| (text, false));
+        return str_constant(first).map(|text| (text, false, second));
     }
     match (str_constant(first), str_constant(second)) {
         (Some(_), Some(_)) | (None, None) => None,
-        (Some(text), None) | (None, Some(text)) => Some((text, true)),
+        (Some(text), None) => Some((text, true, second)),
+        (None, Some(text)) => Some((text, true, first)),
     }
 }
 

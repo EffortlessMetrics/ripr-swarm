@@ -5926,7 +5926,10 @@ mod tests {
         // old and the new `!=` comparison treat alike; its weak card names the
         // pair of comparisons, one more direct-aligned card. The `"musx"`
         // control is `exposed` and carries none.
-        if (direct, no_strong, orthogonal, family_selection) != (35, 37, 51, 2) {
+        // #15646: `python_class_attr_text_unrelated_operand` compares the old
+        // message on a local bound to a literal; its weak card names the
+        // class attribute text, one more direct-aligned card.
+        if (direct, no_strong, orthogonal, family_selection) != (36, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));
