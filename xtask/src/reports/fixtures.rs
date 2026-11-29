@@ -9,9 +9,8 @@
 //! existing call sites (`dispatch.rs`, `dogfood.rs`, `fixture_contracts`,
 //! `evidence_promotion`, and `tests.rs`) compile unchanged.
 
-use super::fixture_workspace;
 use crate::no_panic::contains_word;
-use crate::run::{capture_process_output_in, run_output_bytes, run_output_optional};
+use crate::run::{run_output_bytes, run_output_optional};
 use crate::{
     collect_pr_changes, forbidden_static_terms, has_markdown_heading, json_escape, markdown_cell,
     normalize_path, read_text_lossy, ripr_debug_binary, ripr_debug_binary_in,
@@ -1397,9 +1396,16 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
     // process blocked on Cargo's artifact lock has already cleared a stale
     // cache and cannot later serve it to a binary built elsewhere.
     clear_fixture_cache(&fixture_cache_dir(&fixture_name(path)?)?)?;
-    let binary = ripr_fixture_binary()?;
-    let mut workspace = fixture_workspace::FixtureWorkspace::create(path)?;
-    let result = run_fixture_outputs_isolated(path, &binary, workspace.root());
+    // #16130: the checkout's root `ripr.toml` would become the policy of every
+    // corpus fixture without a configuration boundary of its own. Corpus
+    // fixtures are named by a normal relative path; run them from an owned
+    // copy under a `.git` boundary so `--root` and `--diff` keep their exact
+    // text. A caller's own scratch directory (absolute) runs where it is.
+    if !super::fixture_workspace::is_owned_copy_path(path) {
+        return run_fixture_outputs_in(path, None);
+    }
+    let mut workspace = super::fixture_workspace::FixtureWorkspace::create(path)?;
+    let result = run_fixture_outputs_in(path, Some(workspace.root()));
     let cleanup = workspace.cleanup();
     match (result, cleanup) {
         (Ok(run), Ok(())) => Ok(run),
@@ -1408,11 +1414,7 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
     }
 }
 
-fn run_fixture_outputs_isolated(
-    path: &Path,
-    binary: &str,
-    cwd: &Path,
-) -> Result<FixtureRun, String> {
+fn run_fixture_outputs_in(path: &Path, cwd: Option<&Path>) -> Result<FixtureRun, String> {
     let name = fixture_name(path)?;
     if name == observation_tail_return::FIXTURE {
         observation_tail_return::validate(path)?;
@@ -1447,17 +1449,18 @@ fn run_fixture_outputs_isolated(
     let root = normalize_path(&input);
     let diff_file = normalize_path(&diff);
 
-    // #3054: `run_fixture_outputs` cleared this cache before the binary build;
-    // all three surfaces now share the warm entry.
+    // #3054: clear before the first surface, then let all three share the warm
+    // entry. The clear must happen here, next to the runs it governs, so no
+    // command entry point can reach the fixture corpus without it.
     let cache_dir = fixture_cache_dir(&name)?;
+    clear_fixture_cache(&cache_dir)?;
 
-    let json = normalize_fixture_json_output(&run_fixture_check_with_context(
-        binary,
+    let json = normalize_fixture_json_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::Json,
         Some(&cache_dir),
-        Some(cwd),
     )?);
     fs::write(&check_json, json).map_err(|err| {
         format!(
@@ -1466,13 +1469,12 @@ fn run_fixture_outputs_isolated(
         )
     })?;
 
-    let human = normalize_fixture_human_output(&run_fixture_check_with_context(
-        binary,
+    let human = normalize_fixture_human_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::Human,
         Some(&cache_dir),
-        Some(cwd),
     )?);
     fs::write(&human_txt, human).map_err(|err| {
         format!(
@@ -1481,13 +1483,12 @@ fn run_fixture_outputs_isolated(
         )
     })?;
 
-    let human_full = normalize_fixture_human_output(&run_fixture_check_with_context(
-        binary,
+    let human_full = normalize_fixture_human_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::HumanFull,
         Some(&cache_dir),
-        Some(cwd),
     )?);
     fs::write(&human_full_txt, human_full).map_err(|err| {
         format!(
@@ -1503,7 +1504,7 @@ fn run_fixture_outputs_isolated(
         ("github.txt", FixtureCheckFormat::Github),
     ] {
         if path.join("expected").join(surface).exists() {
-            let text = run_fixture_check(&root, &diff_file, format, Some(&cache_dir))?;
+            let text = run_fixture_check_in(cwd, &root, &diff_file, format, Some(&cache_dir))?;
             let text = if surface == "sarif.json" {
                 normalize_fixture_json_output(&text)
             } else {
@@ -1566,8 +1567,23 @@ pub(crate) fn ripr_fixture_binary_at(binary: PathBuf) -> Result<String, String> 
 }
 
 pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
+    // Without CARGO_TARGET_DIR, Cargo builds into the workspace root's
+    // `target/` whatever the working directory, but Cargo runs xtask unit
+    // tests from `xtask/`; anchor that default before either branch makes it
+    // absolute (#16130 review). A set CARGO_TARGET_DIR, even a relative one,
+    // resolves against the working directory for the nested build too, so it
+    // is left as is.
+    let debug = ripr_debug_binary();
+    let debug = if std::env::var_os("CARGO_TARGET_DIR").is_none() && debug.is_relative() {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or("missing workspace root above the xtask manifest")?
+            .join(debug)
+    } else {
+        debug
+    };
     if isolate_fixture_binary() {
-        let target = isolated_default_target_dir(&ripr_debug_binary())?;
+        let target = isolated_default_target_dir(&debug)?;
         let binary = ripr_debug_binary_in(Some(target.clone()));
         return ripr_fixture_binary_built_by(binary, &RIPR_ISOLATED_BINARY_BUILD, &|| {
             preparation::build_default_isolated(&target)
@@ -1575,7 +1591,7 @@ pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
     }
     // ripr_debug_binary() honors CARGO_TARGET_DIR (#2176 review): the
     // routed CI jobs set it, so `cargo build` writes there.
-    ripr_fixture_binary_at(ripr_debug_binary())
+    ripr_fixture_binary_at(debug)
 }
 
 /// Set by a lane whose test run is itself built with a different feature set
@@ -1791,18 +1807,36 @@ pub(crate) fn run_fixture_check(
     format: FixtureCheckFormat,
     cache_dir: Option<&Path>,
 ) -> Result<String, String> {
-    let binary = ripr_fixture_binary()?;
-    run_fixture_check_with_context(&binary, root, diff_file, format, cache_dir, None)
+    // #16130: a corpus fixture named as `<fixture>/input` beside
+    // `<fixture>/diff.patch` runs from an owned copy, as
+    // [`run_fixture_outputs`] does, so the checkout's root `ripr.toml` does
+    // not become its policy. Any other shape runs where it is.
+    let Some(fixture) = Path::new(diff_file).parent().filter(|fixture| {
+        super::fixture_workspace::is_owned_copy_path(fixture)
+            && Path::new(root).starts_with(fixture)
+    }) else {
+        return run_fixture_check_in(None, root, diff_file, format, cache_dir);
+    };
+    let mut workspace = super::fixture_workspace::FixtureWorkspace::create(fixture)?;
+    let result = run_fixture_check_in(Some(workspace.root()), root, diff_file, format, cache_dir);
+    let cleanup = workspace.cleanup();
+    match (result, cleanup) {
+        (Ok(text), Ok(())) => Ok(text),
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+    }
 }
 
-fn run_fixture_check_with_context(
-    binary: &str,
+/// [`run_fixture_check`] with the child's working directory, so an owned
+/// fixture copy resolves the same relative `--root` and `--diff` text.
+fn run_fixture_check_in(
+    cwd: Option<&Path>,
     root: &str,
     diff_file: &str,
     format: FixtureCheckFormat,
     cache_dir: Option<&Path>,
-    cwd: Option<&Path>,
 ) -> Result<String, String> {
+    let binary = ripr_fixture_binary()?;
     let mut args = vec![
         "check".to_string(),
         "--root".to_string(),
@@ -1856,22 +1890,56 @@ fn run_fixture_check_with_context(
         envs.push((FIXTURE_CACHE_DIR_ENV, value));
         envs.push(("RAYON_NUM_THREADS", "1"));
     }
-    // The child resolves relative paths from `cwd` when given; the directory is set on the child
-    // only, because the fixture runs are rayon-parallel and share this process.
-    let output = capture_process_output_in(binary, &args, cwd, &[], &[], &envs)
+    // In an owned copy the analysis must see the copy's repository, not one
+    // an inherited selector names.
+    let removed: &[&str] = if cwd.is_some() {
+        &super::fixture_workspace::GIT_REPOSITORY_SELECTORS
+    } else {
+        &[]
+    };
+    let output = crate::run::capture_process_output_in(&binary, &args, cwd, &[], removed, &envs)
         .map_err(|error| error.message)?;
     let text = String::from_utf8_lossy(&output).into_owned();
-    // An isolated workspace mirrors the repository layout, so the paths the child prints under it
-    // are the same `fixtures/<name>/...` paths a checkout run prints under the repository root.
-    // Rewrite the workspace prefix to the repository prefix so the shared `<cwd>/` projection and
-    // the checked-in goldens stay machine- and workspace-independent.
-    match (cwd, std::env::current_dir()) {
-        (Some(workspace), Ok(repository)) => Ok(text.replace(
-            &format!("{}/", normalize_path(workspace)),
-            &format!("{}/", normalize_path(&repository)),
-        )),
-        _ => Ok(text),
+    match cwd {
+        Some(workspace) => project_workspace_to_checkout(&text, workspace),
+        None => Ok(text),
     }
+}
+
+/// Output rendered inside an owned fixture copy names the copy's absolute
+/// path where the in-place run named the checkout's (#16130). The copy keeps
+/// each fixture at its checkout-relative path, so swapping the one prefix
+/// for the other restores exactly what the checkout run rendered, before the
+/// golden projection turns the checkout prefix into `<cwd>/`. Each host
+/// spelling is swapped: plain, `/`-separated, and JSON-escaped.
+fn project_workspace_to_checkout(text: &str, workspace: &Path) -> Result<String, String> {
+    let checkout = std::env::current_dir()
+        .map_err(|error| format!("resolve fixture checkout directory: {error}"))?;
+    let mut spellings = vec![(workspace.to_path_buf(), checkout.clone())];
+    if let (Ok(workspace), Ok(checkout)) = (
+        std::fs::canonicalize(workspace),
+        std::fs::canonicalize(&checkout),
+    ) {
+        spellings.push((workspace, checkout));
+    }
+    let mut out = text.to_string();
+    for (workspace, checkout) in spellings {
+        let (workspace, checkout) = (
+            workspace.display().to_string(),
+            checkout.display().to_string(),
+        );
+        for (from, to) in [
+            (
+                workspace.replace('\\', "\\\\"),
+                checkout.replace('\\', "\\\\"),
+            ),
+            (workspace.clone(), checkout.clone()),
+            (workspace.replace('\\', "/"), checkout.replace('\\', "/")),
+        ] {
+            out = out.replace(&from, &to);
+        }
+    }
+    Ok(out)
 }
 
 fn fixture_golden_comparisons(

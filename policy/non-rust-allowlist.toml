@@ -422,6 +422,15 @@ reason = "Example ripr configuration."
 covered_by = []
 
 [[allow]]
+glob = "ripr.toml"
+kind = "ripr_config"
+owner = "config"
+surface = "config"
+classification = "config"
+reason = "ripr's own language policy: Rust plus preview TypeScript and Python for the repository's PR evidence (#16130)."
+covered_by = ["cargo test -p xtask repository_language_policy_admits_real_mixed_language_change", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = ".ub-review.toml"
 kind = "review_gate_config"
 owner = "release/ci"

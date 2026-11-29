@@ -1,0 +1,120 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_return_value_inline_tail_if_arm_operator_branch_not_driven/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:6d827376dd726f23a61cb7a5e20046a93d72dc947c10fb249f38eb7c7df6884e","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:dc46b29b",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:dc46b29b",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 9,
+        "expression": "Money(other.0 + self.0)"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach add: small_sums_are_zero"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: Money(other.0 + self.0)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach add: small_sums_are_zero", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Money(other.0 + self.0)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: Money(other.0 + self.0) (line 9)", "related test src/lib.rs:18 small_sums_are_zero uses strong exact value oracle: assert_eq!(Money(2) + Money(3), Money(0));", "source assertion argument value 0 at line 19", "source assertion argument value 2 at line 19", "source assertion argument value 3 at line 19"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"Money(other.0 + self.0)","line":9}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: Money(other.0 + self.0)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach add: small_sums_are_zero", "gap_withheld: weakly_exposed is not claimed; whether the operator, drop glue, iterator or virtual call a test makes lands on the changed method (rust_implicit_call_unresolved)", "limitation_last_established_edge: reach yes: Related tests appear to reach add: small_sums_are_zero", "limitation_first_unresolved_edge: whether the operator, drop glue, iterator or virtual call a test makes lands on the changed method", "limitation_analyzer_route: analysis/classify/gap-admission", "limitation_non_claim: no missing test, no weak oracle, and no test adequacy is established"],
+      "missing": ["A Rust test names the type of the changed trait-impl method and may run that method through an operator, scope exit, loop, index or a method call on a receiver whose type ripr does not infer (`dyn Trait`, a second impl of the trait), but ripr does not follow that call to the changed method. ripr does not claim a gap; this is a named limitation, not a coverage claim."],
+      "assertion_texts": {
+        "19": "assert_eq!(Money(2) + Money(3), Money(0));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 19,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 19,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 19,
+            "value": "3",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 19,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 19,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 19,
+          "value": "3",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "small_sums_are_zero",
+          "file": "src/lib.rs",
+          "line": 18,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(Money(2) + Money(3), Money(0));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": ["gap_evidence_unresolved"],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "`small_sums_are_zero` (src/lib.rs:18) names `Money` and uses it, and the language may call `add` from an operator, a scope exit, a loop or an index, and ripr does not follow that call to `add`, so it does not report a gap. Check that an assertion in that test would fail if `add` returned the wrong value; add a test only if none does.",
+      "suggested_next_action": "`small_sums_are_zero` (src/lib.rs:18) names `Money` and uses it, and the language may call `add` from an operator, a scope exit, a loop or an index, and ripr does not follow that call to `add`, so it does not report a gap. Check that an assertion in that test would fail if `add` returned the wrong value; add a test only if none does.",
+      "language": "rust",
+      "static_limit_kind": "rust_implicit_call_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/classify/gap-admission",
+        "first_unresolved_edge": "whether the operator, drop glue, iterator or virtual call a test makes lands on the changed method",
+        "kind": "rust_implicit_call_unresolved",
+        "last_established_edge": "reach yes: Related tests appear to reach add: small_sums_are_zero",
+        "non_claim": "no missing test, no weak oracle, and no test adequacy is established"
+      },
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

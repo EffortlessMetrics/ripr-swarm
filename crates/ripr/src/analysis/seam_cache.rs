@@ -867,9 +867,13 @@ pub(crate) struct CachedSeamLimitInfo {
 /// with protected swarm main through 21c9a79e6 (#16016); the import's own
 /// `1.222` composition record and main's `1.220`/`1.224`/`1.225`/`1.226`/
 /// `1.228` meanings are all retained.
-/// `1.230`: the joined tree carries both `1.229` claims, so it takes a
+/// `1.230` (history-sync join): the joined tree carried both `1.229` claims,
+/// so it took a fresh number (#16016).
+/// `1.230`: a path-qualified pin is read as unpinned and a peeled bool
+/// payload is compared (#16400).
+/// `1.231`: the joined tree carries both `1.230` claims, so it takes a
 /// fresh number (#16016).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.230";
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.231";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1142,9 +1146,13 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.230";
 /// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
 /// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
 /// `0.231` (history-sync join): match joined full `1.229` (#16016).
-/// `0.232`: the joined tree carries both `0.231` claims, so it takes a
+/// `0.232` (history-sync join): the joined tree carried both `0.231` claims,
+/// so it took a fresh number (#16016).
+/// `0.232`: same path-qualified pin and peeled bool payload reading as full
+/// `1.230` (#16400).
+/// `0.233`: the joined tree carries both `0.232` claims, so it takes a
 /// fresh number (#16016).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.232";
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.233";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1419,9 +1427,13 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.232";
 /// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
 /// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
 /// `0.231` (history-sync join): match joined full `1.229` (#16016).
-/// `0.232`: the joined tree carries both `0.231` claims, so it takes a
+/// `0.232` (history-sync join): the joined tree carried both `0.231` claims,
+/// so it took a fresh number (#16016).
+/// `0.232`: same path-qualified pin and peeled bool payload reading as full
+/// `1.230` (#16400).
+/// `0.233`: the joined tree carries both `0.232` claims, so it takes a
 /// fresh number (#16016).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.232";
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.233";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -6181,8 +6193,11 @@ mod tests {
         // 1.226 -> 1.228: repo field seams credit bounded whole-value pins (#7894).
         // 1.228 -> 1.229: manifest-named targets are macro-visibility crate roots (#10298).
         // 1.228 -> 1.229 (history-sync join): join the import composition with swarm main (#16016).
-        // 1.229 -> 1.230: the joined tree takes a fresh number (#16016).
-        assert_eq!(CACHE_SCHEMA_VERSION, "1.230");
+        // 1.229 -> 1.230 (history-sync join): the joined tree took a fresh number (#16016).
+        // 1.229 -> 1.230: a path-qualified pin is read as unpinned and a peeled
+        // bool payload is compared (#16400).
+        // 1.230 -> 1.231: the joined tree takes a fresh number (#16016).
+        assert_eq!(CACHE_SCHEMA_VERSION, "1.231");
         // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
         // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
         // #3731 semantic transition as the outer classified-seam cache,
@@ -6390,9 +6405,12 @@ mod tests {
         // 0.228 -> 0.230: same whole-value repo field rule as full 1.228 (#7894).
         // 0.230 -> 0.231: same manifest-named-root macro visibility as full 1.229 (#10298).
         // 0.230 -> 0.231 (history-sync join): match joined full 1.229 (#16016).
-        // 0.231 -> 0.232: the joined tree takes a fresh number (#16016).
-        assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
-        assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.232");
+        // 0.231 -> 0.232 (history-sync join): the joined tree took a fresh number (#16016).
+        // 0.231 -> 0.232: same path-qualified pin and peeled bool payload
+        // reading as full 1.230 (#16400).
+        // 0.232 -> 0.233: the joined tree takes a fresh number (#16016).
+        assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.233");
+        assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.233");
         // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
     }
 

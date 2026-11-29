@@ -239,6 +239,54 @@ fn uncompiled_preview_file_counts(
     counts
 }
 
+/// Changed files routed to each language in `configured` (languages an
+/// inherited config enables that this binary lacks), in diff order.
+fn uncompiled_configured_paths(
+    files: &[diff::ChangedFile],
+    configured: &[LanguageId],
+) -> Vec<(LanguageId, Vec<String>)> {
+    let mut paths: Vec<(LanguageId, Vec<String>)> = Vec::new();
+    for file in files {
+        let Some(language) = route(&file.path) else {
+            continue;
+        };
+        if !configured.contains(&language) || language.is_available() {
+            continue;
+        }
+        let path = file.path.to_string_lossy().replace('\\', "/");
+        match paths.iter_mut().find(|(entry, _)| *entry == language) {
+            Some((_, listed)) => listed.push(path),
+            None => paths.push((language, vec![path])),
+        }
+    }
+    paths
+}
+
+fn uncompiled_configured_limitation(
+    language: LanguageId,
+    paths: &[String],
+) -> Result<AnalysisLimitation, String> {
+    let feature = language.required_feature();
+    AnalysisLimitation::new(
+        AnalysisLimitationKind::LanguageAdapterUnavailable,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::EnableLanguage,
+            format!(
+                "Rebuild ripr with Cargo feature `{feature}` to analyze these files, as the inherited ripr.toml enables {}, and re-run the analysis.",
+                language.as_str()
+            ),
+        )?,
+    )
+    .with_affected_items(paths.len() as u64)?
+    .with_detail(format!(
+        "{} changed {} file(s), but this ripr binary was built without Cargo feature `{feature}`, so they were not analyzed: {}",
+        language.as_str(),
+        paths.len(),
+        bounded_path_listing(paths)
+    ))
+}
+
 /// Typed limitation kinds as stable wire labels, in adapter order.
 fn limitation_kind_labels(limitations: &[AnalysisLimitation]) -> Vec<String> {
     // An advisory disclosure does not scope the language run down, so it must
@@ -2153,6 +2201,16 @@ fn run_pipeline_for_diff_text_with_language_config(
             "adapter not compiled into this ripr binary",
             &scope_label,
         ));
+    }
+    // #16130: an inherited `ripr.toml` asked for these languages, and this
+    // binary lacks their adapters. Unlike the silent no-config case above,
+    // the run was configured to read these files, so it names them in a
+    // public limitation and does not read as complete over them.
+    for (language, paths) in uncompiled_configured_paths(
+        &analysis_changed_files,
+        &language_config.uncompiled_configured,
+    ) {
+        limitations.push(uncompiled_configured_limitation(language, &paths)?);
     }
 
     // An enabled preview adapter skips generated and excluded-path files

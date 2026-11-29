@@ -1270,11 +1270,33 @@ impl ClassifiedProbeEvidence {
                 })
             })
         };
-        let map_callback_pin_required = matches!(
-            &propagation_witness,
-            Some(PropagationWitnessDiagnostic::Valid(witness))
-                if witness.limitations.iter().any(|limit| limit == "result_map_callback_payload")
-        );
+        // #15274: a value arm of a one-line tail `if` sits on its condition's
+        // line, where the branch-selection readers (tuple guard, agreeing
+        // inputs) that hold an own-line arm to the branch its tests take do
+        // not read it. Only the owner-return pin, which evaluates the old and
+        // new owner on the test's inputs, may confirm such an arm.
+        let inline_tail_if_arm_pin_required = context.probe.family == ProbeFamily::ReturnValue
+            && context.owner_fn.is_some_and(|owner| {
+                context
+                    .probe
+                    .location
+                    .line
+                    .checked_sub(owner.start_line)
+                    .and_then(|line| owner.body.lines().nth(line))
+                    .is_some_and(|line| {
+                        line.trim() != context.probe.expression.trim()
+                            && crate::analysis::classify::inline_tail_if_has_arm(
+                                line,
+                                &context.probe.expression,
+                            )
+                    })
+            });
+        let map_callback_pin_required = inline_tail_if_arm_pin_required
+            || matches!(
+                &propagation_witness,
+                Some(PropagationWitnessDiagnostic::Valid(witness))
+                    if witness.limitations.iter().any(|limit| limit == "result_map_callback_payload")
+            );
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             owner_return_pin.as_ref().is_some_and(|pin| {
                 pin.admits(

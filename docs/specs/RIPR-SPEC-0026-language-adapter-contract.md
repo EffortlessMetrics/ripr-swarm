@@ -208,6 +208,15 @@ an actionable message naming the missing Cargo feature, such as
 surfaces must treat that as unavailable adapter state, not as a reason to
 invent diagnostics.
 
+That refusal applies to a `ripr.toml` in the analysis root. A `ripr.toml`
+discovered in an ancestor directory is repository policy written for the
+repository's full build, so a reduced binary that inherits it leaves the
+uncompiled preview language out of the effective set instead of refusing
+(#16130). Rust is still analyzed. Each uncompiled language that changed
+files gets a `language_adapter_unavailable` limitation naming the missing
+Cargo feature and a bounded listing of those files, so the analysis is not
+complete over them.
+
 ### Exact handwritten Rust recovery
 
 `[languages.rust] handwritten_files` declares exact normalized repository-relative
