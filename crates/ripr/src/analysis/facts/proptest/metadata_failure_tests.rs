@@ -2,10 +2,24 @@
 use super::*;
 use crate::analysis::facts::index::{FileData, IndexedFileFacts};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const FILE: &str = "tests/boundary.rs";
 const NAME: &str = "proptest::proptest";
 const SOURCE: &str = "pub fn placeholder() {}\n";
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+/// A scratch workspace root outside the package. The index resolves every
+/// path against its root, so a relative root would land the analysis's own
+/// workspace files in the package directory the test runs from.
+fn scratch_root() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "ripr-proptest-unused-provider-unit-root-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
 
 fn seeded_index() -> RustIndex {
     let mut index = RustIndex::default();
@@ -113,7 +127,7 @@ fn repository_provider_failure_uses_the_same_source_bound_diagnosis() -> Result<
             (PathBuf::from(FILE), PROPERTY.as_bytes().to_vec()),
         ];
         let mut index = crate::analysis::facts::build_analysis_index_from_loaded_files(
-            Path::new("unused-provider-unit-root"),
+            &scratch_root(),
             &files,
             &[],
         )?
@@ -225,7 +239,7 @@ fn index_with_failed_property(files: &[(&str, &str)]) -> Result<RustIndex, Strin
         .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()))
         .collect();
     let mut index = crate::analysis::facts::build_analysis_index_from_loaded_files(
-        Path::new("unused-provider-unit-root"),
+        &scratch_root(),
         &loaded,
         &[],
     )?

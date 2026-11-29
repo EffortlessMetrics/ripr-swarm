@@ -781,6 +781,15 @@ fn is_leap(year: u64) -> bool {
 mod tests {
     use super::*;
 
+    /// `write_receipt` resolves the repository root from the process working
+    /// directory. A test that changes that directory would otherwise let this
+    /// read a directory that is about to be removed, so the receipt tests take
+    /// the same lock the working-directory writers take.
+    fn write_receipt_locked(opts: &ReceiptWriteOptions) -> Result<String, String> {
+        let _cwd = crate::testing::cwd_lock::hold_cwd();
+        write_receipt(opts)
+    }
+
     fn write_opts(gap: &str, status: &str) -> ReceiptWriteOptions {
         ReceiptWriteOptions {
             canonical_gap_id: gap.to_string(),
@@ -810,7 +819,7 @@ mod tests {
             json: true,
             root: None,
         };
-        let rendered = write_receipt(&opts)?;
+        let rendered = write_receipt_locked(&opts)?;
         let value: serde_json::Value = serde_json::from_str(&rendered)
             .map_err(|err| format!("receipt JSON should parse: {err}"))?;
 
@@ -844,7 +853,7 @@ mod tests {
     #[test]
     fn receipt_write_without_packet_id_records_null() -> Result<(), String> {
         let opts = write_opts("crates_ripr_src_lib.rs:error_path:c1a03250", "not_run");
-        let rendered = write_receipt(&opts)?;
+        let rendered = write_receipt_locked(&opts)?;
         let value: serde_json::Value = serde_json::from_str(&rendered)
             .map_err(|err| format!("receipt JSON should parse: {err}"))?;
         assert_eq!(value["packet_id"], serde_json::Value::Null);
@@ -861,7 +870,7 @@ mod tests {
     #[test]
     fn receipt_write_all_valid_statuses_accepted() -> Result<(), String> {
         for status in VALID_VERIFY_STATUSES {
-            write_receipt(&write_opts("gap:test:aabbccdd", status))
+            write_receipt_locked(&write_opts("gap:test:aabbccdd", status))
                 .map_err(|e| format!("status {status:?} should be accepted: {e}"))?;
         }
         Ok(())
@@ -881,7 +890,7 @@ mod tests {
             json: true,
             root: None,
         };
-        match write_receipt(&opts) {
+        match write_receipt_locked(&opts) {
             Ok(_) => Err("write_receipt should have failed with missing gap".to_string()),
             Err(err) => {
                 if err.contains("canonical_gap_id") {
@@ -896,7 +905,7 @@ mod tests {
     #[test]
     fn receipt_write_invalid_status_exits_nonzero() -> Result<(), String> {
         let opts = write_opts("gap:demo:aabbccdd", "bogus");
-        match write_receipt(&opts) {
+        match write_receipt_locked(&opts) {
             Ok(_) => Err("write_receipt should have failed with invalid status".to_string()),
             Err(err) => {
                 if !err.contains("bogus") {
@@ -915,7 +924,7 @@ mod tests {
         for current_head in ["abc1234567890", "0123456789abcdef0123456789abcdef0123456g"] {
             let mut opts = write_opts("gap:demo:aabbccdd", "passed");
             opts.current_head = Some(current_head.to_string());
-            match write_receipt(&opts) {
+            match write_receipt_locked(&opts) {
                 Ok(_) => {
                     return Err(format!(
                         "write_receipt should reject invalid current head {current_head:?}"
@@ -936,7 +945,7 @@ mod tests {
     fn receipt_write_rejects_plausible_but_stale_current_head() -> Result<(), String> {
         let mut opts = write_opts("gap:demo:aabbccdd", "passed");
         opts.current_head = Some("0123456789abcdef0123456789abcdef01234567".to_string());
-        match write_receipt(&opts) {
+        match write_receipt_locked(&opts) {
             Ok(_) => Err("write_receipt should reject a stale current head".to_string()),
             Err(err) if err.contains("does not match actual repository HEAD") => Ok(()),
             Err(err) => Err(format!(
@@ -957,7 +966,7 @@ mod tests {
             json: true,
             root: None,
         };
-        match write_receipt(&opts) {
+        match write_receipt_locked(&opts) {
             Ok(_) => {
                 Err("write_receipt should have failed with missing verify-command".to_string())
             }
@@ -981,7 +990,7 @@ mod tests {
         let path = dir.join("receipt.json");
 
         let opts = write_opts("gap:check:aabbccdd", "passed");
-        let rendered = write_receipt(&opts)?;
+        let rendered = write_receipt_locked(&opts)?;
         std::fs::write(&path, &rendered).map_err(|e| format!("write temp receipt failed: {e}"))?;
 
         let check_opts = ReceiptCheckOptions {
@@ -1277,7 +1286,7 @@ mod tests {
             other => failures.push(format!("pre-HEAD receipt: {other:?}")),
         }
         // Control: the writer's own receipt still checks as valid.
-        let written = write_receipt(&write_opts("gap:demo", "passed"))?;
+        let written = write_receipt_locked(&write_opts("gap:demo", "passed"))?;
         let written: serde_json::Value =
             serde_json::from_str(&written).map_err(|e| format!("parse written receipt: {e}"))?;
         match check("written", &written)? {
