@@ -7124,8 +7124,28 @@ fn is_ident_char(ch: char) -> bool {
 /// block or closure body too: that fails closed to a gap. So does a read in
 /// an `assert_eq!`/`assert_ne!` operand whose other operand is the whole
 /// result (`assert_eq!(c, Config::new(c.retries))`).
-fn reads_owner_result_field(body: &str, assertion: &str, read: &str, owner: &str) -> bool {
+pub(super) fn reads_owner_result_field(
+    body: &str,
+    assertion: &str,
+    read: &str,
+    owner: &str,
+) -> bool {
     owner_result_field_read(body, assertion, read, owner, None)
+}
+
+/// Whether `assertion` reads `read` (`.field`) as a field access on any
+/// value: a whole-word `.field` not followed by `(` or `::` (a method call)
+/// outside strings and comments.
+pub(super) fn assertion_reads_field(assertion: &str, read: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(assertion);
+    masked.match_indices(read).any(|(start, matched)| {
+        let after = &masked[start + matched.len()..];
+        if after.starts_with(is_ident_char) {
+            return false;
+        }
+        let after = after.trim_start();
+        !after.starts_with('(') && !after.starts_with("::")
+    })
 }
 
 /// [`reads_owner_result_field`] held to what can fail the assertion, for a
@@ -7408,18 +7428,167 @@ fn field_overwritten_before(
                 // A copied value is the owner's until a later assignment.
                 Some((_, value)) => {
                     return value.is_some_and(fresh)
-                        || field_assigned(prefix, start, receiver, field, &fresh);
+                        || field_assigned(prefix, start, receiver, field, &fresh)
+                        || receiver_rebound_after(prefix, start, receiver, &fresh);
                 }
                 None if base == Some(receiver) => continue,
                 None => return false,
             }
         }
         if initializer.contains(owner_call) {
-            return field_assigned(prefix, start, receiver, field, &fresh);
+            return field_assigned(prefix, start, receiver, field, &fresh)
+                || receiver_rebound_after(prefix, start, receiver, &fresh);
         }
         return false;
     }
     false
+}
+
+/// Whether, after the `let receiver` statement at `from`, something other
+/// than a `let receiver` replaces the value `receiver` names where `prefix`
+/// ends (#16551). `prefix` is masked. Each whole-word mention of `receiver`
+/// that is not a `receiver.` access is read as:
+///
+/// - a binder: a `let` pattern (`let (receiver, _)`) or a match-arm pattern
+///   (`Some(receiver) =>`) shadows it while it stays in scope (`visible_at`);
+///   a `for receiver in`, `if let` or `while let` pattern or a nested `fn`
+///   parameter only inside the body it opens, and a closure parameter
+///   (`|receiver| ..`) only until the closure's statement ends, so a loop or
+///   closure that closed before the read leaves the owner's value;
+/// - a whole-value write: `receiver = value` (or a compound assignment) with
+///   a fresh value, or a `&mut receiver` loan, replaces it wherever it runs,
+///   even in a closed block;
+/// - anything else (`&receiver`, `assert_eq!(receiver, ..)`) only reads it.
+///
+/// A `let receiver` itself is left to the caller's walk over the lets.
+fn receiver_rebound_after(
+    prefix: &str,
+    from: usize,
+    receiver: &str,
+    fresh: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some(statement) = prefix.get(from..) else {
+        return false;
+    };
+    let after_let = from + statement_semicolon(statement);
+    let Some(rest) = prefix.get(after_let..) else {
+        return false;
+    };
+    rest.match_indices(receiver).any(|(at, matched)| {
+        let before = &rest[..at];
+        let after = &rest[at + matched.len()..];
+        if before
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_ident_char(ch) || ch == '.' || ch == ':')
+            || after.starts_with(is_ident_char)
+        {
+            return false;
+        }
+        let after = after.trim_start();
+        if after.starts_with('.') && !after.starts_with("..") {
+            return false;
+        }
+        if let Some(value) = whole_value_assignment(after) {
+            return fresh(value.split(';').next().unwrap_or_default());
+        }
+        let before = before.trim_end();
+        if before
+            .strip_suffix("mut")
+            .is_some_and(|loan| loan.trim_end().ends_with('&'))
+        {
+            return true;
+        }
+        let head_start = before.rfind([';', '{', '}']).map_or(0, |index| index + 1);
+        let head = before[head_start..].trim_start();
+        // `head` is trimmed, so `for p` leaves the bare keyword `for`.
+        let pattern_head = |keyword: &str| {
+            head.strip_prefix(keyword)
+                .is_some_and(|tail| !tail.starts_with(is_ident_char))
+                && !head.contains('=')
+                && !head.contains(" in ")
+        };
+        let after_head = head
+            .find("if let ")
+            .or_else(|| head.find("while let "))
+            .map(|index| &head[index..]);
+        if pattern_head("for") || after_head.is_some_and(|tail| !tail.contains('=')) {
+            return body_still_open(&rest[at..]);
+        }
+        let arm_pattern = rest[at..]
+            .split([';', '{', '}'])
+            .next()
+            .is_some_and(|tail| tail.contains("=>"));
+        if pattern_head("fn") {
+            return body_still_open(&rest[at..]);
+        }
+        if head.replace("||", "").matches('|').count() % 2 == 1 {
+            return closure_still_open(&rest[at..]);
+        }
+        (pattern_head("let") || arm_pattern) && visible_at(rest, at)
+    })
+}
+
+/// Whether the closure whose parameter starts `text` may still be running
+/// at the end of `text`: its statement has not ended at a `;` and the
+/// enclosing block has not closed. A closure body is an expression, so this
+/// fails closed for one passed on inside a longer statement.
+fn closure_still_open(text: &str) -> bool {
+    let mut depth = 0isize;
+    for ch in text.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            ';' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// The assigned value when `after` (the text after a receiver mention) is a
+/// plain or compound assignment to it, not a comparison or an arm arrow.
+fn whole_value_assignment(after: &str) -> Option<&str> {
+    let operator_end = after
+        .find(|ch: char| {
+            !matches!(
+                ch,
+                '+' | '-' | '*' | '/' | '%' | '^' | '&' | '|' | '<' | '>'
+            )
+        })
+        .unwrap_or(after.len());
+    let (operator, tail) = after.split_at(operator_end);
+    let value = tail.strip_prefix('=')?;
+    let plain_or_compound = match operator {
+        "" => !value.starts_with(['=', '>']),
+        "<<" | ">>" => true,
+        _ => operator.len() == 1 && !matches!(operator, "<" | ">"),
+    };
+    plain_or_compound.then_some(value)
+}
+
+/// Whether a block that opens in `text` is still open at its end, without
+/// first closing the block `text` starts in.
+fn body_still_open(text: &str) -> bool {
+    let mut depth = 0isize;
+    for ch in text.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth > 0
 }
 
 /// Names bound in `body` from the receiver or another owner call, directly
@@ -12058,6 +12227,26 @@ mod tests {
     }
 
     #[test]
+    fn a_field_read_is_told_from_a_method_call_and_a_message() {
+        assert!(assertion_reads_field("assert_eq!(q.lift, 1);", ".lift"));
+        assert!(assertion_reads_field("assert_eq!(f().lift , 1);", ".lift"));
+        assert!(!assertion_reads_field("assert_eq!(q.lift(), 1);", ".lift"));
+        assert!(!assertion_reads_field(
+            "assert_eq!(q.lift::<u8>(), 1);",
+            ".lift"
+        ));
+        assert!(!assertion_reads_field("assert_eq!(q.lifted, 1);", ".lift"));
+        assert!(!assertion_reads_field(
+            "assert_eq!(q, 1, \"q.lift\");",
+            ".lift"
+        ));
+        assert!(!assertion_reads_field(
+            "assert_eq!(q, Point { lift: 1 });",
+            ".lift"
+        ));
+    }
+
+    #[test]
     fn a_field_overwritten_before_the_assertion_is_not_the_owner_field() {
         let reads = |body: &str, assertion: &str| {
             reads_owner_result_field(body, assertion, ".total", "bundle")
@@ -12078,6 +12267,21 @@ mod tests {
             "let q = bundle(3);\n let mut q = Quote { items: 4, ..q };\n q.total = 1;\n assert_eq!(q.total, 1);",
             // So does one after a value copied back from the receiver.
             "let q = bundle(3);\n let mut q = Quote { total: q.total, ..q };\n q.total = 99;\n assert_eq!(q.total, 99);",
+            // #16551: a binder other than `let q` shadows the owner's value
+            // where the read sits inside its scope.
+            "let q = bundle(3);\n for q in [Quote::default()] {\n assert_eq!(q.total, 0);",
+            "let q = bundle(3);\n for (i, q) in [Quote::default()].into_iter().enumerate() {\n assert_eq!(q.total, 0);",
+            "let q = bundle(3);\n let (q, _) = (Quote::default(), 0);\n assert_eq!(q.total, 0);",
+            "let q = bundle(3);\n if let Some(q) = Some(Quote::default()) {\n assert_eq!(q.total, 0);",
+            "let q = bundle(3);\n while let Some(q) = next() {\n assert_eq!(q.total, 0);",
+            "let q = bundle(3);\n match Some(Quote::default()) {\n Some(q) =>\n assert_eq!(q.total, 0);",
+            "let q = bundle(3);\n let check = |q: Quote| {\n assert_eq!(q.total, 0);",
+            // A whole-value write replaces it wherever it runs.
+            "let mut q = bundle(3);\n q = Quote::default();\n assert_eq!(q.total, 0);",
+            "let mut q = bundle(3);\n if c { q = Quote::default(); }\n assert_eq!(q.total, 0);",
+            "let mut q = bundle(3);\n q += Quote::default();\n assert_eq!(q.total, 0);",
+            "let mut q = bundle(3);\n let _ = std::mem::replace(&mut q, Quote::default());\n assert_eq!(q.total, 0);",
+            "let mut q = bundle(3);\n std::mem::swap(&mut  q, &mut other);\n assert_eq!(q.total, 0);",
         ];
         for body in withheld {
             let assertion = body.rsplit('\n').next().unwrap_or_default().trim();
@@ -12116,6 +12320,17 @@ mod tests {
             "let mut q = bundle(3);\n q.total_cap = 1;\n assert_eq!(q.total, 45);",
             // Ambiguous rebinding and positions keep today's credit.
             "let q = bundle(3);\n let q = adjust(q);\n assert_eq!(q.total, 45);",
+            // #16551: a binder whose scope closed before the read, a shared
+            // borrow, a comparison and a write of another owner result leave
+            // the owner's value in place.
+            "let q = bundle(3);\n for q in [1] { drop(q); }\n assert_eq!(q.total, 45);",
+            "let q = bundle(3);\n if let Some(q) = Some(1) { drop(q); }\n assert_eq!(q.total, 45);",
+            "let q = bundle(3);\n let next = |q: u8| q + 1;\n assert_eq!(q.total, 45);",
+            "let q = bundle(3);\n match Some(1) { Some(q) => drop(q), None => {} }\n assert_eq!(q.total, 45);",
+            "let q = bundle(3);\n show(&q);\n assert_eq!(q, q.clone());\n assert_eq!(q.total, 45);",
+            "let q = bundle(3);\n let same = q == other || q <= other;\n assert_eq!(q.total, 45);",
+            "let mut q = bundle(3);\n q = bundle(4);\n assert_eq!(q.total, 45);",
+            "let q = bundle(3);\n let r = Wrap { q: 1 };\n assert_eq!(q.total, 45);",
         ];
         for body in credited {
             let assertion = body.rsplit('\n').next().unwrap_or_default().trim();
