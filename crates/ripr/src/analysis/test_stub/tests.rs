@@ -1536,8 +1536,23 @@ pub fn mix(total: i64, rate: i64) -> i64 { total * rate / 100 }
 #[test]
 fn return_value_guidance_reads_as_a_sentence_for_receivers_params_and_no_params()
 -> Result<(), String> {
+    // A constant result is named by the value note alone: the changed code
+    // is not quoted a second time.
+    let seam = seam_at(
+        "src/lib.rs",
+        TOTALS,
+        "43",
+        SeamKind::ReturnValue,
+        return_value("43"),
+    )?;
+    let stub = rust_test_stub(&seam, None, TOTALS, None).map_err(|r| r.reason().to_string())?;
+    let expected = "ripr: write the value `threshold` should return (the changed code returns 43; keep the intended one)";
+    assert!(
+        stub.fill_ins.iter().any(|fill| fill == expected),
+        "{:?}",
+        stub.fill_ins
+    );
     for (needle, owner, inputs) in [
-        ("43", "threshold", ""),
         ("total / 3", "share", " for `total`"),
         ("total * rate / 100", "mix", " for `total` and `rate`"),
         (

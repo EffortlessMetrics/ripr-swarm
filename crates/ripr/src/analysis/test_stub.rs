@@ -1239,27 +1239,12 @@ fn stub_body(
         // A value seam, or an error seam whose variant is not a nameable
         // path: assert the whole value the developer writes.
         None => {
-            let hint = if derived_inputs.is_empty() {
-                discriminator_hint(seam, &input_names)
-            } else {
-                format!(" for {}", inputs_text(&written_inputs))
-            };
             let traits = value_traits(&return_type, source);
-            let label = match traits {
-                ValueTraits::Unknown => format!(
-                    "ripr: assert that `actual` is the value `{}` should return{hint}",
-                    signature.name
-                ),
-                ValueTraits::PartialEqAndDebug => format!(
-                    "ripr: write the value `{}` should return{hint}",
-                    signature.name
-                ),
-            };
             // #8361: when the written inputs decide the owner's path to a
             // constant, the label names what the changed code (and, for a
             // relational boundary, its neighbor operator) returns there. The
             // value is never written as `expected`: the change may be the bug.
-            let hint = matches!(traits, ValueTraits::PartialEqAndDebug)
+            let value_hint = matches!(traits, ValueTraits::PartialEqAndDebug)
                 .then(|| {
                     expected_value::expected_value(
                         seam,
@@ -1270,6 +1255,31 @@ fn stub_body(
                     )
                 })
                 .flatten();
+            let hint = if !derived_inputs.is_empty() {
+                format!(" for {}", inputs_text(&written_inputs))
+            } else if value_hint.is_some()
+                && matches!(
+                    seam.required_discriminator(),
+                    RequiredDiscriminator::ReturnValue { .. }
+                )
+            {
+                // The value note below already says what the changed code
+                // returns, so the changed code is not quoted twice.
+                chosen_inputs_text(&input_names)
+            } else {
+                discriminator_hint(seam, &input_names)
+            };
+            let label = match traits {
+                ValueTraits::Unknown => format!(
+                    "ripr: assert that `actual` is the value `{}` should return{hint}",
+                    signature.name
+                ),
+                ValueTraits::PartialEqAndDebug => format!(
+                    "ripr: write the value `{}` should return{hint}",
+                    signature.name
+                ),
+            };
+            let hint = value_hint;
             let label = match hint {
                 Some(hint) => {
                     let neighbor = hint
@@ -2164,6 +2174,22 @@ fn logical_split(seam: &RepoSeam) -> Option<String> {
 /// inputs the test chooses and quotes the change after them: "should return
 /// when 43" or "should return when self.items.sum() >= self.limit" does not
 /// read as a sentence and suggests a condition the change does not state.
+/// " for `a`, `b` and `c`": the inputs a return-value test chooses, or
+/// nothing when it chooses none.
+fn chosen_inputs_text(inputs: &[String]) -> String {
+    match inputs {
+        [] => String::new(),
+        [only] => format!(" for `{only}`"),
+        [rest @ .., last] => format!(
+            " for {} and `{last}`",
+            rest.iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description } if !description.trim().is_empty() => {
@@ -2173,18 +2199,11 @@ fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
             }
         }
         RequiredDiscriminator::ReturnValue { description } if !description.trim().is_empty() => {
-            let inputs = match inputs {
-                [] => String::new(),
-                [only] => format!(" for `{only}`"),
-                [rest @ .., last] => format!(
-                    " for {} and `{last}`",
-                    rest.iter()
-                        .map(|name| format!("`{name}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            };
-            format!("{inputs} (the changed code is `{}`)", one_line(description))
+            format!(
+                "{} (the changed code is `{}`)",
+                chosen_inputs_text(inputs),
+                one_line(description)
+            )
         }
         RequiredDiscriminator::MatchArmTaken { arm } if !arm.trim().is_empty() => {
             format!(" when the `{}` arm runs", one_line(arm))
