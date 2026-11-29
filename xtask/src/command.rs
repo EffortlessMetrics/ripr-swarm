@@ -3333,7 +3333,7 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{XtaskCommand, command_catalog, help_message, levenshtein};
+    use super::{XtaskCommand, command_catalog, help_message, known_commands, levenshtein};
 
     fn parse_args(args: &[&str]) -> XtaskCommand {
         XtaskCommand::parse(args.iter().map(|arg| (*arg).to_string()))
@@ -3421,6 +3421,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn every_known_command_root_has_catalog_help_for_the_fallback() -> Result<(), String> {
+        for entry in known_commands() {
+            let root = super::known_command_root(entry);
+            help_message(&[root.to_string()])
+                .map_err(|error| format!("catalog-known command `{root}` has no help: {error}"))?;
+        }
+        Ok(())
     }
 
     #[test]
