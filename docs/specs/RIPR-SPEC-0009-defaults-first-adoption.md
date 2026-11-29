@@ -339,8 +339,9 @@ seams and found none" explanation stays secondary. Disabled preview languages
 still list the route in the languages section. JSON `language_routes` and
 `current_change.top_recommendation_in_change` are unchanged (#3906, #7665).
 When a zero-finding Python route is listed as unscanned, the Markdown summary omits the Python preview section exactly as the terminal does, so the two renderers agree (#11297).
-When Rust seams exist, the human output is unchanged and other languages are
-listed only in `pilot-summary.json` `language_routes`.
+When Rust seams exist, the Rust ranking still leads, but terminal and Markdown
+scope it to the Rust scan and name the other languages pilot did not scan;
+`pilot-summary.json` carries the same routes as `language_routes`.
 
 Pilot's ranking is repo-wide, but a developer who just ran `ripr check` on a
 branch reads its top recommendation as the next step for that change. Pilot
