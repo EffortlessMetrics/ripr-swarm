@@ -7,6 +7,15 @@ const EXTENSION_MANIFEST: &str = "editors/vscode/package.json";
 const EXTENSION_LOCKFILE: &str = "editors/vscode/package-lock.json";
 const NPM_LAUNCHER_MANIFEST: &str = "packaging/npm/launcher/package.json";
 
+pub(crate) fn print_workspace_version() -> Result<(), String> {
+    println!("xtask {}", workspace_release_version()?);
+    Ok(())
+}
+
+fn workspace_release_version() -> Result<String, String> {
+    section_version(include_str!("../../Cargo.toml"), "workspace.package")
+}
+
 pub(crate) fn bump_version(args: &[String]) -> Result<(), String> {
     let [version] = args else {
         return Err("Usage: cargo xtask bump-version <version>".to_string());

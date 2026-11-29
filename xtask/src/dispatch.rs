@@ -32,7 +32,10 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::Shape => workspace_gate::from_root(super::shape),
         XtaskCommand::FixPr => super::fix_pr(),
         XtaskCommand::InstallHooks(args) => super::install_hooks(&args),
-        XtaskCommand::Commands => super::commands_report(),
+        XtaskCommand::Commands(args) => match args.as_slice() {
+            [] => super::commands_report(),
+            _ => Err("usage: cargo xtask commands".to_string()),
+        },
         XtaskCommand::PrSummary => super::reports::pr_summary(),
         XtaskCommand::Proof(args) => super::reports::proof(&args),
         XtaskCommand::PrReady(args) => super::pr_ready(&args),
@@ -351,8 +354,15 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::Package => {
             super::run("cargo", &["package", "-p", "ripr", "--list"]).map(|_| ())
         }
-        XtaskCommand::PublishDryRun => super::publish_rehearsal::run(),
-        XtaskCommand::PublishPrecheck => super::publish_rehearsal::precheck(),
+        XtaskCommand::PublishDryRun(args) => match args.as_slice() {
+            [] => super::publish_rehearsal::run(),
+            _ => Err("usage: cargo xtask publish-dry-run".to_string()),
+        },
+        XtaskCommand::PublishPrecheck(args) => match args.as_slice() {
+            [] => super::publish_rehearsal::precheck(),
+            _ => Err("usage: cargo xtask publish-precheck".to_string()),
+        },
+        XtaskCommand::Version => super::version::print_workspace_version(),
         XtaskCommand::IssueIntake(args) => super::reports::issue_intake(&args),
         XtaskCommand::WorkPortfolio(args) => super::work_portfolio::work_portfolio_command(&args),
         XtaskCommand::WorkCandidates(args) => super::work_portfolio::work_candidates_command(&args),

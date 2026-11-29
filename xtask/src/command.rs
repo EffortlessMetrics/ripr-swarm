@@ -5,7 +5,7 @@ pub(crate) enum XtaskCommand {
     Shape,
     FixPr,
     InstallHooks(Vec<String>),
-    Commands,
+    Commands(Vec<String>),
     PrSummary,
     Proof(Vec<String>),
     PrReady(Vec<String>),
@@ -218,8 +218,9 @@ pub(crate) enum XtaskCommand {
     VscodeTest,
     VscodeTestE2e,
     Package,
-    PublishDryRun,
-    PublishPrecheck,
+    PublishDryRun(Vec<String>),
+    PublishPrecheck(Vec<String>),
+    Version,
     Help(Vec<String>),
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
@@ -245,11 +246,23 @@ impl XtaskCommand {
             return Self::Help(Vec::new());
         };
         let rest: Vec<String> = args.collect();
+        if rest.is_empty() && matches!(command.as_str(), "--version" | "-V" | "version") {
+            return Self::Version;
+        }
+        if command != "help" && rest.len() == 1 {
+            let meta = rest[0].as_str();
+            if matches!(meta, "--help" | "-h") {
+                return Self::Help(vec![command]);
+            }
+            if matches!(meta, "--version" | "-V") && !command_declares_meta_flag(&command, meta) {
+                return Self::Help(vec![command]);
+            }
+        }
         match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
             "install-hooks" => Self::InstallHooks(rest),
-            "commands" => Self::Commands,
+            "commands" => Self::Commands(rest),
             "pr-summary" => Self::PrSummary,
             "proof" => Self::Proof(rest),
             "pr-ready" => Self::PrReady(rest),
@@ -476,8 +489,8 @@ impl XtaskCommand {
             "vscode-test" => Self::VscodeTest,
             "vscode-test-e2e" => Self::VscodeTestE2e,
             "package" => Self::Package,
-            "publish-dry-run" => Self::PublishDryRun,
-            "publish-precheck" => Self::PublishPrecheck,
+            "publish-dry-run" => Self::PublishDryRun(rest),
+            "publish-precheck" => Self::PublishPrecheck(rest),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -564,6 +577,13 @@ impl XtaskCommand {
     }
 }
 
+fn command_declares_meta_flag(command: &str, meta: &str) -> bool {
+    command_catalog().into_iter().any(|entry| {
+        known_command_root(entry.command) == command
+            && entry.command.split_whitespace().any(|token| token == meta)
+    })
+}
+
 pub(crate) fn print_help(args: &[String]) -> Result<(), String> {
     println!("{}", help_message(args)?);
     Ok(())
@@ -607,6 +627,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "fix-pr",
         "install-hooks",
         "commands",
+        "version",
         "pr-summary",
         "proof route [--base <rev>] [--head <rev>]",
         "proof preflight [--base <rev>] [--head <rev>]",
@@ -924,6 +945,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Writes this command mutability catalog.",
+        ),
+        command_entry(
+            "version",
+            "report_only",
+            "none",
+            false,
+            false,
+            "Prints the workspace release version used by the ripr package and distribution manifests.",
         ),
         command_entry(
             "pr-summary",
@@ -3242,7 +3271,7 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{XtaskCommand, command_catalog, help_message, levenshtein};
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {
@@ -3310,6 +3339,42 @@ mod tests {
         let advisory = help_message(&["check-supply-chain".to_string()])?;
         assert!(advisory.contains("CI enforced: false"));
         Ok(())
+    }
+
+    #[test]
+    fn top_level_version_tokens_parse_as_version() {
+        for token in ["--version", "-V", "version"] {
+            assert_eq!(
+                XtaskCommand::parse([token.to_string()]),
+                XtaskCommand::Version
+            );
+        }
+    }
+
+    #[test]
+    fn lone_command_meta_tokens_route_to_help_before_dispatch() {
+        for token in ["--help", "-h", "--version", "-V"] {
+            assert_eq!(
+                XtaskCommand::parse(["publish-dry-run".to_string(), token.to_string()]),
+                XtaskCommand::Help(vec!["publish-dry-run".to_string()])
+            );
+        }
+    }
+
+    #[test]
+    fn declared_subcommand_version_arguments_are_not_intercepted() {
+        assert_eq!(
+            XtaskCommand::parse(["back-sync".to_string(), "--version".to_string()]),
+            XtaskCommand::BackSync(vec!["--version".to_string()])
+        );
+    }
+
+    #[test]
+    fn publish_rehearsal_retains_invalid_suffixes_for_dispatch_to_refuse() {
+        assert_eq!(
+            XtaskCommand::parse(["publish-dry-run".to_string(), "unexpected".to_string()]),
+            XtaskCommand::PublishDryRun(vec!["unexpected".to_string()])
+        );
     }
 
     #[test]
