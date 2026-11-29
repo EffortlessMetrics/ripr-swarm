@@ -2614,6 +2614,19 @@ fn analyze_related_assertions(
     .into_iter()
     .filter(|name| extract_identifier_tokens(name).is_empty())
     .collect();
+    // #16551: a changed field of a returned literal long enough to be a
+    // token. `q.lift` on a value the test built, or on a loop variable that
+    // shadows the owner's binding with one, shares the name and nothing
+    // else.
+    let named_literal_fields: Vec<String> = match probe.family {
+        ProbeFamily::ReturnValue => changed_literal_fields(probe)
+            .map(|fields| fields.into_iter().map(|(name, _)| name).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .filter(|name| !extract_identifier_tokens(name).is_empty())
+    .collect();
     let override_owner = probe
         .owner
         .as_ref()
@@ -3226,6 +3239,54 @@ fn analyze_related_assertions(
                 );
                 override_defeated |= !narrowed_token_match;
                 has_token_match = narrowed_token_match;
+            }
+            // #16551: drop the changed field names this assertion reads only
+            // off a value the test body shows it built without the owner,
+            // and ask again. A read whose value ripr cannot follow keeps its
+            // credit.
+            let foreign_field_reads: Vec<&String> = if has_token_match {
+                match_context
+                    .owner_callee
+                    .map(|owner| {
+                        named_literal_fields
+                            .iter()
+                            .filter(|field| {
+                                super::activation::field_read_known_foreign(
+                                    &test.body,
+                                    &assertion.text,
+                                    &format!(".{field}"),
+                                    owner,
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !foreign_field_reads.is_empty() {
+                let narrowed_tokens: Vec<String> = probe_tokens
+                    .iter()
+                    // Keep the builder-override narrowing above.
+                    .filter(|token| {
+                        !foreign_field_reads.contains(token) && !overridden.contains(token)
+                    })
+                    .cloned()
+                    .collect();
+                let narrowed = RevealMatchContext {
+                    probe_tokens: &narrowed_tokens,
+                    ..assertion_context
+                };
+                has_token_match = assertion_matches_probe_detail_with_literals(
+                    &narrowed,
+                    assertion,
+                    assertion_count,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                    owner_pinned,
+                    owner_bound,
+                )
+                .1;
             }
             // RIPR-SPEC-0035 / #5830: an equality whose expected side is
             // computed through the changed owner moves with it, so it
