@@ -127,8 +127,8 @@ pub use explain::{explain_finding, explain_finding_with_input};
 pub(crate) use navigation::{
     CheckDiffProvenance, CheckRepairRoute, FindingDrillIn, FindingNavigation, GapRepairRoute,
     PathCommitUnsafe, RepairRoute, RepairRouteRefusal, SeamStartPremise,
-    commit_prerequisite_command, finding_navigation, finding_navigation_with_worktree,
-    path_commit_unsafe, seam_start_premise,
+    commit_prerequisite_command, commit_step_subject, finding_navigation,
+    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise,
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,

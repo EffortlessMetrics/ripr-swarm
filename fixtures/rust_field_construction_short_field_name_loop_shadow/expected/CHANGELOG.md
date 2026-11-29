@@ -23,3 +23,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_short_field_name_loop_shadow (3)
+
+Reason:
+RIPR-SPEC-0225: #16551 the shadowed or reassigned receiver now also names the missing field check
+
+Command:
+`cargo xtask goldens bless rust_field_construction_short_field_name_loop_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

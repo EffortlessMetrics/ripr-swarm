@@ -589,6 +589,63 @@ fn a_one_letter_field_read_holds_to_the_owner_result() {
 }
 
 #[test]
+fn a_field_read_is_foreign_only_on_a_value_the_test_built() {
+    // #16551: the last line is the assertion.
+    let foreign = |body: &str| {
+        let assertion = body.rsplit('\n').next().unwrap_or_default().trim();
+        field_read_known_foreign(body, assertion, ".lift", "shift")
+    };
+    let built = [
+        "let q = Point { x: 0, lift: 1 };\n let _s = shift(3);\n assert_eq!(q.lift, 1);",
+        "let q = Point::default();\n assert_eq!(q.lift, 0);",
+        "let p = shift(3);\n for p in [Point { x: 0, lift: 1 }] {\n assert_eq!(p.lift, 1);",
+        "let p = shift(3);\n let (p, _) = (Point { x: 0, lift: 1 }, 0);\n assert_eq!(p.lift, 1);",
+        "let mut p = shift(3);\n p = Point { x: 0, lift: 1 };\n assert_eq!(p.lift, 1);",
+        "let mut p = shift(3);\n let _ = std::mem::replace(&mut p, Point { x: 0, lift: 1 });\n assert_eq!(p.lift, 1);",
+        "let mut p = shift(3);\n p.lift = 1;\n assert_eq!(p.lift, 1);",
+        "let p = shift(3);\n if let Some(p) = Some(Point::default()) {\n assert_eq!(p.lift, 0);",
+        "let p = shift(3);\n let p = Point { x: 0, lift: 1 };\n assert_eq!(p.lift, 1);",
+    ];
+    for body in built {
+        assert!(foreign(body), "{body}");
+    }
+    let followed_or_unknown = [
+        // The owner's own result, through any binding ripr follows.
+        "assert_eq!(shift(3).lift, 1);",
+        "let p = shift(3);\n assert_eq!(p.lift, 1);",
+        "let p = shift(3);\n let q = p;\n assert_eq!(q.lift, 1);",
+        "let p = shift(3);\n let q = &p;\n assert_eq!(q.lift, 1);",
+        "for p in [shift(1), shift(2)] {\n assert_eq!(p.lift, 1);",
+        "if let Some(p) = wrap(shift(3)) {\n assert_eq!(p.lift, 1);",
+        "let mut p = Point::default();\n p = shift(3);\n assert_eq!(p.lift, 1);",
+        "let mut p = shift(3);\n let r = &mut p;\n assert_eq!(r.lift, 1);",
+        "match wrap(shift(3)) {\n Some(p) =>\n assert_eq!(p.lift, 1);",
+        "let p = shift(3);\n let e = Point { x: 3, lift: 1 };\n assert_eq!(e.lift, p.lift);",
+        // Values ripr cannot follow keep their credit.
+        "let p = make();\n assert_eq!(p.lift, 1);",
+        "let (p, n) = (shift(3), 1);\n assert_eq!(p.lift, n);",
+        "let check = |p: Point| {\n assert_eq!(p.lift, 1);",
+        "let v = vec![shift(3)];\n assert_eq!(v[0].lift, 1);",
+        "let mut p = Point::default();\n if c { p = shift(3); }\n assert_eq!(p.lift, 1);",
+        // A bare local, an index or a helper may hold the owner's value.
+        "let p = shift(3);\n let points = make_points();\n for p in points {\n assert_eq!(p.lift, 1);",
+        "let r = make();\n let p = r;\n assert_eq!(p.lift, 1);",
+        "let p = pts[0];\n assert_eq!(p.lift, 1);",
+        "let p = shift(3);\n let q = &p;\n let p = q;\n assert_eq!(p.lift, 1);",
+        // An associated function or method may delegate to the owner.
+        "let a = shift(1);\n let p = Point::new(3);\n assert_eq!(a.x + p.lift, 2);",
+        "let p = Point::shifted();\n assert_eq!(p.lift, 1);",
+        "let p = Point::default().shift();\n assert_eq!(p.lift, 1);",
+        // A method of the field's name and a message are not reads.
+        "let q = Point::default();\n assert_eq!(q.lift(), 1);",
+        "let q = Point::default();\n assert_eq!(shift(3).x, 3, \"{}\", q.lift);",
+    ];
+    for body in followed_or_unknown {
+        assert!(!foreign(body), "{body}");
+    }
+}
+
+#[test]
 fn a_field_overwritten_before_the_assertion_is_not_the_owner_field() {
     let reads =
         |body: &str, assertion: &str| reads_owner_result_field(body, assertion, ".total", "bundle");
@@ -608,6 +665,23 @@ fn a_field_overwritten_before_the_assertion_is_not_the_owner_field() {
         "let q = bundle(3);\n let mut q = Quote { items: 4, ..q };\n q.total = 1;\n assert_eq!(q.total, 1);",
         // So does one after a value copied back from the receiver.
         "let q = bundle(3);\n let mut q = Quote { total: q.total, ..q };\n q.total = 99;\n assert_eq!(q.total, 99);",
+        // #16551: a binder other than `let q` shadows the owner's value
+        // where the read sits inside its scope.
+        "let q = bundle(3);\n for q in [Quote::default()] {\n assert_eq!(q.total, 0);",
+        "let q = bundle(3);\n for (i, q) in [Quote::default()].into_iter().enumerate() {\n assert_eq!(q.total, 0);",
+        "let q = bundle(3);\n let (q, _) = (Quote::default(), 0);\n assert_eq!(q.total, 0);",
+        "let q = bundle(3);\n if let Some(q) = Some(Quote::default()) {\n assert_eq!(q.total, 0);",
+        "let q = bundle(3);\n while let Some(q) = next() {\n assert_eq!(q.total, 0);",
+        "let q = bundle(3);\n match Some(Quote::default()) {\n Some(q) =>\n assert_eq!(q.total, 0);",
+        "let q = bundle(3);\n let check = |q: Quote| {\n assert_eq!(q.total, 0);",
+        // A whole-value write replaces it wherever it runs.
+        "let mut q = bundle(3);\n q = Quote::default();\n assert_eq!(q.total, 0);",
+        "let mut q = bundle(3);\n if c { q = Quote::default(); }\n assert_eq!(q.total, 0);",
+        "let mut q = bundle(3);\n q += Quote::default();\n assert_eq!(q.total, 0);",
+        "let mut q = bundle(3);\n let _ = std::mem::replace(&mut q, Quote::default());\n assert_eq!(q.total, 0);",
+        "let mut q = bundle(3);\n std::mem::swap(&mut  q, &mut other);\n assert_eq!(q.total, 0);",
+        // A record pattern's braces do not hide its `for`.
+        "let q = bundle(3);\n for Wrap { inner: q } in [Wrap { inner: Quote::default() }] {\n assert_eq!(q.total, 0);",
     ];
     for body in withheld {
         let assertion = body.rsplit('\n').next().unwrap_or_default().trim();
@@ -646,6 +720,23 @@ fn a_field_overwritten_before_the_assertion_is_not_the_owner_field() {
         "let mut q = bundle(3);\n q.total_cap = 1;\n assert_eq!(q.total, 45);",
         // Ambiguous rebinding and positions keep today's credit.
         "let q = bundle(3);\n let q = adjust(q);\n assert_eq!(q.total, 45);",
+        // #16551: a binder whose scope closed before the read, a shared
+        // borrow, a comparison and a write of another owner result leave
+        // the owner's value in place.
+        "let q = bundle(3);\n for q in [1] { drop(q); }\n assert_eq!(q.total, 45);",
+        "let q = bundle(3);\n if let Some(q) = Some(1) { drop(q); }\n assert_eq!(q.total, 45);",
+        "let q = bundle(3);\n let next = |q: u8| q + 1;\n assert_eq!(q.total, 45);",
+        "let q = bundle(3);\n match Some(1) { Some(q) => drop(q), None => {} }\n assert_eq!(q.total, 45);",
+        "let q = bundle(3);\n show(&q);\n assert_eq!(q, q.clone());\n assert_eq!(q.total, 45);",
+        "let q = bundle(3);\n let same = q == other || q <= other;\n assert_eq!(q.total, 45);",
+        "let mut q = bundle(3);\n q = bundle(4);\n assert_eq!(q.total, 45);",
+        "let q = bundle(3);\n let r = Wrap { q: 1 };\n assert_eq!(q.total, 45);",
+        // A declaration in a closed block binds a new name, and a
+        // binder's body that closed leaves the owner's value even when a
+        // later block opens or the read sits in the `else` branch.
+        "let q = bundle(3);\n { let q = 0; drop(q); }\n assert_eq!(q.total, 45);",
+        "let q = bundle(3);\n for q in [0] { drop(q); } {\n assert_eq!(q.total, 45);",
+        "let q = bundle(3);\n if let Some(q) = Some(Quote::default()) { drop(q); } else {\n assert_eq!(q.total, 45);",
     ];
     for body in credited {
         let assertion = body.rsplit('\n').next().unwrap_or_default().trim();
