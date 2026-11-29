@@ -121,9 +121,10 @@ reached the caller.
   commands (#7331): `diff --json`, `rerun --json`, `context` (which emits
   JSON only), `agent brief --json`, and `agent packet --json` each write the
   shared refusal shape keyed with their own `schema_version` (rerun
-  `ripr-targeted-rerun-v1`, context `1.1`, diff and agent brief `0.1`, agent
-  packet `0.5`; an unknown or policy-withheld `agent packet --seam-id` is the one typed
-  refusal among these and exits `3`, see above), and `mode` appears only on commands that accept `--mode`.
+  `ripr-targeted-rerun-v1`, context `1.1`, diff `0.1` and agent brief
+  `0.2`, agent packet `0.5`; an unknown or policy-withheld `agent packet --seam-id`
+  is the one typed refusal among these and exits `3`, see above), and `mode`
+  appears only on commands that accept `--mode`.
   A fresh `context` run preserves the check producer's typed failure and
   recovery route for both committed and working-tree analysis; an invalid
   base therefore names `base_unresolvable`, not the generic `analysis_failed`.
