@@ -2024,7 +2024,7 @@ fn unscanned_routes(context: PilotSummaryContext<'_>) -> Vec<PilotLanguageRoute>
 /// routed preview languages and source languages no adapter reads.
 fn unscanned_language_labels(context: PilotSummaryContext<'_>) -> Vec<String> {
     let mut labels: Vec<String> = unscanned_routes(context)
-        .iter()
+        .into_iter()
         .map(|route| {
             format!(
                 "{} ({})",
