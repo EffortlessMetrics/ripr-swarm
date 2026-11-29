@@ -7,7 +7,7 @@ use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::unknown_argument;
 use crate::output::ci_summary::gate_verdict::GateVerdict;
 use crate::output::pr_inline_comment_github::{existing_comments, publish_requests};
-use crate::output::pr_summary_comment::{GateState, summary_request};
+use crate::output::pr_summary_comment::{GateState, head_identity_mismatch, summary_request};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -351,6 +351,9 @@ pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     let options = parse_pr_comments_summary_options(args)?;
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
     let guidance = read_json(&options.root.join(&options.pr_guidance), SUMMARY)?;
+    if let Some(mismatch) = head_identity_mismatch(&guidance, &options.head_sha) {
+        return Err(mismatch);
+    }
     let pages = match options.raw.as_deref() {
         None => Value::Array(Vec::new()),
         Some(raw) if raw.as_os_str() == "-" => {
@@ -957,6 +960,56 @@ mod tests {
                 .err()
                 .is_some_and(|err| err.contains("could not read") && err.contains("absent.json"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn summary_refuses_a_guidance_head_mismatch_before_writing() -> Result<(), String> {
+        use std::fs;
+        let root = scratch("summary-head-mismatch");
+        fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+        fs::write(
+            root.join("g.json"),
+            r#"{"head": "HEAD", "run_receipt": {"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                "comments": [], "summary": {"summary_only": 0},
+                "analysis_outcome": {"analysis_complete": true}}"#,
+        )
+        .map_err(|err| err.to_string())?;
+        let root_arg = root.display().to_string();
+        let args = |head_sha: &str| {
+            strings(&[
+                "--root",
+                &root_arg,
+                "--pr-guidance",
+                "g.json",
+                "--pull-request",
+                "7",
+                "--head-sha",
+                head_sha,
+            ])
+        };
+        let mismatched =
+            super::pr_comments_summary(&args("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+        let wrote_after_mismatch = root.join("target/ripr/review/summary/summary.tsv").exists();
+        let matching = super::pr_comments_summary(&args("aaaaaaaa"));
+        let control_manifest =
+            fs::read_to_string(root.join("target/ripr/review/summary/summary.tsv"));
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(
+            mismatched.err().is_some_and(|err| {
+                err.contains("pr identity mismatch")
+                    && err.contains("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+                    && err.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            }),
+            "a guidance/head mismatch was accepted"
+        );
+        assert!(
+            !wrote_after_mismatch,
+            "a request was written for a mismatched head"
+        );
+        matching?;
+        assert_eq!(control_manifest.map_err(|err| err.to_string())?, "");
         Ok(())
     }
 

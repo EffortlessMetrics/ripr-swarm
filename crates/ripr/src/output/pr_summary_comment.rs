@@ -107,6 +107,36 @@ fn analysis_complete(guidance: &Value) -> bool {
     guidance["analysis_outcome"]["analysis_complete"].as_bool() == Some(true)
 }
 
+/// A mismatch between the asserted pull-request head and the head the guidance
+/// producer resolved. Revision names and abbreviated recorded values are not
+/// evidence of a mismatch: the caller may pass an abbreviated SHA, but the
+/// producer's resolved value must be full before a prefix comparison means
+/// anything. This mirrors `pr-ledger record`'s subject-identity rule.
+pub(crate) fn head_identity_mismatch(guidance: &Value, head_sha: &str) -> Option<String> {
+    let recorded = guidance
+        .pointer("/run_receipt/head_sha")
+        .and_then(Value::as_str)
+        .filter(|value| is_full_sha(value))
+        .or_else(|| guidance.get("head").and_then(Value::as_str))?;
+    if !is_comparable_revision(head_sha) || !is_full_sha(recorded) {
+        return None;
+    }
+    if head_sha == recorded || recorded.starts_with(head_sha) {
+        return None;
+    }
+    Some(format!(
+        "pr identity mismatch: pr-comments summary received --head-sha `{head_sha}`, but the guidance producer subject resolved head `{recorded}`; regenerate review-comments for the pull request head or pass its actual --head-sha, then rerun"
+    ))
+}
+
+fn is_full_sha(value: &str) -> bool {
+    value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_comparable_revision(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Id of the first marked comment the workflow bot posted.
 fn existing_summary_id(pages: &Value) -> Option<u64> {
     let pages = pages.as_array()?;
@@ -275,6 +305,38 @@ mod tests {
     }
 
     const RUN: &str = "https://github.com/o/r/actions/runs/1";
+    const RECORDED_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn guidance_head_identity_is_compared_only_when_both_sides_are_comparable() {
+        let guidance = json!({
+            "head": "HEAD",
+            "run_receipt": { "head_sha": RECORDED_HEAD },
+        });
+        assert_eq!(head_identity_mismatch(&guidance, RECORDED_HEAD), None);
+        assert_eq!(head_identity_mismatch(&guidance, "aaaaaaaa"), None);
+        let mismatch = head_identity_mismatch(&guidance, OTHER_HEAD);
+        assert!(
+            mismatch.as_deref().is_some_and(|err| {
+                err.contains("pr identity mismatch")
+                    && err.contains(OTHER_HEAD)
+                    && err.contains(RECORDED_HEAD)
+            }),
+            "mismatch was not named: {mismatch:?}"
+        );
+
+        let fallback = json!({ "head": RECORDED_HEAD });
+        assert!(head_identity_mismatch(&fallback, OTHER_HEAD).is_some());
+        for recorded in ["HEAD", "main", "aaaaaaaa"] {
+            let symbolic = json!({ "run_receipt": { "head_sha": recorded } });
+            assert_eq!(
+                head_identity_mismatch(&symbolic, OTHER_HEAD),
+                None,
+                "{recorded} is not a resolved full head"
+            );
+        }
+    }
 
     #[test]
     fn a_clean_pull_request_gets_no_comment() {
