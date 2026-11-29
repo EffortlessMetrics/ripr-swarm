@@ -82,6 +82,11 @@ The pilot command observes the inline target once and shares the answer between
 the terminal and saved Markdown summary. Rendering both surfaces must not repeat
 the Git probes; their wording remains unchanged.
 
+When pilot observed the start's dirty premise (Rule 3), a dirty target the
+path commit records safely is named by Rule 3's commit step instead of this
+line, even when the premise names no other file, so the terminal, the
+Markdown and the JSON print the same commit.
+
 ### Rule 2: continue command
 
 The terminal's final step and the Markdown summary's repair introduction name
@@ -216,10 +221,11 @@ partial (timeout) summary is unchanged. `ripr agent status` never offers
 `next_command` is `null`, and the `pilot_repair_start_premise_withheld`
 warning repeats pilot's reason. For `commit_required` that is the commit
 prerequisite, then a pilot rerun that records the start. The files may have
-changed since pilot ran, so status echoes the commit only while
-`path_commit_hazards` still finds no hazard in the recorded `files`, and
-only over the files that still differ from HEAD
-(`paths_differing_from_head`). It rebuilds the commit from the current
+changed since pilot ran, so status rechecks the recorded `files` with one
+read per file (`safe_paths_differing_from_head`). It echoes the commit only
+while the path-commit law still finds no hazard, and only over the files
+that still differ from HEAD; a later unstaged edit keeps the commit. Both
+forms name the pilot rerun for the selected root. It rebuilds the commit from the current
 root and those files with `commit_prerequisite_command`, so the command
 and the check name the same files. Otherwise (every file committed or
 reverted since, a hazard, or a check that cannot run) it names a pilot
@@ -267,9 +273,11 @@ no repair start offered: no commit ripr can print records your files as they are
 
 Each file gets its own reason. An untracked file "is untracked (a commit
 naming it would fail)". When every file is untracked the inspect command
-is `git -C <root> --literal-pathspecs status --short -- <files>`, and for a
-mix of untracked and staged files it is `git -C <root> --literal-pathspecs
-status -v -- <files>`, which prints the staged diff and names the untracked
+is `git -C <root> --literal-pathspecs status --short --untracked-files=all
+-- <files>`, and for a mix of untracked and staged files it is `git -C
+<root> --literal-pathspecs status -v --untracked-files=all -- <files>`
+(`--untracked-files=all` names an untracked file even under
+`status.showUntrackedFiles=no`), which prints the staged diff and names the untracked
 files. The JSON
 reads `path_commit_unsafe`. Pilot never writes the index. `ripr check` and
 the editor print the same shared commit without this check; that is tracked

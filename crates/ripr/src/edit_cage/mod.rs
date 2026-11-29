@@ -904,6 +904,12 @@ struct EntryFacts {
     /// assume-unchanged entry it records the worktree copy, but status no
     /// longer vouches for it, so the path is withheld as unverifiable.
     status_silent: bool,
+    /// The index entry carries `--skip-worktree` (`ls-files -v` tag `S`, or
+    /// `s` when it is also assume-unchanged).
+    /// `git commit -- <path>` skips such an entry (checked with git 2.43:
+    /// "nothing to commit"), so even a staged change whose worktree copy
+    /// matches the index is not recorded.
+    skip_worktree: bool,
 }
 
 /// Read `path`'s copies at the exact top-level `root` and `head`. `None` when
@@ -940,27 +946,40 @@ fn path_copies(root: &Path, head: &str, path: &str, read_entry: bool) -> Option<
     };
     // Empty output means the path is not in the index (a staged deletion or
     // an untracked file).
+    // `-v` prefixes the entry with its tag (`H`, or `S` for skip-worktree)
+    // in the same read.
     let stage = git_text(
         root,
-        &["--literal-pathspecs", "ls-files", "--stage", "--", path],
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-v",
+            "--",
+            path,
+        ],
     )
     .map_err(|_unreadable| ());
     let index = stage
         .clone()
-        .map(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string));
+        .map(|entry| entry.split_ascii_whitespace().nth(2).map(str::to_string));
     let index_mode = stage
         .as_ref()
         .ok()
-        .and_then(|entry| entry.split_ascii_whitespace().next().map(str::to_string));
+        .and_then(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string));
+    let skip_worktree = stage
+        .as_ref()
+        .is_ok_and(|entry| matches!(entry.split_ascii_whitespace().next(), Some("S" | "s")));
     let committed_mode = (!listing.is_empty())
         .then(|| listing.split_ascii_whitespace().next().map(str::to_string))
         .flatten();
     let entry = if read_entry {
-        entry_facts(root, path, committed_mode, index_mode)
+        entry_facts(root, path, committed_mode, index_mode, skip_worktree)
     } else {
         Ok(EntryFacts {
             committed_mode,
             index_mode,
+            skip_worktree,
             ..EntryFacts::default()
         })
     };
@@ -981,6 +1000,7 @@ fn entry_facts(
     path: &str,
     committed_mode: Option<String>,
     index_mode: Option<String>,
+    skip_worktree: bool,
 ) -> Result<EntryFacts, ()> {
     let filemode = git_text(
         root,
@@ -1046,6 +1066,7 @@ fn entry_facts(
         recorded_mode,
         intent_to_add,
         status_silent,
+        skip_worktree,
     })
 }
 
@@ -1058,6 +1079,7 @@ impl PathCopies {
                 path,
                 entry.committed_mode.clone(),
                 entry.index_mode.clone(),
+                entry.skip_worktree,
             );
         }
     }
@@ -1081,6 +1103,10 @@ impl PathCopies {
                 Some(_) => PathCommitHazard::Untracked,
                 None => PathCommitHazard::Unverified,
             });
+        }
+        if entry.skip_worktree && index.is_some() {
+            // The path commit skips the entry, recording none of its change.
+            return Some(PathCommitHazard::Unverified);
         }
         if entry.status_silent && index.is_some() && worktree != index {
             // An index flag hides this worktree change: `--skip-worktree`
@@ -1154,13 +1180,16 @@ fn target_uncommitted(
     })
 }
 
-/// The `paths` entries (relative to the exact Git top-level `root`) that
-/// still differ from HEAD in the index or the worktree, by blob or mode, so
-/// that a path commit naming them has something to record (#16409). It reads
-/// the same copies as [`path_commit_hazards`]. `None` when the root, HEAD or
-/// any path's copies cannot be read; an empty list means every path already
-/// equals HEAD (committed or reverted since).
-pub(crate) fn paths_differing_from_head(root: &Path, paths: &[String]) -> Option<Vec<String>> {
+/// The `paths` entries (relative to the exact Git top-level `root`) that a
+/// path commit would record safely and that still differ from HEAD in the
+/// index or the worktree, by blob or mode, so that `git commit -- <paths>`
+/// has something to record (#16409). Each path's copies are read once and
+/// both answers come from that read, so no path can be judged safe by one
+/// read and pending by another. `None` when the root, HEAD or any path's
+/// copies cannot be read, or any path carries a [`path_commit_hazards`]
+/// hazard; an empty list means every path already equals HEAD (committed or
+/// reverted since).
+pub(crate) fn safe_paths_differing_from_head(root: &Path, paths: &[String]) -> Option<Vec<String>> {
     let root = canonical_repository_root(root).ok()?;
     let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
         .ok()
@@ -1168,6 +1197,9 @@ pub(crate) fn paths_differing_from_head(root: &Path, paths: &[String]) -> Option
     let mut differing = Vec::new();
     for path in paths {
         let copies = path_copies(&root, &head, path, true)?;
+        if copies.commit_hazard().is_some() {
+            return None;
+        }
         if copies.differs_from_head()? {
             differing.push(path.clone());
         }
@@ -4966,6 +4998,7 @@ mod tests {
             recorded_mode: mode("100644"),
             intent_to_add: false,
             status_silent: false,
+            skip_worktree: false,
         };
         assert_eq!(
             copies(Some("h"), Some("w"), staged_chmod.clone()).commit_hazard(),
@@ -4987,6 +5020,7 @@ mod tests {
             recorded_mode: mode("100755"),
             intent_to_add: false,
             status_silent: false,
+            skip_worktree: false,
         };
         assert_eq!(
             copies(Some("h"), Some("h"), worktree_chmod).commit_hazard(),
@@ -5033,6 +5067,32 @@ mod tests {
             ..copies(Some("h"), Some("h"), hidden)
         };
         assert_eq!(clean.commit_hazard(), None, "a clean path");
+        // A staged change whose worktree copy matches the index: status
+        // reports it, yet a skip-worktree flag makes the path commit skip it.
+        let staged = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100644"),
+            recorded_mode: mode("100644"),
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), staged.clone()).commit_hazard(),
+            None,
+            "control: a staged change the worktree carries commits"
+        );
+        assert_eq!(
+            copies(
+                Some("h"),
+                Some("w"),
+                EntryFacts {
+                    skip_worktree: true,
+                    ..staged
+                }
+            )
+            .commit_hazard(),
+            Some(PathCommitHazard::Unverified),
+            "a skip-worktree staged change"
+        );
         let unread_entry = PathCopies {
             entry: Err(()),
             ..copies(Some("h"), Some("w"), EntryFacts::default())

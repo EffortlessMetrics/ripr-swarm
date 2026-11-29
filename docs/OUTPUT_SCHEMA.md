@@ -16748,14 +16748,16 @@ Field contract:
   `pilot_repair_start_premise_withheld` (a complete pilot summary whose
   `next.repair_start_premise.state` withheld the start, #16409: it repeats
   pilot's reason, and for `commit_required` names the commit prerequisite
-  and a pilot rerun. The commit is echoed only while the same path-commit
-  check still finds no hazard in the recorded `files`, and only over the
-  listed files that still differ from HEAD. It is rebuilt from the current
-  root and those files with pilot's builder, never copied from the
-  artifact. A file staged or changed since, a file in none of HEAD, the
-  index or the worktree, files all committed or reverted since, or a check
-  that cannot run gets a pilot rerun and no commit. The withheld start is
-  never offered),
+  and a pilot rerun for the selected root. Status rechecks the recorded
+  `files` with one read per file: the commit is echoed only while the same
+  path-commit check still finds no hazard, and only over the listed files
+  that still differ from HEAD. It is rebuilt from the current root and
+  those files with pilot's builder, never copied from the artifact. A later
+  unstaged edit keeps the commit. A recheck that finds a hazard (staged
+  work the commit would lose, an untracked or skip-worktree file, or a file
+  in none of HEAD, the index or the worktree), files all committed or
+  reverted since, or a check that cannot run gets a pilot rerun and no
+  commit. The withheld start is never offered),
   `pilot_withheld_static_limitations_no_repair_target`,
   `pilot_routed_to_check_no_repair_target`) then names the choices. A seam
   the repair eligibility gate refuses (or cannot verify) is not offered a
@@ -19773,9 +19775,11 @@ Field contract:
   `premise_unknown` and `path_commit_unsafe`, otherwise `null`),
   `inspect_command` (`path_commit_unsafe` only: the read-only `git -C <root>
   --literal-pathspecs diff --cached -- <files>` when every listed file has
-  staged work, `git -C <root> --literal-pathspecs status --short -- <files>`
-  when every listed file is untracked, or `git -C <root> --literal-pathspecs
-  status -v -- <files>` for a mix, which prints the staged diff and names
+  staged work, `git -C <root> --literal-pathspecs status --short
+  --untracked-files=all -- <files>` when every listed file is untracked, or
+  `git -C <root> --literal-pathspecs status -v --untracked-files=all --
+  <files>` for a mix (`--untracked-files=all` names an untracked file even
+  under `status.showUntrackedFiles=no`), which prints the staged diff and names
   the untracked files; otherwise `null`),
   and `withheld_repair_command` (the start withheld from `repair_command`, or
   `null` when `repair_command` carries it). States:

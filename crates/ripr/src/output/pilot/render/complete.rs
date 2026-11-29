@@ -701,10 +701,13 @@ fn repair_start_prerequisite(
     if !hazards.is_empty() {
         return Some(unsafe_commit_step(root, &hazards));
     }
-    if premise.is_empty() {
+    // A held target the start refuses is committed by the same step even
+    // when the premise names no other file, so every surface prints it.
+    let files = merged_commit_files(premise, inline_target);
+    if files.is_empty() {
         return None;
     }
-    commit_step_command(root, &merged_commit_files(premise, inline_target)).map(StartStep::Commit)
+    commit_step_command(root, &files).map(StartStep::Commit)
 }
 
 /// The held inline target that differs from HEAD (#9553), with why a path
@@ -718,8 +721,9 @@ struct HeldInlineTarget {
 /// [`StartStep::UnsafeCommit`] for `hazards` at `root` (#16409). The
 /// inspect command is read-only: `git -C <root> --literal-pathspecs diff
 /// --cached -- <files>` over the files with staged work, or `git -C <root>
-/// --literal-pathspecs status --short -- <files>` when every file is
-/// untracked.
+/// --literal-pathspecs status --short --untracked-files=all -- <files>` when
+/// every file is untracked (`status -v` for a mix). `--untracked-files=all`
+/// keeps an untracked file named even under `status.showUntrackedFiles=no`.
 fn unsafe_commit_step(
     root: &std::path::Path,
     hazards: &[(String, crate::edit_cage::PathCommitHazard)],
@@ -747,13 +751,13 @@ fn unsafe_commit_step(
     // staged diff and names the untracked files in one command.
     let inspect = if staged.is_empty() {
         format!(
-            "git -C {} --literal-pathspecs status --short -- {}",
+            "git -C {} --literal-pathspecs status --short --untracked-files=all -- {}",
             shell_arg(&root_display),
             quoted(&all)
         )
     } else if staged.len() != all.len() {
         format!(
-            "git -C {} --literal-pathspecs status -v -- {}",
+            "git -C {} --literal-pathspecs status -v --untracked-files=all -- {}",
             shell_arg(&root_display),
             quoted(&all)
         )
@@ -3356,7 +3360,11 @@ mod start_step_tests {
             } => (advisory.as_str(), inspect.as_str()),
             _ => ("", ""),
         };
-        assert!(inspect.ends_with(" --literal-pathspecs status --short -- src/new.rs"));
+        assert!(
+            inspect.ends_with(
+                " --literal-pathspecs status --short --untracked-files=all -- src/new.rs"
+            )
+        );
         assert!(advisory.contains("`src/new.rs` is untracked"), "{advisory}");
         assert!(!advisory.contains("staged changes"), "{advisory}");
         // A mix inspects every unsafe file in one read-only command: the
@@ -3373,7 +3381,9 @@ mod start_step_tests {
             _ => "",
         };
         assert!(
-            inspect.ends_with(" --literal-pathspecs status -v -- src/lib.rs src/new.rs"),
+            inspect.ends_with(
+                " --literal-pathspecs status -v --untracked-files=all -- src/lib.rs src/new.rs"
+            ),
             "{inspect}"
         );
     }

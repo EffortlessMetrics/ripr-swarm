@@ -1659,12 +1659,13 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
 /// pilot's decision and never the withheld start. For `commit_required` it
 /// names the commit prerequisite pilot printed, then a pilot rerun, which
 /// records the start once the premise is clean. The files may have changed
-/// since pilot ran, so the commit is echoed only while the same
-/// path-commit check pilot ran (`edit_cage::path_commit_hazards`) still finds
-/// no hazard; otherwise, or when that check cannot run, status names a pilot
-/// rerun and no commit. The commit is echoed only over the listed files that
-/// still differ from HEAD (`edit_cage::paths_differing_from_head`); when every
-/// file was committed or reverted since, status names a pilot rerun. The
+/// since pilot ran, so status rechecks them with one read per file
+/// (`edit_cage::safe_paths_differing_from_head`): the commit is echoed only
+/// while the path-commit law pilot ran finds no hazard, and only over the
+/// listed files that still differ from HEAD. A hazard, a check that cannot
+/// run, or every file committed or reverted since names a pilot rerun and no
+/// commit; a later unstaged edit keeps the commit. Both forms name the pilot
+/// rerun for the selected root ([`pilot_select_command`]). The
 /// echoed commit is rebuilt from the current root and exactly those files, with pilot's own builder
 /// ([`crate::app::commit_prerequisite_command`]), never copied from the
 /// artifact, so the command and the check cannot name different files or
@@ -1708,13 +1709,11 @@ fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentS
                 });
             let commit = files.as_ref().and_then(|files| {
                 let root = std::fs::canonicalize(root).ok()?;
-                if !crate::edit_cage::path_commit_hazards(&root, files).is_empty() {
-                    return None;
-                }
-                // No hazard is not enough: the commit must still have
-                // something to record. Files already committed or reverted
-                // (equal to HEAD) are left out, and none left means a rerun.
-                let pending = crate::edit_cage::paths_differing_from_head(&root, files)?;
+                // One read per file answers both questions: no hazard, and
+                // something left to record. Files already committed or
+                // reverted (equal to HEAD) are left out; none left, or any
+                // hazard, means a rerun.
+                let pending = crate::edit_cage::safe_paths_differing_from_head(&root, files)?;
                 crate::app::commit_prerequisite_command(
                     &bound_root(&crate::agent::loop_commands::root_path_display(&root)),
                     &pending,
@@ -1722,10 +1721,11 @@ fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentS
             });
             match commit {
                 Some(commit) => format!(
-                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes are committed: run `{commit}`, then rerun `ripr pilot` to record the start"
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes are committed: run `{commit}`, then rerun `{}` to record the start",
+                    pilot_select_command(root_display)
                 ),
                 _ => format!(
-                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes were committed, but the commit it printed no longer applies to those files as they are (they were staged, changed, committed or reverted since, or could not be read): rerun `{}` before committing anything",
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes were committed, but the commit it printed no longer applies to those files as they are (a recheck found a file a path commit would not record as you have it, could not read them, or found every file committed or reverted since): rerun `{}` before committing anything",
                     pilot_select_command(root_display)
                 ),
             }

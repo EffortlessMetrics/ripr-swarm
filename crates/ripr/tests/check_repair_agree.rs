@@ -2324,24 +2324,54 @@ fn printed_root(path: &str) -> String {
 
 /// The `git -C <root> --literal-pathspecs commit -m "<message>" -- <files>`
 /// step a pilot screen prints: its `-C` value and its file list, in order.
-/// The temporary roots these tests use need no quoting, so the words split
-/// on whitespace; the root is returned in the [`printed_root`] spelling.
+/// A root the printer quotes (`'...'`, or `"..."` on Windows, as a temporary
+/// base with a space is) is read as one word without its quotes; the file
+/// names these tests use need no quoting, so they split on whitespace. The
+/// root is returned in the [`printed_root`] spelling.
 fn printed_commit(screen: &str) -> Result<(String, Vec<String>), String> {
     let line = screen
         .lines()
         .find(|line| line.contains(" --literal-pathspecs commit -m \"<message>\" -- "))
         .ok_or_else(|| format!("the screen prints no commit step:\n{screen}"))?;
     let (head, files) = line
-        .split_once(" -- ")
+        .split_once(" --literal-pathspecs commit -m \"<message>\" -- ")
         .ok_or_else(|| format!("the commit step names no files: {line}"))?;
     let root = head
         .split_once("git -C ")
-        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|(_, rest)| match rest.chars().next() {
+            Some(quote @ ('\'' | '"')) => rest[1..].split_once(quote).map(|(root, _)| root),
+            _ => rest.split_whitespace().next(),
+        })
         .ok_or_else(|| format!("the commit step names no -C root: {line}"))?;
     Ok((
         printed_root(root),
         files.split_whitespace().map(str::to_string).collect(),
     ))
+}
+
+/// `printed_commit` reads a quoted root with a space as one word, and an
+/// unquoted root as before (the control).
+#[test]
+fn printed_commit_reads_a_quoted_root_whole() -> Result<(), String> {
+    let step = |root: &str| {
+        format!(
+            "  git -C {root} --literal-pathspecs commit -m \"<message>\" -- src/lib.rs src/extra.rs"
+        )
+    };
+    let files = vec!["src/lib.rs".to_string(), "src/extra.rs".to_string()];
+    assert_eq!(
+        printed_commit(&step("/tmp/plain-root"))?,
+        (printed_root("/tmp/plain-root"), files.clone())
+    );
+    assert_eq!(
+        printed_commit(&step("'/tmp/with space/root'"))?,
+        (printed_root("/tmp/with space/root"), files.clone())
+    );
+    assert_eq!(
+        printed_commit(&step("\"C:/with space/root\""))?,
+        (printed_root("C:/with space/root"), files)
+    );
+    Ok(())
 }
 
 /// The exact `Uncommitted:` file list of a dirty-premise refusal.
@@ -2805,21 +2835,19 @@ fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), Strin
                 let (commit_root, commit_files) = printed_commit(commit)?;
                 assert_eq!(commit_root, repo.canonical_root()?, "{case}: {commit}");
                 assert_eq!(commit_files, files, "{case}: {commit}");
-                if case == "staged inline target" {
+                // A held inline target alone is committed by the same step
+                // on every surface, not by generic "commit or stash" advice.
+                for (surface, text) in
+                    [("terminal", &human.terminal), ("markdown", &human.markdown)]
+                {
                     assert!(
-                        human.terminal.contains("commit or stash them"),
-                        "{case}: the terminal names the held target first:\n{}",
-                        human.terminal
+                        text.contains(commit),
+                        "{case}: the {surface} prints the same commit:\n{text}"
                     );
-                } else {
-                    for (surface, text) in
-                        [("terminal", &human.terminal), ("markdown", &human.markdown)]
-                    {
-                        assert!(
-                            text.contains(commit),
-                            "{case}: the {surface} prints the same commit:\n{text}"
-                        );
-                    }
+                    assert!(
+                        !text.contains("commit or stash them"),
+                        "{case}: the {surface} prints the commit, not generic advice:\n{text}"
+                    );
                 }
                 // The withheld start refuses today; after the JSON's commit it begins.
                 let args: Vec<&str> = start.split_whitespace().skip(1).collect();
@@ -3173,6 +3201,29 @@ fn pilot_reads_staged_modes_and_intent_to_add_before_printing_a_commit() -> Resu
         premise["commit_prerequisite_command"].is_null()
             && premise["files"] == serde_json::json!(["src/lib.rs"]),
         "skip-worktree: no commit that commits nothing: {json}"
+    );
+
+    // A staged target edit whose worktree copy matches the index, then
+    // marked skip-worktree: status still reports the staged change, yet
+    // `git commit -- <target>` skips the entry and records nothing.
+    let staged_hidden = build()?;
+    staged_hidden.git(&["add", "src/lib.rs"])?;
+    staged_hidden.git(&["update-index", "--skip-worktree", "src/lib.rs"])?;
+    let status = staged_hidden.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+    assert!(
+        status.starts_with("M "),
+        "precondition: status reports the staged edit: {status:?}"
+    );
+    let json = pilot_json(&staged_hidden)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(
+        premise["state"], "path_commit_unsafe",
+        "staged skip-worktree: {json}"
+    );
+    assert!(
+        premise["commit_prerequisite_command"].is_null()
+            && premise["files"] == serde_json::json!(["src/lib.rs"]),
+        "staged skip-worktree: no commit that commits nothing: {json}"
     );
     Ok(())
 }
