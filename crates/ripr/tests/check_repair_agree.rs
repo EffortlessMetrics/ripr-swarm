@@ -2368,8 +2368,8 @@ fn printed_commit_reads_a_quoted_root_whole() -> Result<(), String> {
         (printed_root("/tmp/with space/root"), files.clone())
     );
     assert_eq!(
-        printed_commit(&step("\"C:/with space/root\""))?,
-        (printed_root("C:/with space/root"), files)
+        printed_commit(&step("\"/tmp/double quoted/root\""))?,
+        (printed_root("/tmp/double quoted/root"), files)
     );
     Ok(())
 }
