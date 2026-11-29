@@ -488,8 +488,8 @@ or on the module, a `use` that imports a location, include or comma-neutral
 macro name, a `macro_rules!` of a comma-neutral name, a non-test cfg, and in
 the owner a location construct after the first relocated module (every later
 line moves up), and a moved module that runs proptest while its owner has a
-tracked `proptest-regressions/<rel>.txt` seed file with no copy yet at the
-target's seed path (the copy lands first, in its own PR). Residual the verifier
+tracked `proptest-regressions/<rel>.txt` seed file whose records are not all
+at the target's seed path yet (the copy lands first, in its own PR). Residual the verifier
 cannot see: another file that reads an owner's source with `include_str!` and
 asserts on its test text (`include-readers <owners>` lists them, and `apply`
 prints each one for review); a macro defined in another

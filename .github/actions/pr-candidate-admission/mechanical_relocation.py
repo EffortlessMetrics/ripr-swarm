@@ -644,14 +644,27 @@ def seed_file(source: str) -> str | None:
     return f"{root}/proptest-regressions/{rest[:-3]}.txt"
 
 
-def seed_refusal(moves: list["Move"], exists: Callable[[str, str], bool]) -> str | None:
+def seed_records(text: str) -> set[str]:
+    """The persisted cases of a proptest seed file (comments dropped)."""
+    return {line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")}
+
+
+def seed_refusal(moves: list["Move"], content: Callable[[str, str], str | None]) -> str | None:
     """A tracked seed file of an owner whose moved body runs proptest stops
-    replaying unless a copy already sits at the target's seed path (`exists`
-    asks the base, then the head side). The copy lands first, in its own PR."""
+    replaying unless the target's seed path already holds every one of its
+    records (`content` reads the base, then the head side). An empty or stale
+    destination is refused like a missing one. The copy lands first, in its
+    own PR."""
     for m in moves:
         old, new = seed_file(m.owner), seed_file(m.target)
-        if old and new and "proptest" in m.body and exists(old, "base") and not exists(new, "head"):
-            return f"{old} holds proptest seeds that stop replaying once {m.owner}'s module `{m.name}` moves; land a copy at {new} first"
+        if not (old and new and "proptest" in m.body):
+            continue
+        before = content(old, "base")
+        if before is None:
+            continue
+        after = content(new, "head")
+        if after is None or not seed_records(before) <= seed_records(after):
+            return f"{old} holds proptest seeds that stop replaying once {m.owner}'s module `{m.name}` moves; land a copy holding all of them at {new} first"
     return None
 
 
@@ -1165,7 +1178,7 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
     targets = {m.target for m in moves}
     if len(targets) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
-    seeds = seed_refusal(moves, lambda path, side: read(path, side) is not None)
+    seeds = seed_refusal(moves, read)
     if seeds:
         raise Refusal(seeds)
     if targets != added:
@@ -1291,7 +1304,7 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
         moves.extend(planned)
     if len({m.target for m in moves}) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
-    seeds = seed_refusal(moves, lambda path, side: (repo / path).exists())
+    seeds = seed_refusal(moves, lambda path, side: (repo / path).read_text(encoding="utf-8") if (repo / path).is_file() else None)
     if seeds:
         raise Refusal(seeds)
     originals: dict[Path, str | None] = {}
@@ -1784,6 +1797,11 @@ def self_test() -> None:
     assert seed is not None
     refused(prop_files, "stop replaying", unchanged={seed: "cc 1\n"})
     assert run(prop_files, unchanged={seed: "cc 1\n", seed_file(target) or "": "cc 1\n"}).status == "validated"
+    # A destination missing one of the source's records (stale or empty copy)
+    # is refused; extra destination records are fine.
+    refused(prop_files, "stop replaying", unchanged={seed: "# header\ncc 1\ncc 2\n", seed_file(target) or "": "cc 1\n"})
+    refused(prop_files, "stop replaying", unchanged={seed: "cc 1\n", seed_file(target) or "": ""})
+    assert run(prop_files, unchanged={seed: "# a\ncc 1\n", seed_file(target) or "": "# b\ncc 1\ncc 3\n"}).status == "validated"
     assert run(prop_files).status == "validated"
     assert run(good, unchanged={seed: "cc 1\n"}).status == "validated"
     # `include_str!` readers resolve against the reader's directory, or its
