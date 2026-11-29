@@ -1,7 +1,7 @@
 # crates.io release transaction
 
 Owner: [ripr#1649](https://github.com/EffortlessMetrics/ripr/issues/1649).
-Status: decision core and read-only observer. Nothing here uploads to crates.io.
+Status: decision core, read-only observer, driver and offline rehearsal. Nothing here uploads to crates.io.
 
 crates.io publication is not atomic across packages, and a published version
 can never be replaced. The transaction therefore uploads one package at a
@@ -20,7 +20,16 @@ release-crates-io-transaction-plan --request <request.json> --authorization
 <authorization.json> --inventory <inventory.json>` evaluates supplied files
 and prints the decision. It exits nonzero for a stop.
 
-Not built yet: the upload itself, the attempt record and the receipt.
+`cargo xtask release-crates-io-transaction-rehearse --request <request.json>
+--authorization <authorization.json> [--fault <fault> | --resume-after
+<published>]` drives the whole transaction against an in-memory registry and
+prints the receipt. It touches nothing outside the process.
+
+Not built yet: the transport that uploads and keeps the durable attempt
+record. It waits for the release authorization verifier
+([ripr#1651](https://github.com/EffortlessMetrics/ripr/issues/1651)): until an
+authorization is a verified receipt rather than a supplied file, nothing here
+is allowed to upload.
 
 ## Observation
 
@@ -115,7 +124,10 @@ The attempt record is matched by registry name, so `ripr_contract` and
 the registry still does not show the package. The outcome of that upload is
 unknown, so a retry needs a successor authorization.
 
-The plan also reports an aggregate: `nothing_published`,
+The plan also reports an aggregate: `nothing_published` when every package
+read as absent, `publication_not_established` when no package read as public
+but at least one could not be read as absent either (a registry non-answer or
+a version whose bytes could not be downloaded),
 `partial_publication_hold` when some package is public, with the requested
 bytes or not, and the set is not exactly published, or
 `package_set_published_exact`.
@@ -124,9 +136,52 @@ An inventory carries the `request_id` it was observed for. An absence carries
 no bytes, so without that binding an inventory read for one version could
 stand in for another.
 
+## Driving and the receipt
+
+`driver.rs` runs the loop: read the registry, decide, upload one package,
+read again.
+
+- Every upload is decided from a fresh read made after the previous one.
+- The transport records an attempt durably before it uploads and reports the
+  record with each read. The driver also keeps its own list for the run, so
+  it never uploads a package twice even if the transport's record is lost.
+- An upload that reports success but does not appear ends the run on the
+  next read with `attempt_consumed`. It stays held on every later run under
+  the same authorization.
+- An upload that reports failure ends the run `write_outcome_unknown`, with
+  the decision from a read made after the failure. Nothing is retried.
+- A published package that cannot be read back yet holds the run with
+  `registry_unavailable`. Its dependent is not uploaded. A later run resumes
+  once the registry shows the exact bytes.
+
+The receipt (`ripr.release.crates_io_transaction.receipt.v1`) carries the
+outcome, the detail, every package the run attempted in order, and the last
+decision with per-package states and the aggregate.
+
+## Rehearsal
+
+The in-memory registry in `simulate.rs` refuses a second upload of a
+published name and an upload whose dependency is not published. A fault
+applies to the first upload only.
+
+| `--fault` | What misbehaves | Expected outcome |
+| --- | --- | --- |
+| `none` (default) | Nothing | `complete`, one upload per package |
+| `publish_lost` | The upload reports success and publishes nothing | `stopped`, `attempt_consumed` |
+| `publish_error_after_apply` | The upload publishes and reports failure | `write_outcome_unknown` |
+| `publishes_other_bytes` | The upload publishes other bytes | `stopped`, `immutable_conflict` |
+| `propagation_delay` | The published version cannot be read back on the next read | `stopped`, `registry_unavailable` |
+
+`--resume-after <published>` starts with that many packages already public
+and exact; a count above the size of the set is refused. The command exits zero only for `complete` with every package
+published.
+
+A rehearsal shows the loop and the decision core agree with each other. It
+does not show that crates.io behaves like the simulated registry.
+
 ## Proof
 
-`cargo test -p xtask release_crates_io_transaction` runs 14 tests. One sweeps
+`cargo test -p xtask release_crates_io_transaction` runs 21 tests. One sweeps
 all 144 combinations of six registry states for each of two packages and four
 attempt records, and checks that an upload is proposed only for an absent,
 unattempted package whose dependency is exact, while every other package
