@@ -4430,11 +4430,24 @@ impl Backend {
     /// length check precedes the read, so ordinary typing (buffer ahead of
     /// disk) costs one `stat` per change.
     fn buffer_equals_unanalyzed_disk_content(&self, uri: &Uri) -> bool {
-        let Some((path, DocumentStalenessReason::BufferDivergesFromAnalyzedSavedContent)) =
-            self.document_quarantine(uri)
-        else {
+        // RIPR-SPEC-0127 (#15316): an external rewrite the client reloads
+        // registers its buffer change and the implied save as one step, so
+        // the reason it carries moves to `saved_content_not_yet_analyzed` --
+        // the buffer equals the recorded saved content, which the committed
+        // snapshot did not analyze. A repeated reload must still reach this
+        // gate, or the implied save is never registered again and an
+        // identical reload cannot retry after an uncovered refresh failure
+        // (RIPR-SPEC-0124, #9366).
+        let Some((path, reason)) = self.document_quarantine(uri) else {
             return false;
         };
+        if !matches!(
+            reason,
+            DocumentStalenessReason::BufferDivergesFromAnalyzedSavedContent
+                | DocumentStalenessReason::SavedContentNotYetAnalyzed
+        ) {
+            return false;
+        }
         let Some(text) = self.document_text(uri) else {
             return false;
         };

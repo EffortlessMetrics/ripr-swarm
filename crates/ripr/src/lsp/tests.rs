@@ -26277,13 +26277,15 @@ async fn external_rewrite_reloaded_into_a_buffer_is_analyzed_without_a_save() ->
                 pending.saved_digest, pending.analyzed_saved_digest,
                 "the duplicate must arrive before coverage commits"
             );
+            // RIPR-SPEC-0127: a buffer that equals the recorded saved content
+            // which the committed snapshot did not analyze -- the file was
+            // rewritten on disk and reloaded into the buffer after the last
+            // analysis -- is `saved_content_not_yet_analyzed` (#15316), not
+            // `buffer_diverges_from_analyzed_saved_content`.
             assert!(
                 matches!(
                     backend.document_quarantine(&fixture.uri_a),
-                    Some((
-                        _,
-                        DocumentStalenessReason::BufferDivergesFromAnalyzedSavedContent
-                    ))
+                    Some((_, DocumentStalenessReason::SavedContentNotYetAnalyzed))
                 ),
                 "the repeated reload must enter the saved-content path"
             );

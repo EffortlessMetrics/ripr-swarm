@@ -22,3 +22,9 @@
   negation is proved value-preserving, matching the probe path the public
   import introduced (#13373). An unproved negation, a masked result and a
   nested result still lend no input, and `check` and the gate agree (#14487).
+- A repeated reload of an externally rewritten file now retries an analysis
+  that failed before it published. The reload's implied save was registered
+  only while the document carried the divergent-buffer reason; once the
+  reload's own reason moved to `saved_content_not_yet_analyzed` (#15316) a
+  repeated reload no longer registered it, so an identical reload could not
+  retry after an uncovered refresh failure (#9366) (#16016).
