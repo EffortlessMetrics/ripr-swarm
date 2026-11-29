@@ -80,6 +80,7 @@ fn finding(
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -152,6 +153,7 @@ fn finding_with_evidence(rows: Vec<RelatedTest>, evidence: &[&str]) -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 

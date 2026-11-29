@@ -205,6 +205,25 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// A JSON boolean. The strings "true" and "false" are not booleans.
+    pub(crate) fn bool(&mut self, key: &str) -> Result<bool, String> {
+        let path = format!("{}.{key}", self.path);
+        self.take(key)?
+            .as_bool()
+            .ok_or_else(|| format!("{path}: expected true or false"))
+    }
+
+    pub(crate) fn opt_bool(&mut self, key: &str) -> Result<Option<bool>, String> {
+        match self.take(key)? {
+            Value::Null => Ok(None),
+            Value::Bool(flag) => Ok(Some(*flag)),
+            _ => Err(format!(
+                "{}.{key}: expected true, false or an explicit null",
+                self.path
+            )),
+        }
+    }
+
     pub(crate) fn id(&mut self, key: &str) -> Result<u64, String> {
         let path = format!("{}.{key}", self.path);
         self.take(key)?
@@ -765,6 +784,27 @@ impl Packet {
             executors,
             idempotency,
         })
+    }
+
+    /// One digest over the exact subject set, or none for a packet without
+    /// subjects. Subjects are held sorted by name, so the digest is too.
+    pub(crate) fn subjects_digest(&self) -> Option<String> {
+        if self.subjects.is_empty() {
+            return None;
+        }
+        let lines = self
+            .subjects
+            .iter()
+            .map(|subject| {
+                format!(
+                    "{}\t{}\t{}\n",
+                    subject.class.as_str(),
+                    subject.name,
+                    subject.sha256
+                )
+            })
+            .collect::<String>();
+        Some(digest(lines.as_bytes()))
     }
 
     pub(crate) fn authorized_channels(&self) -> Vec<Channel> {

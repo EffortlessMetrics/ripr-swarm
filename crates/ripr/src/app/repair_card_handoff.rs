@@ -2264,6 +2264,7 @@ pub(crate) mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         };
         if witness_from_findings(
             std::slice::from_ref(&finding),
@@ -2361,6 +2362,7 @@ pub(crate) mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 

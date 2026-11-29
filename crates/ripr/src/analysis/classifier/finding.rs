@@ -533,6 +533,7 @@ pub(in crate::analysis) fn build_finding_with_origins(
         // evidence; this constructor has none, so the disposition stays the
         // explicit unknown (#3280).
         source_currentness: crate::domain::SourceCurrentness::UnresolvedSubject,
+        base_line: None,
     };
     crate::analysis::classify::withhold_configured_error_projection_gap(&mut finding, context);
     crate::analysis::classify::RefCellCounter::withhold_observer_dispatch_gap(

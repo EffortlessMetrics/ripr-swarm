@@ -3903,6 +3903,9 @@ tests = [
   "crates/ripr-contract/src/config/typescript/tests.rs::excluded_and_generated_source_does_not_enable_detection",
   "crates/ripr/src/analysis/seam_cache.rs::tests::typescript_detection_inputs_change_cache_identity",
   "crates/ripr/src/lsp/backend.rs::workspace_input_tests::typescript_detection_inputs_classify_like_the_detector",
+  "crates/ripr/src/lsp/backend.rs::workspace_input_tests::nested_package_inputs_classify_like_the_detector",
+  "crates/ripr-contract/src/config/typescript/tests.rs::nested_detection_inputs_classify_like_the_detector",
+  "crates/ripr-contract/src/config/typescript/tests.rs::each_nested_detection_input_alone_selects_the_adapter",
   "crates/ripr/src/lsp/backend.rs::workspace_input_tests::dynamic_watchers_cover_the_canonical_detection_input_set",
   "crates/ripr/src/lsp/tests.rs::watched_typescript_inputs_reload_config_and_refresh_analysis",
   "crates/ripr-contract/src/domain/confidence_basis/tests.rs::distinct_evidence_gets_distinct_basis_for_the_same_class",
@@ -9168,6 +9171,11 @@ tests = [
   "crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_uses_conservative_static_language",
   "crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_counts_linked_related_tests",
   "crates/ripr/src/output/human.rs::tests::digest_related_test_line_names_matched_rows_not_tests",
+  "crates/ripr/src/output/human/no_path_note.rs::tests::name_or_location_matches_are_not_called_statically_linked",
+  "crates/ripr/src/output/human/no_path_note.rs::tests::one_row_without_the_typed_miss_keeps_the_neutral_count",
+  "crates/ripr/src/output/human/no_path_note.rs::tests::direct_owner_call_keeps_the_linked_count",
+  "crates/ripr/src/output/human/no_path_note.rs::tests::a_packed_away_row_keeps_the_neutral_count",
+  "crates/ripr/src/output/human/no_path_note.rs::tests::no_related_test_keeps_the_zero_count",
   "crates/ripr/src/output/human.rs::tests::no_path_note_names_python_tests_when_present",
   "crates/ripr/src/output/human.rs::tests::no_path_note_omits_python_sentence_without_the_discriminating_facts",
   "crates/ripr/src/analysis/workspace/discover.rs::tests::discover_python_test_files_counts_and_skips_ignored_dirs",
@@ -9182,6 +9190,7 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/output/human.rs",
+  "crates/ripr/src/output/human/no_path_note.rs",
   "crates/ripr/src/output/human/sections.rs",
   "crates/ripr/src/analysis/workspace/discover.rs",
   "crates/ripr/src/app/check.rs"
@@ -13337,6 +13346,13 @@ tests = [
   "crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::moved_expression_resolves_moved_or_renamed",
   "crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::added_probe_keeps_new_side_line_and_resolves_candidate_current",
   "crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::resolver_stays_unresolved_without_diff_evidence",
+  "crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::removed_probe_base_line_is_the_old_file_line",
+  "crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::base_line_is_withheld_when_it_cannot_be_singled_out",
+  "crates/ripr/src/output/human/triage/removal_action.rs::tests::base_line_is_omitted_when_absent_and_reads_back",
+  "crates/ripr/tests/cli_smoke/removed_base_line.rs::rust_removed_statements_report_their_old_lines",
+  "crates/ripr/tests/cli_smoke/removed_base_line.rs::rust_identical_removed_statements_withhold_the_old_line",
+  "crates/ripr/tests/cli_smoke/removed_base_line.rs::python_removed_statements_report_their_old_lines",
+  "crates/ripr/tests/cli_smoke/removed_base_line.rs::typescript_removed_statements_report_their_old_lines",
   "crates/ripr/src/analysis/language/perl/tests.rs::perl_finding_is_candidate_current_only_for_an_observed_changed_line",
   "crates/ripr/src/analysis/language/perl/tests.rs::perl_finding_through_a_symlink_out_of_the_root_stays_unresolved",
   "crates/ripr/src/analysis/language/perl/tests.rs::perl_changed_file_count_ignores_packet_changes_in_untouched_files",
@@ -13350,11 +13366,15 @@ code = [
   "crates/ripr/src/analysis/probes/diff.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
   "crates/ripr/src/analysis/language/perl/mod.rs",
+  "crates/ripr/src/analysis/language/python/deleted_lines.rs",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines.rs",
   "crates/ripr/src/output/json/report.rs",
+  "crates/ripr/src/output/human/triage/removal_action.rs",
 ]
 outputs = [
   "docs/OUTPUT_SCHEMA.md",
   "policy/output_contracts.txt",
+  "schemas/ripr/check.schema.json",
 ]
 metrics = [
   "unit_test_pass_rate",
