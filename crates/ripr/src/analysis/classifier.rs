@@ -342,10 +342,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     // `cfg` twin instead, only for a probe that edge would read. The #13037
     // bare-name tail sink reads only the new-side owner too, so it asks the
     // same question.
-    context.bare_name_tail =
+    let bare_name_tail =
         owner_fn.is_some_and(|owner| super::classify::returns_bare_name_tail(probe, owner));
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
-        (super::classify::changes_constant_owner_tail(probe, owner) || context.bare_name_tail)
+        (super::classify::changes_constant_owner_tail(probe, owner) || bare_name_tail)
             && find_file_facts(index, &owner.file).is_none_or(|facts| {
                 crate::analysis::diff::owner_may_be_swapped(
                     facts.source.as_ref(),
@@ -424,6 +424,14 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    context.bare_name_tail_unpaired = bare_name_tail
+        && context.owner_sole_change.is_none()
+        && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+            changed
+                .removed_lines
+                .iter()
+                .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
+        });
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,

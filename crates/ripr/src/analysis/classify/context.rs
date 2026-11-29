@@ -108,10 +108,13 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
-    /// ([`super::returns_bare_name_tail`]). That rule reads only the new-side
-    /// owner, so propagation credit also needs the tail line to be the
-    /// owner's only change ([`Self::owner_sole_change`]).
-    pub bare_name_tail: bool,
+    /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
+    /// the owner without the tail line being the owner's only change
+    /// ([`Self::owner_sole_change`]). That rule reads only the new-side
+    /// owner, so an old owner that held more (a deleted early return) may
+    /// have returned the pinned value too; no direct return completes. A new
+    /// owner (nothing removed inside it) has no old return to agree with.
+    pub bare_name_tail_unpaired: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -155,7 +158,7 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
-            bare_name_tail: false,
+            bare_name_tail_unpaired: false,
         }
     }
 

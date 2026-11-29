@@ -384,11 +384,12 @@ classifier therefore asks the shared owner's gate decision
 produces (`returns_bare_name_tail`), as it does for the constant tail: when a
 `cfg` gate on the owner, its items, file or module chain, or a same-path
 twin may answer the name, propagation stays unknown (`cfg_gated_owner`).
-For the same reason the direct return completes only when the tail line is
-the owner's only change (`owner_sole_change`): an old owner that held more,
-such as an early return the diff deletes beside the tail, may have returned
-the pinned value too, so propagation stays unknown
-(`bare_name_tail_unpaired`). A prefix `-`/`!` deleted from the name stays
+For the same reason, when the diff removes lines inside the owner and the
+tail line is not the owner's only change (`owner_sole_change`), the direct
+return does not complete: an old owner that held more, such as an early
+return the diff deletes beside the tail, may have returned the pinned value
+too, so propagation stays unknown (`bare_name_tail_unpaired`). A new owner,
+with nothing removed inside it, has no old return to agree with. A prefix `-`/`!` deleted from the name stays
 with the #14815 unary-tail reader.
 A trailing comment on the tail (`amount /* unchanged */`) is not part of the
 probe's expression, so the sink and the token refusal below read the same

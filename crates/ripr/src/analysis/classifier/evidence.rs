@@ -875,10 +875,10 @@ impl ClassifiedProbeEvidence {
         // run instead (the shared owner's gate decision). No direct-return
         // edge on it completes, whichever witness proposed one.
         // #13037: the bare-name tail sink reads only the new-side owner too,
-        // so its direct return completes only when the tail line is the
-        // owner's only change; an old owner that held more (a deleted early
-        // return) may have returned the same value.
-        let bare_tail_unpaired = context.bare_name_tail && context.owner_sole_change.is_none();
+        // so its direct return does not complete when the diff removes more
+        // of the owner than the tail line; an old owner that held more (a
+        // deleted early return) may have returned the same value.
+        let bare_tail_unpaired = context.bare_name_tail_unpaired;
         let propagation_witness =
             propagation_witness.filter(|_| !context.owner_may_be_swapped && !bare_tail_unpaired);
         let valid_witness = propagation_witness

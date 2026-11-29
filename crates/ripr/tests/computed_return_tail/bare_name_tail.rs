@@ -391,7 +391,11 @@ fn a_bare_tail_whose_owner_lost_an_early_return_is_not_credited() -> Result<(), 
     let found = TempRepo::with_patch(source, &test_fn(body), patch)?.return_finding(2, "a")?;
     assert_ne!(found.class, ExposureClass::Exposed, "{found:?}");
     assert!(
-        found.ripr.propagate.summary.contains("bare_name_tail_unpaired"),
+        found
+            .ripr
+            .propagate
+            .summary
+            .contains("bare_name_tail_unpaired"),
         "{:?}",
         found.ripr.propagate
     );
