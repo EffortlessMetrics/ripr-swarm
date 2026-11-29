@@ -77,7 +77,8 @@ a later same-account `COMMENT`, including a source-only follow-up marked
 `REVIEW_INCOMPLETE`, can replace the earlier positive attestation and refuse
 qualification. Positive-intent narrative does the same when it is substantive
 and is not an accepted first-line carrier: prose such as `FINAL REVIEW:
-READY TO ENQUEUE` or `Verdict: REVIEW_READY` is not admission evidence. Empty
+READY TO ENQUEUE` is not admission evidence, and `Verdict: REVIEW_READY` is a
+negative non-`APPROVE` verdict rather than neutral prose. Empty
 or recognized chatter and a malformed-marker body scored neutral add no
 statement; other substantive bodies supersede fail-closed. Use Conversation
 comments for additional evidence that does not change the source judgment, or

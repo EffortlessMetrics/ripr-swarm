@@ -306,7 +306,8 @@ and it parses review bodies
   substantive review per login. A later substantive review supersedes an
   earlier admitting one on the same head even when it is positive-intent
   narrative such as `FINAL REVIEW: READY TO ENQUEUE` or `Verdict:
-  REVIEW_READY`: neither is an accepted first-line carrier. Empty or
+  REVIEW_READY`: neither is an accepted first-line carrier, and the verdict's
+  non-`APPROVE` value is a negative statement rather than neutral prose. Empty or
   recognized chatter and a malformed-marker body scored neutral add no
   statement; any other substantive body does, fail-closed. Post follow-up
   evidence as a Conversation comment, or post a plain marker review after it.

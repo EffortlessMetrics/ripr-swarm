@@ -64,7 +64,8 @@ Every agent session posts as the same login, and admission selects the latest
 substantive native review per login. A later substantive `COMMENT` review
 supersedes the earlier marker fail-closed, even when it is positive-intent
 narrative such as `FINAL REVIEW: READY TO ENQUEUE` or `Verdict: REVIEW_READY`:
-neither is an accepted first-line carrier. Empty or recognized chatter and a
+neither is an accepted first-line carrier, and the verdict's non-`APPROVE`
+value is a negative statement rather than neutral prose. Empty or recognized chatter and a
 malformed-marker body scored neutral add no statement. Post follow-up evidence
 as a Conversation comment, or post a fresh plain marker after it. When
 readiness is withdrawn, use a valid negative exit such as `REPAIR_REQUIRED`,

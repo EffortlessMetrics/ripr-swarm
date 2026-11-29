@@ -132,11 +132,13 @@ and a non-positive state token, also states it (`VERDICT: REPAIR_REQUIRED`,
 value under a label (`- **Status:** REVIEW_READY`) is narration, not a refusal.
 A COMMENT whose first line is `VERDICT: APPROVE <full 40-character head SHA>` at
 column zero, with the SHA equal to that review's head and only a blocker-free tail
-after it, is the same attestation in verdict form, and `VERDICT: BLOCK` /
-`VERDICT: BLOCKED <sha>` on that first line is a negative statement; every other
-`VERDICT:` prose is neutral (#8157). This keeps an
-automated verdict review from superseding an earlier marker from the same login as
-neutral chatter.
+after it, is the same attestation in verdict form. `VERDICT: BLOCK` /
+`VERDICT: BLOCKED <sha>` on that first line is a negative statement, as is a
+`Verdict` field whose value is not `APPROVE`-led (`Verdict: REVIEW_READY`
+therefore refuses instead of attesting). An `APPROVE`-led malformed value is
+neutral unless its remainder contradicts or negates approval (#8157, #14592,
+#14603). The malformed-`APPROVE` neutrality keeps an automated verdict review
+from superseding an earlier marker merely because its tail is explanatory.
 A state word inside prose, such as a backticked quotation of a marker or "the earlier
 review is superseded", is narration and is not read, because that scan ejected fully
 green queue entries after the whole run (#11566). The PR author can still
