@@ -1,0 +1,241 @@
+//! `prepare-tag`: gathers the observations and hands them to the pure
+//! decision (ripr#1652).
+//!
+//! Neither command decides anything. The record verdict belongs to
+//! `release_authorization_record`, the consumption state to
+//! `release_authorization_consumption`, and the outcome to `prepare_tag` and
+//! `verify_event`.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value as Json;
+
+use super::authorizer_policy::{AuthorizerPolicy, POLICY_PATH};
+use super::github_reader::{FixtureReader, LiveReader, RecordReader};
+use super::release_authorization_consumption::{Consumption, RemoteTag, state_of};
+use super::release_authorization_event::{Envelope, Outcome};
+use super::release_authorization_packet::{EventKind, Packet};
+use super::release_authorization_record::{Bindings, Locator, Receipt, verify};
+use super::release_authorization_tag::{
+    Git, PreEvent, PushResult, prepare_tag as decide_tag, tag_object_bytes,
+};
+use super::{DEFAULT_OUT, Flags, parse_plain_u64, read_bounded};
+
+const RECORD_FLAGS: [&str; 7] = [
+    "--repository",
+    "--issue",
+    "--comment",
+    "--expected-body-sha256",
+    "--bindings",
+    "--fixture",
+    "--out",
+];
+
+fn number(flags: &Flags<'_>, flag: &str) -> Result<u64, String> {
+    parse_plain_u64(flags.required(flag)?)
+        .ok_or_else(|| format!("`{flag}` must be a positive integer"))
+}
+
+/// The durable side of either command: the re-fetched record verdict, the
+/// envelope and tag object it derives, and the consumption state.
+struct Durable {
+    policy: AuthorizerPolicy,
+    receipt: Receipt,
+    envelope: Option<Envelope>,
+    tag_bytes: Option<Vec<u8>>,
+    expected_tag_object: Option<String>,
+    remote: RemoteTag,
+    remote_bound: Result<bool, String>,
+    consumption: Consumption,
+}
+
+impl Durable {
+    fn packet(&self) -> Option<&Packet> {
+        self.receipt.packet()
+    }
+}
+
+fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String> {
+    let policy_text =
+        std::fs::read_to_string(POLICY_PATH).map_err(|e| format!("read {POLICY_PATH}: {e}"))?;
+    let policy = AuthorizerPolicy::parse(&policy_text)?;
+    let locator = Locator {
+        repository_id: policy.repository_id,
+        repository_name: flags.required("--repository")?.to_string(),
+        issue: number(flags, "--issue")?,
+        comment_id: number(flags, "--comment")?,
+        body_sha256: flags.required("--expected-body-sha256")?.to_string(),
+    };
+    let bindings = Bindings::parse(&read_bounded(flags.required("--bindings")?)?)?;
+    let reader: Box<dyn RecordReader> = match flags.get("--fixture") {
+        Some(dir) => Box::new(FixtureReader::new(Path::new(dir))),
+        None => Box::new(LiveReader::new()),
+    };
+    let clock = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
+    };
+    let receipt = verify(reader.as_ref(), &policy, &locator, &bindings, &clock);
+
+    let mut out = Durable {
+        policy,
+        receipt,
+        envelope: None,
+        tag_bytes: None,
+        expected_tag_object: None,
+        remote: RemoteTag::NotTagBacked,
+        remote_bound: Ok(false),
+        consumption: Consumption::unread("the record is not a live authorization"),
+    };
+    let Some(packet) = out.receipt.packet().cloned() else {
+        return Ok(out);
+    };
+    let envelope = Envelope::derive(&packet, &locator)?;
+    if packet.event_kind == EventKind::AnnotatedTagPush {
+        let bytes = tag_object_bytes(&packet, &envelope)?;
+        out.expected_tag_object = Some(git.hash_tag(&bytes, false)?);
+        out.tag_bytes = Some(bytes);
+        // No remote read or push is addressed anywhere but the packet's
+        // repository.
+        out.remote_bound = git.remote_is(remote, &packet.repository_name);
+        out.remote = match out.remote_bound {
+            Ok(true) => git.remote_tag(remote, packet.event_ref.as_deref().unwrap_or_default()),
+            _ => RemoteTag::Unavailable("the remote is not the packet's repository".into()),
+        };
+    }
+    let index = reader.issue_comments(&locator.repository_name, packet.record_issue);
+    out.consumption = state_of(
+        index.as_deref(),
+        &out.policy,
+        &packet,
+        out.expected_tag_object.as_deref(),
+        &out.remote,
+    );
+    out.envelope = Some(envelope);
+    Ok(out)
+}
+
+fn finish(
+    out: &Path,
+    name: &str,
+    value: &Json,
+    outcome: Outcome,
+    live: bool,
+) -> Result<(), String> {
+    let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    text.push('\n');
+    crate::write_report_in(out, name, &text)?;
+    println!("Wrote {}/{name}", out.display());
+    println!("outcome: {}", value["outcome"].as_str().unwrap_or_default());
+    match outcome {
+        Outcome::Admitted | Outcome::VerifyOnly if live => Ok(()),
+        Outcome::Admitted | Outcome::VerifyOnly => {
+            Err("a saved-fixture replay is never live authority".to_string())
+        }
+        Outcome::Rejected | Outcome::Unavailable => Err(format!(
+            "not admitted: {}",
+            value["reasons"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )),
+    }
+}
+
+/// Whether this invocation may push. A replay is never authority, and a
+/// workflow run must not create the tag whose push is meant to trigger it.
+pub(super) fn push_requested(
+    value: Option<&str>,
+    fixture: bool,
+    workflow_run: bool,
+) -> Result<bool, String> {
+    match value {
+        None => Ok(false),
+        Some("exact-tag") if fixture => {
+            Err("`--push` cannot be combined with a `--fixture` replay".to_string())
+        }
+        Some("exact-tag") if workflow_run => Err(
+            "`--push` is refused inside a CI or workflow run: the release workflow \
+             must not create the tag whose push triggers it"
+                .to_string(),
+        ),
+        Some("exact-tag") => Ok(true),
+        Some(_) => Err("`--push` takes exactly the value `exact-tag`".to_string()),
+    }
+}
+
+pub(super) fn prepare_tag(args: &[String]) -> Result<(), String> {
+    let mut known = RECORD_FLAGS.to_vec();
+    known.extend(["--remote", "--executor-id", "--push"]);
+    let flags = Flags::parse(args, &known)?;
+    let push = push_requested(
+        flags.get("--push"),
+        flags.get("--fixture").is_some(),
+        std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some(),
+    )?;
+    let remote = flags.required("--remote")?;
+    let executor_id = number(&flags, "--executor-id")?;
+    let git = Git::new(Path::new("."));
+    let seen = durable(&flags, &git, remote)?;
+    let packet = seen.packet();
+    let candidate_tree = match packet {
+        Some(packet) => git.tree_of(&packet.source_commit),
+        None => Ok(None),
+    };
+    let observed = PreEvent {
+        packet,
+        record_receipt_id: seen.receipt.receipt_id(),
+        record_disposition: seen.receipt.disposition.as_str(),
+        record_admits: seen.receipt.admits(),
+        envelope: seen.envelope.as_ref(),
+        expected_tag_object: seen.expected_tag_object.as_deref(),
+        remote_bound: seen.remote_bound.clone(),
+        checkout_clean: git.worktree_clean(),
+        checkout_head: git.head(),
+        candidate_tree,
+        executor_id,
+        consumption: &seen.consumption,
+        remote: &seen.remote,
+    };
+    // The tag object is written to the local store only on the way to the
+    // one push, and only if the hash of what was written is the planned id.
+    let pusher = |oid: &str, full_ref: &str| match &seen.tag_bytes {
+        Some(bytes) => match git.hash_tag(bytes, true) {
+            // A push that did not report success may still have landed.
+            Ok(written) if written == oid => match git.push_exact(remote, oid, full_ref) {
+                PushResult::Refused(reason) => match git.remote_tag(remote, full_ref) {
+                    RemoteTag::Present(seen) if seen == oid => PushResult::AlreadyExact,
+                    RemoteTag::Absent => PushResult::Refused(reason),
+                    _ => PushResult::Refused(format!("{reason}; the ref could not be re-read")),
+                },
+                done => done,
+            },
+            Ok(_) => PushResult::Refused("the written tag object is not the planned one".into()),
+            Err(error) => PushResult::Refused(error),
+        },
+        None => PushResult::Refused("no tag object was derived".to_string()),
+    };
+    // The receipt of a push must be writable before anything is pushed.
+    let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let receipt = decide_tag(&observed, push.then_some(&pusher));
+    println!(
+        "{}",
+        if receipt.pushed {
+            "Pushed exactly one tag with a no-force refspec."
+        } else {
+            "This run created no tag; the receipt states what the remote holds."
+        }
+    );
+    finish(
+        &out,
+        "pre-event-receipt.json",
+        &receipt.value,
+        receipt.outcome,
+        seen.receipt.live,
+    )
+}

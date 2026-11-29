@@ -70,6 +70,8 @@ mod diff_selection;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/discarded_matches.rs"]
 mod discarded_matches;
+#[path = "cli_smoke/removed_base_line.rs"]
+mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names
 // adapters compiled into this build.
 #[cfg(all(feature = "lang-rust", feature = "lang-python"))]
