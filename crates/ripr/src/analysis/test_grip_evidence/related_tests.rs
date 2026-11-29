@@ -943,12 +943,9 @@ pub(super) fn match_import_path_affinity(
             .tests
             .get(*test_index)
             .is_some_and(|indexed| match &qualifiers {
-                Some(qualifiers) => test_names_associated_owner_compact(
-                    indexed,
-                    &owner.name,
-                    qualifiers,
-                    owner.function.map(|function| function.file.as_path()),
-                ),
+                Some(qualifiers) => {
+                    test_names_associated_owner_compact(indexed, &owner.name, qualifiers)
+                }
                 None => test_imports_owner_compact(indexed, &owner.name),
             })
         {
@@ -1418,8 +1415,9 @@ pub(super) fn test_imports_owner_compact(test: &CompactTest<'_>, owner_name: &st
 /// Import-path affinity for an owner inside an impl (#16523). `::name` alone
 /// names no type: every test that calls any `X::new(..)` spells `::new`. The
 /// line that spells `::name` must also name one of `qualifiers` (the owner's
-/// self type or trait), or `Self` when the test sits in the owner's file. A
-/// `use` line cannot import an associated function, so it does not count.
+/// self type or trait). A `use` line cannot import an associated function,
+/// so it does not count, and a `#[test]` function is never inside an impl,
+/// so `Self::name` cannot name the owner from a test body.
 ///
 /// Line-level, like the rule it narrows: `Other::new(Owner::default())`
 /// still relates, and a call through a renamed import (`use a::Owner as Z;
@@ -1428,19 +1426,14 @@ pub(super) fn test_names_associated_owner_compact(
     test: &CompactTest<'_>,
     owner_name: &str,
     qualifiers: &[String],
-    owner_file: Option<&Path>,
 ) -> bool {
     if owner_name.is_empty() {
         return false;
     }
     let qualified = format!("::{owner_name}");
-    let same_file = owner_file.is_some_and(|file| file == test.test.file.as_path());
     test.code_lines.iter().any(|code| {
         code.contains(&qualified)
-            && identifier_words(code).any(|word| {
-                qualifiers.iter().any(|qualifier| qualifier == word)
-                    || (same_file && word == "Self")
-            })
+            && identifier_words(code).any(|word| qualifiers.iter().any(|q| q == word))
     })
 }
 

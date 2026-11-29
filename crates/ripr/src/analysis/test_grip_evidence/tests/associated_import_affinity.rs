@@ -82,22 +82,3 @@ fn a_free_owner_keeps_the_module_path_rule() -> Result<(), String> {
     assert_eq!(related, ["free_path"]);
     Ok(())
 }
-
-#[test]
-fn self_names_the_owner_type_only_in_the_owner_file() -> Result<(), String> {
-    let inline = "pub struct Alpha(pub i32);\n\
-        impl Alpha { pub fn new(seed: i32) -> Self { if seed > 3 { Alpha(seed) } else { Alpha(0) } } }\n\
-        #[cfg(test)] mod tests {\n\
-        #[test] fn through_self() { let make = Self::new; assert_eq!(1, 1); }\n\
-        }\n";
-    let index = index_from_files(&[
-        (PathBuf::from("src/types.rs"), inline),
-        (
-            PathBuf::from("tests/elsewhere.rs"),
-            "#[test] fn foreign_self() { let make = Self::new; assert_eq!(1, 1); }\n",
-        ),
-    ])?;
-    let related = import_related(&index, "src/types.rs", "impl Alpha::new")?;
-    assert_eq!(related, ["through_self"]);
-    Ok(())
-}
