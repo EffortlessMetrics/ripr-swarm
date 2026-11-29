@@ -1519,6 +1519,15 @@ impl {header} for Own {{
             body("Display")
         ),
         body("Display"),
+        // A disabled import binds nothing; the glob supplies the trait.
+        format!(
+            "#[cfg(any())]\nuse std::fmt::Display;\nmod custom;\nuse custom::*;\n{}",
+            body("Display")
+        ),
+        format!(
+            "#[cfg_attr(any(), allow(unused))]\n#[cfg(any())]\nuse std::fmt;\nmod custom;\nuse custom::*;\n{}",
+            body("fmt::Display")
+        ),
         // `fmt` supplied only by a glob may be a user module.
         format!("mod custom;\nuse custom::*;\n{}", body("fmt::Display")),
         format!(
@@ -1568,6 +1577,11 @@ impl {header} for Own {{
         format!("extern crate std;\n{}", body("std::fmt::Display")),
         format!("use std::fmt::{{self, Display}};\n{}", body("Display")),
         format!("use ::std::fmt::Display;\n{}", body("Display")),
+        // A non-cfg attribute does not gate the import.
+        format!(
+            "#[allow(unused_imports)]\nuse std::fmt::Display;\n{}",
+            body("Display")
+        ),
         // The impl's own module imports the real trait.
         format!(
             "mod inner {{ use std::fmt::Display;\n{}\n#[cfg(test)]\nmod tests {{}} }}",

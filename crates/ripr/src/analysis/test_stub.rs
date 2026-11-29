@@ -1536,13 +1536,13 @@ fn crate_public_const_declared(source: &str, name: &str) -> bool {
         .filter_map(ast::Const::cast)
         .any(|constant| {
             crate_root_pub_visibility(constant.syntax())
-                && !const_has_cfg_gate(&constant)
+                && !has_cfg_gate(&constant)
                 && constant.name().is_some_and(|bound| bound.text() == name)
         })
 }
 
-fn const_has_cfg_gate(constant: &ast::Const) -> bool {
-    ast::HasAttrs::attrs(constant).any(|attr| {
+fn has_cfg_gate(item: &impl ast::HasAttrs) -> bool {
+    item.attrs().any(|attr| {
         let text = attr
             .syntax()
             .text()
@@ -2409,7 +2409,8 @@ fn scope_imports_std_fmt(scope: &[ast::UseTree]) -> bool {
 
 /// The leaf `use` trees declared directly in the module that holds the impl
 /// at `offset` (the file root for a top-level impl): the imports that can
-/// bind a name in that impl's header. `None` when no impl holds `offset`.
+/// bind a name in that impl's header. `None` when no impl holds `offset` or
+/// any of those imports is cfg-gated.
 fn impl_scope_uses(root: &ast::SourceFile, offset: usize) -> Option<Vec<ast::UseTree>> {
     use ra_ap_syntax::ast::HasModuleItem;
     let offset = ra_ap_syntax::TextSize::try_from(offset).ok()?;
@@ -2423,13 +2424,22 @@ fn impl_scope_uses(root: &ast::SourceFile, offset: usize) -> Option<Vec<ast::Use
         Some(module) => module.item_list()?.items().collect(),
         None => root.items().collect(),
     };
+    let imports: Vec<ast::Use> = items
+        .into_iter()
+        .filter_map(|item| match item {
+            ast::Item::Use(import) => Some(import),
+            _ => None,
+        })
+        .collect();
+    // A cfg-gated import binds its name only in some builds, and which one a
+    // plain `cargo test` sees is not known here: refuse rather than guess.
+    if imports.iter().any(has_cfg_gate) {
+        return None;
+    }
     Some(
-        items
+        imports
             .into_iter()
-            .filter_map(|item| match item {
-                ast::Item::Use(import) => import.use_tree(),
-                _ => None,
-            })
+            .filter_map(|import| import.use_tree())
             .flat_map(|tree| {
                 tree.syntax()
                     .descendants()
