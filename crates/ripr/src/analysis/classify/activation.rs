@@ -7240,13 +7240,20 @@ fn owner_result_field_read(
     })
 }
 
-/// Whether the latest `let receiver = ..` before the one occurrence of
-/// `assertion` in `body` binds from `owner_call` and is not `mut`. A
-/// `let mut` binding refuses: a reassignment (`p = Point { .. }`), a
-/// `std::mem::replace(&mut p, ..)` or a `&mut self` method can replace the
-/// owner's result without a `let` or a field write, and nothing here tracks
-/// those, so the short-field read fails closed instead. Comments and
-/// strings are masked.
+/// Whether `receiver` still holds the owner's result where the one
+/// occurrence of `assertion` in `body` reads it. Fails closed on anything it
+/// cannot follow; comments and strings are masked:
+///
+/// - the latest `let receiver[: T] = ..` before the assertion must not be
+///   `mut` (a reassignment, `std::mem::replace(&mut p, ..)` or a `&mut self`
+///   method can replace the value without a `let` or a field write);
+/// - its initializer must be exactly the owner call, optionally path
+///   qualified and followed by `?` (`if c { owner(..) } else { .. }` or
+///   `owner(..).other()` may hold another value);
+/// - between that `let` and the assertion, every mention of `receiver` must
+///   be a `receiver.` access: a `for receiver in`, a pattern
+///   `let (receiver, _)`, a closure or match-arm binding of the name shadows
+///   it.
 fn latest_binding_is_owner_call(
     body: &str,
     assertion: &str,
@@ -7258,7 +7265,8 @@ fn latest_binding_is_owner_call(
         return false;
     };
     let masked = crate::analysis::extract::mask_comments_and_strings(&body[..at]);
-    let mut latest = None;
+    // (mutable, initializer, offset where the statement ends)
+    let mut latest: Option<(bool, &str, usize)> = None;
     for (start, _) in masked.match_indices("let ") {
         if masked[..start]
             .chars()
@@ -7279,9 +7287,65 @@ fn latest_binding_is_owner_call(
             continue;
         }
         let statement = after.split(';').next().unwrap_or_default();
-        latest = Some((mutable, statement.contains(owner_call)));
+        let statement_end = masked.len() - after.len() + statement.len();
+        let initializer = statement.split_once('=').map_or("", |(_, init)| init);
+        latest = Some((mutable, initializer, statement_end));
     }
-    latest == Some((false, true))
+    let Some((false, initializer, statement_end)) = latest else {
+        return false;
+    };
+    is_exact_owner_call(initializer, owner_call)
+        && only_field_accesses(&masked[statement_end..], receiver)
+}
+
+/// Whether `text` is one call `[path::]owner(..)`, optionally followed by
+/// `?`, and nothing else.
+fn is_exact_owner_call(text: &str, owner_call: &str) -> bool {
+    let text = text.trim();
+    let Some(call_at) = text.find(owner_call) else {
+        return false;
+    };
+    let path = &text[..call_at];
+    if !(path.is_empty()
+        || path.ends_with("::") && path.chars().all(|ch| ch == ':' || is_ident_char(ch)))
+    {
+        return false;
+    }
+    let open = call_at + owner_call.len() - 1;
+    let mut depth = 0_usize;
+    for (offset, byte) in text.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+                if depth == 0 {
+                    let tail = text[offset + 1..].trim();
+                    return tail.is_empty() || tail == "?";
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether every whole-word mention of `receiver` in `text` is followed by
+/// `.` (a field or method access on it) and not preceded by `.` or `::`.
+fn only_field_accesses(text: &str, receiver: &str) -> bool {
+    text.match_indices(receiver).all(|(start, _)| {
+        let before = &text[..start];
+        let after = &text[start + receiver.len()..];
+        if before.chars().next_back().is_some_and(is_ident_char)
+            || after.chars().next().is_some_and(is_ident_char)
+        {
+            return true;
+        }
+        let before = before.trim_end();
+        !before.ends_with('.') && !before.ends_with("::") && after.trim_start().starts_with('.')
+    })
 }
 
 /// Whether the owner's value of `field` no longer sits in `receiver` where
@@ -11944,6 +12008,33 @@ mod tests {
         ));
         assert!(!reads(
             "let mut p = origin_shift(3);",
+            "assert_eq!(p.y, 1);"
+        ));
+        // A later binding of the name other than a `let p =` shadows it, and
+        // an initializer that only mentions the owner call may hold another
+        // value.
+        assert!(!reads(
+            "let p = origin_shift(3);\nassert_eq!(p.x, 3);\nfor p in [Point { x: 0, y: 1 }] {",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let p = origin_shift(3);\nlet (p, _n) = (Point { x: 0, y: 1 }, 0);",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let p = if false { origin_shift(3) } else { Point { x: 0, y: 1 } };",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let p = origin_shift(3).mirrored();",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(reads(
+            "let p: Point = crate::origin_shift(3);",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(reads(
+            "let p = origin_shift(3);\nassert_eq!(p.x, 3);",
             "assert_eq!(p.y, 1);"
         ));
     }
