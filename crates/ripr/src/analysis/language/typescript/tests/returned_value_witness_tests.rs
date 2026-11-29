@@ -146,6 +146,19 @@ fn an_input_off_every_compared_literal_witnesses_nothing() -> Result<(), String>
         &test_source("  expect(discount(150)).toBe(130);"),
         true
     )?);
+    // A comparison inside a comment compares nothing: 6 gives 20 before and
+    // 25 after, and only the comment mentions it.
+    let commented = "  return years >= 5 ? 25 : 0 /* years === 6 */;";
+    let commented_owner =
+        format!("export function discount(years: number): number {{\n{commented}\n}}\n");
+    assert!(!separated_with(
+        "commented comparison",
+        &commented_owner,
+        "  return years >= 5 ? 20 : 0;",
+        commented,
+        &test_source("  expect(discount(6)).toBe(20);"),
+        true
+    )?);
     // The same edit read at the compared literal is witnessed.
     assert!(separated_with(
         "moved condition at the boundary",
@@ -202,6 +215,14 @@ fn an_owner_the_return_may_not_decide_witnesses_nothing() -> Result<(), String> 
         (
             "rebound parameter",
             "export function discount(years: number): number {\n  years = years + 1;\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n",
+        ),
+        (
+            "statement on the declaration line",
+            "export function discount(years: number): number { years += 1;\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n",
+        ),
+        (
+            "call before the return",
+            "export function discount(years: number): number {\n  audit();\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n",
         ),
         (
             "async",

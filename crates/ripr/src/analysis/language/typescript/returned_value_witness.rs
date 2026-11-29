@@ -20,8 +20,8 @@
 //! `amount > 100 ? 130 : amount`) separates the versions only through a
 //! changed arm value, which tells nothing about the predicate.
 //!
-//! Everything here fails closed: an asynchronous or generator owner, a
-//! statement before the return, a reassigned parameter, a non-literal or
+//! Everything here fails closed: an asynchronous or generator owner, any
+//! statement before the return (on the declaration line too), a reassigned parameter, a non-literal or
 //! non-scalar argument, an input off every compared literal, a wrapped or partial read of the result, a negated,
 //! loose, partial or asymmetric matcher, a shadowed owner name, a promise
 //! modifier, a fold of the `String`, `JSON` or `Math` globals, or any
@@ -71,7 +71,9 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
     else {
         return false;
     };
-    if !changed_return_runs_unconditionally(line, owner, workspace_root) {
+    if !changed_return_runs_unconditionally(line, owner, workspace_root)
+        || !changed_return_is_first_statement(line, owner, workspace_root)
+    {
         return false;
     }
     // The evaluator folds `String`, `JSON` and `Math` as the built-in
@@ -170,6 +172,33 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
     false
 }
 
+/// Whether the changed `return` is the owner's first statement: only
+/// whitespace and comments sit between the owner's opening brace and the
+/// changed line, so no earlier statement can throw, rebind a parameter or
+/// change what the return reads. A `{` in the signature (a default `{}` or an
+/// object type) leaves code after the first brace and refuses.
+fn changed_return_is_first_statement(
+    line: usize,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(lines) = owner_source_lines(owner, workspace_root) else {
+        return false;
+    };
+    let Some(changed) = line.checked_sub(owner.start_line) else {
+        return false;
+    };
+    let head = lines
+        .iter()
+        .take(changed)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    ts_mask_literals_and_comments(&head)
+        .split_once('{')
+        .is_some_and(|(_, prefix)| prefix.trim().is_empty())
+}
+
 /// Whether a comparison in one of `expressions` has a parameter on one side
 /// and, on the other, exactly the literal passed for that parameter. Only the
 /// operators `===`, `!==`, `==`, `!=`, `>=`, `<=`, `>` and `<` count; an
@@ -188,6 +217,10 @@ fn argument_at_compared_literal(
         .map(|(param, argument)| (param.trim(), argument.trim()))
         .collect();
     expressions.iter().any(|expression| {
+        // A comparison inside a comment compares nothing. Masking also blanks
+        // string contents, so a compared string literal never matches.
+        let masked = ts_mask_literals_and_comments(expression);
+        let expression = masked.as_str();
         let mut index = 0;
         while index < expression.len() {
             let Some(operator) = OPERATORS

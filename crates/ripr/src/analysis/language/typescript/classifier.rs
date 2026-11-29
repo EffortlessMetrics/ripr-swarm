@@ -2380,7 +2380,7 @@ fn ts_mask_lexically(
 /// from the text the owner was parsed from, so committed-history analysis
 /// sees the committed owner, not the worktree; the worktree file is the
 /// fallback when the owner carries no source.
-fn owner_source_lines(
+pub(crate) fn owner_source_lines(
     owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
 ) -> Option<Vec<String>> {
