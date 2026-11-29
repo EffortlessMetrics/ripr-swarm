@@ -9831,7 +9831,7 @@ fn a_root_glob_of_a_module_the_file_declares_is_not_a_foreign_glob() -> Result<(
         ),
         // An inline module's own imports are scoped to it, so a `pub use` inside
         // would reach the root through the glob unseen.
-        ("mod global {}\nuse global::*;\n", false),
+        ("mod global {}\nuse global::*;\n", true),
         (
             "mod global { pub use pretty_assertions::assert_eq; }\npub use global::*;\n",
             false,
@@ -10019,7 +10019,7 @@ fn a_root_glob_of_a_module_the_file_declares_is_not_a_foreign_glob() -> Result<(
         // Every other standard-root spelling keeps the standard-root rule,
         // which this widest context (no verified standard crate) refuses.
         ("use core::*;\n", false),
-        ("mod core {}\nuse core::*;\n", false),
+        ("mod core {}\nuse core::*;\n", true),
         ("mod core;\nuse ::core::*;\n", false),
         ("mod core;\nuse core::prelude::*;\n", false),
         ("mod core;\nuse core::{self, *};\n", false),
@@ -10048,10 +10048,15 @@ fn a_root_glob_of_a_module_the_file_declares_is_not_a_foreign_glob() -> Result<(
             local,
             "scan {source:?} reported {sites:?}"
         );
-        assert_eq!(
-            candidates.may_bind("vec"),
-            !local,
-            "candidates {source:?} gave {candidates:?}"
+        // The stored candidates are a stored over-approximation of this scan
+        // (#5363): they may name a bindable name the scan does not report,
+        // but a name they rule out must have no site. The inline proof
+        // certifies an inline module the file declares, and the candidate
+        // scan has no file inventory to apply it, so its answer stays the
+        // conservative one there.
+        assert!(
+            candidates.may_bind("vec") || sites.is_empty(),
+            "candidates {source:?} ruled out `vec` but the scan reported {sites:?}"
         );
     }
     Ok(())

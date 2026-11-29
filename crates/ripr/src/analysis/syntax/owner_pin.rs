@@ -10210,7 +10210,11 @@ mod root_inline_glob_tests {
         trusted_macro_binding_sites(
             source,
             &BTreeSet::new(),
-            &["assert_eq"],
+            // `vec`, not `assert_eq`: #16060 keeps a core prelude macro out
+            // of the foreign-glob sites, because a glob cannot rebind one.
+            // A probe on `assert_eq` could never observe the site this test
+            // is about.
+            &["vec"],
             &|_, _| false,
             &|_| false,
         )
@@ -10218,12 +10222,22 @@ mod root_inline_glob_tests {
         .any(|(_, site)| matches!(site.kind, MacroBindingKind::ForeignGlob(_)))
     }
 
+    /// A root glob of a module this file declares is not a foreign glob:
+    /// the sibling-module proof (#14031, RIPR-SPEC-0369) covers an out-of-line
+    /// module, and the inline proof covers an inline module whose body cannot
+    /// bind the root's tests. Every other shape keeps its foreign-glob site.
     #[test]
-    fn only_the_proven_inline_glob_site_is_removed() {
+    fn only_a_proven_root_glob_site_is_removed() {
         let safe = "mod unrelated { pub const OTHER:i32=1; }\nuse unrelated::*;\n#[test] fn checks() { assert_eq!(1,1); }\n";
         assert!(!has_foreign_glob(safe));
+        // The out-of-line sibling module is the file's own module: the glob
+        // reads that module's items, which the workspace scan reports at
+        // their own file.
+        assert!(
+            !has_foreign_glob("mod unrelated; use unrelated::*;"),
+            "a root glob of a module the file declares is not foreign"
+        );
         for source in [
-            "mod unrelated; use unrelated::*;",
             "mod unrelated { pub use external::assert_eq; } use unrelated::*;",
             "mod unrelated { mod nested { pub use external::assert_eq; } } use unrelated::*;",
             "mod unrelated { macro_rules! assert_eq { ($($t:tt)*) => {} } } use unrelated::*;",
@@ -10258,7 +10272,9 @@ mod root_inline_glob_tests {
         let sites = trusted_macro_binding_sites(
             mixed,
             &BTreeSet::new(),
-            &["assert_eq"],
+            // `vec` again: the case counts the surviving foreign glob, and a
+            // core prelude macro never carries one (#16060).
+            &["vec"],
             &|_, _| false,
             &|_| false,
         );
