@@ -316,11 +316,27 @@ fn discover_config_entry(root: &Path) -> Option<(PathBuf, bool)> {
         if config_entry_present(&path) {
             return Some((path, false));
         }
-        if is_repository_boundary(ancestor) {
+        if is_repository_boundary(ancestor) || is_unit_test_temp_root(ancestor) {
             break;
         }
     }
     None
+}
+
+/// Unit tests stage their roots under the process temp dir, which
+/// `.cargo/config.toml` places inside the checkout. The checkout's own
+/// `ripr.toml` is this repository's policy, not a fixture's, so in unit tests
+/// the temp dir bounds discovery the way the checkout's `.git` did before that
+/// file existed (#16130). Integration tests run the real binary and keep the
+/// product walk.
+#[cfg(test)]
+fn is_unit_test_temp_root(directory: &Path) -> bool {
+    std::fs::canonicalize(std::env::temp_dir()).is_ok_and(|temp| temp == directory)
+}
+
+#[cfg(not(test))]
+const fn is_unit_test_temp_root(_directory: &Path) -> bool {
+    false
 }
 
 /// The one refusal for a `ripr.toml` link that leaves its repository

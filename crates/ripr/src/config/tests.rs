@@ -3489,3 +3489,31 @@ fn inherited_language_policy_omits_only_uncompiled_languages() -> Result<(), Str
     );
     Ok(())
 }
+
+/// The temp dir bounds discovery in unit tests (#16130). This test is only
+/// discriminating when a `ripr.toml` sits above the temp dir, as the checkout
+/// root's does under the repository's `.cargo/config.toml`; elsewhere it
+/// still checks that a temp-rooted fixture sees no config.
+#[test]
+fn unit_test_temp_dir_bounds_config_discovery() -> Result<(), String> {
+    let temp = fs::canonicalize(std::env::temp_dir()).map_err(|error| error.to_string())?;
+    let root = temp.join(format!(
+        "ripr-config-temp-bound-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    fs::create_dir_all(root.join("member")).map_err(|error| error.to_string())?;
+    let found = discover_config_entry(&root.join("member"));
+    fs::write(root.join(CONFIG_FILE_NAME), "").map_err(|error| error.to_string())?;
+    let inner = discover_config_entry(&root.join("member"));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(found, None);
+    // Discovery inside the temp dir still walks to an ancestor file.
+    assert_eq!(inner, Some((root.join(CONFIG_FILE_NAME), false)));
+    assert!(!is_unit_test_temp_root(&root));
+    assert!(is_unit_test_temp_root(&temp));
+    Ok(())
+}
