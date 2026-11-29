@@ -385,7 +385,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    registration, an import-time call or a module-level instance); the
    owner, or a same-file function it calls, names an import of the file or
    contains an import statement, since a function of another module may
-   import the container inside its body; another production file imports
+   import the container inside its body, or calls, indexes or reads an
+   attribute of one of its parameters other than `self` or `cls` (a
+   callable the caller passes in, as in `return sink()`); another production file imports
    the module, a name from it, `*`, or a parent package with a plain
    `import src`; a conftest that declares a fixture or hook sits above any
    test; a related test uses a name it imports from any module other than

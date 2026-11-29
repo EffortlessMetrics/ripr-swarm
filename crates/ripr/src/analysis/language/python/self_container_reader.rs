@@ -40,7 +40,8 @@
 //! so it also needs: no method of the class hands `self` on, the file is
 //! not a package `__init__`, no module-level code or `def` header default
 //! names the owner, its class or a reader, the owner reaches no call into
-//! another module (whose functions may import the container lazily), no
+//! another module (whose functions may import the container lazily) and
+//! calls, indexes or reads no attribute of a parameter, no
 //! other production file imports the module (a plain import of
 //! a parent package counts), no conftest that declares a fixture or hook
 //! sits above any test, no related test uses a name it imports from any
@@ -316,7 +317,8 @@ pub(super) fn python_self_container_reader_gap(
         // A call into another module from the owner, or from a same-file
         // function it reaches, may read the container through an import
         // inside that module's functions, which no module-level import
-        // fact lists.
+        // fact lists. So may a callable or object the caller passes in
+        // (`return sink()`, `sink.flush()`).
         let mut reached = std::collections::BTreeSet::from([owner.name.as_str()]);
         loop {
             let more: Vec<&str> = functions
@@ -347,6 +349,11 @@ pub(super) fn python_self_container_reader_gap(
                             .imports
                             .iter()
                             .any(|import| mentions_identifier(text, &import.alias))
+                        || function
+                            .parameters
+                            .iter()
+                            .filter(|parameter| !matches!(parameter.name.as_str(), "self" | "cls"))
+                            .any(|parameter| uses_as_object(text, &parameter.name))
                 })
             });
         if module_code_names_them
@@ -702,6 +709,21 @@ fn calls_own_helper_method(body: &str) -> bool {
             && !name.starts_with("assert")
             && !name.starts_with("fail")
             && rest[name_len..].starts_with('(')
+    })
+}
+
+/// Whether `line` calls, indexes or reads an attribute of `name`
+/// (`name(..)`, `name.x`, `name[..]`), any of which runs code the caller
+/// chose.
+fn uses_as_object(line: &str, name: &str) -> bool {
+    let code = line.split('#').next().unwrap_or(line);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    code.match_indices(name).any(|(start, _)| {
+        let before = code[..start].chars().next_back();
+        let after = code[start + name.len()..].trim_start();
+        !before.is_some_and(|ch| is_word(ch) || ch == '.')
+            && !after.starts_with(is_word)
+            && (after.starts_with('(') || after.starts_with('.') || after.starts_with('['))
     })
 }
 

@@ -489,8 +489,9 @@ fn module_container_record_no_test_reads_is_weakly_exposed() -> Result<(), Strin
 /// Module-container shapes with a reader the gate cannot rule out keep the
 /// oracle verdict, including a helper module beside the tests, another
 /// production module reaching the container through `import src`,
-/// `sys.modules` or an import inside a function the owner calls, and a
-/// reader run by a `def` header default.
+/// `sys.modules` or an import inside a function the owner calls, a reader
+/// the test hands the owner as an argument, and a reader run by a `def`
+/// header default.
 #[test]
 fn module_container_hidden_reads_keep_the_oracle_verdict() -> Result<(), String> {
     let other_test = format!(
@@ -510,7 +511,16 @@ fn module_container_hidden_reads_keep_the_oracle_verdict() -> Result<(), String>
     let qa_helper_test =
         "from qa.helpers import recorded\n\n\ndef test_recorded():\n    assert recorded() == []\n";
     let lazy_reader = "def snapshot():\n    from src.clock import LOG\n\n    return list(LOG)\n";
-    let cases: [HiddenReadCase<'_>; 17] = [
+    let passes_reader = "from src.clock import tick\n\n\ndef snapshot():\n    from src.clock import LOG\n\n    return list(LOG)\n\n\ndef test_tick():\n    assert tick(1, 2, snapshot) == [3]\n";
+    let cases: [HiddenReadCase<'_>; 18] = [
+        (
+            "owner-calls-parameter",
+            MODULE_PY
+                .replace("def tick(hours, n):", "def tick(hours, n, sink):")
+                .replace("return hours + n", "return sink()"),
+            passes_reader.to_string(),
+            Vec::new(),
+        ),
         (
             "owner-calls-lazy-importer",
             format!(
