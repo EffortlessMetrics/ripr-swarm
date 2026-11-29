@@ -1,6 +1,7 @@
 //! Cargo-owned install artifact observations, carried by the existing handle.
 use super::qualified_command_with_environment;
 use crate::reports::release::candidate_harness::input::revalidate_retained_file;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -163,6 +164,7 @@ impl InstallProducer {
         package: &str,
         toolchain: InstallToolchain,
         installed_bytes: &[u8],
+        required_dependency_extractions: &BTreeMap<String, PathBuf>,
     ) -> Result<Self, String> {
         let manifest = extracted
             .join("Cargo.toml")
@@ -181,6 +183,26 @@ impl InstallProducer {
             message["reason"] == "build-finished" && message["success"] == true
         }) {
             return Err("Cargo install lacks terminal successful build-finished".to_string());
+        }
+        for (name, root) in required_dependency_extractions {
+            let expected_manifest = root.join("Cargo.toml").canonicalize().map_err(|error| {
+                format!("resolve extracted dependency manifest {name}: {error}")
+            })?;
+            let compiled = messages.iter().any(|message| {
+                if message["reason"] != "compiler-artifact" {
+                    return false;
+                }
+                message["manifest_path"]
+                    .as_str()
+                    .and_then(|path| Path::new(path).canonicalize().ok())
+                    .as_ref()
+                    == Some(&expected_manifest)
+            });
+            if !compiled {
+                return Err(format!(
+                    "packaged dependency {name} was not compiled from its extracted archive"
+                ));
+            }
         }
         let selected = messages
             .into_iter()
@@ -238,5 +260,117 @@ impl InstallProducer {
             installed_bytes,
             "selected compiler executable differs from installed bytes",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toolchain() -> InstallToolchain {
+        InstallToolchain {
+            rustc_command: "rustc".to_string(),
+            rustc_verbose_version: "rustc test".to_string(),
+            cargo_verbose_version: "cargo test".to_string(),
+            environment: Vec::new(),
+        }
+    }
+
+    fn artifact(manifest: &Path, executable: &Path, name: &str, kind: &str) -> serde_json::Value {
+        serde_json::json!({
+            "reason": "compiler-artifact",
+            "package_id": "ripr 0.11.0",
+            "manifest_path": manifest,
+            "target": {"kind": [kind], "name": name},
+            "profile": {"test": false},
+            "features": [],
+            "executable": executable,
+        })
+    }
+
+    #[test]
+    fn a_required_dependency_must_compile_from_its_extracted_archive() -> Result<(), String> {
+        let root =
+            std::env::temp_dir().join(format!("ripr-install-producer-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let result = dependency_artifact_test(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        result
+    }
+
+    fn dependency_artifact_test(root: &Path) -> Result<(), String> {
+        let io = |error: std::io::Error| error.to_string();
+        let extracted = root.join("extracted product");
+        let dependency = root.join("extracted contract");
+        let foreign = root.join("workspace sibling");
+        let target = root.join("owned target");
+        for directory in [&extracted, &dependency, &foreign, &target] {
+            std::fs::create_dir_all(directory).map_err(io)?;
+        }
+        for manifest in [
+            extracted.join("Cargo.toml"),
+            dependency.join("Cargo.toml"),
+            foreign.join("Cargo.toml"),
+        ] {
+            std::fs::write(manifest, "[package]\n").map_err(io)?;
+        }
+        let executable = target.join("ripr");
+        std::fs::write(&executable, b"installed bytes").map_err(io)?;
+        let finish = serde_json::json!({"reason": "build-finished", "success": true});
+        let encode = |artifacts: Vec<serde_json::Value>| {
+            artifacts
+                .into_iter()
+                .chain([finish.clone()])
+                .map(|message| message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into_bytes()
+        };
+        let mut required = BTreeMap::new();
+        required.insert("ripr-contract".to_string(), dependency.clone());
+        let substituted = encode(vec![
+            artifact(&extracted.join("Cargo.toml"), &executable, "ripr", "bin"),
+            artifact(
+                &foreign.join("Cargo.toml"),
+                &executable,
+                "ripr-contract",
+                "lib",
+            ),
+        ]);
+        let error = InstallProducer::from_output(
+            &substituted,
+            &extracted,
+            &target,
+            "ripr",
+            toolchain(),
+            b"installed bytes",
+            &required,
+        )
+        .err()
+        .ok_or("workspace-sibling dependency artifact accepted")?;
+        if !error.contains(
+            "packaged dependency ripr-contract was not compiled from its extracted archive",
+        ) {
+            return Err(format!("unexpected dependency provenance failure: {error}"));
+        }
+        let exact = encode(vec![
+            artifact(&extracted.join("Cargo.toml"), &executable, "ripr", "bin"),
+            artifact(
+                &dependency.join("Cargo.toml"),
+                &executable,
+                "ripr-contract",
+                "lib",
+            ),
+        ]);
+        InstallProducer::from_output(
+            &exact,
+            &extracted,
+            &target,
+            "ripr",
+            toolchain(),
+            b"installed bytes",
+            &required,
+        )?;
+        Ok(())
     }
 }

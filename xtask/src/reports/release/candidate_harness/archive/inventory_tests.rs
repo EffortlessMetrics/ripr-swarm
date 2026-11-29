@@ -256,14 +256,36 @@ fn a_staged_archive_with_strippable_source_left_unstripped_is_refused() -> Resul
 #[test]
 fn only_a_staged_package_is_allowed_dirty_and_path_dependencies_are_packaged() -> Result<(), String>
 {
-    let manifest = "[package]\nname = \"ripr\"\n\n[dependencies]\nripr-contract = { path = \"../ripr-contract\", version = \"=0.11.0\" }\nserde = \"1\"\n\n[target.'cfg(unix)'.build-dependencies]\nhelper = { package = \"ripr-helper\", path = \"../helper\" }\n\n[dev-dependencies]\nfixture = { path = \"../fixture\" }\n";
-    let packages = packages_of_manifest(manifest.as_bytes(), "ripr")?;
-    if packages != ["ripr", "ripr-contract", "ripr-helper"] {
+    let manifest = "[package]\nname = \"ripr\"\n\n[dependencies]\nripr-contract = { path = \"../ripr-contract\", version = \"=0.11.0\" }\nserde = \"1\"\n\n[target.'cfg(unix)'.build-dependencies]\nhelper = { package = \"ripr-helper\", path = \"../helper\", version = \"=0.11.0\" }\n\n[dev-dependencies]\nfixture = { path = \"../fixture\" }\n";
+    let packages = packages_of_manifest(manifest.as_bytes(), "ripr", "crates/ripr/", "0.11.0")?;
+    let names = packages
+        .iter()
+        .map(|package| package.name.as_str())
+        .collect::<Vec<_>>();
+    if names != ["ripr", "ripr-contract", "ripr-helper"] {
         return Err(format!("unexpected packaged packages: {packages:?}"));
     }
+    let contract = packages
+        .iter()
+        .find(|package| package.name == "ripr-contract")
+        .ok_or("missing ripr-contract package")?;
+    let helper = packages
+        .iter()
+        .find(|package| package.name == "ripr-helper")
+        .ok_or("missing ripr-helper package")?;
+    if contract.prefix != "crates/ripr-contract/"
+        || !contract.require_artifact
+        || helper.require_artifact
+    {
+        return Err(format!("unexpected package attribution: {packages:?}"));
+    }
+    let package_names = packages
+        .iter()
+        .map(|package| package.name.clone())
+        .collect::<Vec<_>>();
     let path = Path::new("x");
-    let staged = package_args(path, path, path, true, &packages, None);
-    let checkout = package_args(path, path, path, false, &packages, Some(2));
+    let staged = package_args(path, path, path, true, &package_names, None);
+    let checkout = package_args(path, path, path, false, &package_names, Some(2));
     if !staged.iter().any(|arg| arg == "--allow-dirty")
         || staged.iter().any(|arg| arg == "--jobs")
         || checkout.iter().any(|arg| arg == "--allow-dirty")
@@ -271,6 +293,25 @@ fn only_a_staged_package_is_allowed_dirty_and_path_dependencies_are_packaged() -
         || !checkout.windows(2).any(|pair| pair == ["--jobs", "2"])
     {
         return Err(format!("unexpected arguments: {staged:?} / {checkout:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn path_dependencies_require_exact_version_and_source_containment() -> Result<(), String> {
+    let wrong = "[package]\nname = \"ripr\"\n\n[dependencies]\nripr-contract = { path = \"../ripr-contract\", version = \"0.11.0\" }\n";
+    let error = packages_of_manifest(wrong.as_bytes(), "ripr", "crates/ripr/", "0.11.0")
+        .err()
+        .ok_or("nonexact dependency requirement accepted")?;
+    if !error.contains("not exact =0.11.0") {
+        return Err(format!("unexpected nonexact requirement failure: {error}"));
+    }
+    let escaping = "[package]\nname = \"ripr\"\n\n[dependencies]\nforeign = { path = \"../../../foreign\", version = \"=0.11.0\" }\n";
+    let error = packages_of_manifest(escaping.as_bytes(), "ripr", "crates/ripr/", "0.11.0")
+        .err()
+        .ok_or("source-escaping dependency accepted")?;
+    if !error.contains("escapes the source") {
+        return Err(format!("unexpected source escape failure: {error}"));
     }
     Ok(())
 }
@@ -354,17 +395,21 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
     let target = root.join("target");
     // The producer's own argument and package derivation, so a missing
     // `--allow-dirty` or path dependency shows up here as a Cargo refusal.
-    let packages = packages_of_manifest(files[1].1.as_bytes(), "ripr")?;
-    if packages != ["ripr", "ripr-contract"] {
+    let packages = packages_of_manifest(files[1].1.as_bytes(), "ripr", "crates/ripr/", "0.11.0")?;
+    let package_names = packages
+        .iter()
+        .map(|package| package.name.clone())
+        .collect::<Vec<_>>();
+    if package_names != ["ripr", "ripr-contract"] {
         return Err(format!("unexpected packaged packages: {packages:?}"));
     }
-    let config = owned_cargo_config(root, "package", None)?;
+    let config = owned_cargo_config(root, "package", None, &BTreeMap::new())?;
     let args = package_args(
         &config,
         &stage.join("Cargo.toml"),
         &target,
         true,
-        &packages,
+        &package_names,
         None,
     );
     qualified_command(
@@ -392,6 +437,25 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
         .ok_or("real archive lacks src/lib.rs")?;
     if lib.bytes != stripped(LIB)?.as_bytes() || !inventory.contains_key(PUBLISH_STAGE_MARKER) {
         return Err("real archive is not the stripped publish stage".to_string());
+    }
+    let contract_bytes =
+        std::fs::read(target.join("package/ripr-contract-0.11.0.crate")).map_err(io)?;
+    let contract_rules = ArchiveRules {
+        package_name: "ripr-contract",
+        version: "0.11.0",
+        source_sha: &sha,
+        package_prefix: "crates/ripr-contract/",
+        blobs: &blobs,
+    };
+    let contract_inventory = archive_inventory(&contract_bytes, &contract_rules)?;
+    if contract_inventory
+        .get("src/lib.rs")
+        .is_none_or(|file| file.bytes != PLAIN.as_bytes())
+        || contract_inventory
+            .get("Cargo.toml.orig")
+            .is_none_or(|file| file.bytes != files[4].1.as_bytes())
+    {
+        return Err("real contract archive is not attributed to its committed prefix".to_string());
     }
     Ok(())
 }
