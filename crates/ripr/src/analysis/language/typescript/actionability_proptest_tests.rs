@@ -92,6 +92,7 @@ const STATIC_LIMIT_KINDS: [StaticLimitKind; 39] = [
     StaticLimitKind::RustPinnedShapeUnresolved,
     StaticLimitKind::RustImplicitCallUnresolved,
     StaticLimitKind::RustIndirectOwnerCallUnresolved,
+    StaticLimitKind::RustObserverDispatchUnresolved,
     StaticLimitKind::RustCallerLoopSelectorUnresolved,
     StaticLimitKind::ProofHarnessNotEvaluated,
     StaticLimitKind::RustInherentReceiverUnestablished,
@@ -99,7 +100,6 @@ const STATIC_LIMIT_KINDS: [StaticLimitKind; 39] = [
     StaticLimitKind::TypescriptWorkspaceReadLimited,
     StaticLimitKind::RustFutureNeverPolled,
     StaticLimitKind::ActivationBoundaryInputUnresolved,
-    StaticLimitKind::RustObserverDispatchUnresolved,
     StaticLimitKind::RustGatedDoctestUnread,
 ];
 
