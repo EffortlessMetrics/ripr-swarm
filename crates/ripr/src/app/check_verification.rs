@@ -852,12 +852,16 @@ mod tests {
                 .is_some()
         );
 
-        // Preview-language and base-side evidence never completes.
+        // Preview-language and base-side evidence never completes. The
+        // base-side finding sits on its own line: at `a`'s owner, file and
+        // line it would be the removed-line twin of an exposed replacement,
+        // which #15274 repro 6 admits as a limit (tested above).
         let mut preview = limits_only();
         preview[1].language_status = Some(crate::domain::LanguageStatus::Preview);
         refuses(preview)?;
         let mut stale = limits_only();
         stale[1].source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        stale[1].probe.location.line += 1;
         refuses(stale)?;
 
         // A withheld unexposed finding: a policy cannot legitimize a gap.
