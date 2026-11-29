@@ -1,0 +1,15 @@
+# Extends the line-break filename rule to the Pilot, repo-exposure Markdown,
+# and editor incomplete-scope surfaces (#16494).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/pilot/tests.rs::pilot_inventory_limitation_spells_line_breaks_in_paths",
+  "crates/ripr/src/output/repo_exposure_limitation_tests.rs::markdown_path_limitation_spells_line_breaks_in_path_detail_and_recovery",
+  "crates/ripr/src/output/repo_exposure_limitation_tests.rs::markdown_declined_file_listing_spells_line_breaks_in_paths",
+  "crates/ripr/src/analysis_outcome.rs::tests::incomplete_scope_sentence_spells_line_breaks_in_limitation_paths",
+]
+code = [
+  "crates/ripr/src/output/pilot/render/complete.rs::push_inventory_evidence_limitations",
+  "crates/ripr/src/output/repo_exposure.rs::render_repo_exposure_md_with_owner_opt_outs",
+  "crates/ripr/src/analysis_outcome.rs::AnalysisOutcome::incomplete_scope_sentence",
+]
