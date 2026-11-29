@@ -874,7 +874,13 @@ impl ClassifiedProbeEvidence {
         // but a `cfg` gate may compile this owner out for a twin the tests
         // run instead (the shared owner's gate decision). No direct-return
         // edge on it completes, whichever witness proposed one.
-        let propagation_witness = propagation_witness.filter(|_| !context.owner_may_be_swapped);
+        // #13037: the bare-name tail sink reads only the new-side owner too,
+        // so its direct return does not complete when the diff removes more
+        // of the owner than the tail line; an old owner that held more (a
+        // deleted early return) may have returned the same value.
+        let bare_tail_unpaired = context.bare_name_tail_unpaired;
+        let propagation_witness =
+            propagation_witness.filter(|_| !context.owner_may_be_swapped && !bare_tail_unpaired);
         let valid_witness = propagation_witness
             .as_ref()
             .and_then(|diagnostic| match diagnostic {
@@ -983,6 +989,19 @@ impl ClassifiedProbeEvidence {
                     Confidence::Low,
                     format!(
                         "Propagation unknown: a `cfg` gate may compile `{}` out for a twin the related tests run instead (cfg_gated_owner)",
+                        owner.name
+                    ),
+                )
+            }
+            Some(owner)
+                if bare_tail_unpaired
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the diff changes more of `{}` than the returned name's line, so the old owner's return is not established (bare_name_tail_unpaired)",
                         owner.name
                     ),
                 )
