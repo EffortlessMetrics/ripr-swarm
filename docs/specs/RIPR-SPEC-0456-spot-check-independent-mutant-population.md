@@ -81,6 +81,8 @@ not incur the diff-mode checks for a receipt that cannot be written.
 
 - An exact one-record population is admitted through the same production
   admission helper used by `spot_check_repo`.
+- `spot_check_repo` itself refuses an incomplete population before report
+  construction.
 - An omitted runtime record is refused with both counts.
 - A duplicate merged by calibration is refused with both counts.
 - A same-count substituted population is refused and names the missing and
@@ -110,6 +112,8 @@ not incur the diff-mode checks for a receipt that cannot be written.
 
 ## Test Mapping
 
+- `xtask/src/reports/mutation_spot_check.rs::tests::spot_check_repo_rejects_an_incomplete_mutants_json_population`:
+  the production caller refuses example 2 and admits example 1.
 - `xtask/src/reports/mutation_spot_check.rs::tests::production_record_admission_rejects_an_incomplete_mutants_json_population`:
   examples 1, 2 and 3 through the production admission helper.
 - `xtask/src/reports/mutation_spot_check.rs::tests::mutant_population_completeness_compares_the_independent_mutants_json`:

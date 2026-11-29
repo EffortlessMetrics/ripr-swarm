@@ -3670,6 +3670,161 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    fn run_git(checkout: &Path, args: &[&str]) -> Result<(), String> {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(args)
+            .output()
+            .map_err(|err| format!("run git {args:?}: {err}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(format!(
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+
+    #[cfg(unix)]
+    fn mutation_spot_test_options(name: &str, checkout: &Path, mutants_out: &Path) -> Options {
+        Options {
+            repos: vec![(name.to_string(), checkout.to_path_buf())],
+            mutants_out: BTreeMap::from([(name.to_string(), mutants_out.to_path_buf())]),
+            mutants_args: BTreeMap::new(),
+            stryker_reports: BTreeMap::new(),
+            cosmic_ray_dumps: BTreeMap::new(),
+            cosmic_ray_version: None,
+            mutmut_dumps: BTreeMap::new(),
+            mutmut_version: None,
+            mutmut_test_args: BTreeMap::new(),
+            max_mutants: synthetic_diff::DEFAULT_MAX_MUTANTS,
+            rust_diff_mode: false,
+            run_mutants: false,
+            jobs: DEFAULT_JOBS,
+            mutant_timeout_secs: DEFAULT_MUTANT_TIMEOUT_SECS,
+            examples: DEFAULT_EXAMPLES,
+            ripr: None,
+        }
+    }
+
+    /// Exercise the caller, not only the admission helper: if `spot_check_repo`
+    /// stops calling the gate, the incomplete population reaches report
+    /// construction and this test fails even though the comparator tests pass.
+    #[cfg(unix)]
+    #[test]
+    fn spot_check_repo_rejects_an_incomplete_mutants_json_population() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unique = format!("ripr-spot-admission-{}", std::process::id());
+        let root = std::env::temp_dir().join(unique);
+        let checkout = root.join("checkout");
+        let scratch = root.join("scratch");
+        let mutants_out = root.join("mutants.out");
+        fs::create_dir_all(checkout.join("src")).map_err(|err| err.to_string())?;
+        fs::create_dir_all(&scratch).map_err(|err| err.to_string())?;
+        fs::create_dir_all(&mutants_out).map_err(|err| err.to_string())?;
+        fs::write(
+            checkout.join("src/a.rs"),
+            "fn f(a: u8) -> bool {
+    a > 1
+}
+",
+        )
+        .map_err(|err| err.to_string())?;
+        run_git(&checkout, &["init"])?;
+        run_git(&checkout, &["config", "user.name", "RIPR Test"])?;
+        run_git(&checkout, &["config", "user.email", "ripr@example.invalid"])?;
+        run_git(&checkout, &["add", "src/a.rs"])?;
+        run_git(&checkout, &["commit", "-m", "initial"])?;
+
+        let mutant = "src/a.rs:2:5: replace > with < in f";
+        let omitted = "src/a.rs:2:5: replace > with >= in f";
+        let diff = "--- src/a.rs
++++ src/a.rs
+@@ -1,3 +1,3 @@
+ fn f(a: u8) -> bool {
+-    a > 1
++    a < 1
+}
+";
+        let write_population = |names: &[&str]| {
+            let population = Value::Array(
+                names
+                    .iter()
+                    .map(|name| json!({"name": name, "genre": "BinaryOperator", "file": "src/a.rs", "diff": diff}))
+                    .collect(),
+            );
+            fs::write(mutants_out.join("mutants.json"), population.to_string())
+                .map_err(|err| err.to_string())
+        };
+        write_population(&[mutant, omitted])?;
+        fs::write(
+            mutants_out.join("outcomes.json"),
+            json!({"cargo_mutants_version": "27.1.0", "outcomes": []}).to_string(),
+        )
+        .map_err(|err| err.to_string())?;
+
+        let exposure = json!({
+            "run_status": "ok",
+            "seams": [{"seam_id": "s1", "seam_kind": "predicate_boundary", "seam_grip_class": "strongly_gripped", "file": "src/a.rs", "line": 2, "expression": "a > 1"}],
+        });
+        fs::write(root.join("exposure.json"), exposure.to_string())
+            .map_err(|err| err.to_string())?;
+        let calibration = calibration_v2(
+            json!([
+                {"join_method": "seam_id",
+                 "static": {"seam_id": "s1", "seam_kind": "predicate_boundary", "seam_grip_class": "strongly_gripped", "file": "src/a.rs", "line": 2},
+                 "runtime": {"mutant_id": mutant, "runtime_outcome": "caught"}}
+            ]),
+            json!([]),
+            json!([]),
+            json!([]),
+        );
+        fs::write(root.join("calibration.json"), calibration.to_string())
+            .map_err(|err| err.to_string())?;
+        let binary = root.join("fake-ripr");
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh
+case \"$1\" in
+  check) cat '{}'; exit 0 ;;
+  calibrate) cat '{}'; exit 0 ;;
+esac
+exit 2
+",
+                root.join("exposure.json").display(),
+                root.join("calibration.json").display()
+            ),
+        )
+        .map_err(|err| err.to_string())?;
+        let mut permissions = fs::metadata(&binary)
+            .map_err(|err| err.to_string())?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&binary, permissions).map_err(|err| err.to_string())?;
+
+        let options = mutation_spot_test_options("demo", &checkout, &mutants_out);
+        let incomplete = refusal(
+            spot_check_repo(&binary, &scratch, "demo", &checkout, &options),
+            "spot_check_repo must reject a population missing one independent mutant",
+        )?;
+        assert!(
+            incomplete.contains("classified 1 runtime records")
+                && incomplete.contains("carries 2 mutant entries"),
+            "{incomplete}"
+        );
+
+        write_population(&[mutant])?;
+        let accepted = spot_check_repo(&binary, &scratch, "demo", &checkout, &options)?;
+        assert_eq!(accepted.span_join.records.len(), 1);
+        assert_eq!(accepted.span_join.records[0].mutant, mutant);
+        fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
     #[test]
     fn production_record_admission_rejects_an_incomplete_mutants_json_population()
     -> Result<(), String> {
