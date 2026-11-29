@@ -63,7 +63,7 @@ Finding 2: NOTE ./src/lib.rs:3
 Changed
   before: Ok(p) => Ok(p),
   expr:   Ok(p) => Ok(p),
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 3)
 Change type
   a match arm changed
   family: match_arm
@@ -153,7 +153,7 @@ Finding 5: NOTE ./src/lib.rs:3
 Changed
   before: Ok(p) => Ok(p),
   expr:   Ok(p) => Ok(p),
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 3)
 Change type
   a returned value changed
   family: return_value

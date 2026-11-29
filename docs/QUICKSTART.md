@@ -445,8 +445,16 @@ To enable, add to ripr.toml:
 enabled = ["python"]
 ```
 
-Enable it exactly as printed: the block keeps the languages your `ripr.toml`
-already lists, so `enabled = ["rust"]` prints `enabled = ["rust", "python"]`.
+When `ripr.toml` already has an `enabled` list, the hint names the line to set
+instead of a block to add, and keeps the languages already listed:
+
+```text
+To enable, set this line under `[languages]` in ripr.toml:
+
+enabled = ["rust", "python"]
+```
+
+Apply it as printed.
 Repair routes and evidence limits are in
 [Known Limits](#known-limits) and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md).
 The repair route is the [shared preview repair route](#python-and-typescript-repair-route)

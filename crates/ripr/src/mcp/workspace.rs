@@ -428,6 +428,21 @@ fn root_cause_text(error: &crate::core_error::CoreError) -> String {
 /// succeed until the server is restarted against a valid root.
 pub(crate) const RESTART_ROOT_GONE_RECOVERY: &str = "the repository root no longer exists, so do not retry: no call can succeed until the server restarts; restart the server with `ripr mcp --stdio --root <repository>` pointing at an existing Git work tree";
 
+/// The command that fetches a shallow clone's missing history, with the root
+/// spelled as every other printed command spells it. The server root is
+/// canonical, so on Windows it arrives as `\\?\<drive>:\..`; the raw text
+/// put that verbatim prefix and backslashes inside the quoted `-C` argument
+/// (#15601). Host-explicit so the Windows spelling is tested on every host.
+fn history_fetch_command(root_text: &str, windows: bool) -> String {
+    format!(
+        "git -C {} fetch --unshallow",
+        crate::agent::loop_commands::shell_arg_for(
+            &crate::agent::loop_commands::root_path_text_for_host(root_text, windows),
+            windows
+        )
+    )
+}
+
 fn check_retry_recovery(root: &Path, base: Option<&str>, source: RefreshSource) -> String {
     format!(
         "retry ripr_refresh with {}; if the failure persists, run `{}` outside MCP for the full diagnostic of the current repository state",
@@ -2893,8 +2908,8 @@ fn check_failure(
             if crate::analysis::names_shallow_no_merge_base(&root_cause_text(error)) =>
         {
             format!(
-                "fetch the missing history with `git -C {} fetch --unshallow` (in GitHub Actions, set `fetch-depth: 0` on actions/checkout), then retry ripr_refresh with {}; retrying before the fetch fails the same way",
-                crate::agent::loop_commands::shell_arg(&crate::output::path::human_path(root)),
+                "fetch the missing history with `{}` (in GitHub Actions, set `fetch-depth: 0` on actions/checkout), then retry ripr_refresh with {}; retrying before the fetch fails the same way",
+                history_fetch_command(&root.to_string_lossy(), cfg!(windows)),
                 retry(base)
             )
         }
@@ -2967,6 +2982,27 @@ mod tests {
         AnalysisRecoveryKind, AnalysisStage,
     };
     use std::path::PathBuf;
+
+    #[test]
+    fn history_fetch_command_spells_a_canonical_windows_root_as_a_plain_quoted_path() {
+        // The drive letter is spliced in so the source holds no local path.
+        let drive = 'D';
+        let canonical = format!(r"\\?\{drive}:\work\repo shallow");
+        assert_eq!(
+            history_fetch_command(&canonical, true),
+            format!("git -C \"{drive}:/work/repo shallow\" fetch --unshallow")
+        );
+        // Unix: the root is used as the filesystem spells it, single-quoted.
+        assert_eq!(
+            history_fetch_command("/srv/repo shallow", false),
+            "git -C '/srv/repo shallow' fetch --unshallow"
+        );
+        // A backslash is a file-name character on Unix and is not rewritten.
+        assert_eq!(
+            history_fetch_command(r"/srv/odd\name", false),
+            r"git -C '/srv/odd\name' fetch --unshallow"
+        );
+    }
 
     #[test]
     fn check_retry_recovery_remedy_is_the_tool_not_the_conditional_command() {

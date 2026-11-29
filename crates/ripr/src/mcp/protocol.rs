@@ -768,8 +768,15 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         None => "?".to_string(),
     };
     let static_limitation = nullable(item.get("static_limitation"));
+    // #15335: a finding on removed code names its old-file line here too;
+    // the location line above is a current-file position.
+    let old_line = item
+        .get("base_line")
+        .and_then(Value::as_u64)
+        .map(|line| format!(" (old line {line})"))
+        .unwrap_or_default();
     lines.push(format!(
-        "readiness: repair_ready={ready} ({}); static_limitation: {static_limitation}; source: {}",
+        "readiness: repair_ready={ready} ({}); static_limitation: {static_limitation}; source: {}{old_line}",
         text(readiness.and_then(|readiness| readiness.get("reason"))),
         text(item.get("source_currentness")),
     ));
@@ -2833,6 +2840,25 @@ mod tests {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| "brief omitted text".to_string())
+    }
+
+    /// #15335: the brief names the old-file line of a finding on removed
+    /// code, read from `structuredContent`, and prints nothing for a gap
+    /// that has none.
+    #[test]
+    fn brief_gap_text_names_the_old_line_of_removed_code() -> Result<(), String> {
+        let mut document = brief_gap_document();
+        let plain = brief_text_of(document.clone())?;
+        if plain.contains("old line") {
+            return Err(format!("old line invented:\n{plain}"));
+        }
+        document["item"]["source_currentness"] = json!("base_deleted");
+        document["item"]["base_line"] = json!(15);
+        let text = brief_text_of(document)?;
+        if !text.contains("static_limitation: none; source: base_deleted (old line 15)\n") {
+            return Err(format!("old line missing:\n{text}"));
+        }
+        Ok(())
     }
 
     /// #14327: a `brief` gap is the agent-row facts (owner, location,

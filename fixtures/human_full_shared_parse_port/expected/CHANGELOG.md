@@ -477,3 +477,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — human_full_shared_parse_port (38)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless human_full_shared_parse_port --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

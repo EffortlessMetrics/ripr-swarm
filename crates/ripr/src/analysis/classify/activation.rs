@@ -2560,7 +2560,12 @@ pub(in crate::analysis) fn guarded_boundary_row_reaches(
 ) -> bool {
     !parameter_may_be_rebound(owner, parameter, line)
         && owner_source.is_none_or(|source| {
-            changed_line_is_first_decision(owner.start_line, source, line, false)
+            let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
+            let head = line
+                .checked_sub(owner.start_line)
+                .and_then(|offset| preceding_predicate_prefix(&masked, offset))
+                .map_or(line, |(offset, _)| owner.start_line + offset);
+            changed_line_is_first_decision(owner.start_line, source, head, false)
         })
 }
 
@@ -2599,6 +2604,9 @@ fn parameter_may_be_rebound(owner: &FunctionSummary, name: &str, predicate_line:
     } else {
         lines.get(probe_index).copied().unwrap_or("")
     };
+    // In a plain let initializer the binding is outside the RHS. Its
+    // presence alone cannot rebind a parameter read by that initializer.
+    let probe_text = simple_let_initializer(probe_text.trim()).unwrap_or(probe_text);
     if !tokens(probe_text).is_empty()
         && ["let ", "|", "=>", " in ", "match "]
             .iter()
@@ -3333,9 +3341,9 @@ pub(in crate::analysis) struct GuardedComparison {
     comparison: String,
     /// `(parameter, value it must hold)`; `!express` requires `false`.
     guards: Vec<(String, bool)>,
-    /// Whether a guard parameter may be rebound before the changed line, so
-    /// a test's argument is not the value the guard holds there.
-    rebound_guard: bool,
+    /// A rebound parameter, unsupported conjunct, or changed guard makes
+    /// the guarded boundary unreadable from the test arguments.
+    unreadable_guard: bool,
     /// The old comparison when the edit changed only the comparison; `None`
     /// for a pure insertion.
     before: Option<String>,
@@ -3379,7 +3387,7 @@ impl GuardedComparison {
         helper_chain: Option<&super::helper_transfer::HelperChain>,
         index: &crate::analysis::rust_index::RustIndex,
     ) -> GuardedReading {
-        if self.rebound_guard {
+        if self.unreadable_guard {
             return GuardedReading::Unread;
         }
         let Some((parameter, boundary, boundary_value)) =
@@ -3501,9 +3509,7 @@ impl GuardedComparison {
         let value = visible_operand(&boundary, constant.as_ref())?;
         // An earlier branch or early return may take a row away from the
         // changed line; a rebound parameter is not the caller's value.
-        if parameter_may_be_rebound(owner, &parameter, probe.location.line)
-            || !first_decision_is_clear(owner, owner_source, probe, false)
-        {
+        if !guarded_boundary_row_reaches(owner, owner_source, &parameter, probe.location.line) {
             return None;
         }
         Some((parameter, boundary, value))
@@ -3521,7 +3527,7 @@ impl GuardedComparison {
         parameters: &[String],
         arguments: &[Vec<String>],
     ) -> bool {
-        !self.rebound_guard
+        !self.unreadable_guard
             && self.guards.iter().all(|(guard, required)| {
                 parameters
                     .iter()
@@ -3545,7 +3551,7 @@ impl GuardedComparison {
         index: &crate::analysis::rust_index::RustIndex,
         arguments: &[Vec<String>],
     ) -> Option<bool> {
-        if self.rebound_guard {
+        if self.unreadable_guard {
             return None;
         }
         let (parameter, _, value) = self.resolved_boundary(probe, owner, index)?;
@@ -3570,36 +3576,25 @@ impl GuardedComparison {
     }
 }
 
-/// The comparison and guards of a changed `comparison && guard && ...`
-/// predicate. `None` for anything else: no top-level `&&`, an `||` anywhere
-/// at top level, more or fewer than one comparison, a guard that is not a
-/// bare owner parameter (optionally negated), or an edit that touches the
-/// guards (`a >= T` to `a >= T && !x`, or a flipped or added guard): rows
-/// that hold the new guards may not see that change. A guard the owner may
-/// rebind is recognized but marked, so the shape is declined rather than
-/// read without its guards.
+/// Read the single comparison in a conjunction. Unknown conjuncts and
+/// potentially rebound parameters keep the guard unreadable. The old
+/// comparison is admissible only for a guard-preserving edit.
 pub(in crate::analysis) fn guarded_comparison(
     probe: &Probe,
     owner: &FunctionSummary,
 ) -> Option<GuardedComparison> {
     let continuation = wrapped_guard_continuation(owner, probe.location.line);
-    let with_continuation = |text: &str| match &continuation {
-        Some(rest) => format!(
-            "{} {rest}",
-            crate::analysis::language::mask_rust_comments_and_strings(text).trim_end()
-        ),
-        None => text.to_string(),
-    };
-    let (comparison, guards, rebound_guard) = split_guarded(
-        &with_continuation(&probe.expression),
+    let with_continuation = |text: &str| guarded_predicate_text(text, continuation.as_deref());
+    let (comparison, guards, mut unreadable_guard) = split_guarded(
+        &with_continuation(&probe.expression)?,
         owner,
         probe.location.line,
     )?;
     let before = match probe.before.as_deref() {
         None => None,
         Some(before) => {
-            let Some((old_comparison, old_guards, _)) =
-                split_guarded(&with_continuation(before), owner, probe.location.line)
+            let Some((old_comparison, old_guards, old_unreadable)) =
+                split_guarded(&with_continuation(before)?, owner, probe.location.line)
             else {
                 // A wrapped guard the old line cannot be read with (`if a > T {`
                 // becoming `if a >= T` over `&& !x`) is a guard-touching edit:
@@ -3609,7 +3604,7 @@ pub(in crate::analysis) fn guarded_comparison(
                     return Some(GuardedComparison {
                         comparison,
                         guards,
-                        rebound_guard: true,
+                        unreadable_guard: true,
                         before: None,
                     });
                 }
@@ -3620,7 +3615,8 @@ pub(in crate::analysis) fn guarded_comparison(
                 guards.sort();
                 guards
             };
-            if sorted(&old_guards) != sorted(&guards) {
+            unreadable_guard |= old_unreadable;
+            if !unreadable_guard && sorted(&old_guards) != sorted(&guards) {
                 return None;
             }
             Some(old_comparison)
@@ -3629,7 +3625,7 @@ pub(in crate::analysis) fn guarded_comparison(
     Some(GuardedComparison {
         comparison,
         guards,
-        rebound_guard,
+        unreadable_guard,
         before,
     })
 }
@@ -3648,18 +3644,11 @@ fn comparison_operator(comparison: &str) -> Option<&'static str> {
         .find(|operator| comparison.contains(operator))
 }
 
-/// The comparison, each guard with the value it must hold, and whether a
-/// guard may be rebound before the changed line.
+/// Comparison, guard requirements, and whether any requirement is unreadable.
 type GuardedSplit = (String, Vec<(String, bool)>, bool);
 
-/// The bare bool parameter guards of the predicate on one source line
-/// (`if order_cents >= FREE_OVER_CENTS && !express {`) whose comparison is
-/// `comparison`, each with the value it must hold, and whether a guard may
-/// be rebound before that line. `None` when the line is not exactly one
-/// comparison joined by top-level `&&` to bare owner parameters, or its
-/// comparison is a different one. The repo-wide seam view reads the same
-/// guards the diff reading does (#13037), so a row that misses a guard
-/// never lends the comparison a boundary row there either.
+/// Repo exposure uses the same conjunction as the diff reader. A seam
+/// for another comparison on this line cannot borrow these requirements.
 pub(in crate::analysis) fn predicate_line_bool_guards(
     line_text: &str,
     comparison: &str,
@@ -3672,31 +3661,30 @@ pub(in crate::analysis) fn predicate_line_bool_guards(
         .or_else(|| text.strip_prefix("else if "))
         .or_else(|| text.strip_prefix("while "))
         .unwrap_or(text);
-    let joined;
-    let text = match wrapped_guard_continuation(owner, line) {
-        // The head's own trailing comment masked, so it cannot swallow the
-        // wrapped guards joined after it (`if a >= T // note` / `&& g`).
-        Some(rest) => {
-            joined = format!(
-                "{} {rest}",
-                crate::analysis::language::mask_rust_comments_and_strings(text).trim_end()
-            );
-            joined.as_str()
-        }
-        None => text,
-    };
-    let (found, guards, rebound) = split_guarded(text, owner, line)?;
+    let continuation = wrapped_guard_continuation(owner, line);
+    let text = guarded_predicate_text(text, continuation.as_deref())?;
+    let (found, guards, rebound) = split_guarded(&text, owner, line)?;
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     (squash(&found) == squash(comparison)).then_some((guards, rebound))
 }
 
-/// The `&& guard` lines rustfmt wraps under a condition (`if a >= T` then
-/// `    && !express` then `{`), joined, so `check` and the repo-wide seam view
-/// read a wrapped guard as they read a one-line one (#14873). The head may
-/// already carry guards (`if a >= T && member`); its continuation adds the
-/// rest. Only lines that each open with `&&` count, up to the opening
-/// brace, with comments masked; a `||` or any other continuation is not
-/// read, which leaves the comparison as its one-line spelling reads.
+/// Strip comments before interpreting statement terminators or joining
+/// lines. Quoted operands remain available to the comparison reader.
+fn guarded_predicate_text(text: &str, continuation: Option<&str>) -> Option<String> {
+    let mut text = if text.contains("//") || text.contains("/*") {
+        super::arm_selection::without_comments(text)?
+    } else {
+        text.to_owned()
+    };
+    if let Some(rest) = continuation {
+        text.push(' ');
+        text.push_str(rest);
+    }
+    Some(text)
+}
+
+/// Read a continued conjunction through its conditional opening brace or
+/// statement terminator. Mask comments before joining the source lines.
 fn wrapped_guard_continuation(owner: &FunctionSummary, line: usize) -> Option<String> {
     let offset = line.checked_sub(owner.start_line)?;
     // Comments masked to spaces, so `&& !express // note` reads its guard
@@ -3707,35 +3695,57 @@ fn wrapped_guard_continuation(owner: &FunctionSummary, line: usize) -> Option<St
     }
     let mut lines = masked.lines().skip(offset);
     let head = lines.next()?.trim();
-    let opens_condition = ["if ", "} else if ", "else if ", "while "]
+    let prefix = preceding_predicate_prefix(&masked, offset).map_or(head, |(_, text)| text);
+    let statement = simple_let_initializer(prefix).is_some()
+        || prefix == "return"
+        || prefix.starts_with("return ");
+    let condition = ["if ", "} else if ", "else if ", "while "]
         .iter()
-        .any(|prefix| head.starts_with(prefix));
-    if !opens_condition || head.ends_with('{') || head.contains("||") {
+        .any(|keyword| prefix.starts_with(keyword) || prefix == keyword.trim_end());
+    let terminator = if statement { ';' } else { '{' };
+    if !(condition || statement) || head.contains(terminator) {
         return None;
     }
-    let mut guards = Vec::new();
-    for next in lines {
-        let next = next.trim();
-        if next == "{" {
-            break;
+    let mut continuation = Vec::new();
+    for next in lines.map(str::trim).filter(|text| !text.is_empty()) {
+        let (part, ended) = next
+            .split_once(terminator)
+            .map_or((next, false), |(part, _)| (part, true));
+        if !part.trim().is_empty() {
+            continuation.push(part.trim());
         }
-        let rest = next.strip_prefix("&&")?;
-        let (rest, done) = match rest.trim_end().strip_suffix('{') {
-            Some(rest) => (rest, true),
-            None => (rest, false),
-        };
-        if rest.contains("||") {
-            return None;
-        }
-        guards.push(format!("&& {}", rest.trim()));
-        if done {
-            break;
+        if ended {
+            let rest = continuation.join(" ");
+            return (!rest.is_empty() && (head.ends_with("&&") || rest.starts_with("&&")))
+                .then_some(rest);
         }
     }
-    (!guards.is_empty()).then(|| guards.join(" "))
+    None
+}
+
+/// A keyword or binding on its own line introduces the following expression.
+fn preceding_predicate_prefix(masked: &str, offset: usize) -> Option<(usize, &str)> {
+    let (index, text) = masked
+        .lines()
+        .take(offset)
+        .enumerate()
+        .filter(|(_, text)| !text.trim().is_empty())
+        .last()?;
+    let text = text.trim();
+    (matches!(text, "return" | "if" | "while" | "else if" | "} else if")
+        || (text.ends_with('=') && simple_let_initializer(text) == Some("")))
+    .then_some((index, text))
+}
+
+fn simple_let_initializer(statement: &str) -> Option<&str> {
+    crate::analysis::language::changed_let_binding(statement).map(|(_, initializer)| initializer)
 }
 
 fn split_guarded(expression: &str, owner: &FunctionSummary, line: usize) -> Option<GuardedSplit> {
+    let expression = expression.trim();
+    let expression = simple_let_initializer(expression)
+        .or_else(|| expression.strip_prefix("return "))
+        .unwrap_or(expression);
     let expression = clean_operand(expression);
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&expression);
     if masked.len() != expression.len() {
@@ -3768,7 +3778,8 @@ fn split_guarded(expression: &str, owner: &FunctionSummary, line: usize) -> Opti
     let parameters = function_parameters(owner);
     let mut comparison = None;
     let mut guards = Vec::new();
-    let mut rebound = false;
+    let mut unreadable = false;
+
     for part in cuts {
         let (negated, name) = match part.strip_prefix('!') {
             Some(rest) => (true, rest.trim()),
@@ -3780,17 +3791,24 @@ fn split_guarded(expression: &str, owner: &FunctionSummary, line: usize) -> Opti
             .iter()
             .any(|parameter| parameter.strip_prefix("mut ").map(str::trim) == Some(name));
         if mutable || parameters.iter().any(|parameter| parameter == name) {
-            rebound |= mutable || parameter_may_be_rebound(owner, name, line);
+            unreadable |= mutable || parameter_may_be_rebound(owner, name, line);
             guards.push((name.to_string(), !negated));
             continue;
         }
-        if comparison.is_some() || comparison_operands(part).is_none() {
+        if comparison_operands(part).is_none() {
+            // This conjunct must hold as well. Keep its spelling for the
+            // reason, but never use a test argument as its value.
+            guards.push((name.to_string(), !negated));
+            unreadable = true;
+            continue;
+        }
+        if comparison.is_some() {
             return None;
         }
         comparison = Some(part.to_string());
     }
     let comparison = comparison?;
-    (!guards.is_empty()).then_some((comparison, guards, rebound))
+    (!guards.is_empty()).then_some((comparison, guards, unreadable))
 }
 
 #[allow(
@@ -7532,21 +7550,116 @@ fn is_ident_char(ch: char) -> bool {
 /// an `assert_eq!`/`assert_ne!` operand whose other operand is the whole
 /// result (`assert_eq!(c, Config::new(c.retries))`).
 fn reads_owner_result_field(body: &str, assertion: &str, read: &str, owner: &str) -> bool {
+    owner_result_field_read(body, assertion, read, owner, None)
+}
+
+/// [`reads_owner_result_field`] held to what can fail the assertion, for a
+/// changed field too short to tokenize (#15274), where this read is the only
+/// confirmation:
+///
+/// - a method call of the field's name (`.y()`, `.y::<T>()`) is refused:
+///   nothing reads that method's body here, so a `y()` returning a constant
+///   would confirm a field it never reads, and a getter of a short field
+///   stays unconfirmed;
+/// - only the compared operands count (the first two of `assert_eq!` /
+///   `assert_ne!`, the condition of `assert!`); a read in the failure message
+///   never fails the test, and any other assertion form refuses;
+/// - a bound receiver must still hold the owner's result at the assertion:
+///   its latest `let` before the assertion binds from the owner call, so
+///   `let p = Point::default();` after `let p = origin_shift(3);` refuses,
+///   and an assertion not found exactly once in `body` refuses.
+pub(super) fn reads_owner_result_field_value(
+    body: &str,
+    assertion: &str,
+    read: &str,
+    owner: &str,
+) -> bool {
+    let Some(compared_end) = compared_operands_end(assertion) else {
+        return false;
+    };
+    owner_result_field_read(
+        body,
+        assertion,
+        read,
+        owner,
+        Some(ValueRead { compared_end }),
+    )
+}
+
+/// The strict reading of [`reads_owner_result_field_value`].
+#[derive(Clone, Copy)]
+struct ValueRead {
+    /// Byte offset in the assertion where its compared operands end.
+    compared_end: usize,
+}
+
+/// Where the compared operands of `assertion` end: after the second
+/// top-level argument of `assert_eq!`/`assert_ne!` (and their `debug_`
+/// forms), after the first of `assert!`/`debug_assert!`. Strings and
+/// comments are masked so a comma inside a message never splits. `None` for
+/// any other form or an unbalanced argument list.
+fn compared_operands_end(assertion: &str) -> Option<usize> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(assertion);
+    let bang = masked.find('!')?;
+    let name = masked[..bang].trim();
+    let compared = match name {
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
+        "assert" | "debug_assert" => 1,
+        _ => return None,
+    };
+    let open = bang + 1 + masked[bang + 1..].find(|ch: char| !ch.is_whitespace())?;
+    if masked.as_bytes().get(open) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut seen = 0_usize;
+    for (at, byte) in masked.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            b',' if depth == 1 => {
+                seen += 1;
+                if seen == compared {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn owner_result_field_read(
+    body: &str,
+    assertion: &str,
+    read: &str,
+    owner: &str,
+    value: Option<ValueRead>,
+) -> bool {
     let is_ident = is_ident_char;
     let owner_call = format!("{owner}(");
     let masked = crate::analysis::extract::mask_comments_and_strings(assertion);
     assertion.match_indices(read).any(|(start, matched)| {
+        if value.is_some_and(|value| start >= value.compared_end) {
+            return false;
+        }
         let braces = masked.get(..start).unwrap_or_default();
         if braces.matches('{').count() > braces.matches('}').count()
             || read_feeds_whole_result_comparison(body, assertion, &masked, start, owner)
         {
             return false;
         }
-        if assertion[start + matched.len()..]
-            .chars()
-            .next()
-            .is_some_and(is_ident)
-        {
+        let after = &assertion[start + matched.len()..];
+        if after.chars().next().is_some_and(is_ident) {
+            return false;
+        }
+        let after = after.trim_start();
+        if value.is_some() && (after.starts_with('(') || after.starts_with("::")) {
             return false;
         }
         let before = &assertion[..start];
@@ -7564,7 +7677,117 @@ fn reads_owner_result_field(body: &str, assertion: &str, read: &str, owner: &str
         let receiver = &before[receiver_start..];
         !receiver.is_empty()
             && binds_from_owner_call(body, receiver, &owner_call)
+            && (value.is_none()
+                || latest_binding_is_owner_call(body, assertion, receiver, &owner_call))
             && !field_overwritten_before(body, assertion, receiver, &read[1..], &owner_call)
+    })
+}
+
+/// Whether `receiver` still holds the owner's result where the one
+/// occurrence of `assertion` in `body` reads it. Fails closed on anything it
+/// cannot follow; comments and strings are masked:
+///
+/// - the latest `let receiver[: T] = ..` before the assertion must not be
+///   `mut` (a reassignment, `std::mem::replace(&mut p, ..)` or a `&mut self`
+///   method can replace the value without a `let` or a field write);
+/// - its initializer must be exactly the owner call, optionally path
+///   qualified and followed by `?` (`if c { owner(..) } else { .. }` or
+///   `owner(..).other()` may hold another value);
+/// - between that `let` and the assertion, every mention of `receiver` must
+///   be a `receiver.` access: a `for receiver in`, a pattern
+///   `let (receiver, _)`, a closure or match-arm binding of the name shadows
+///   it.
+fn latest_binding_is_owner_call(
+    body: &str,
+    assertion: &str,
+    receiver: &str,
+    owner_call: &str,
+) -> bool {
+    let mut found = body.match_indices(assertion).map(|(index, _)| index);
+    let (Some(at), None) = (found.next(), found.next()) else {
+        return false;
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(&body[..at]);
+    // (mutable, initializer, offset where the statement ends)
+    let mut latest: Option<(bool, &str, usize)> = None;
+    for (start, _) in masked.match_indices("let ") {
+        if masked[..start]
+            .chars()
+            .next_back()
+            .is_some_and(is_ident_char)
+        {
+            continue;
+        }
+        let rest = masked[start + 4..].trim_start();
+        let (mutable, rest) = match rest.strip_prefix("mut ") {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, rest),
+        };
+        let Some(after) = rest.strip_prefix(receiver) else {
+            continue;
+        };
+        if after.chars().next().is_some_and(is_ident_char) {
+            continue;
+        }
+        let statement = after.split(';').next().unwrap_or_default();
+        let statement_end = masked.len() - after.len() + statement.len();
+        let initializer = statement.split_once('=').map_or("", |(_, init)| init);
+        latest = Some((mutable, initializer, statement_end));
+    }
+    let Some((false, initializer, statement_end)) = latest else {
+        return false;
+    };
+    is_exact_owner_call(initializer, owner_call)
+        && only_field_accesses(&masked[statement_end..], receiver)
+}
+
+/// Whether `text` is one call `[path::]owner(..)`, optionally followed by
+/// `?`, and nothing else.
+fn is_exact_owner_call(text: &str, owner_call: &str) -> bool {
+    let text = text.trim();
+    let Some(call_at) = text.find(owner_call) else {
+        return false;
+    };
+    let path = &text[..call_at];
+    if !(path.is_empty()
+        || path.ends_with("::") && path.chars().all(|ch| ch == ':' || is_ident_char(ch)))
+    {
+        return false;
+    }
+    let open = call_at + owner_call.len() - 1;
+    let mut depth = 0_usize;
+    for (offset, byte) in text.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+                if depth == 0 {
+                    let tail = text[offset + 1..].trim();
+                    return tail.is_empty() || tail == "?";
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether every whole-word mention of `receiver` in `text` is followed by
+/// `.` (a field or method access on it) and not preceded by `.` or `::`.
+fn only_field_accesses(text: &str, receiver: &str) -> bool {
+    text.match_indices(receiver).all(|(start, _)| {
+        let before = &text[..start];
+        let after = &text[start + receiver.len()..];
+        if before.chars().next_back().is_some_and(is_ident_char)
+            || after.chars().next().is_some_and(is_ident_char)
+        {
+            return true;
+        }
+        let before = before.trim_end();
+        !before.ends_with('.') && !before.ends_with("::") && after.trim_start().starts_with('.')
     })
 }
 
@@ -12171,6 +12394,110 @@ mod tests {
             "assert_eq!(cfg.retries, 3);",
             ".retries",
             "default_config"
+        ));
+    }
+
+    /// #15274: a one-letter field (`y`) is no token, so its read on the
+    /// owner's result is what confirms it; the same rules hold as for
+    /// `.retries`.
+    #[test]
+    fn a_one_letter_field_read_holds_to_the_owner_result() {
+        // The test body holds its assertion, as a parsed test's does.
+        let reads = |setup: &str, assertion: &str| {
+            let body = format!("{setup}\n{assertion}");
+            reads_owner_result_field_value(&body, assertion, ".y", "origin_shift")
+        };
+        assert!(reads("", "assert_eq!(origin_shift(3).y, 1);"));
+        assert!(reads("let p = origin_shift(3);", "assert_eq!(p.y, 1);"));
+        assert!(reads("", "assert!(origin_shift(3).y == 1);"));
+        assert!(reads("", "assert_ne!(origin_shift(3).y, 0, \"y moved\");"));
+        // Another field, a longer name that starts with `y`, and an
+        // unrelated value's `y` are not the changed field.
+        assert!(!reads("", "assert_eq!(origin_shift(3).x, 3);"));
+        assert!(!reads("", "assert_eq!(origin_shift(3).yaw, 1);"));
+        // A method of the field's name is not the field.
+        assert!(!reads("", "assert_eq!(origin_shift(3).y(), 7);"));
+        assert!(!reads("", "assert_eq!(origin_shift(3).y (), 7);"));
+        assert!(!reads(
+            "let p = origin_shift(3);",
+            "assert_eq!(p.y::<i32>(), 7);"
+        ));
+        assert!(!reads(
+            "let q = Point { x: 0, y: 1 };",
+            "assert_eq!(q.y, 1);"
+        ));
+        // A read copied into the expected literal compares the field with
+        // itself.
+        assert!(!reads(
+            "let p = origin_shift(3);",
+            "assert_eq!(p, Point { x: 3, y: p.y });"
+        ));
+        // A read in the failure message never fails the assertion, a comma
+        // inside the message string does not shift the operands, and an
+        // unread assertion form refuses.
+        assert!(!reads(
+            "",
+            "assert_eq!(origin_shift(3).x, 3, \"y was {}\", origin_shift(3).y);"
+        ));
+        assert!(!reads(
+            "",
+            "assert_eq!(origin_shift(3).x, 3, \"a, b {}\", origin_shift(3).y);"
+        ));
+        assert!(!reads(
+            "",
+            "assert!(origin_shift(3).x == 3, \"{}\", origin_shift(3).y);"
+        ));
+        assert!(!reads("", "assert_matches!(origin_shift(3).y, 1);"));
+        // A receiver rebound to another value before the assertion no longer
+        // holds the owner's result.
+        assert!(!reads(
+            "let p = origin_shift(3);\nassert_eq!(p.x, 3);\nlet p = Point::default();",
+            "assert_eq!(p.y, 0);"
+        ));
+        assert!(reads(
+            "let p = Point::default();\nlet p = origin_shift(3);",
+            "assert_eq!(p.y, 1);"
+        ));
+        // A `mut` receiver can be replaced without a `let` or a field write,
+        // so it refuses.
+        assert!(!reads(
+            "let mut p = origin_shift(3);\nassert_eq!(p.x, 3);\np = Point { x: 0, y: 1 };",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let mut p = origin_shift(3);\nlet _old = std::mem::replace(&mut p, Point { x: 0, y: 1 });",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let mut p = origin_shift(3);",
+            "assert_eq!(p.y, 1);"
+        ));
+        // A later binding of the name other than a `let p =` shadows it, and
+        // an initializer that only mentions the owner call may hold another
+        // value.
+        assert!(!reads(
+            "let p = origin_shift(3);\nassert_eq!(p.x, 3);\nfor p in [Point { x: 0, y: 1 }] {",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let p = origin_shift(3);\nlet (p, _n) = (Point { x: 0, y: 1 }, 0);",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let p = if false { origin_shift(3) } else { Point { x: 0, y: 1 } };",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(!reads(
+            "let p = origin_shift(3).mirrored();",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(reads(
+            "let p: Point = crate::origin_shift(3);",
+            "assert_eq!(p.y, 1);"
+        ));
+        assert!(reads(
+            "let p = origin_shift(3);\nassert_eq!(p.x, 3);",
+            "assert_eq!(p.y, 1);"
         ));
     }
 

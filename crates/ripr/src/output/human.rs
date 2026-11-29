@@ -1698,7 +1698,14 @@ fn enable_snippet_advisories(
 
 fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
     let enabled_line = preview_enablement_toml(output, config);
-    format!("\nTo enable, add to ripr.toml:\n\n[languages]\n{enabled_line}\n")
+    // ripr.toml already writes a `[languages]` table: a second one is
+    // invalid TOML, so the hint names the line to set instead of a block to
+    // add (#15989).
+    if crate::config::languages_table_is_written(config) {
+        format!("\nTo enable, set this line under `[languages]` in ripr.toml:\n\n{enabled_line}\n")
+    } else {
+        format!("\nTo enable, add to ripr.toml:\n\n[languages]\n{enabled_line}\n")
+    }
 }
 
 /// The `--root` hint for a not-enabled Python advisory at a monorepo root

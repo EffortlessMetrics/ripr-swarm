@@ -12,10 +12,12 @@ import {
   ManifestPlacementRequest,
   downloadServer,
   cachedServerInstallation,
+  expandZipArchive,
   listZipCentralDirectoryEntries,
   manifestPlacementPlan,
   placementArchiveUrl,
-  resolveServerManifestPlacement
+  resolveServerManifestPlacement,
+  windowsPowerShellEnvironment
 } from '../../src/downloader';
 import { ManagedServerInstallRequest, readManagedServerInstallation } from '../../src/managedServerInstall';
 import { RiprPlatform } from '../../src/platform';
@@ -211,9 +213,14 @@ function quotePowerShell(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-function run(command: string, args: string[]): Promise<{ readonly stdout: string; readonly stderr: string }> {
+function run(
+  command: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv
+): Promise<{ readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = require('child_process').spawn(command, args, {
+      env,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -251,35 +258,25 @@ async function buildFixtureArchive(workRoot: string): Promise<{ readonly bytes: 
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Compress-Archive -Path ${quotePowerShell(`${staging}\\*`)} -DestinationPath ${quotePowerShell(archivePath)} -Force`
-    ]);
+      `$ErrorActionPreference = 'Stop'; Compress-Archive -Path ${quotePowerShell(`${staging}\\*`)} -DestinationPath ${quotePowerShell(archivePath)} -Force`
+    ], windowsPowerShellEnvironment());
   } else {
     await run('tar', ['-czf', archivePath, '-C', staging, executableName]);
   }
   const bytes = await fs.promises.readFile(archivePath);
   if (isWindows) {
     // Prove the fixture before the download claims: the archive lists exactly
-    // the probe payload, and the extractor command the downloader uses yields
-    // it. A fixture or host-tool fault then fails here, with the observed
-    // members, instead of as the downloader's missing-executable refusal
-    // (Windows packaged run 45006905751).
+    // the probe payload, and the downloader's own extractor yields it. A
+    // fixture or host-tool fault then fails here, with the observed members,
+    // instead of as the downloader's missing-executable refusal (Windows
+    // packaged runs 45006905751 and 46189426720).
     const members = listZipCentralDirectoryEntries(bytes).map((entry) => entry.name);
     assert.deepStrictEqual(members, [executableName], `fixture archive members: ${JSON.stringify(members)}`);
     const trial = path.join(workRoot, 'extract-trial');
     await fs.promises.mkdir(trial);
-    const expandOutput = await run('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-Command',
-      `Expand-Archive -LiteralPath ${quotePowerShell(archivePath)} -DestinationPath ${quotePowerShell(trial)} -Force`
-    ]);
+    await expandZipArchive(archivePath, trial);
     const extracted = await fs.promises.readdir(trial, { recursive: true });
-    assert.deepStrictEqual(
-      extracted,
-      [executableName],
-      `fixture archive extracted to: ${JSON.stringify(extracted)} (stdout: ${JSON.stringify(expandOutput.stdout.trim())}, stderr: ${JSON.stringify(expandOutput.stderr.trim())})`
-    );
+    assert.deepStrictEqual(extracted, [executableName], `fixture archive extracted to: ${JSON.stringify(extracted)}`);
   }
   return { bytes, sha256: sha256Bytes(bytes) };
 }
@@ -332,6 +329,30 @@ suite('Downloader Manifest Placement', () => {
       delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
     } else {
       process.env.NODE_TLS_REJECT_UNAUTHORIZED = previousTlsReject;
+    }
+  });
+
+  test('the Windows PowerShell child environment drops an inherited PSModulePath in any spelling', () => {
+    const parent = { PSModulePath: 'ps7-modules', PSMODULEPATH: 'ps7-modules', Path: 'bin', TEMP: 'tmp' };
+    assert.deepStrictEqual(windowsPowerShellEnvironment(parent), { Path: 'bin', TEMP: 'tmp' });
+    assert.deepStrictEqual(Object.keys(parent).length, 4, 'the parent environment is not modified');
+  });
+
+  test('an archive the Windows extractor cannot expand is reported as a failure', async function () {
+    if (process.platform !== 'win32') {
+      this.skip();
+    }
+    this.timeout(60_000);
+    const workRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ripr-unexpandable-archive-'));
+    try {
+      const archivePath = path.join(workRoot, 'not-an-archive.zip');
+      await fs.promises.writeFile(archivePath, 'this file is not a zip archive');
+      const destination = path.join(workRoot, 'out');
+      await fs.promises.mkdir(destination);
+      await assert.rejects(expandZipArchive(archivePath, destination));
+      assert.deepStrictEqual(await fs.promises.readdir(destination), []);
+    } finally {
+      await fs.promises.rm(workRoot, { recursive: true, force: true });
     }
   });
 
@@ -898,7 +919,10 @@ suite('Downloader Manifest Placement', () => {
     function storageInstallRequest(storage: string, version: string): ManagedServerInstallRequest {
       const platform = fixturePlatform();
       return {
-        serversRoot: path.join(storage, 'servers'),
+        // Spell the root the way downloadServer does. `Uri.fsPath` lower-cases a
+        // Windows drive letter, so the raw temp path names the same directory
+        // with a different string (packaged run 46195085053).
+        serversRoot: path.join(mockContext(storage).globalStorageUri.fsPath, 'servers'),
         version,
         platformTarget: platform.target,
         executableName: platform.executableName,

@@ -119,8 +119,10 @@ pub(crate) enum XtaskCommand {
     ReleaseUploadVsix(Vec<String>),
     ReleaseGithubTransactionPlan(Vec<String>),
     ReleaseGithubTransactionObserve(Vec<String>),
+    ReleaseGithubTransactionRehearse(Vec<String>),
     ReleaseCratesIoTransactionPlan(Vec<String>),
     ReleaseCratesIoTransactionObserve(Vec<String>),
+    ReleaseCratesIoTransactionRehearse(Vec<String>),
     TargetedTestOutcome(Vec<String>),
     NativeLibtest(Vec<String>),
     MutationCalibration(Vec<String>),
@@ -380,9 +382,13 @@ impl XtaskCommand {
             "release-upload-vsix" => Self::ReleaseUploadVsix(rest),
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
+            "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
             "release-crates-io-transaction-plan" => Self::ReleaseCratesIoTransactionPlan(rest),
             "release-crates-io-transaction-observe" => {
                 Self::ReleaseCratesIoTransactionObserve(rest)
+            }
+            "release-crates-io-transaction-rehearse" => {
+                Self::ReleaseCratesIoTransactionRehearse(rest)
             }
             "targeted-test-outcome" => Self::TargetedTestOutcome(rest),
             "native-libtest" => Self::NativeLibtest(rest),
@@ -791,8 +797,10 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "source-promotion verify-staged-packet --packet <packet.json> [--qualification-receipt <receipt.json> --repo <path> --expected-p <sha> --expected-s <sha> --expected-k <sha> --expected-t <sha>] [--out <dir>]",
         "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-github-transaction-observe --request <request.json>",
+        "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
         "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-crates-io-transaction-observe --request <request.json>",
+        "release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]",
         "targeted-test-outcome --before <path> --after <path>",
         "native-libtest --root <path> --package <name> [--target-dir <path>] [--locked] [--offline] [--replay-filter <name>] [--out <path>]",
         "mutation-calibration [root] --mutants-json <path>",
@@ -2255,6 +2263,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Reads the request's GitHub tag, releases and expected asset bytes with GET requests only and prints the remote inventory, verifying provenance of downloaded subjects with gh attestation verify; it writes nothing remote (ripr#1644).",
         ),
         command_entry(
+            "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Drives the GitHub tag/release transaction to a receipt against an in-memory remote, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1644).",
+        ),
+        command_entry(
             "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
             "non_mutating_check",
             "stdout",
@@ -2269,6 +2285,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Reads each requested package version from the crates.io API, sparse index and archive host with GET requests only and prints the registry inventory; it uploads nothing and holds no credential (ripr#1649).",
+        ),
+        command_entry(
+            "release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Drives the crates.io transaction to a receipt against an in-memory registry, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1649).",
         ),
         command_entry(
             "targeted-test-outcome --before <path> --after <path>",

@@ -208,14 +208,62 @@ pub(super) fn diagnostic_hover_response(diagnostic: &Diagnostic) -> Hover {
     }
 }
 
+#[cfg(test)]
 pub(super) fn finding_hover_response(finding: &Finding, diagnostic: &Diagnostic) -> Hover {
+    finding_hover_response_among(finding, diagnostic, &[])
+}
+
+/// Hover for a finding whose diagnostic shares the cursor position with
+/// other finding diagnostics (#15335). Every line of one removed run is
+/// projected onto the same current-file position, so the hover of the first
+/// finding would otherwise hide the rest: the other removed code is listed
+/// under it with its old-file line.
+pub(super) fn finding_hover_response_among(
+    finding: &Finding,
+    diagnostic: &Diagnostic,
+    others: &[&Finding],
+) -> Hover {
+    let mut value = finding_hover_markdown(diagnostic, finding);
+    if let Some(note) = other_removed_code_note(others) {
+        value.push_str("\n\n");
+        value.push_str(&note);
+    }
     Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
-            value: finding_hover_markdown(diagnostic, finding),
+            value,
         }),
         range: Some(hover_range(diagnostic.range)),
     }
+}
+
+/// The removed findings among `others` that name an old-file line, as a
+/// bounded list. `None` when there are none, so an ordinary hover is unchanged.
+fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
+    let removed: Vec<(usize, &Finding)> = others
+        .iter()
+        .filter(|finding| finding.source_currentness.is_base_side())
+        .filter_map(|finding| finding.base_line.map(|line| (line, *finding)))
+        .collect();
+    if removed.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["## Other removed code at this position".to_string()];
+    for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
+        lines.push(format!(
+            "- old line {line}: `{}` (`{}`, finding `{}`)",
+            finding.probe.expression,
+            finding.class.as_str(),
+            finding.id
+        ));
+    }
+    if removed.len() > MAX_LINE_HOVER_FINDINGS {
+        lines.push(format!(
+            "- {} more removed finding(s) at this position are not shown.",
+            removed.len() - MAX_LINE_HOVER_FINDINGS
+        ));
+    }
+    Some(lines.join("\n"))
 }
 
 /// Bound on findings rendered in one line hover; the rest are counted.
@@ -3043,6 +3091,33 @@ mod top_limitation_parity_tests {
                 "CLI next step must equal the MCP recovery for {family:?}/{kind:?}\n{cli}"
             );
         }
+        Ok(())
+    }
+
+    /// #15335: hover names the old-file line of a finding on removed code,
+    /// because the diagnostic sits at a current-file position that every
+    /// line of one removed run shares.
+    #[test]
+    fn hover_names_the_old_line_of_a_finding_on_removed_code() -> Result<(), String> {
+        let mut finding = test_finding()?;
+        finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        let without = hover_text(&finding);
+        assert!(
+            without.contains(
+                "**Source:** base_deleted \u{2014} base-side evidence, not a candidate edit target\n"
+            ),
+            "{without}"
+        );
+        assert!(!without.contains("old line"), "{without}");
+
+        finding.base_line = Some(15);
+        let with = hover_text(&finding);
+        assert!(
+            with.contains(
+                "**Source:** base_deleted \u{2014} base-side evidence, not a candidate edit target (old line 15)\n"
+            ),
+            "{with}"
+        );
         Ok(())
     }
 

@@ -2192,6 +2192,26 @@ fn same_fixture_file_uri(left: &str, right: &str) -> bool {
     }
 }
 
+/// #16323: an encoded and a literal drive colon name the same file, and a
+/// different directory or file does not.
+#[test]
+fn fixture_uri_match_accepts_an_encoding_alias_and_refuses_another_file() {
+    // The drive is spliced in so the source holds no local path.
+    let drive = 'd';
+    let requested = format!("file:///{drive}%3A/fixture/src/lib.rs");
+    let published = format!("file:///{drive}:/fixture/src/lib.rs");
+    assert_ne!(requested, published);
+    assert!(same_fixture_file_uri(&published, &requested));
+    assert!(!same_fixture_file_uri(
+        &format!("file:///{drive}:/another/src/lib.rs"),
+        &requested
+    ));
+    assert!(!same_fixture_file_uri(
+        &format!("file:///{drive}:/fixture/src/main.rs"),
+        &requested
+    ));
+}
+
 /// Reads publishes until one whose full decoded path is `expected` satisfies
 /// `accept` (given its diagnostic count), failing at `ANALYSIS_TIMEOUT`.
 fn await_publish_for(
@@ -3605,8 +3625,14 @@ fn no_test_path_start_uses_the_saved_workspace_finding_over_stdio() -> Result<()
                 expect_result(&message, "ripr.refresh")?;
                 refreshed = true;
             }
+            // The workspace publication can spell the same file differently
+            // from the client (a literal drive colon where the client sent
+            // `%3A`), so match the decoded path, not the raw text (#16323).
             if message["method"] == "textDocument/publishDiagnostics"
-                && message["params"]["uri"] == uri
+                && message
+                    .pointer("/params/uri")
+                    .and_then(Value::as_str)
+                    .is_some_and(|published| same_fixture_file_uri(published, &uri))
                 && let Some(entries) = message
                     .pointer("/params/diagnostics")
                     .and_then(Value::as_array)

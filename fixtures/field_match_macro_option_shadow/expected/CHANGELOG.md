@@ -439,3 +439,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — field_match_macro_option_shadow (35)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless field_match_macro_option_shadow --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
