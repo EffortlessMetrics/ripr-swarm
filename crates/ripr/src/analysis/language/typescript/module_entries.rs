@@ -753,6 +753,11 @@ fn collect_function_as<'a>(
     source: &'a str,
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) -> bool {
+    // Calling a generator runs none of its body; its body starts only when
+    // the returned iterator is advanced, which this entry graph does not model.
+    if func.generator {
+        return false;
+    }
     let Some(body) = func.body.as_ref() else {
         return false;
     };

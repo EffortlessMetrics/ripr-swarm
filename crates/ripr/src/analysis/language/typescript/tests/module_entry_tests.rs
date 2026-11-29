@@ -320,6 +320,52 @@ fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
 }
 
 #[test]
+fn a_generator_entry_gives_no_call_edge_from_its_dormant_body() -> Result<(), String> {
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\n\nexport function* entry(x: number): Generator<number> {\n  yield helper(x);\n}\n";
+    let plain = "function helper(x: number): number {\n  return x * 2;\n}\n\nexport function entry(x: number): number {\n  return helper(x);\n}\n";
+    assert!(entry_names(generator, "helper").is_empty());
+    assert_eq!(entry_names(plain, "helper"), ["entry"]);
+
+    let test = "import { it, expect } from 'vitest';\nimport { entry } from '../src/gen';\n\nit('calls the entry without iterating it', () => {\n  entry(1);\n  expect(true).toBe(true);\n});\n";
+    let finding = |label: &str, owner_source: &str| -> Result<Finding, String> {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join("src/gen.ts"), owner_source)?;
+        ts_write_file(&root.join("tests/gen.test.ts"), test)?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines("src/gen.ts", &[(2, "  return x * 2;")])],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        result
+            .findings
+            .into_iter()
+            .find(|finding| {
+                finding
+                    .probe
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.0.ends_with("::helper"))
+            })
+            .ok_or_else(|| format!("{label}: expected a finding for `helper`"))
+    };
+
+    let dormant = finding("generator-entry-dormant", generator)?;
+    assert!(
+        !relates_through_entry(&dormant),
+        "calling a generator without advancing it runs none of its body: {:?}",
+        dormant.related_tests
+    );
+    let active = finding("plain-entry-active", plain)?;
+    assert!(
+        relates_through_entry(&active),
+        "the plain-function twin keeps its entry reach: {:?}",
+        active.related_tests
+    );
+    Ok(())
+}
+
+#[test]
 fn entry_tests_are_not_admitted_beside_a_direct_owner_test() -> Result<(), String> {
     // The direct test's weak oracle decides; the entry test's exact-value
     // assertion must not lend it strength.

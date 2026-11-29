@@ -983,8 +983,9 @@ Candidates come from the first non-empty tier:
    of a nested `function`, parameter defaults included (a call the method makes
    outside it still counts; a
    function whose parameters are followed by a return type annotation, or a
-   nested `class`, drops the method), a generator method (neither caller nor
-   callee), a class name the file declares more than once, and static methods
+   nested `class`, drops the method), a generator function or method (neither
+   caller nor callee; calling it advances no body code, #16249), a class name
+   the file declares more than once, and static methods
    contribute no edge. A test that replaces the changed method or a method on
    the chain (a fabricating `spyOn`, an assignment on any receiver, `delete` on
    a prototype, `defineProperty`; the gate does not track which object a
