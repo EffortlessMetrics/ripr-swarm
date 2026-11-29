@@ -1749,7 +1749,10 @@ mod tests {
             None
         );
         // A wrapper-error seam keeps the #3700 binding guidance.
-        let wrapper = probe(ProbeFamily::ErrorPath, "Err(ParseError::Io(e))?");
+        let wrapper = probe(
+            ProbeFamily::ErrorPath,
+            "try_parse_summary(raw).map_err(Into::into)",
+        );
         assert!(super::super::wrapper_error_seam_expression(&[wrapper
             .expression
             .as_str()]));
