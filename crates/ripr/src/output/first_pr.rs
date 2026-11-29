@@ -2646,7 +2646,10 @@ fn top_gap_from_record(
     let target_file = string_from_sources(&[(repair_route, &["target_file"])]);
     let related_test = string_from_sources(&[(repair_route, &["related_test"])]);
     let suggested_assertion = string_from_sources(&[(repair_route, &["assertion_shape"])]);
-    let missing_discriminator = if matches!(language.as_deref(), Some("python" | "typescript")) {
+    let missing_discriminator = if matches!(
+        language.as_deref(),
+        Some("python" | "typescript" | "javascript")
+    ) {
         string_from_sources(&[
             (repair_route, &["missing_discriminator"]),
             (Some(record), &["missing_discriminator"]),
@@ -2727,7 +2730,7 @@ fn recommended_gap_repair_command(
     use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
     use crate::output::gap_decision_ledger::GapRecord;
     let language = string_path(record, &["language"])?;
-    if !matches!(language.as_str(), "python" | "typescript") {
+    if !matches!(language.as_str(), "python" | "typescript" | "javascript") {
         return None;
     }
     if string_path(record, &["gap_state"]).as_deref() != Some("actionable") {

@@ -972,9 +972,13 @@ pub(crate) fn render_gap_bound_repair_packet(
     gap_ledger_path: &str,
     record: &GapRecord,
 ) -> Result<String, String> {
-    if !matches!(record.language.as_str(), "typescript" | "python") {
+    if !matches!(
+        record.language.as_str(),
+        "typescript" | "javascript" | "python"
+    ) {
         return Err(
-            "gap-bound repair packets are rendered for TypeScript and Python gaps only".to_string(),
+            "gap-bound repair packets are rendered for TypeScript-family and Python gaps only"
+                .to_string(),
         );
     }
     let canonical = non_empty(&record.canonical_gap_id)
@@ -4436,6 +4440,20 @@ mod tests {
     }
 
     #[test]
+    fn javascript_gap_repair_packet_renders_through_shared_builder() -> Result<(), String> {
+        let mut record = typescript_gap_record(true)?;
+        record.language = "javascript".to_string();
+        let rendered = render_gap_bound_repair_packet("before.check-findings.json", &record)?;
+        let value = serde_json::from_str::<serde_json::Value>(&rendered)
+            .map_err(|error| format!("packet JSON should parse: {error}"))?;
+        assert_eq!(
+            value["packets"][0]["language"],
+            serde_json::json!("javascript")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn typescript_gap_repair_packet_stays_fail_closed() -> Result<(), String> {
         // The shared validator is the only authority: an ineligible record
         // yields no packet.
@@ -4452,7 +4470,7 @@ mod tests {
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|error| error.contains("TypeScript and Python gaps only")),
+                .is_err_and(|error| error.contains("TypeScript-family and Python gaps only")),
             "{refused:?}"
         );
         Ok(())

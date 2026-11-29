@@ -1639,7 +1639,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         canonical_gap_id,
         seam_id: None,
         kind: "typescript_preview_boundary".to_string(),
-        language: "typescript".to_string(),
+        language: language.as_str().to_string(),
         language_status: "preview".to_string(),
         scope: "diff".to_string(),
         evidence_class: "weakly_exposed".to_string(),
@@ -1982,6 +1982,23 @@ pub(crate) mod tests {
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
         }
+    }
+
+    /// RIPR-SPEC-0026/0088: the TypeScript-family packet projection preserves
+    /// the producer language instead of collapsing JavaScript into TypeScript.
+    #[test]
+    fn gap_record_preserves_typescript_family_language() -> Result<(), String> {
+        for (language, wire) in [
+            (LanguageId::TypeScript, "typescript"),
+            (LanguageId::JavaScript, "javascript"),
+        ] {
+            let mut finding = complete_finding();
+            finding.language = Some(language);
+            let record = typescript_gap_record_for(&finding)
+                .ok_or_else(|| format!("{wire} finding must project a record"))?;
+            assert_eq!(record.language, wire);
+        }
+        Ok(())
     }
 
     /// #5531: the capability table has no repo-mode `repair_routing` cell for
