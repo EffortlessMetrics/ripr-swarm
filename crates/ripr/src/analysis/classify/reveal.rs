@@ -2657,11 +2657,39 @@ fn analyze_related_assertions(
                     .into_iter()
                     .flat_map(|folded| extract_identifier_tokens(&folded)),
             );
-            probe_tokens
+            let mut delta: Vec<String> = probe_tokens
                 .iter()
                 .filter(|token| !before_tokens.contains(token))
                 .cloned()
-                .collect::<Vec<_>>()
+                .collect();
+            // #13533: an owner parameter the change depends on may confirm
+            // observation when the edit introduced a token of its own AND
+            // that token is derived from the parameter — the changed
+            // expression calls a method on it (`hay.is_empty()`), so the
+            // parameter is the receiver of the new behavior. A changed tail
+            // that introduced no token still confirms nothing
+            // (`bare_owner_name_tail`), and a token introduced away from the
+            // parameter (`String::from`) does not make the parameter an
+            // observer.
+            if !delta.is_empty() {
+                let owner_parameters: Vec<String> = probe_tokens
+                    .iter()
+                    .filter(|token| {
+                        owner_scoped_tokens.contains(token)
+                            && *token != probe.expression.trim()
+                            && delta.iter().any(|introduced| {
+                                probe.expression.contains(&format!("{token}.{introduced}"))
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                for token in owner_parameters {
+                    if !delta.contains(&token) {
+                        delta.push(token);
+                    }
+                }
+            }
+            delta
         });
     let match_context = RevealMatchContext {
         confirmation_tokens: delta_tokens.as_deref(),
