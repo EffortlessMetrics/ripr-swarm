@@ -4,23 +4,6 @@
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
 crates/ripr/src/analysis/classify/macro_item_names.rs|1
-crates/ripr/src/analysis/classify/propagation_witness/collection_out_parameter.rs|1
-crates/ripr/src/analysis/classify/reach.rs|1
-crates/ripr/src/analysis/classify/receiver_unestablished.rs|1
-crates/ripr/src/analysis/classify/refusal_miss.rs|3
-crates/ripr/src/analysis/classify/related_tests.rs|1
-crates/ripr/src/analysis/classify/related_tests/drop_dispatch.rs|1
-crates/ripr/src/analysis/classify/related_tests/equality_dispatch.rs|1
-crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs|1
-crates/ripr/src/analysis/classify/related_tests/fmt_live.rs|1
-crates/ripr/src/analysis/classify/related_tests/generic_sibling.rs|1
-crates/ripr/src/analysis/classify/related_tests/implicit_dispatch.rs|1
-crates/ripr/src/analysis/classify/related_tests/into_dispatch.rs|1
-crates/ripr/src/analysis/classify/related_tests/iterator_dispatch.rs|1
-crates/ripr/src/analysis/classify/related_tests/operator_dispatch.rs|1
-crates/ripr/src/analysis/classify/related_tests/parse_dispatch.rs|1
-crates/ripr/src/analysis/classify/related_tests/std_receiver.rs|1
-crates/ripr/src/analysis/classify/related_tests/std_receiver/macro_impl.rs|1
 crates/ripr/src/analysis/classify/reveal.rs|1
 crates/ripr/src/analysis/classify/scanner_transfer.rs|2
 crates/ripr/src/analysis/classify/slice_boundary.rs|1

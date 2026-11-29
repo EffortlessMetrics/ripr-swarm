@@ -3,8 +3,8 @@
 [[extend]]
 id = "RIPR-SPEC-0228"
 tests = [
-  "crates/ripr/src/analysis/classify/related_tests.rs::tests::a_crate_qualified_struct_literal_receiver_asks_the_crate_authority",
-  "crates/ripr/src/analysis/classify/related_tests.rs::tests::a_latest_let_names_the_crate_qualified_literal_exactly",
+  "crates/ripr/src/analysis/classify/related_tests/tests.rs::a_crate_qualified_struct_literal_receiver_asks_the_crate_authority",
+  "crates/ripr/src/analysis/classify/related_tests/tests.rs::a_latest_let_names_the_crate_qualified_literal_exactly",
   "crates/ripr/src/analysis/classify/reveal.rs::tests::owner_call_precedes_read_in_crate_admits_only_the_own_crate_literal",
   "crates/ripr/src/analysis/classify/reveal.rs::tests::an_exact_read_of_the_assigned_field_confirms_a_short_field_write",
   "crates/ripr/tests/method_field_assignment_read.rs::crate_qualified_literal_receiver_field_read_is_exposed",
@@ -28,6 +28,6 @@ tests = [
   "crates/ripr/tests/method_field_assignment_read.rs::an_unrelated_namesake_elsewhere_keeps_the_credit",
   "crates/ripr/tests/method_field_assignment_read.rs::unbound_namesake_routes_get_no_credit",
   "crates/ripr/src/analysis/classify/activation/tests.rs::only_a_single_plain_field_write_admits_the_owner",
-  "crates/ripr/src/analysis/classify/related_tests.rs::tests::a_library_file_maps_to_its_module_path",
+  "crates/ripr/src/analysis/classify/related_tests/tests.rs::a_library_file_maps_to_its_module_path",
   "crates/ripr/src/analysis/classify/reveal.rs::tests::only_a_plain_pub_use_is_a_reexport",
 ]
