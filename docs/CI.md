@@ -137,8 +137,9 @@ after it, is the same attestation in verdict form. `VERDICT: BLOCK` /
 `Verdict` field whose value is not `APPROVE`-led (`Verdict: REVIEW_READY`
 therefore refuses instead of attesting). An `APPROVE`-led malformed value is
 neutral unless its remainder contradicts or negates approval (#8157, #14592,
-#14603). The malformed-`APPROVE` neutrality keeps an automated verdict review
-from superseding an earlier marker merely because its tail is explanatory.
+#14603). That malformed-`APPROVE` neutrality only means the verdict is neither
+an attestation nor a negative veto; a separate substantive review containing it
+still supersedes that login's earlier marker under the latest-review rule.
 A state word inside prose, such as a backticked quotation of a marker or "the earlier
 review is superseded", is narration and is not read, because that scan ejected fully
 green queue entries after the whole run (#11566). The PR author can still
