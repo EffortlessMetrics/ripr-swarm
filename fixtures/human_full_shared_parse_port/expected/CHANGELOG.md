@@ -488,3 +488,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — human_full_shared_parse_port (39)
+
+Reason:
+RIPR-SPEC-0094 #14206: the sink-identity reader now reads the owner result through a method on that result, so this fixture's findings follow the analyzer's current output (#12010)
+
+Command:
+`cargo xtask goldens bless human_full_shared_parse_port --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
