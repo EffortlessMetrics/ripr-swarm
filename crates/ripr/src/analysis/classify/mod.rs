@@ -29,6 +29,7 @@ mod effect_carrier;
 mod element_field_pin;
 mod field_reach;
 mod flow;
+pub(in crate::analysis) use flow::inline_tail_if_has_arm;
 mod framework_oracle;
 mod gap_admission;
 mod gated_doctest;
