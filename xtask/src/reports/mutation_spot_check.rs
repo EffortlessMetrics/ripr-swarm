@@ -24,7 +24,10 @@
 //! `reachable_unrevealed` claim none does (a missed mutant agrees, a caught one
 //! is a false gap). `weakly_gripped` and the unknown classes do not make a
 //! claim a single operator mutant can settle, so their outcomes are counted
-//! but not scored. Claims are limited to the recorded checkout revisions, the
+//! but not scored. Before scoring, the classified calibration records must
+//! cover the independent `mutants.json` population exactly; a duplicate merge,
+//! omission or substitution refuses the run rather than shrinking the
+//! denominator. Claims are limited to the recorded checkout revisions, the
 //! cargo-mutants version that produced the outcomes, and this join rule.
 //!
 //! v1 paired a mutant with a seam when its original operator token appeared
@@ -738,6 +741,15 @@ fn spot_check_repo(
         None
     };
 
+    let records = classify_records(
+        &calibration,
+        &exposure_json,
+        &mutant_genres(&mutant_records),
+    )
+    .map_err(|err| format!("`{name}`: {err}"))?;
+    require_mutant_population_complete(&records, &mutant_records)
+        .map_err(|err| format!("`{name}`: {err}"))?;
+
     let span_join = RepoRun {
         name: name.to_string(),
         language: HARNESS_LANGUAGE.to_string(),
@@ -757,12 +769,7 @@ fn spot_check_repo(
         mutant_set_sha256: mutant_set,
         cargo_mutants_version,
         metrics: calibration.get("metrics").cloned().unwrap_or(Value::Null),
-        records: classify_records(
-            &calibration,
-            &exposure_json,
-            &mutant_genres(&mutant_records),
-        )
-        .map_err(|err| format!("`{name}`: {err}"))?,
+        records,
         synthetic: None,
         pilot: pilot_top.map(|top| {
             pilot::judge_recommendations(
@@ -1089,20 +1096,25 @@ pub(crate) fn seam_expressions(exposure: &Value) -> BTreeMap<&str, &str> {
 ///
 /// A nameless entry would leave the digest short of the real set, so it is
 /// refused rather than skipped.
-fn mutant_set_sha256(mutants: &Value) -> Result<String, String> {
+fn mutant_names(mutants: &Value) -> Result<Vec<String>, String> {
     let entries = mutants
         .as_array()
         .ok_or("mutants.json is not an array of mutants")?;
-    let mut names = entries
+    entries
         .iter()
         .enumerate()
         .map(|(index, mutant)| {
             mutant
                 .get("name")
                 .and_then(Value::as_str)
+                .map(str::to_string)
                 .ok_or_else(|| format!("mutants.json entry {} has no string `name`", index + 1))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+fn mutant_set_sha256(mutants: &Value) -> Result<String, String> {
+    let mut names = mutant_names(mutants)?;
     names.sort_unstable();
     let mut digest = Sha256::new();
     for name in names {
@@ -1110,6 +1122,58 @@ fn mutant_set_sha256(mutants: &Value) -> Result<String, String> {
         digest.update(b"\n");
     }
     Ok(format!("{:x}", digest.finalize()))
+}
+
+/// Refuse to score a population whose calibration rows no longer cover the
+/// independent mutant set cargo-mutants generated. `mutants_total` is derived
+/// from the calibration's own lists, so it cannot catch a duplicate merged by
+/// the importer or a record omitted while the total was edited to match.
+fn require_mutant_population_complete(records: &[Record], mutants: &Value) -> Result<(), String> {
+    let names = mutant_names(mutants)?;
+    if records.len() != names.len() {
+        return Err(format!(
+            "mutation calibration classified {} runtime records, but mutants.json carries {} mutant entries; refusing to score a shrunken population. Re-run cargo-mutants and `ripr calibrate cargo-mutants` on the same mutants.out directory",
+            records.len(),
+            names.len()
+        ));
+    }
+    let count = |values: &[String]| {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for value in values {
+            *counts.entry(value.clone()).or_insert(0) += 1;
+        }
+        counts
+    };
+    let expected = count(&names);
+    let actual = count(
+        &records
+            .iter()
+            .map(|record| record.mutant.clone())
+            .collect::<Vec<_>>(),
+    );
+    if expected == actual {
+        return Ok(());
+    }
+    let delta = |left: &BTreeMap<String, usize>, right: &BTreeMap<String, usize>| {
+        left.iter()
+            .filter_map(|(name, count)| {
+                let extra = count.saturating_sub(right.get(name).copied().unwrap_or(0));
+                (extra > 0).then(|| format!("{name} ×{extra}"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let missing = delta(&expected, &actual);
+    let unexpected = delta(&actual, &expected);
+    Err(format!(
+        "mutation calibration runtime records do not match the independent mutants.json population (missing: {}; unexpected: {}); refusing to score a partial or substituted join. Re-run cargo-mutants and `ripr calibrate cargo-mutants` on the same mutants.out directory",
+        if missing.is_empty() { "none" } else { &missing },
+        if unexpected.is_empty() {
+            "none"
+        } else {
+            &unexpected
+        }
+    ))
 }
 
 fn mutant_genres(mutants: &Value) -> BTreeMap<String, String> {
@@ -3505,6 +3569,79 @@ mod tests {
                 .is_err_and(|err| err.contains("entry 2 has no string `name`"))
         );
         assert!(mutant_set_sha256(&json!({})).is_err_and(|err| err.contains("not an array")));
+        Ok(())
+    }
+
+    #[test]
+    fn mutant_population_completeness_compares_the_independent_mutants_json() -> Result<(), String>
+    {
+        let record = |name: &str| {
+            let mut record = synthetic_record(CANONICAL_PRECISE, "exposed", "caught");
+            record.mutant = name.to_string();
+            record
+        };
+        let population = |names: &[&str]| {
+            Value::Array(
+                names
+                    .iter()
+                    .map(|name| json!({"name": name, "genre": "BinaryOperator"}))
+                    .collect(),
+            )
+        };
+
+        require_mutant_population_complete(
+            &[record("src/a.rs:3:9: replace > with < in f")],
+            &population(&["src/a.rs:3:9: replace > with < in f"]),
+        )?;
+
+        let omitted = require_mutant_population_complete(
+            &[record("src/a.rs:3:9: replace > with < in f")],
+            &population(&[
+                "src/a.rs:3:9: replace > with < in f",
+                "src/a.rs:5:5: replace + with - in g",
+            ]),
+        )
+        .expect_err("an omitted runtime record must not keep the calibration-owned total as the denominator");
+        assert!(
+            omitted.contains("classified 1 runtime records")
+                && omitted.contains("carries 2 mutant entries")
+                && omitted.contains("refusing to score a shrunken population"),
+            "{omitted}"
+        );
+
+        let duplicate_merged = require_mutant_population_complete(
+            &[record("src/a.rs:3:9: replace > with < in f")],
+            &population(&[
+                "src/a.rs:3:9: replace > with < in f",
+                "src/a.rs:3:9: replace > with < in f",
+            ]),
+        )
+        .expect_err("a duplicate merged by the importer must not shrink the scored population");
+        assert!(
+            duplicate_merged.contains("classified 1 runtime records")
+                && duplicate_merged.contains("carries 2 mutant entries"),
+            "{duplicate_merged}"
+        );
+
+        let substituted = require_mutant_population_complete(
+            &[
+                record("src/a.rs:3:9: replace > with < in f"),
+                record("src/a.rs:9:5: replace * with / in h"),
+            ],
+            &population(&[
+                "src/a.rs:3:9: replace > with < in f",
+                "src/a.rs:5:5: replace + with - in g",
+            ]),
+        )
+        .expect_err(
+            "a same-count substituted population must not score as the cargo-mutants population",
+        );
+        assert!(
+            substituted.contains("missing: src/a.rs:5:5: replace + with - in g ×1")
+                && substituted.contains("unexpected: src/a.rs:9:5: replace * with / in h ×1")
+                && substituted.contains("partial or substituted join"),
+            "{substituted}"
+        );
         Ok(())
     }
 
