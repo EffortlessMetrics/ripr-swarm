@@ -1000,8 +1000,9 @@ impl RiprConfig {
         let SuppressionsConfig { path: _ } = suppressions;
         let LanguagesConfig {
             enabled,
-            // A function of the `enabled` text, which the identity carries,
-            // and of the binary's compiled features.
+            // Recorded as the artifact identity
+            // `uncompiled_configured_languages` (#16130), beside the resolved
+            // `enabled_languages`.
             uncompiled_configured: _,
             rust:
                 RustLanguageConfig {

@@ -6,6 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_WORKSPACE: AtomicU64 = AtomicU64::new(0);
 
+/// Inherited repository selectors that would point a command run in the copy
+/// at the checkout's repository instead of the copy's own `.git`.
+pub(super) const GIT_REPOSITORY_SELECTORS: [&str; 5] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR",
+];
+
 pub(super) struct FixtureWorkspace {
     root: PathBuf,
     removed: bool,
@@ -81,17 +91,16 @@ impl FixtureWorkspace {
         .map(str::to_string)
         .to_vec();
         full.extend(args.iter().map(|arg| arg.to_string()));
-        // An inherited repository selector would point these commands at the
-        // checkout's repository instead of the copy's.
-        let removed = [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-        ];
-        crate::run::capture_process_output_in("git", &full, Some(&self.root), &[], &removed, &[])
-            .map(|_| ())
-            .map_err(|error| format!("stage fixture workspace repository: {}", error.message))
+        crate::run::capture_process_output_in(
+            "git",
+            &full,
+            Some(&self.root),
+            &[],
+            &GIT_REPOSITORY_SELECTORS,
+            &[],
+        )
+        .map(|_| ())
+        .map_err(|error| format!("stage fixture workspace repository: {}", error.message))
     }
 
     pub(super) fn root(&self) -> &Path {

@@ -1556,8 +1556,20 @@ pub(crate) fn ripr_fixture_binary_at(binary: PathBuf) -> Result<String, String> 
 }
 
 pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
+    // The default `target/debug/ripr` is relative to the workspace root, but
+    // Cargo runs xtask unit tests from `xtask/`; anchor it before either
+    // branch makes it absolute against the working directory (#16130 review).
+    let debug = ripr_debug_binary();
+    let debug = if debug.is_relative() {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or("missing workspace root above the xtask manifest")?
+            .join(debug)
+    } else {
+        debug
+    };
     if isolate_fixture_binary() {
-        let target = isolated_default_target_dir(&ripr_debug_binary())?;
+        let target = isolated_default_target_dir(&debug)?;
         let binary = ripr_debug_binary_in(Some(target.clone()));
         return ripr_fixture_binary_built_by(binary, &RIPR_ISOLATED_BINARY_BUILD, &|| {
             preparation::build_default_isolated(&target)
@@ -1565,7 +1577,7 @@ pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
     }
     // ripr_debug_binary() honors CARGO_TARGET_DIR (#2176 review): the
     // routed CI jobs set it, so `cargo build` writes there.
-    ripr_fixture_binary_at(ripr_debug_binary())
+    ripr_fixture_binary_at(debug)
 }
 
 /// Set by a lane whose test run is itself built with a different feature set
@@ -1864,7 +1876,14 @@ fn run_fixture_check_in(
         envs.push((FIXTURE_CACHE_DIR_ENV, value));
         envs.push(("RAYON_NUM_THREADS", "1"));
     }
-    let output = crate::run::capture_process_output_in(&binary, &args, cwd, &[], &[], &envs)
+    // In an owned copy the analysis must see the copy's repository, not one
+    // an inherited selector names.
+    let removed: &[&str] = if cwd.is_some() {
+        &super::fixture_workspace::GIT_REPOSITORY_SELECTORS
+    } else {
+        &[]
+    };
+    let output = crate::run::capture_process_output_in(&binary, &args, cwd, &[], removed, &envs)
         .map_err(|error| error.message)?;
     let text = String::from_utf8_lossy(&output).into_owned();
     match cwd {
