@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(missing_docs))]
 //! `ripr` is a static RIPR mutation-exposure analyzer for Rust workspaces.
 //!
 //! It does not run mutants. It reads changed Rust code, creates mutation-shaped
@@ -146,6 +147,7 @@ pub mod output;
 /// Exact-snapshot, read-only provider DTOs for external proof orchestrators.
 pub mod provider_contract;
 mod terminal_text;
+mod work_tree_route;
 mod workspace_status;
 
 pub use analysis::DiffScopeFilter;

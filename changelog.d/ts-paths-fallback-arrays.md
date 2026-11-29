@@ -6,4 +6,8 @@
   the earlier one; a declaration file, a directory, or two candidate files
   there keep the import unresolved and disclosed. A target file or directory
   that exists only in another letter case is treated the same way on every
-  host, so a Windows or macOS checkout reads like a Linux one (#16002).
+  host, so a Windows or macOS checkout reads like a Linux one. A target
+  written with an extension (`generated/*.mjs`) no longer accepts a same-named
+  file of an unrelated type (`owner.ts`), and under `node16`/`nodenext` an
+  extensionless first target with a later one stays unresolved because the
+  answer depends on the importing file's module format (#16002).

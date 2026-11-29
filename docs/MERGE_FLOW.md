@@ -134,6 +134,25 @@ request for tests. All expected source changes and material review dispositions
 belong before it. The owner still handles ejection, new findings and final
 readback. No resident polling worker is needed while native CI owns the wait.
 
+Keep H (reviewed head), P (historical PR synthetic merge), G (native queue
+composition) and M (actual landed commit/tree) distinct. A green P does not prove
+compatibility with a later base. Bind G to its base, ordered constituent heads,
+actual checkout/tree, selected proof, trusted producer and run/attempt. Squash
+changes commit identity; reconcile the corresponding tested and landed tree.
+
+GitHub requires required contexts before enqueue and again on G. Real cheap PR
+admission may replace expensive PR qualification only after queue-only landing
+is enforced and verified. Never emit unconditional/skipped required success or
+allow cheap admission to authorize a direct merge. Recheck current review and
+eligibility before G's final required result; unchanged H can acquire a blocker.
+
+Start native canaries with build concurrency 1, one-entry landing, squash and
+all entries required to pass. These are bootstrap settings, not a universal
+throughput ceiling. Merge limits do not batch builds. Tune from measured first-G
+pass rate, invalidations, queue age, capacity and cost per accepted change.
+The normal <=20-minute complete-active-qualification target remains; queue delay
+and failed/retried work are accounted separately, not omitted.
+
 ### Enqueue interface
 
 A session with the native route enqueues there (the GitHub UI or the GraphQL
@@ -149,6 +168,31 @@ The call is:
 gh api -X PUT repos/EffortlessMetrics/ripr-swarm/pulls/<n>/ccr/auto_merge -f merge_method=squash
 ```
 
+A session authorized to enqueue the PR and holding GraphQL access, such as a
+local `gh api graphql`, uses the native mutation instead. It takes the pull
+request's node id (`gh pr view <n> --json id --jq .id`) and binds the entry to
+the reviewed head:
+
+```graphql
+mutation($prId: ID!, $head: GitObjectID!) {
+  enqueuePullRequest(input: {pullRequestId: $prId, expectedHeadOid: $head}) {
+    mergeQueueEntry { id position state enqueuedAt }
+  }
+}
+```
+
+```bash
+gh api graphql -F query=@enqueue.graphql -F prId="<pull request node id>" -F head="<full reviewed head sha>"
+```
+
+On November 23, 2026 a local session signed in as the repository owner found
+both REST auto-merge paths answering `404 Not Found`: `pulls/<n>/ccr/auto_merge`
+above, and the same path without `ccr/`, `pulls/<n>/auto_merge`. The PR stayed
+unarmed and no `added_to_merge_queue` event appeared, so there was nothing to
+disarm. The mutation above enqueued that PR (#15773), which then landed through
+the queue. The cause of the 404 was not established. The readbacks below apply
+to either call.
+
 The call is an enqueue, never an armed wait. Read all of these back on the
 exact reviewed head immediately before issuing it:
 
@@ -161,17 +205,81 @@ exact reviewed head immediately before issuing it:
    review, so it does not satisfy this condition.
 3. The head is unchanged since that review, the PR has no conflict, and no
    review thread or material finding is open.
+4. When the PR adds or changes a file under `fixtures/*/expected/`, its
+   qualification is still current against the rendered wording on `main`. A
+   clean merge state does not show this. Every human golden carries the shared
+   legend and state lines, so a wording change that lands on `main` after the
+   PR's `Merge-ready request` run leaves the PR's new goldens out of date
+   while the PR still reads green and mergeable. Such a PR is ejected in the
+   queue at `Golden and fixture contracts`, and the ejection rebuilds every
+   entry behind it. Compare the two times:
+
+   ```bash
+   gh api "repos/EffortlessMetrics/ripr-swarm/commits?sha=main&path=crates/ripr/src/output&per_page=1" --jq '.[0].commit.committer.date'
+   gh api "repos/EffortlessMetrics/ripr-swarm/actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=<full reviewed head sha>&per_page=100" --jq '[.workflow_runs[] | select(.display_title | startswith("Merge-ready request "))] | max_by(.created_at) | .created_at'
+   ```
+
+   The second read is scoped to the routed workflow and the head, so other
+   workflows' runs cannot push the request off the page. An empty answer means
+   no qualification was read, which is not a pass.
+
+   The comparison only rejects. A run that is later than the commit is
+   necessary and proves nothing about the tree that run checked: the gates
+   job's `Prepare fresh base merge for goldens` step re-merges onto the current
+   base, but it falls back to the original checkout with a warning when the
+   fetch or the merge preview is unavailable. Read that step in the run before
+   relying on it. The comparison also sees only `main`. A PR that is already
+   in the queue ahead and changes `crates/ripr/src/output` (#16468 on November
+   28, 2026) is not on `main` yet, and the group composes it under yours: when
+   one is queued, wait for it to land and compare again.
+
+   If the commit is later than the run, do not enqueue. Dispatch the hosted
+   formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
+   `pr`), or merge `main` and re-bless locally. When that produces a new head,
+   review and qualify it. When it finds no drift it pushes nothing, and the
+   older run still does not cover the newer wording: remove and reapply
+   `merge-ready` for a fresh run on the unchanged head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
+   about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
+   from before them, and six groups of one wave reported its drift.
 
 With every requirement already met, GitHub places the PR in the queue at once.
 Do not issue the call while a required result is pending so that the PR lands
 later on its own: that is the armed wait this route excludes, and a finding
 that arrives during the wait would not stop it. Read back that the PR entered
 the queue. The queue entry itself is a GraphQL field; over REST, read the PR
-timeline (`gh api repos/EffortlessMetrics/ripr-swarm/issues/<n>/timeline`) for
-an `added_to_merge_queue` event later than the call. If the PR shows auto-merge
+timeline for an `added_to_merge_queue` event later than the call
+(`gh api "repos/EffortlessMetrics/ripr-swarm/issues/<n>/timeline?per_page=100&page=<k>"`).
+The timeline is oldest first and paged, so read through the last page; the
+first page of a busy PR does not hold recent events. If the PR shows auto-merge
 armed without that event, a requirement
 was not met: disarm it with `-X DELETE` on the same path, verify the readback,
 and reconcile before trying again.
+
+To withdraw a PR that is already in the queue, for example when a material
+finding arrives after enqueue, a REST-only session has no dequeue mutation. Use
+two calls in this order:
+
+```bash
+gh api -X DELETE repos/EffortlessMetrics/ripr-swarm/pulls/<n>/ccr/auto_merge
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/pulls/<n>/ccr/convert_to_draft
+```
+
+The first call disarms auto-merge so nothing re-enqueues the PR; the second
+removes the queue entry, because queue membership does not survive a
+conversion to Draft. Read back `"draft": true` on the PR and, on the last page
+of the PR timeline, a `removed_from_merge_queue` event later than the most
+recent `added_to_merge_queue`; an earlier withdrawal's event does not count.
+The removal event can trail the conversion by several minutes: on #16039 the
+conversion was recorded at 05:56Z on November 22, 2026 and the removal at
+06:02Z. Until it appears, the withdrawal is not confirmed. A queue run that has
+already merged the PR cannot be withdrawn this way; check for a `merged` event
+first.
+
+With the auto-merge request deleted, nothing is left to put the PR back in the
+queue when it returns to Ready. That step was not part of the #16039 receipt,
+so read the timeline once more after marking Ready. After the repair, the
+review, qualification and enqueue conditions above apply again on the new head.
+
 The ruling covers `ripr-swarm` only and changes no setting, required check or
 release authority.
 
@@ -225,24 +333,43 @@ does not start a merge-group run, and the PR is enqueued again after the review
 is repaired and the current PR qualification is confirmed (see
 [qualification recovery](agent-context/convergence-runbook.md)).
 
-Keep H (reviewed head), P (historical PR synthetic merge), G (native queue
-composition) and M (actual landed commit/tree) distinct. A green P does not prove
-compatibility with a later base. Bind G to its base, ordered constituent heads,
-actual checkout/tree, selected proof, trusted producer and run/attempt. Squash
-changes commit identity; reconcile the corresponding tested and landed tree.
+### Result refused at the eligibility recheck
 
-GitHub requires required contexts before enqueue and again on G. Real cheap PR
-admission may replace expensive PR qualification only after queue-only landing
-is enforced and verified. Never emit unconditional/skipped required success or
-allow cheap admission to authorize a direct merge. Recheck current review and
-eligibility before G's final required result; unchanged H can acquire a blocker.
+`Ripr Rust Small Result` re-reads the PR after the child jobs finish. A failure
+whose error line reads `eligibility recheck refused at stage
+review_decision_and_threads` came from that read, not from the Rust jobs. The
+stage refuses when any review thread on the PR is unresolved, including bot
+threads and outdated ones, when the review decision is `CHANGES_REQUESTED`, when
+the head moved, or, in a queue run, when the queue entry no longer matches. A
+failed or malformed GraphQL read reports the same stage, so the stage name
+alone does not prove a review blocker: read the PR's threads and review
+decision before concluding. In a merge group the recheck walks every
+constituent but the error line names the tip PR, so the refusing PR may be an
+earlier constituent. The usual case is a bot reviewer's threads opened after
+the request and still open when Result ran.
 
-Start native canaries with build concurrency 1, one-entry landing, squash and
-all entries required to pass. These are bootstrap settings, not a universal
-throughput ceiling. Merge limits do not batch builds. Tune from measured first-G
-pass rate, invalidations, queue age, capacity and cost per accepted change.
-The normal <=20-minute complete-active-qualification target remains; queue delay
-and failed/retried work are accounted separately, not omitted.
+Do not diagnose it from the routing summary. `runner_query_http` `401` with
+`reason=runner_api_failed` records only that the self-hosted runner inventory
+query was refused and routing fell back to the GitHub-hosted leg; the workflow's
+own warning says the PR is not red for that.
+
+To repair: answer and resolve the threads and confirm the head is unchanged.
+Then start a fresh run by the route that produced the refused one. For a
+`merge-ready` PR run, remove and reapply the label, but not while a current-head
+run is queued or running. For a merge-group run, enqueue the PR again;
+relabelling starts PR qualification, not a new merge group. Re-running the
+failed job cannot pass on either route, because the recheck binds the admitted
+request to the original run attempt (`routed-rust.yml`, `admission_binding`;
+#8858).
+
+To prevent it: after publishing or pushing, give the bot reviewers about five
+minutes, disposition and resolve their threads, and only then apply
+`merge-ready`. `Admit PR Candidate` reads the live threads when its step runs,
+shortly after the request, and refuses the run there if any is unresolved,
+naming them; if that read fails it only warns and leaves the decision to the
+recheck. A thread opened after that read is not seen until Result, so resolve
+it before the child jobs finish; one still open at the recheck costs the whole
+run.
 
 ## Existing implementation owners and cutover order
 
@@ -305,12 +432,16 @@ only a head that matches it:
   byte-identical to the base with relocated module bodies replaced by `;` (and,
   for a module whose name is neither `tests` nor `*_tests`, a
   `#[path = "<stem>/<name>_tests.rs"]` line relative to the owner's directory);
-- no owner is a file that another file loads through `#[path]` or `include!`
-  (listed in `policy/relocation-indirect-owners.txt`, read from the base and
-  kept current by `indirect-owners --check`, which also fails on any load form
-  it cannot resolve to one plain literal and on any unreviewed published-source
-  `macro_rules!` that shadows a comma-neutral macro), since its children
-  resolve from the loader;
+- an owner that another file loads through `#[path]` or `include!` (listed in
+  `policy/relocation-indirect-owners.txt`, read from the base and kept current
+  by `indirect-owners --check`, which also fails on any load form it cannot
+  resolve to one plain literal and on any unreviewed published-source
+  `macro_rules!` that shadows a comma-neutral macro) resolves plain `mod name;`
+  children from its loader, so each of its modules instead moves beside it
+  under `#[path = "<stem>_tests.rs"]` (`<stem>_<name>.rs` for a `*_tests` name,
+  `<stem>_<name>_tests.rs` otherwise): rustc resolves an out-of-line `#[path]`
+  relative to the directory of the file holding the attribute, however that
+  file was loaded;
 - each added file is the Rust-resolved file of one relocated module and carries
   its body token for token (multi-character operators are single tokens, doc
   comments stay in place as tokens, non-ASCII identifiers are single tokens and
@@ -329,8 +460,9 @@ only a head that matches it:
   base re-keyed by the transform's own rule: references to a moved test, or to
   a function defined only in the moved body, name the test file, a
   `.ripr/test_intent.toml` block's `path` follows its `test` only when that
-  function moved, and an allowlist row moves only when its pattern left the
-  owner;
+  function moved, an allowlist row moves only when its pattern left the
+  owner, and an exact-count row (process and network allowlists) whose pattern
+  stays in both files splits into one row per file with that file's count;
 - a module relocated under its own name (loaded through the transform's
   `#[path]`) adds exactly its target to `policy/relocation-indirect-owners.txt`,
   and no other relocation changes that list;
@@ -346,8 +478,9 @@ macro name, a `macro_rules!` of a comma-neutral name, a non-test cfg, and in
 the owner a location construct after the first relocated module (every later
 line moves up). Residual the verifier cannot see: a macro defined in another
 file (or a glob-imported dependency macro) that expands to `line!()` or shadows
-a comma-neutral name, and a `#[path]` inside a doubly nested inline module of
-another file (the scan resolves one inline level); the required run still
+a comma-neutral name (a `#[path]` inside inline modules resolves under every
+prefix of their names, and one on an inline module itself fails
+`indirect-owners`); the required run still
 builds and runs every test. A
 validated relocation that would exceed the ordinary caps trades them for the
 relocation ceiling of 400 files / 40,000 changed lines, and nothing else (a

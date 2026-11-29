@@ -1224,6 +1224,12 @@ fn finding_json_with_config_and_counts(
     if let Some(alignment_reason) = &finding.alignment_reason {
         field(out, indent + 1, "alignment_reason", alignment_reason, true);
     }
+    // #15335: the old-file line of a finding on removed code. `probe.line`
+    // stays the current-file position; this optional field is present only
+    // when the producer named exactly one removed line.
+    if let Some(base_line) = finding.base_line {
+        number_field(out, indent + 1, "base_line", base_line, true);
+    }
     // Producer-owned source-currentness disposition (#3280): always
     // emitted, with `unresolved_subject` as the explicit unknown for
     // producers that do not resolve it.
@@ -1574,7 +1580,9 @@ fn missing_discriminator_json(out: &mut String, fact: &MissingDiscriminatorFact,
     out.push_str(&format!("{sp}}}"));
 }
 
-fn flow_sink_json(out: &mut String, sink: &FlowSinkFact) {
+/// One flow sink as `{kind,text,line}`, the shape both `check` findings and
+/// context packets use for `missing_discriminators[].flow_sink` (#10516).
+pub(super) fn flow_sink_json(out: &mut String, sink: &FlowSinkFact) {
     out.push_str(&format!(
         "{{\"kind\":\"{}\",\"text\":\"{}\",\"line\":{}}}",
         sink.kind.as_str(),
@@ -2220,6 +2228,7 @@ mod evidence_path_separator_tests {
             id: "probe:src_lib_rs:9:error_path".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:src_lib_rs:9:error_path".to_string()),
                 location: SourceLocation::new("src/lib.rs", 9, 1),
                 owner: Some(SymbolId("crate::sample".to_string())),
@@ -2275,6 +2284,7 @@ mod evidence_path_separator_tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -2291,9 +2301,13 @@ mod evidence_path_separator_tests {
         if windows.contains('\\') {
             return Err(format!("evidence_path kept a backslash: {windows}"));
         }
-        if windows
-            != "related test tests/discount.test.ts:4 applies the discount uses strong exact value oracle"
-        {
+        // On Unix a backslash is a file-name byte, spelled `%5C` (#15908).
+        let expected = if cfg!(unix) {
+            "related test tests%5Cdiscount.test.ts:4 applies the discount uses strong exact value oracle"
+        } else {
+            "related test tests/discount.test.ts:4 applies the discount uses strong exact value oracle"
+        };
+        if windows != expected {
             return Err(format!("unexpected evidence_path line: {windows}"));
         }
         let posix = related_line("tests/discount.test.ts")?;

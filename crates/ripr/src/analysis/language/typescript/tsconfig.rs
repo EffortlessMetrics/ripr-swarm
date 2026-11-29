@@ -158,6 +158,25 @@ pub(crate) struct TsAliasMap {
     /// Whether the config's module resolution performs directory lookup, so
     /// a `paths` target naming a directory loads its `index` file.
     directory_index: bool,
+    /// `true` when this map cannot tell whether an extensionless
+    /// substitution is extension-searched. See
+    /// [`extensionless_search_unknown`].
+    extensionless_search_unknown: bool,
+    /// Fingerprint of the directory listings a fallback walk reads to rule
+    /// an earlier target out ([`Self::fallback_probe_fingerprint`]). Part of
+    /// the cache digest: a file the workspace index never lists, such as a
+    /// generated module or a declaration file, can appear at an earlier
+    /// target and move the answer without any indexed file changing. The
+    /// persisted store never holds a re-exporting file, so this guards the
+    /// facts a long-lived process keeps in memory between runs.
+    fallback_probe: u64,
+    /// Those listings were too large to fingerprint, so cached facts could
+    /// outlive them. Every fallback list then stays unresolved.
+    fallback_withheld: bool,
+    /// Directory listings read while resolving, kept for this map's life.
+    /// A map is compiled for one analysis run, so each directory is listed
+    /// once per run however many imports land in it.
+    listings: Listings,
     /// In-workspace package names (#4554), consulted after `paths`.
     ///
     /// Shared, not owned: every cache miss hands the map to the parse worker,
@@ -378,6 +397,9 @@ impl TsAliasMap {
         }
         self.templates_must_be_relative.hash(&mut first);
         self.directory_index.hash(&mut first);
+        self.extensionless_search_unknown.hash(&mut first);
+        self.fallback_probe.hash(&mut first);
+        self.fallback_withheld.hash(&mut first);
         self.config_dir.hash(&mut first);
         self.nested_configs.hash(&mut first);
         let mut literals: Vec<(&String, &Vec<String>)> = self.literal_entries.iter().collect();
@@ -414,6 +436,9 @@ impl TsAliasMap {
         }
         self.templates_must_be_relative.hash(&mut second);
         self.directory_index.hash(&mut second);
+        self.extensionless_search_unknown.hash(&mut second);
+        self.fallback_probe.hash(&mut second);
+        self.fallback_withheld.hash(&mut second);
         self.base_url_absolute.hash(&mut second);
         self.base_url.hash(&mut second);
         self.root.hash(&mut second);
@@ -704,6 +729,9 @@ impl TsAliasMap {
     /// unresolved, because `tsc` may have stopped there on a file this map
     /// does not model.
     fn first_existing(&self, templates: &[String], captured: Option<&str>) -> Option<PathBuf> {
+        if templates.len() > 1 && self.fallback_withheld {
+            return None;
+        }
         let mut remaining = templates.iter();
         while let Some(template) = remaining.next() {
             if template.chars().filter(|&c| c == '*').count() > 1
@@ -711,20 +739,51 @@ impl TsAliasMap {
             {
                 return None;
             }
+            // `tsc` normalizes `\` to `/` after substitution, so a captured
+            // `a\b` names `a/b` on every host.
             let expanded = match captured {
-                Some(captured) => template.replace('*', captured),
+                Some(captured) => template.replace('*', captured).replace('\\', "/"),
                 None => template.clone(),
             };
             let candidate_base = strip_ts_ext(&expanded);
-            if let Some(found) = self.unique_file_for(&candidate_base, candidate_base == expanded) {
+            let target_extension = &expanded[candidate_base.len()..];
+            let later_target = remaining.len() > 0;
+            if let Some(found) = self.unique_file_for(&candidate_base, target_extension) {
+                // An ES-module importer under `node16`/`nodenext` does not
+                // extension-search an extensionless substitution: `tsc`
+                // moves on to the next target, while a CommonJS importer
+                // stops here. The importer's format is not modeled.
+                if later_target && target_extension.is_empty() && self.extensionless_search_unknown
+                {
+                    return None;
+                }
                 return Some(found);
             }
-            // The directory listing is only paid for when a fallback exists.
-            if remaining.len() == 0 || !self.provably_absent(&candidate_base) {
+            // The absence proof is only needed when a fallback exists.
+            if !later_target || !self.provably_absent(&candidate_base) {
                 return None;
             }
         }
         None
+    }
+
+    /// The root-relative path of `candidate_base` under this map's anchor,
+    /// or `None` when it could leave the workspace root.
+    fn anchored(&self, candidate_base: &str) -> Option<PathBuf> {
+        if self.base_url_absolute
+            || !is_safe_relative(Path::new(candidate_base))
+            || !is_safe_relative(Path::new(&self.base_url))
+        {
+            return None;
+        }
+        Some(
+            Path::new(&self.config_dir)
+                .join(self.base_url.trim_matches('/'))
+                .join(candidate_base)
+                .components()
+                .filter(|part| !matches!(part, std::path::Component::CurDir))
+                .collect(),
+        )
     }
 
     /// `true` only when nothing `tsc` could resolve sits at `candidate_base`:
@@ -734,123 +793,87 @@ impl TsAliasMap {
     /// files, a declaration file (`owner.d.ts`, `style.d.css.ts`), any other
     /// extension `tsc` can be configured to load, a directory it would
     /// search for an index or a `package.json`, and a differently-cased
-    /// file a case-insensitive host would open. An unsafe candidate, or a
-    /// directory that cannot be listed, proves nothing.
+    /// file a case-insensitive host would open. An unsafe candidate, a
+    /// directory that cannot be listed, or one found only under another
+    /// letter case proves nothing. The directory is located through
+    /// listings, so the answer is the same on every host.
     fn provably_absent(&self, candidate_base: &str) -> bool {
-        if self.base_url_absolute
-            || !is_safe_relative(Path::new(candidate_base))
-            || !is_safe_relative(Path::new(&self.base_url))
-        {
+        let Some(candidate) = self.anchored(candidate_base) else {
             return false;
-        }
-        let candidate = self
-            .root
-            .join(&self.config_dir)
-            .join(self.base_url.trim_matches('/'))
-            .join(candidate_base);
+        };
         let (Some(parent), Some(stem)) = (candidate.parent(), candidate.file_name()) else {
             return false;
         };
         let stem = stem.to_string_lossy().to_lowercase();
         let stem = stem.split('.').next().unwrap_or_default();
-        let entries = match std::fs::read_dir(parent) {
-            Ok(entries) => entries,
-            // No such directory: nothing can be in it, unless a directory
-            // spelled in another case stands there, which a case-insensitive
-            // host would open. Any other failure (a file in the way,
-            // permissions) leaves the question open.
-            Err(err) => {
-                return err.kind() == std::io::ErrorKind::NotFound
-                    && std::fs::symlink_metadata(parent).is_err()
-                    && parent.strip_prefix(&self.root).is_ok_and(|relative| {
-                        on_disk_spelling(&self.root, relative) == DiskSpelling::Absent
-                    });
-            }
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return false;
-            };
-            let name = entry.file_name();
-            if name
-                .to_string_lossy()
-                .to_lowercase()
-                .strip_prefix(stem)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-            {
-                return false;
-            }
+        match self.listings.list_exact(&self.root, parent) {
+            // No such directory in any letter case: nothing can be in it.
+            Listed::Absent => true,
+            Listed::Unknown => false,
+            Listed::Names(names) => !names.lowered.keys().any(|name| {
+                name.strip_prefix(stem)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            }),
         }
-        true
     }
 
-    /// Given a base candidate string (extension-stripped, slash-separated),
-    /// try each TS extension on the candidate and collect the unique matching
-    /// file. With `extensionless_target` (the substituted `paths` target named
-    /// no source extension, so it may name a directory) and a module
-    /// resolution that performs directory lookup, the directory's `index` file
-    /// is a candidate too.
+    /// The unique file a substituted `paths` target names.
+    ///
+    /// `candidate_base` is the target without its source extension
+    /// (slash-separated) and `target_extension` is that extension, empty for
+    /// an extensionless target. An extensionless target tries every routed
+    /// extension and, under a module resolution that performs directory
+    /// lookup, the directory's `index` file. A target written with an
+    /// extension names a file, never `x/index`, and tries only the
+    /// extensions the compiler substitutes for it: `x.mjs` may load `x.mts`,
+    /// never `x.ts`.
     ///
     /// Returns `None` if zero files or more than one file match: `x.ts`
     /// beside `x/index.ts` is a resolver-order question this does not model.
+    /// Names are read from the directory listing, so the answer does not
+    /// depend on the host's case sensitivity (#16385): a candidate listed
+    /// only in another letter case is a file a case-insensitive host would
+    /// open, and it keeps the target unresolved rather than being skipped.
     ///
     /// Candidates containing `..` segments, rooted components, or prefixes
     /// (drive letters / UNC) are rejected BEFORE any filesystem probe: they
-    /// would make `is_file()` read outside the workspace root, and a
-    /// component-wise `strip_prefix` credit could still escape the root.
-    fn unique_file_for(&self, candidate_base: &str, extensionless_target: bool) -> Option<PathBuf> {
-        if self.base_url_absolute || !is_safe_relative(Path::new(candidate_base)) {
+    /// would read outside the workspace root.
+    fn unique_file_for(&self, candidate_base: &str, target_extension: &str) -> Option<PathBuf> {
+        const ALL: [&str; 8] = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+        let extensions: &[&str] = match target_extension {
+            "" => &ALL,
+            ".js" => &ALL[..4],
+            ".jsx" => &[".tsx", ".jsx"],
+            ".mjs" => &[".mts", ".mjs"],
+            ".cjs" => &[".cts", ".cjs"],
+            ".ts" => &[".ts"],
+            ".tsx" => &[".tsx"],
+            ".mts" => &[".mts"],
+            ".cts" => &[".cts"],
+            _ => return None,
+        };
+        let candidate = self.anchored(candidate_base)?;
+        let parent = candidate.parent()?;
+        let stem = candidate.file_name()?.to_str()?;
+        let Listed::Names(names) = self.listings.list_exact(&self.root, parent) else {
             return None;
-        }
-        // The workspace root itself is trusted; only the configured baseUrl
-        // segment must stay relative and free of `..` components.
-        if !is_safe_relative(Path::new(&self.base_url)) {
-            return None;
-        }
-        let base_dir = self
-            .root
-            .join(&self.config_dir)
-            .join(self.base_url.trim_matches('/'));
-        let extensions = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+        };
+        let mut found: Vec<PathBuf> = Vec::new();
+        self.listed_files(parent, &names, stem, extensions, &mut found)?;
         // A target naming a directory (`"@acme/*": ["packages/*/src"]`) loads
         // that directory's `index` file. A `package.json` there would send
         // the compiler to its entry fields instead, which this does not read,
-        // so such a directory keeps the import unresolved. A target written
-        // with a source extension (`src/x.ts`) names a file, never `x/index`.
-        // Directory lookup adds `.ts`/`.tsx`/`.js`/`.jsx` only; the compiler
-        // does not try `index.mts` or `index.cjs` for a directory.
-        let directory = base_dir.join(candidate_base);
-        let index_base = (extensionless_target
+        // so such a directory contributes no candidate. Directory lookup adds
+        // `.ts`/`.tsx`/`.js`/`.jsx` only; the compiler does not try
+        // `index.mts` or `index.cjs` for a directory.
+        if target_extension.is_empty()
             && self.directory_index
-            && directory.is_dir()
-            && !directory.join("package.json").exists())
-        .then(|| format!("{candidate_base}/index"));
-        let index_extensions = &extensions[..4];
-        let mut found: Vec<PathBuf> = Vec::new();
-        for (base, ext) in extensions.iter().map(|ext| (candidate_base, ext)).chain(
-            index_base
-                .iter()
-                .flat_map(|base| index_extensions.iter().map(move |ext| (base.as_str(), ext))),
-        ) {
-            let candidate = base_dir.join(format!("{base}{ext}"));
-            if candidate.is_file() {
-                // Normalize to forward-slash workspace-relative path.
-                if let Ok(rel) = candidate.strip_prefix(&self.root) {
-                    // A case-insensitive file system opens `Owner.ts` for
-                    // `owner.ts`; a case-sensitive one does not. Only the
-                    // spelling on disk counts, so the answer is the same on
-                    // every host (#16385).
-                    if on_disk_spelling(&self.root, rel) != DiskSpelling::Exact {
-                        continue;
-                    }
-                    // A `.` baseUrl under a package dir leaves `./` inside the
-                    // relative path; drop it so the module spelling is canonical.
-                    found.push(
-                        rel.components()
-                            .filter(|part| !matches!(part, std::path::Component::CurDir))
-                            .collect::<PathBuf>(),
-                    );
-                }
+            && names.spells(stem)?
+            && self.root.join(&candidate).is_dir()
+        {
+            let inner = self.listings.names_in(&self.root.join(&candidate))?;
+            if !inner.lowered.contains_key("package.json") {
+                self.listed_files(&candidate, &inner, "index", &ALL[..4], &mut found)?;
             }
         }
         if found.len() == 1 {
@@ -859,7 +882,110 @@ impl TsAliasMap {
             None // zero or ambiguous — fail-closed
         }
     }
+
+    /// Push each `<stem><extension>` file that `names` (the listing of the
+    /// root-relative `dir`) spells exactly. `None` when one is listed only
+    /// in another letter case.
+    fn listed_files(
+        &self,
+        dir: &Path,
+        names: &DirNames,
+        stem: &str,
+        extensions: &[&str],
+        found: &mut Vec<PathBuf>,
+    ) -> Option<()> {
+        for extension in extensions {
+            let name = format!("{stem}{extension}");
+            if names.spells(&name)? && self.root.join(dir).join(&name).is_file() {
+                found.push(dir.join(name));
+            }
+        }
+        Some(())
+    }
+
+    /// Fingerprint of every directory listing a fallback walk can read
+    /// before it credits a later target: for each target that has a later
+    /// one, the directory tree under the part before its `*`, or, with no
+    /// `*`, its own directory and the directory it may name. `None` when
+    /// those hold more than [`MAX_FALLBACK_PROBE_ENTRIES`] entries. Symlinked
+    /// directories are listed by name and not followed.
+    fn fallback_probe_fingerprint(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut probed: std::collections::BTreeSet<(PathBuf, bool)> =
+            std::collections::BTreeSet::new();
+        let lists = self
+            .literal_entries
+            .values()
+            .chain(self.glob_entries.iter().map(|entry| &entry.templates));
+        for templates in lists {
+            for template in templates.iter().rev().skip(1) {
+                match template.split_once('*') {
+                    Some((before, _)) => {
+                        let dir = before.rsplit_once('/').map_or("", |(dir, _)| dir);
+                        if let Some(dir) = self.anchored(dir) {
+                            probed.insert((dir, true));
+                        }
+                    }
+                    None => {
+                        let Some(candidate) = self.anchored(&strip_ts_ext(template)) else {
+                            continue;
+                        };
+                        if let Some(parent) = candidate.parent() {
+                            probed.insert((parent.to_path_buf(), false));
+                        }
+                        probed.insert((candidate, false));
+                    }
+                }
+            }
+        }
+        if probed.is_empty() {
+            return Some(0);
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut budget = MAX_FALLBACK_PROBE_ENTRIES;
+        for (dir, recursive) in probed {
+            dir.hash(&mut hasher);
+            let spelling = self.listings.on_disk_spelling(&self.root, &dir);
+            spelling.hash(&mut hasher);
+            if spelling != DiskSpelling::Exact {
+                continue;
+            }
+            let mut pending = vec![dir];
+            while let Some(current) = pending.pop() {
+                let Ok(entries) = std::fs::read_dir(self.root.join(&current)) else {
+                    "unlisted".hash(&mut hasher);
+                    continue;
+                };
+                let mut listed: Vec<(std::ffi::OsString, bool)> = Vec::new();
+                for entry in entries {
+                    budget = budget.checked_sub(1)?;
+                    match entry {
+                        Ok(entry) => listed.push((
+                            entry.file_name(),
+                            entry.file_type().is_ok_and(|kind| kind.is_dir()),
+                        )),
+                        Err(_unreadable) => "unlisted".hash(&mut hasher),
+                    }
+                }
+                listed.sort();
+                current.hash(&mut hasher);
+                listed.hash(&mut hasher);
+                if recursive {
+                    pending.extend(
+                        listed
+                            .into_iter()
+                            .filter(|(_, is_dir)| *is_dir)
+                            .map(|(name, _)| current.join(name)),
+                    );
+                }
+            }
+        }
+        Some(hasher.finish())
+    }
 }
+
+/// Directory entries one map's fallback fingerprint may read.
+const MAX_FALLBACK_PROBE_ENTRIES: usize = 50_000;
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -973,6 +1099,8 @@ struct MergedCompilerOptions {
     /// Whether the effective module resolution loads a directory's `index`
     /// file. See [`directory_index_lookup`].
     directory_index: bool,
+    /// See [`extensionless_search_unknown`].
+    extensionless_search_unknown: bool,
 }
 
 /// A `paths` object and the config file that declares it.
@@ -998,6 +1126,26 @@ fn directory_index_lookup(chain: &ChainOptions) -> bool {
         (Some(resolution), _) => matches!(resolution, "node" | "node10" | "bundler"),
         (None, None) => true,
         (None, Some(module)) => matches!(module, "commonjs" | "preserve"),
+    }
+}
+
+/// Whether the importing file's module format, which this map does not read,
+/// decides if an extensionless `paths` substitution is extension-searched.
+///
+/// False only for a resolution known to search for every importer:
+/// `moduleResolution` `node`, `node10`, `bundler` or `classic`, or, with no
+/// `moduleResolution`, a `module` outside the `node*` family. `node16` and
+/// `nodenext` search for a CommonJS importer and not for an ES-module one. An
+/// unrecognized value, or an unfollowed `extends` base that could have set
+/// `moduleResolution`, is unknown too.
+fn extensionless_search_unknown(chain: &ChainOptions) -> bool {
+    if chain.module_resolution_unknown {
+        return true;
+    }
+    match (chain.module_resolution.as_deref(), chain.module.as_deref()) {
+        (Some(resolution), _) => !matches!(resolution, "node" | "node10" | "bundler" | "classic"),
+        (None, None) => false,
+        (None, Some(module)) => module.starts_with("node"),
     }
 }
 
@@ -1063,6 +1211,7 @@ fn merge_compiler_options(
 ) -> Result<MergedCompilerOptions, TsAliasMapBlocker> {
     let chain = merge_chain(root, config_path, text, visited, depth)?;
     let directory_index = directory_index_lookup(&chain);
+    let extensionless_search_unknown = extensionless_search_unknown(&chain);
     let paths = chain.paths.flatten();
     // A followed config is modeled only when the `paths` in effect for it
     // are the ones this map states. A base whose own `paths` a later config
@@ -1082,6 +1231,7 @@ fn merge_compiler_options(
         .collect();
     Ok(MergedCompilerOptions {
         directory_index,
+        extensionless_search_unknown,
         base_url: chain.base_url.flatten(),
         paths,
         modeled_configs,
@@ -1420,6 +1570,7 @@ fn compile_project(
         .map(|declared| declared.entries)
         .unwrap_or_default();
     let directory_index = merged.directory_index;
+    let extensionless_search_unknown = merged.extensionless_search_unknown;
 
     // `baseUrl` resolves against its DECLARING config (#11204). An absolute
     // baseUrl (POSIX `/…`, drive-letter, or UNC), or one whose anchor
@@ -1477,7 +1628,12 @@ fn compile_project(
         // Multi-`*` keys → silently skipped (fail-closed).
     }
 
-    let map = TsAliasMap {
+    // `paths` arrives in hash order, and the cache digest renders these in
+    // sequence: sort them so one config yields one digest. Selection is by
+    // longest prefix and never by position.
+    glob_entries.sort_by(|a, b| (&a.prefix, &a.suffix).cmp(&(&b.prefix, &b.suffix)));
+
+    let mut map = TsAliasMap {
         root: root.to_path_buf(),
         base_url,
         base_url_absolute,
@@ -1486,6 +1642,10 @@ fn compile_project(
         templates_must_be_relative,
         tsconfig_loaded: true,
         directory_index,
+        extensionless_search_unknown,
+        fallback_probe: 0,
+        fallback_withheld: false,
+        listings: Listings::default(),
         packages: Default::default(),
         digest: Default::default(),
         config_dir,
@@ -1495,6 +1655,10 @@ fn compile_project(
         referenced_projects: Vec::new(),
         solution_only: false,
     };
+    match map.fallback_probe_fingerprint() {
+        Some(fingerprint) => map.fallback_probe = fingerprint,
+        None => map.fallback_withheld = true,
+    }
     Ok((map, declares))
 }
 
@@ -1742,12 +1906,9 @@ pub(super) fn strip_jsonc(text: &str) -> Result<String, &'static str> {
     Ok(out)
 }
 
-/// `true` only when every component of `p` is a normal name or `.` — no
-/// `..`, no rooted component, no drive letter / UNC prefix. Joining such a
-/// path onto the trusted workspace root cannot escape it.
 /// How a root-relative path is spelled on disk, read from directory
 /// listings so the answer does not depend on the host's case sensitivity.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 enum DiskSpelling {
     /// Every component is listed in exactly this spelling.
     Exact,
@@ -1759,44 +1920,107 @@ enum DiskSpelling {
     Unknown,
 }
 
-fn on_disk_spelling(root: &Path, relative: &Path) -> DiskSpelling {
-    use std::path::Component;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        let name = match component {
-            Component::CurDir => continue,
-            Component::Normal(name) => name,
-            _ => return DiskSpelling::Unknown,
-        };
-        let Ok(entries) = std::fs::read_dir(&current) else {
-            return DiskSpelling::Unknown;
-        };
-        let lowered = name.to_string_lossy().to_lowercase();
-        let mut variant = false;
-        let mut exact = false;
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return DiskSpelling::Unknown;
-            };
-            let listed = entry.file_name();
-            if listed == name {
-                exact = true;
-                break;
-            }
-            variant |= listed.to_string_lossy().to_lowercase() == lowered;
-        }
-        if !exact {
-            return if variant {
-                DiskSpelling::CaseVariant
-            } else {
-                DiskSpelling::Absent
-            };
-        }
-        current.push(name);
-    }
-    DiskSpelling::Exact
+/// One directory's entry names.
+#[derive(Debug, Default)]
+struct DirNames {
+    exact: std::collections::HashSet<String>,
+    /// Lowercased name → how many entries fold to it.
+    lowered: HashMap<String, usize>,
 }
 
+impl DirNames {
+    /// Whether `name` is listed in exactly this spelling. `None` when an
+    /// entry differing only in letter case is listed, with or without it.
+    fn spells(&self, name: &str) -> Option<bool> {
+        let exact = self.exact.contains(name);
+        let folded = self.lowered.get(&name.to_lowercase()).copied().unwrap_or(0);
+        (folded == usize::from(exact)).then_some(exact)
+    }
+}
+
+/// What a directory holds, located by listings rather than by asking the
+/// host to open a spelling it may fold.
+enum Listed {
+    /// The directory exists in exactly this spelling; its entry names.
+    Names(std::sync::Arc<DirNames>),
+    /// No directory stands there in any letter case.
+    Absent,
+    /// It exists only in another letter case, is not a directory, or could
+    /// not be read.
+    Unknown,
+}
+
+/// Directory listings by absolute path; `None` for one that cannot be read.
+/// Clones share the listings.
+#[derive(Debug, Clone, Default)]
+struct Listings(
+    std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, Option<std::sync::Arc<DirNames>>>>>,
+);
+
+impl Listings {
+    /// Every entry name in `dir`, or `None` when any part of the listing
+    /// fails.
+    fn names_in(&self, dir: &Path) -> Option<std::sync::Arc<DirNames>> {
+        let read = || {
+            let mut names = DirNames::default();
+            for entry in std::fs::read_dir(dir).ok()? {
+                let name = entry.ok()?.file_name().to_string_lossy().into_owned();
+                *names.lowered.entry(name.to_lowercase()).or_default() += 1;
+                names.exact.insert(name);
+            }
+            Some(std::sync::Arc::new(names))
+        };
+        // A poisoned lock only loses the reuse.
+        let Ok(mut listings) = self.0.lock() else {
+            return read();
+        };
+        if let Some(known) = listings.get(dir) {
+            return known.clone();
+        }
+        let names = read();
+        listings.insert(dir.to_path_buf(), names.clone());
+        names
+    }
+
+    fn on_disk_spelling(&self, root: &Path, relative: &Path) -> DiskSpelling {
+        use std::path::Component;
+        let mut current = root.to_path_buf();
+        for component in relative.components() {
+            let name = match component {
+                Component::CurDir => continue,
+                Component::Normal(name) => name,
+                _ => return DiskSpelling::Unknown,
+            };
+            let Some(names) = self.names_in(&current) else {
+                return DiskSpelling::Unknown;
+            };
+            let name = name.to_string_lossy();
+            if !names.exact.contains(name.as_ref()) {
+                return if names.lowered.contains_key(&name.to_lowercase()) {
+                    DiskSpelling::CaseVariant
+                } else {
+                    DiskSpelling::Absent
+                };
+            }
+            current.push(name.as_ref());
+        }
+        DiskSpelling::Exact
+    }
+
+    fn list_exact(&self, root: &Path, dir: &Path) -> Listed {
+        match self.on_disk_spelling(root, dir) {
+            DiskSpelling::Exact => self
+                .names_in(&root.join(dir))
+                .map_or(Listed::Unknown, Listed::Names),
+            DiskSpelling::Absent => Listed::Absent,
+            DiskSpelling::CaseVariant | DiskSpelling::Unknown => Listed::Unknown,
+        }
+    }
+}
+
+/// `true` only when every component of `p` is a normal name or `.` — no
+/// `..`, no rooted component, no drive letter / UNC prefix. Joining such a
+/// path onto the trusted workspace root cannot escape it.
 fn is_safe_relative(p: &Path) -> bool {
     use std::path::Component;
     p.components()
@@ -1874,6 +2098,13 @@ fn hash_merged_chain(
         Ok(merged) => {
             merged.base_url.hash(hasher);
             merged.directory_index.hash(hasher);
+            merged.extensionless_search_unknown.hash(hasher);
+            // A map's fallback listings move its answers without touching
+            // any config text.
+            if let Ok((map, _declares)) = compile_project(root, path, text) {
+                map.fallback_probe.hash(hasher);
+                map.fallback_withheld.hash(hasher);
+            }
             // The declaring config anchors the templates when no `baseUrl`
             // is in effect (#12760).
             let (declared_in, entries) = match merged.paths {
@@ -2732,15 +2963,20 @@ mod tests {
             "tsconfig.node.json",
             r#"{"compilerOptions":{"baseUrl":"./tools"},"include":["tools"]}"#,
         );
-        let map = load_alias_map(&root).ok_or("the solution-style root must load")?;
+        // A map keeps the listings it read, so each tree gets its own.
+        let load = || load_alias_map(&root).ok_or("the solution-style root must load");
+        let map = load()?;
         assert_eq!(resolved(&map, "lib/owner").as_deref(), Some("src/owner.ts"));
         write(&root, "tools/lib/owner.ts", "export const owner = 2;\n");
+        let map = load()?;
         assert_eq!(resolved(&map, "lib/owner"), None);
         assert!(map.paths_key_matches("lib/owner"));
         // A declaration file there is just as much an answer.
         let _ = fs::remove_file(root.join("tools/lib/owner.ts"));
+        let map = load()?;
         assert_eq!(resolved(&map, "lib/owner").as_deref(), Some("src/owner.ts"));
         write(&root, "tools/lib/owner.d.ts", "export {};\n");
+        let map = load()?;
         assert_eq!(resolved(&map, "lib/owner"), None);
         assert!(map.base_url_in_effect());
         let _ = std::fs::remove_dir_all(&root);
@@ -3340,7 +3576,8 @@ mod tests {
     fn on_disk_spelling_tells_a_case_variant_from_an_absent_path() {
         let root = temp_dir("disk-spelling");
         write(&root, "generated/Owner.ts", "export {}");
-        let spelled = |relative: &str| on_disk_spelling(&root, Path::new(relative));
+        let listings = Listings::default();
+        let spelled = |relative: &str| listings.on_disk_spelling(&root, Path::new(relative));
         assert_eq!(spelled("generated/Owner.ts"), DiskSpelling::Exact);
         assert_eq!(spelled("./generated/./Owner.ts"), DiskSpelling::Exact);
         assert_eq!(spelled("generated/owner.ts"), DiskSpelling::CaseVariant);
@@ -3421,6 +3658,12 @@ mod tests {
             Some("src/style.css.ts")
         );
         write(&root, "generated/style.d.css.ts", "export {}");
+        // A map keeps the listings it read; the next run compiles a new one.
+        assert_eq!(
+            resolved(&map, "@/style.css").as_deref(),
+            Some("src/style.css.ts")
+        );
+        let map = fallback_map(&root, r#"["generated/*","src/*"]"#)?;
         assert_eq!(resolved(&map, "@/style.css"), None);
         let _ = std::fs::remove_dir_all(&root);
         // Two routed files at the earlier target are ambiguous, not absent.
@@ -3434,6 +3677,241 @@ mod tests {
         let map = fallback_map(&root, "[]")?;
         assert_eq!(resolved(&map, "@/owner"), None);
         assert!(map.paths_key_matches("@/owner"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A target written with an extension loads only what the compiler
+    /// substitutes for that extension. `generated/owner.ts` is not what
+    /// `generated/*.mjs` names, so the compiler moves on to `src/*`.
+    #[test]
+    fn explicit_extension_target_takes_only_compatible_files() -> Result<(), String> {
+        for (target, file, takes) in [
+            ("generated/*.mjs", "generated/owner.ts", false),
+            ("generated/*.mjs", "generated/owner.mts", true),
+            ("generated/*.mjs", "generated/owner.mjs", true),
+            ("generated/*.cjs", "generated/owner.cts", true),
+            ("generated/*.cjs", "generated/owner.mts", false),
+            ("generated/*.js", "generated/owner.tsx", true),
+            ("generated/*.js", "generated/owner.mts", false),
+            ("generated/*.jsx", "generated/owner.tsx", true),
+            ("generated/*.jsx", "generated/owner.ts", false),
+            ("generated/*.ts", "generated/owner.ts", true),
+            ("generated/*.ts", "generated/owner.tsx", false),
+            ("generated/*.mts", "generated/owner.mjs", false),
+        ] {
+            let root = temp_dir("fallback-explicit-extension");
+            write(&root, "src/owner.ts", "export function owner() {}");
+            write(&root, file, "export function owner() {}");
+            let map = fallback_map(&root, &format!(r#"["{target}","src/*"]"#))?;
+            // An incompatible same-stem file is not provably absent either:
+            // the walk stops rather than crediting `src/owner.ts`.
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                takes.then_some(file),
+                "{target} beside {file}"
+            );
+            // Alone, the incompatible file is simply not the target.
+            let map = fallback_map(&root, &format!(r#"["{target}"]"#))?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                takes.then_some(file),
+                "single {target} beside {file}"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        Ok(())
+    }
+
+    /// Under `node16`/`nodenext` an ES-module importer does not
+    /// extension-search `generated/owner`; a CommonJS importer does. The
+    /// importer's format is not modeled, so an extensionless match that has
+    /// a later target stays unresolved.
+    #[test]
+    fn extensionless_match_with_a_later_target_waits_on_a_known_resolution() -> Result<(), String> {
+        for (options, credited) in [
+            (r#""moduleResolution":"bundler","#, true),
+            (r#""moduleResolution":"node10","#, true),
+            (r#""module":"commonjs","#, true),
+            ("", true),
+            (r#""moduleResolution":"NodeNext","#, false),
+            (r#""moduleResolution":"node16","#, false),
+            (r#""module":"nodenext","#, false),
+            (r#""module":"node18","#, false),
+            (r#""moduleResolution":"somethingnew","#, false),
+        ] {
+            let root = temp_dir("fallback-esm-mode");
+            write(&root, "generated/owner.ts", "export function owner() {}");
+            write(&root, "src/owner.ts", "export function owner() {}");
+            let config = |targets: &str| {
+                format!(
+                    r#"{{"compilerOptions":{{{options}"baseUrl":".","paths":{{"@/*":{targets}}}}}}}"#
+                )
+            };
+            write(
+                &root,
+                "tsconfig.json",
+                &config(r#"["generated/*","src/*.js"]"#),
+            );
+            let map = load_alias_map(&root).ok_or("the config must load")?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                credited.then_some("generated/owner.ts"),
+                "{options}"
+            );
+            // A target written with an extension resolves in both formats.
+            write(
+                &root,
+                "tsconfig.json",
+                &config(r#"["generated/*.js","src/*.js"]"#),
+            );
+            let map = load_alias_map(&root).ok_or("the config must load")?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                Some("generated/owner.ts"),
+                "explicit {options}"
+            );
+            // So does the last target: no later one could be the answer.
+            write(&root, "tsconfig.json", &config(r#"["src/*"]"#));
+            let map = load_alias_map(&root).ok_or("the config must load")?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                Some("src/owner.ts"),
+                "single {options}"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        Ok(())
+    }
+
+    /// `tsc` normalizes `\` to `/` after substitution, so a captured `a\b`
+    /// names `generated/a/b` on every host. Reading it as one file name
+    /// would rule the first target out and credit the later one.
+    #[test]
+    fn backslash_in_a_fallback_substitution_is_a_separator() -> Result<(), String> {
+        let root = temp_dir("fallback-backslash");
+        write(&root, "generated/a/b.ts", "export function b() {}");
+        write(&root, "src/b.ts", "export function b() {}");
+        let map = fallback_map(&root, r#"["generated/*","src/b"]"#)?;
+        assert_eq!(
+            resolved(&map, r"@/a\b").as_deref(),
+            Some("generated/a/b.ts")
+        );
+        let map = fallback_map(&root, r#"["generated\\a\\*","src/*"]"#)?;
+        assert_eq!(resolved(&map, "@/b").as_deref(), Some("generated/a/b.ts"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A candidate listed only in another letter case is a file a
+    /// case-insensitive host opens first. It must not be skipped in favour
+    /// of a lower-priority extension or a later target.
+    #[test]
+    fn case_variant_candidate_keeps_the_target_unresolved() -> Result<(), String> {
+        let root = temp_dir("fallback-case-competitor");
+        write(&root, "generated/Owner.ts", "export function owner() {}");
+        write(&root, "generated/owner.js", "export function owner() {}");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        for targets in [r#"["generated/*"]"#, r#"["generated/*","src/*"]"#] {
+            let map = fallback_map(&root, targets)?;
+            assert_eq!(resolved(&map, "@/owner"), None, "{targets}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        // A directory in another letter case, a directory-index candidate.
+        let root = temp_dir("fallback-case-directory");
+        write(&root, "generated/Owner/index.ts", "export {}");
+        write(&root, "generated/owner.js", "export function owner() {}");
+        let map = fallback_map(&root, r#"["generated/*"]"#)?;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        let _ = std::fs::remove_dir_all(&root);
+        // The target's directory exists only in another letter case and
+        // holds nothing for the import: a case-insensitive host lists it and
+        // a case-sensitive one reports it missing. Neither may fall through.
+        let root = temp_dir("fallback-case-empty-directory");
+        write(&root, "Generated/unrelated.ts", "export {}");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        let map = fallback_map(&root, r#"["generated/*","src/*"]"#)?;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// The fallback answer depends on files the workspace index never
+    /// lists. Creating one at an earlier target must move the cache digest,
+    /// or cached facts would keep crediting the later target.
+    #[test]
+    fn cache_digest_follows_the_listings_a_fallback_walk_reads() -> Result<(), String> {
+        let root = temp_dir("fallback-digest");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        write(&root, "src/deep/owner.ts", "export function owner() {}");
+        write(&root, "unrelated/other.ts", "export {}");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"baseUrl":".","paths":{
+                "@/*":["generated/*","src/*"],
+                "owner":["exact/owner","src/owner"],
+                "plain/*":["src/*"]}}}"#,
+        );
+        let digest = || -> Result<(u64, u64), String> {
+            Ok(load_alias_map(&root)
+                .ok_or("the config must load")?
+                .cache_digest())
+        };
+        let cold = digest()?;
+        assert_eq!(cold, digest()?, "an unchanged tree keeps its digest");
+        // Outside every earlier target: not read by any walk.
+        write(&root, "unrelated/more.generated.ts", "export {}");
+        write(&root, "src/more.generated.ts", "export {}");
+        assert_eq!(cold, digest()?);
+        let mut seen = vec![cold];
+        for file in [
+            "generated/owner.generated.ts",
+            "generated/deep/owner.d.ts",
+            "exact/owner.generated.ts",
+            "exact/owner/index.d.ts",
+        ] {
+            write(&root, file, "export {}");
+            let next = digest()?;
+            assert!(!seen.contains(&next), "{file} must move the digest");
+            seen.push(next);
+        }
+        std::fs::remove_file(root.join("generated/owner.generated.ts"))
+            .map_err(|err| err.to_string())?;
+        assert!(!seen.contains(&digest()?), "a removal moves it too");
+        // A nested config's fallback listings reach the root digest through
+        // the nested fingerprint.
+        write(
+            &root,
+            "pkg/tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["./generated/*","./src/*"]}}}"#,
+        );
+        write(&root, "pkg/src/owner.ts", "export {}");
+        let files = [PathBuf::from("pkg/src/owner.ts")];
+        let before = nested_configs_fingerprint(&root, &files);
+        write(&root, "pkg/generated/owner.generated.ts", "export {}");
+        assert_ne!(before, nested_configs_fingerprint(&root, &files));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// Past the entry budget the listings are not fingerprinted, so every
+    /// fallback list stays unresolved while single targets are unaffected.
+    #[test]
+    fn oversized_fallback_listing_withholds_fallback_lists() -> Result<(), String> {
+        let root = temp_dir("fallback-budget");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["generated/*","src/*"],"one/*":["src/*"]}}}"#,
+        );
+        let mut map = load_alias_map(&root).ok_or("the config must load")?;
+        assert!(!map.fallback_withheld);
+        assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+        map.fallback_withheld = true;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        assert_eq!(resolved(&map, "one/owner").as_deref(), Some("src/owner.ts"));
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }

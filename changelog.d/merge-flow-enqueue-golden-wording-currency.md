@@ -1,0 +1,2 @@
+<!-- section: Docs -->
+- Merge flow: the enqueue readback gains a fourth condition for a PR that adds or changes fixture goldens. Its qualification run must be later than the newest `main` commit under `crates/ripr/src/output`, because a wording change that lands after the run leaves the PR's goldens out of date while it still reads green, and the queue ejection rebuilds every entry behind it (#16429, #16460).

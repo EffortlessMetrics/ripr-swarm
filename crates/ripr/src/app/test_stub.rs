@@ -1252,9 +1252,18 @@ pub(crate) fn check_stub_routes(
             })
         })
         .collect();
-    finish_stub_routes(root, &config, plans, |file, ids| {
+    let routes = finish_stub_routes(root, &config, plans, |file, ids| {
         classify_stub_choices(root, &config, file, ids)
-    })
+    });
+    // `ripr check` runs this lookup under what is left of its time budget. A
+    // stub's syntax can resolve while the existing-test lookup behind it
+    // (#10683) is stopped and reads as "no weak test", so routes finished
+    // under a stopped lookup are withheld: a command named here might be one
+    // `agent stub` refuses.
+    if crate::analysis::cancellation::current_abort_kind().is_some() {
+        return Vec::new();
+    }
+    routes
 }
 
 /// Whether the finding's expression is still on disk in the function the
@@ -1570,7 +1579,10 @@ fn seam_spans_nest(outer: &RepoSeam, inner: &RepoSeam) -> bool {
 
 fn read_owner_source(root: &Path, seam: &RepoSeam) -> Result<String, TestStubError> {
     std::fs::read_to_string(root.join(seam.file())).map_err(|error| {
-        TestStubError::Operational(format!("failed to read {}: {error}", seam.file().display()))
+        TestStubError::Operational(format!(
+            "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
+            seam.file().display()
+        ))
     })
 }
 
@@ -1655,6 +1667,56 @@ fn next_repair_for(
 #[cfg(test)]
 std::thread_local! {
     static INVENTORY_ENTRY_FACTS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test seam for #15996: the check budget running out exactly when the
+    /// existing-test lookup starts, after the stub's syntax has resolved.
+    static DEADLINE_AT_INVENTORY_ENTRY_FACTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What `ripr check` reads on the changed lines of a stubbed seam the
+/// inventory reads as strongly gripped (#15278). The stub's disclosure says
+/// "existing tests already discriminate it" from the whole-seam inventory;
+/// when check reads the changed code there as a gap or a limit, that sentence
+/// contradicts it. The seam's file is classified so the finding binds through
+/// the same location join the repair start uses, but only once the change
+/// check reads touches that file (#16082): a change elsewhere cannot touch
+/// the seam, so it costs no classification. Any step that cannot be
+/// established leaves the inventory's reading as it is.
+pub(crate) fn check_reading_of_gripped_stub_seam(
+    root: &Path,
+    config: &RiprConfig,
+    seam_id: &str,
+) -> super::task_first::CheckReadingOfGrippedSeam {
+    use super::task_first::CheckReadingOfGrippedSeam;
+    let Ok(Some(location)) = analysis::locate_seam_file_at_with_config(root, config, seam_id)
+    else {
+        return CheckReadingOfGrippedSeam::Stands;
+    };
+    let Some(files) = super::task_first::live_check_diff_files_touching(root, None, &location.file)
+    else {
+        return CheckReadingOfGrippedSeam::Stands;
+    };
+    let Ok(scoped) = analysis::inventory_file_guidance_at_with_config(root, config, &location.file)
+    else {
+        return CheckReadingOfGrippedSeam::Stands;
+    };
+    let Some(entry) = scoped
+        .classified
+        .iter()
+        .find(|entry| entry.seam.id().as_str() == seam_id)
+    else {
+        return CheckReadingOfGrippedSeam::Stands;
+    };
+    if entry.class != SeamGripClass::StronglyGripped {
+        return CheckReadingOfGrippedSeam::Stands;
+    }
+    super::task_first::check_reading_of_gripped_seam_on_change(
+        root,
+        None,
+        config,
+        entry,
+        &scoped.classified,
+        &files,
+    )
 }
 
 /// Inventory class for a seam selected from a file parse (`--at --kind`).
@@ -1669,6 +1731,12 @@ fn inventory_entry_facts(
 ) -> Option<(SeamGripClass, Option<String>)> {
     #[cfg(test)]
     INVENTORY_ENTRY_FACTS_CALLS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    if DEADLINE_AT_INVENTORY_ENTRY_FACTS.with(std::cell::Cell::get)
+        && let Some(token) = crate::analysis::cancellation::current_token()
+    {
+        token.cancel(crate::analysis::cancellation::AnalysisAbortKind::DeadlineExceeded);
+    }
     let relative = scoped_file(root, file)?;
     // Only the selected seam receives evidence (#13884): its entry equals the
     // whole-file inventory's, and the file's other seams are not classified
@@ -1728,7 +1796,7 @@ pub(crate) fn write_test_stub(
         TestStubPlacement::ExistingInlineModule { offset, .. }
         | TestStubPlacement::NewInlineModule { offset, .. } => {
             let current = std::fs::read_to_string(&path)
-                .map_err(|error| format!("failed to read {}: {error}", relative.display()))?;
+                .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
             if current != resolution.source {
                 return Err(format!(
                     "{} changed after the stub was computed; rerun `ripr agent stub`",
@@ -1747,7 +1815,7 @@ pub(crate) fn write_test_stub(
         }
         TestStubPlacement::ExistingIntegrationFile { .. } => {
             let current = std::fs::read_to_string(&path)
-                .map_err(|error| format!("failed to read {}: {error}", relative.display()))?;
+                .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
             let separator = if current.ends_with('\n') || current.is_empty() {
                 ""
             } else {
@@ -1758,8 +1826,12 @@ pub(crate) fn write_test_stub(
         }
         TestStubPlacement::NewIntegrationFile { .. } => {
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    format!(
+                        "failed to create {}: {error}; check permissions on that path, then rerun",
+                        parent.display()
+                    )
+                })?;
             }
             crate::atomic_file::create_new(&path, stub.text.as_bytes()).map_err(|error| {
                 let error = match error {
@@ -2104,23 +2176,93 @@ pub(crate) fn focused_test_run_command(
     test_file: &str,
     test_name: &str,
 ) -> Option<String> {
-    let spelled = test_file.replace('\\', "/");
-    let file = PathBuf::from(spelled.strip_prefix("./").unwrap_or(&spelled));
     let plain_name = !test_name.is_empty()
         && test_name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !plain_name || file.extension().and_then(std::ffi::OsStr::to_str) != Some("rs") {
+    if !plain_name {
         return None;
     }
+    let resolved = focused_integration_target(root, test_file)?;
     let integration = RustTestStub {
-        placement: TestStubPlacement::ExistingIntegrationFile { file },
+        placement: TestStubPlacement::ExistingIntegrationFile {
+            file: resolved.file,
+        },
         test_name: test_name.to_string(),
         text: String::new(),
         already_present: false,
         fill_ins: Vec::new(),
         derived_inputs: Vec::new(),
         receiver_setup: None,
+        input_setup: None,
+    };
+    run_command(&resolved.manifest_arg, &integration, Some(&resolved.target))
+}
+
+/// The command that produces a new-test proposal's focused result (#16186):
+/// libtest JSON events for every test in the proposed integration file's own
+/// cargo target, run through its package manifest so a workspace member that
+/// is not a default member is still the package that runs. No test-name
+/// filter: the name the agent writes may differ from the suggested one, and
+/// a filter that matched nothing would yield a result with no counted test.
+/// Libtest JSON is unstable, so the command selects a nightly toolchain.
+/// `None` under the same conditions as [`focused_test_run_command`], so an
+/// inline test keeps the generic guidance.
+///
+/// The package is named explicitly (`-p`): a workspace root manifest that
+/// also defines a package selects the workspace's default members, not that
+/// package, when no package is given. A proposed flat file whose sibling
+/// directory target (`tests/NAME/main.rs`) already exists gets no command:
+/// creating the file makes that target name ambiguous to Cargo.
+pub(crate) fn focused_result_run_command(root: &Path, test_file: &str) -> Option<String> {
+    let resolved = focused_integration_target(root, test_file)?;
+    let file = root.join(&resolved.file);
+    if !file.exists() && file.with_extension("").join("main.rs").is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(root.join(&resolved.manifest)).ok()?;
+    let parsed = text.parse::<toml::Table>().ok()?;
+    let package = parsed.get("package")?.as_table()?.get("name")?.as_str()?;
+    if package.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "cargo +nightly test --manifest-path {} -p {} --test {} -- -Z unstable-options --format json",
+        resolved.manifest_arg,
+        shell_arg(package),
+        resolved.target
+    ))
+}
+
+/// A Rust integration test file's resolved package manifest and plain cargo
+/// target name.
+struct FocusedIntegrationTarget {
+    /// The file as the stub placement spells it.
+    file: PathBuf,
+    /// The package manifest, relative to the root.
+    manifest: PathBuf,
+    /// The manifest as a shell-ready argument.
+    manifest_arg: String,
+    target: String,
+}
+
+/// The shell-ready manifest and plain cargo target name of a Rust
+/// integration test file, with the file as the stub placement spells it.
+fn focused_integration_target(root: &Path, test_file: &str) -> Option<FocusedIntegrationTarget> {
+    let spelled = test_file.replace('\\', "/");
+    let file = PathBuf::from(spelled.strip_prefix("./").unwrap_or(&spelled));
+    if file.extension().and_then(std::ffi::OsStr::to_str) != Some("rs") {
+        return None;
+    }
+    let integration = RustTestStub {
+        placement: TestStubPlacement::ExistingIntegrationFile { file: file.clone() },
+        test_name: String::new(),
+        text: String::new(),
+        already_present: false,
+        fill_ins: Vec::new(),
+        derived_inputs: Vec::new(),
+        receiver_setup: None,
+        input_setup: None,
     };
     let manifest = package_manifest_for(root, &integration)?;
     let target = match integration_target_lookup(root, &manifest, &integration) {
@@ -2138,11 +2280,16 @@ pub(crate) fn focused_test_run_command(
         }
         _ => return None,
     };
-    let manifest = root.join(&manifest);
+    let joined = root.join(&manifest);
     // A literal `\` in a Unix checkout root is part of the path, so the
     // manifest renders natively, as the repair start command renders it.
-    let manifest = root_path_display(manifest.strip_prefix(".").unwrap_or(&manifest));
-    run_command(&shell_arg(&manifest), &integration, Some(&target))
+    let display = root_path_display(joined.strip_prefix(".").unwrap_or(&joined));
+    Some(FocusedIntegrationTarget {
+        file,
+        manifest,
+        manifest_arg: shell_arg(&display),
+        target,
+    })
 }
 
 #[cfg(test)]
@@ -2281,7 +2428,11 @@ mod tests {
             Path::new("src/lib.rs"),
             "./crates/a/src/lib.rs"
         ));
-        assert!(paths_match(Path::new("src\\lib.rs"), "src/lib.rs"));
+        // A backslash is a separator on Windows only (#15908).
+        assert_eq!(
+            paths_match(Path::new("src\\lib.rs"), "src/lib.rs"),
+            !cfg!(unix)
+        );
         assert!(!paths_match(Path::new("src/lib.rs"), "lib.rs.bak"));
         assert!(!paths_match(Path::new("src/mylib.rs"), "lib.rs"));
     }
@@ -2308,6 +2459,7 @@ mod tests {
                 seam_id: seam.id().clone(),
                 related_tests: Vec::new(),
                 reach: stage(),
+                unresolved_reach_limit: None,
                 activate: stage(),
                 propagate: stage(),
                 observe: stage(),
@@ -2873,6 +3025,7 @@ mod tests {
             fill_ins: Vec::new(),
             derived_inputs: Vec::new(),
             receiver_setup: None,
+            input_setup: None,
         };
         let inline = stub(TestStubPlacement::NewInlineModule {
             file: PathBuf::from("crates/a/src/lib.rs"),
@@ -3010,6 +3163,68 @@ mod tests {
         Ok(())
     }
 
+    /// #16186: a proposal's focused-result command runs the proposed file's
+    /// own target through its member manifest, even when that member is not a
+    /// workspace default member and the file is not written yet; an inline
+    /// file keeps the generic guidance.
+    #[test]
+    fn focused_result_run_command_names_the_member_target() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-focused-result-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_nanos()
+        ));
+        for dir in ["alpha/src", "beta/src", "beta/tests"] {
+            std::fs::create_dir_all(root.join(dir)).map_err(|error| error.to_string())?;
+        }
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"alpha\", \"beta\"]\ndefault-members = [\"alpha\"]\nresolver = \"3\"\n",
+            ),
+            (
+                "alpha/Cargo.toml",
+                "[package]\nname = \"alpha\"\nedition = \"2024\"\n",
+            ),
+            ("alpha/src/lib.rs", ""),
+            (
+                "beta/Cargo.toml",
+                "[package]\nname = \"beta\"\nedition = \"2024\"\n",
+            ),
+            ("beta/src/lib.rs", "pub fn f() {}\n"),
+            ("beta/tests/smoke.rs", "#[test]\nfn smoke() {}\n"),
+        ] {
+            std::fs::write(root.join(path), text).map_err(|error| error.to_string())?;
+        }
+        let manifest = shell_arg(&root_path_display(&root.join("beta/Cargo.toml")));
+        assert_eq!(
+            focused_result_run_command(&root, "beta/tests/pricing.rs"),
+            Some(format!(
+                "cargo +nightly test --manifest-path {manifest} -p beta --test pricing -- -Z unstable-options --format json"
+            ))
+        );
+        assert_eq!(focused_result_run_command(&root, "beta/src/lib.rs"), None);
+        assert_eq!(
+            focused_result_run_command(&root, "beta/tests/pricing.py"),
+            None
+        );
+        // An existing directory target of the same name: creating the flat
+        // file would make `--test pricing` ambiguous, so nothing is printed.
+        std::fs::create_dir_all(root.join("beta/tests/pricing"))
+            .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("beta/tests/pricing/main.rs"), "")
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            focused_result_run_command(&root, "beta/tests/pricing.rs"),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
     #[test]
     fn focused_test_run_command_keeps_a_literal_backslash_unix_root() -> Result<(), String> {
         // A literal `\` is part of a Unix directory name and must survive
@@ -3070,6 +3285,7 @@ mod tests {
             fill_ins: Vec::new(),
             derived_inputs: Vec::new(),
             receiver_setup: None,
+            input_setup: None,
         };
         let got = |tail: &str, file: &str| -> Result<Option<String>, String> {
             std::fs::write(
@@ -4121,6 +4337,7 @@ impl Size {
             fill_ins: Vec::new(),
             derived_inputs: Vec::new(),
             receiver_setup: None,
+            input_setup: None,
         };
         let resolution = TestStubResolution {
             seam_id: "seam".to_string(),
@@ -4165,6 +4382,7 @@ impl Size {
             fill_ins: Vec::new(),
             derived_inputs: Vec::new(),
             receiver_setup: None,
+            input_setup: None,
         };
         let next = next_repair_for(root, &RiprConfig::default(), &entry, &stub)
             .ok_or("a repair-ready stub must name its repair journey")?;

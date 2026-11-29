@@ -858,17 +858,29 @@ fn ambient_hunk_and_index_config_does_not_change_the_source_patch() -> io::Resul
     git(&repo.root, &["commit", "--quiet", "-m", "ambient change"])?;
 
     let range = format!("{base}...HEAD");
+    // The loaders drop the text after a hunk header's closing `@@` (#14230);
+    // cut it from the raw control by this test's own reading.
     let without_index = |patch: &str| {
         patch
             .lines()
             .filter(|line| !line.starts_with("index "))
+            .map(|line| match line.split_once(" @@ ") {
+                Some((header, _)) if line.starts_with("@@ -") => format!("{header} @@"),
+                _ => line.to_string(),
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
     let raw_default = git(&repo.root, &["diff", &range])?;
+    assert!(
+        raw_default
+            .lines()
+            .any(|line| line.starts_with("@@ -") && line.contains(" @@ ")),
+        "the default control printed no hunk heading:\n{raw_default}"
+    );
     let expected = repo_patches(&repo, &base)?;
     // An unconfigured machine sees the same hunks as the unpinned git
-    // default; only the `index` line length changes.
+    // default; only the `index` line length and the hunk heading change.
     for patch in &expected {
         assert_eq!(
             without_index(patch),

@@ -575,6 +575,7 @@ mod tests {
             id: id.to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId(id.to_string()),
                 location: SourceLocation::new(PathBuf::from(relative), line, 1),
                 owner: None,
@@ -614,6 +615,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: currentness,
+            base_line: None,
         }
     }
 

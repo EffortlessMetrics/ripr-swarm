@@ -310,3 +310,45 @@ fn unreadable_reference_leaves_the_alias_unresolved() -> Result<(), String> {
     )?;
     expect_unresolved(&subject.json()?, "missing tsconfig.node.json")
 }
+
+/// The workspace index never lists a generated file, yet one appearing at
+/// the first target changes what the barrel's aliased re-export names. A
+/// second run over the unchanged barrel and config must read the tree as a
+/// first run would. The persisted store holds no file with an
+/// `export ... from` (`export_facts_are_disk_independent`), which is what
+/// keeps this true; the test pins that for an aliased fallback target.
+#[test]
+fn fallback_array_rereads_an_unindexed_first_target_on_a_warm_run() -> Result<(), String> {
+    let subject = Subject::create_with(
+        TYPESCRIPT_ON,
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"generated/*\",\"src/*\"]}}}",
+    )?;
+    subject.write(
+        "src/barrel.ts",
+        "export { discountRate } from \"@/pricing\";\n",
+    )?;
+    subject.write(
+        "test/pricing.test.ts",
+        "import { it, expect } from \"vitest\";\nimport { discountRate } from \"../src/barrel\";\n\nit(\"pro discount\", () => {\n  expect(discountRate(\"pro\")).toBe(0.1);\n});\n",
+    )?;
+    let cold = subject.json()?;
+    expect_related(&cold, "through the barrel, second target")?;
+    if subject.json()? != cold {
+        return Err("an unchanged tree must read the same on a warm run".to_string());
+    }
+
+    subject.write(
+        "generated/pricing.generated.ts",
+        "export function discountRate(tier: string): number {\n  return 0;\n}\n",
+    )?;
+    let warm = subject.json()?;
+    if warm.contains("\"classification\": \"exposed\"") {
+        return Err(format!(
+            "a first target that cannot be ruled out must end the credit: {warm}"
+        ));
+    }
+    std::fs::remove_file(subject.0.join("generated/pricing.generated.ts"))
+        .map_err(|e| e.to_string())?;
+    expect_related(&subject.json()?, "first target gone again")
+}

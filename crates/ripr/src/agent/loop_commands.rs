@@ -78,7 +78,7 @@ pub(crate) fn root_path_display(path: &Path) -> String {
 /// identities. Keep the host explicit so Windows rendering is tested on Unix.
 /// This module is dependency-free because xtask includes it without the
 /// product crate; the verbatim fold has one local owner.
-fn root_path_text_for_host(text: &str, windows: bool) -> String {
+pub(crate) fn root_path_text_for_host(text: &str, windows: bool) -> String {
     if text.is_empty() {
         return ".".to_string();
     }
