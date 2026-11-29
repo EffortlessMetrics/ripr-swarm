@@ -1717,7 +1717,8 @@ When the check did not analyze those files (a committed-only run, or source or
 test changes it left unanalyzed), neither route prints a commit step and the
 route is refused instead. When no path commit records those files as the
 user has them (a file staged apart from its worktree copy, a staged-only mode
-change, or an untracked file), the route is refused too and the human screen
+change, an untracked file, or a merge, cherry-pick or revert in progress,
+#16440), the route is refused too and the human screen
 names the reasons and a read-only inspect command instead of the commit, as
 pilot's `path_commit_unsafe` does (#16518). An absent key means no route
 was offered, not that none exists. The member is present only on the navigation-aware CLI path
@@ -19788,7 +19789,8 @@ Field contract:
   `git -C <root> --literal-pathspecs status -v --untracked-files=all --
   <files>` for a mix (`--untracked-files=all` names an untracked file even
   under `status.showUntrackedFiles=no`), which prints the staged diff and names
-  the untracked files; otherwise `null`),
+  the untracked files, or `git -C <root> status` while a merge, cherry-pick or
+  revert is in progress, #16440; otherwise `null`),
   and `withheld_repair_command` (the start withheld from `repair_command`, or
   `null` when `repair_command` carries it). States:
   - `no_known_block` — the preflight names no file and no held inline target
@@ -19828,7 +19830,15 @@ Field contract:
     names those files, `advisory` gives each file's reason, and
     `inspect_command` shows them read-only. Pilot writes nothing to the
     index. An added file whose staged copy equals its worktree copy (`A`)
-    commits correctly and stays `commit_required`.
+    commits correctly and stays `commit_required`. A merge, cherry-pick or
+    revert in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`
+    with no rebase state, #16440) is the same state for every file: Git
+    refuses a path commit during a merge or cherry-pick, and during a
+    conflicted revert the path commit succeeds but ends the revert.
+    `advisory` names the operation once with its own `--continue` and
+    `--abort` commands, and `inspect_command` is `git -C <root> status`. A
+    rebase stop keeps `commit_required`, because Git records a path commit
+    there and keeps the rebase state.
   - `start_withheld` — the start refuses whatever is committed here (a root
     that is not the exact Git top-level, #15488), or its prerequisite cannot
     be printed as one command; `repair_command` is `null`.

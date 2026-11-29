@@ -842,6 +842,85 @@ pub(crate) enum PathCommitHazard {
     /// The path's copies could not be read, so no commit naming it is
     /// offered as safe.
     Unverified,
+    /// A merge, cherry-pick or revert is in progress (#16440, #16570). Git
+    /// refuses a path commit during a merge or cherry-pick ("cannot do a
+    /// partial commit during a merge"), and during a conflicted revert the
+    /// path commit succeeds but clears `REVERT_HEAD`, dropping the revert
+    /// (both checked with git 2.43). Reported for every path.
+    OperationInProgress(PathCommitOperation),
+}
+
+/// The Git operation whose state a path commit cannot run under (#16440).
+/// A rebase stop is not one: Git 2.43 records a path commit at an edit stop
+/// and at a conflicted pick and keeps the rebase state, so a rebase reads
+/// as no operation here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathCommitOperation {
+    Merge,
+    CherryPick,
+    Revert,
+}
+
+impl PathCommitOperation {
+    /// The operation's name and its own finish and abort commands.
+    pub(crate) fn name_and_steps(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Merge => ("merge", "git merge --continue", "git merge --abort"),
+            Self::CherryPick => (
+                "cherry-pick",
+                "git cherry-pick --continue",
+                "git cherry-pick --abort",
+            ),
+            Self::Revert => ("revert", "git revert --continue", "git revert --abort"),
+        }
+    }
+}
+
+/// The in-progress operation a path commit cannot run under, `Ok(None)` for
+/// none (including any rebase stop), `Err` when Git's operation markers
+/// could not be resolved. Markers are resolved with `rev-parse --git-path`,
+/// so a linked worktree reads its own state.
+fn path_commit_operation(root: &Path) -> Result<Option<PathCommitOperation>, String> {
+    let markers = git_text(
+        root,
+        &[
+            "rev-parse",
+            "--git-path",
+            "rebase-merge",
+            "--git-path",
+            "rebase-apply",
+            "--git-path",
+            "MERGE_HEAD",
+            "--git-path",
+            "CHERRY_PICK_HEAD",
+            "--git-path",
+            "REVERT_HEAD",
+        ],
+    )?;
+    let present: Vec<bool> = markers
+        .lines()
+        .map(|path| {
+            let path = path.trim();
+            !path.is_empty() && root.join(path).exists()
+        })
+        .collect();
+    let [rebase_merge, rebase_apply, merge, cherry_pick, revert] = present.as_slice() else {
+        return Err(format!("unexpected git-path answer: {markers:?}"));
+    };
+    // A conflicted rebase pick can leave `CHERRY_PICK_HEAD` beside the rebase
+    // state; Git classifies it as the rebase, which a path commit runs under.
+    if *rebase_merge || *rebase_apply {
+        return Ok(None);
+    }
+    Ok(if *merge {
+        Some(PathCommitOperation::Merge)
+    } else if *cherry_pick {
+        Some(PathCommitOperation::CherryPick)
+    } else if *revert {
+        Some(PathCommitOperation::Revert)
+    } else {
+        None
+    })
 }
 
 /// [`inline_target_is_uncommitted`]'s answer with the
@@ -1144,12 +1223,18 @@ fn target_uncommitted(
         .filter(|head| !head.is_empty())?;
     let mut copies = path_copies(&root, &head, path, false)?;
     // The status facts are read only for a target that differs from HEAD
-    // and a caller that prints from its hazard.
+    // and a caller that prints from its hazard. An in-progress merge,
+    // cherry-pick or revert blocks the commit before any per-file fact
+    // (#16440), and unreadable operation markers leave it unverified.
     let hazard = |copies: &mut PathCopies| {
         with_hazard
-            .then(|| {
-                copies.read_entry(&root, path);
-                copies.commit_hazard()
+            .then(|| match path_commit_operation(&root) {
+                Ok(Some(operation)) => Some(PathCommitHazard::OperationInProgress(operation)),
+                Err(_) => Some(PathCommitHazard::Unverified),
+                Ok(None) => {
+                    copies.read_entry(&root, path);
+                    copies.commit_hazard()
+                }
             })
             .flatten()
     };
@@ -1194,6 +1279,10 @@ pub(crate) fn safe_paths_differing_from_head(root: &Path, paths: &[String]) -> O
     let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
         .ok()
         .filter(|head| !head.is_empty())?;
+    // #16440: no path commit runs safely during a merge, cherry-pick or revert.
+    if !paths.is_empty() && path_commit_operation(&root).ok()?.is_some() {
+        return None;
+    }
     let mut differing = Vec::new();
     for path in paths {
         let copies = path_copies(&root, &head, path, true)?;
@@ -1237,6 +1326,20 @@ pub(crate) fn path_commit_hazards(
             .filter(|head| !head.is_empty())
             .map(|head| (root, head))
     });
+    // #16440: an operation that refuses or is undone by a path commit marks
+    // every path; unreadable markers mark every path unverified.
+    if let Some((root, _)) = head.as_ref()
+        && !paths.is_empty()
+    {
+        let blocked = match path_commit_operation(root) {
+            Ok(Some(operation)) => Some(PathCommitHazard::OperationInProgress(operation)),
+            Ok(None) => None,
+            Err(_) => Some(PathCommitHazard::Unverified),
+        };
+        if let Some(hazard) = blocked {
+            return paths.iter().map(|path| (path.clone(), hazard)).collect();
+        }
+    }
     paths
         .iter()
         .filter_map(|path| {
