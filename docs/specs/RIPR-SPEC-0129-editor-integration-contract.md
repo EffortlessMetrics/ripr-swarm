@@ -347,7 +347,10 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   mirrors, and re-enabling after a commit without a refresh (#13636).
   `lsp_lifecycle.rs::real_seam_start_prints_no_commit_over_a_file_staged_apart`
   pins the withheld commit on the inert start and the hover for an `MM` file
-  and that the staged blob is untouched (#16518).
+  and that the staged blob is untouched (#16518);
+  `lsp_lifecycle.rs::a_warm_premise_memo_never_reprints_a_commit_after_the_file_is_staged_apart`
+  pins that a commit cached as safe is not reprinted once the file is staged
+  apart inside the memo window, with the unchanged-index repeat as control.
 - `tests.rs::retained_code_actions_disclose_health_on_the_public_handler`
   verifies inert action identity/diagnostic preservation across shared health
   states, kind filtering, active refresh recovery and fail-closed resolve.
@@ -531,7 +534,9 @@ client supports:
   `edit_cage::path_commit_hazards`), neither the commit nor the start is
   offered: the inert start's reason and the hover name the shared reasons and
   the read-only inspect command `ripr check` and `ripr pilot` print for the
-  same files (#16518). The
+  same files (#16518). An observation that would print a commit is never
+  served from the memo below: the same file can be staged apart inside the
+  window, so each such request probes again (#16518 review). The
   preflight runs per request (memoized for one second per root), not from
   the snapshot, so a commit re-enables the start without a refresh; an
   unreadable premise keeps the legacy enabled start. When no enabled start

@@ -621,6 +621,7 @@ mod recent_premise {
             && let Some((cached_root, at, observed)) = guard.as_ref()
             && cached_root == root
             && at.elapsed() < TTL
+            && reusable(observed)
         {
             return Ok(observed.clone());
         }
@@ -638,6 +639,17 @@ mod recent_premise {
             *guard = Some((root.to_path_buf(), Instant::now(), observed.clone()));
         }
         Ok(observed)
+    }
+
+    /// Whether a memoized observation may be shown again without a fresh
+    /// probe (#16518 review). An observation that would print a path commit
+    /// (dirty files, no hazards) is never reused: the same file can be
+    /// staged apart inside the window, and the cached commit would then
+    /// replace that staged work. A clean or already-withheld observation
+    /// prints no commit, so reusing it cannot lose staged content.
+    pub(super) fn reusable(observed: &super::PremiseObservation) -> bool {
+        let (files, hazards) = observed;
+        files.is_empty() || !hazards.is_empty()
     }
 
     /// Drops the memo so the next request probes git again (tests that
@@ -3009,6 +3021,23 @@ fn absolute_related_test_path(snapshot: &AnalysisSnapshot, related: &RelatedTest
 mod tests {
     use super::*;
     use crate::agent::command_specs::{agent_receipt_command_spec, agent_verify_command_spec};
+
+    #[test]
+    fn a_memoized_observation_that_prints_a_commit_is_never_reused() {
+        // #16518 review: a cached commit can turn unsafe when the same file
+        // is staged apart inside the memo window, so only commit-free
+        // observations are reused.
+        let file = || vec!["src/lib.rs".to_string()];
+        let hazard = || {
+            vec![(
+                "src/lib.rs".to_string(),
+                crate::edit_cage::PathCommitHazard::StagedDiffers,
+            )]
+        };
+        assert!(recent_premise::reusable(&(Vec::new(), Vec::new())));
+        assert!(recent_premise::reusable(&(file(), hazard())));
+        assert!(!recent_premise::reusable(&(file(), Vec::new())));
+    }
     use crate::app::Mode;
     use crate::domain::{LanguageId, LanguageStatus};
     use crate::lsp::gap_artifacts::GapArtifactIdentity;

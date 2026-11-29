@@ -3627,6 +3627,68 @@ fn real_seam_start_prints_no_commit_over_a_file_staged_apart() -> Result<(), Str
     Ok(())
 }
 
+/// #16518 review: the editor memoizes the dirty premise for one second per
+/// root. A hover that cached a safe commit (the file only unstaged) must not
+/// print that commit again once the same file is staged apart inside the
+/// window, because running it would replace the staged blob. The positive
+/// control is the immediate repeat hover with the index unchanged, which still
+/// names the commit. The hovers run back to back with no sleep, so the second
+/// and third hovers land inside the memo window.
+#[test]
+fn a_warm_premise_memo_never_reprints_a_commit_after_the_file_is_staged_apart() -> Result<(), String>
+{
+    let (_base, root) = boundary_change_fixture("repair-start-warm-memo", false)?;
+    let (mut session, uri, diagnostic) = refreshed_seam_session(&root, "HEAD")?;
+    let hover = |session: &mut LspSession| -> Result<String, String> {
+        let hover = session.request(
+            "textDocument/hover",
+            serde_json::json!({
+                "textDocument": {"uri": uri}, "position": diagnostic["range"]["start"]
+            }),
+        )?;
+        Ok(expect_result(&hover, "textDocument/hover")?
+            .pointer("/contents/value")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    };
+    let commit = "--literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
+    let first = hover(&mut session)?;
+    let repeat = hover(&mut session)?;
+    if !first.contains(commit) || !repeat.contains(commit) {
+        return Err(format!(
+            "control: an only-unstaged file keeps the commit on both hovers:\n{first}\n---\n{repeat}"
+        ));
+    }
+
+    let worktree = fs::read_to_string(root.join("src/lib.rs"))
+        .map_err(|err| format!("read src/lib.rs: {err}"))?;
+    fs::write(
+        root.join("src/lib.rs"),
+        format!("{worktree}\npub fn staged_only() {{}}\n"),
+    )
+    .map_err(|err| format!("write staged copy: {err}"))?;
+    run_compat_git(&root, &["add", "src/lib.rs"])?;
+    fs::write(root.join("src/lib.rs"), &worktree)
+        .map_err(|err| format!("restore worktree copy: {err}"))?;
+    let staged_blob = compat_git_stdout(&root, &["rev-parse", ":src/lib.rs"])?;
+    let after = hover(&mut session)?;
+    if after.contains("--literal-pathspecs commit")
+        || after.contains("repair (start here)")
+        || after.contains("then repair:")
+        || !after.contains("--literal-pathspecs diff --cached -- src/lib.rs")
+    {
+        return Err(format!(
+            "a warm memo must not reprint the commit over the staged copy:\n{after}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)?;
+    if compat_git_stdout(&root, &["rev-parse", ":src/lib.rs"])? != staged_blob {
+        return Err("the editor must leave the staged blob untouched".to_string());
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-rust")]
 #[path = "common/repair_start_fixture.rs"]
 mod repair_start_fixture;
