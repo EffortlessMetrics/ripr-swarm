@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "common/xtask_bin.rs"]
 mod xtask_bin;
@@ -22,40 +22,6 @@ fn run_xtask_at(args: &[&str], cwd: &Path) -> Result<Output, String> {
     xtask_bin::output(|command| {
         command.args(args).current_dir(cwd);
     })
-    .map_err(|error| format!("failed to run xtask {args:?}: {error}"))
-}
-
-fn run_xtask_at_bounded(args: &[&str], cwd: &Path, deadline: Duration) -> Result<Output, String> {
-    xtask_bin::output_with_launch(
-        |command| {
-            command.args(args).current_dir(cwd);
-        },
-        |command| {
-            let mut child = command
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()?;
-            let started = Instant::now();
-            loop {
-                if child.try_wait()?.is_some() {
-                    return child.wait_with_output();
-                }
-                if started.elapsed() >= deadline {
-                    let _ = child.kill();
-                    let output = child.wait_with_output()?;
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!(
-                            "xtask did not finish within {deadline:?}\nstdout:\n{}\nstderr:\n{}",
-                            String::from_utf8_lossy(&output.stdout),
-                            String::from_utf8_lossy(&output.stderr)
-                        ),
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        },
-    )
     .map_err(|error| format!("failed to run xtask {args:?}: {error}"))
 }
 
@@ -353,8 +319,7 @@ fn publish_rehearsal_meta_and_invalid_suffixes_never_start_the_rehearsal() -> Re
     let result = (|| {
         for command in ["publish-dry-run", "publish-precheck"] {
             for flag in ["--help", "-h", "--version", "-V"] {
-                let output =
-                    run_xtask_at_bounded(&[command, flag], &fixture, Duration::from_secs(10))?;
+                let output = run_xtask_at(&[command, flag], &fixture)?;
                 if !output.status.success() {
                     return Err(format!(
                         "{command} {flag} failed\nstdout:\n{}\nstderr:\n{}",
@@ -380,8 +345,7 @@ fn publish_rehearsal_meta_and_invalid_suffixes_never_start_the_rehearsal() -> Re
                 }
             }
 
-            let output =
-                run_xtask_at_bounded(&[command, "unexpected"], &fixture, Duration::from_secs(10))?;
+            let output = run_xtask_at(&[command, "unexpected"], &fixture)?;
             if output.status.success() {
                 return Err(format!(
                     "{command} unexpectedly accepted a trailing argument"
@@ -467,11 +431,22 @@ fn commands_rejects_trailing_input_before_writing_reports() -> Result<(), String
         if fixture.join("target").exists() {
             return Err("commands invalid suffix wrote report output before refusal".to_string());
         }
-        let stdout = normalized(&rendered_help(&["commands", "--help"])?);
+        let help = run_xtask_at(&["commands", "--help"], &fixture)?;
+        if !help.status.success() {
+            return Err(format!(
+                "commands --help failed\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&help.stdout),
+                String::from_utf8_lossy(&help.stderr)
+            ));
+        }
+        let stdout = normalized(&String::from_utf8_lossy(&help.stdout));
         if !stdout.contains("Usage: cargo xtask commands") {
             return Err(format!(
                 "commands --help did not render command help\nstdout:\n{stdout}"
             ));
+        }
+        if fixture.join("target").exists() {
+            return Err("commands --help wrote report output before refusal".to_string());
         }
         Ok(())
     })();

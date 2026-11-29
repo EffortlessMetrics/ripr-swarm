@@ -249,7 +249,7 @@ impl XtaskCommand {
         if rest.is_empty() && matches!(command.as_str(), "--version" | "-V" | "version") {
             return Self::Version;
         }
-        if command != "help" && rest.len() == 1 {
+        if command != "help" && rest.len() == 1 && command_has_catalog_help(&command) {
             let meta = rest[0].as_str();
             if matches!(meta, "--help" | "-h") {
                 return Self::Help(vec![command]);
@@ -575,6 +575,12 @@ impl XtaskCommand {
             other => Self::Unknown(other.to_string()),
         }
     }
+}
+
+fn command_has_catalog_help(command: &str) -> bool {
+    command_catalog()
+        .into_iter()
+        .any(|entry| known_command_root(entry.command) == command)
 }
 
 fn command_declares_meta_flag(command: &str, meta: &str) -> bool {
@@ -3366,6 +3372,14 @@ mod tests {
         assert_eq!(
             XtaskCommand::parse(["back-sync".to_string(), "--version".to_string()]),
             XtaskCommand::BackSync(vec!["--version".to_string()])
+        );
+    }
+
+    #[test]
+    fn uncataloged_commands_keep_meta_tokens_for_their_own_parser() {
+        assert_eq!(
+            XtaskCommand::parse(["eval-sweep".to_string(), "--help".to_string()]),
+            XtaskCommand::EvalSweep(vec!["--help".to_string()])
         );
     }
 
