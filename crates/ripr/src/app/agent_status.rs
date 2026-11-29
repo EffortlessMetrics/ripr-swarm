@@ -1679,6 +1679,28 @@ fn pilot_found_no_repair_target(root: &Path) -> bool {
             .is_some_and(Value::is_null)
 }
 
+/// Pilot's recorded corrected-root recovery when its selected scope was
+/// incomplete. `Some(None)` means the summary is honestly incomplete but has
+/// no verified ancestor-root command; status must still not loop the same
+/// narrow pilot command.
+fn pilot_incomplete_scope_recovery(root: &Path) -> Option<Option<String>> {
+    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let summary = serde_json::from_str::<Value>(&text).ok()?;
+    if summary.pointer("/analysis_status").and_then(Value::as_str) != Some("incomplete") {
+        return None;
+    }
+    let limitations = summary.pointer("/analysis_scope/limitations")?.as_array()?;
+    if limitations.is_empty() {
+        return None;
+    }
+    Some(
+        limitations
+            .iter()
+            .find_map(|limitation| limitation.get("recovery_command").and_then(Value::as_str))
+            .map(str::to_string),
+    )
+}
+
 /// The Python preview repair card a complete `ripr pilot` run recorded when
 /// it ranked no seam and recorded no repair start (`python_first_use.status`
 /// is `ready`). `ripr agent repair` targets ranked seams only, so sending the
@@ -2348,6 +2370,26 @@ fn legacy_next_command(
                         .to_string(),
                 command,
             });
+        }
+        if let Some(recovery) = pilot_incomplete_scope_recovery(root) {
+            match recovery {
+                Some(command) => {
+                    return Some(AgentStatusCommand {
+                        step: "correct_pilot_scope".to_string(),
+                        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                        reason: "the last `ripr pilot` run was incomplete at its selected root; run the verified root-correct pilot command it recorded".to_string(),
+                        command,
+                    });
+                }
+                None => {
+                    warnings.push(AgentStatusWarning {
+                        kind: "pilot_scope_incomplete_no_repair_target".to_string(),
+                        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                        message: "the last `ripr pilot` run was incomplete at its selected root, and pilot could not verify an ancestor-root recovery command; inspect the producer failure in `target/ripr/pilot/pilot-summary.json` before treating its empty ranking as a result. Running the same narrow pilot command again does not add the missing scope".to_string(),
+                    });
+                    return None;
+                }
+            }
         }
         if pilot_found_no_repair_target(root) {
             warnings.push(AgentStatusWarning {

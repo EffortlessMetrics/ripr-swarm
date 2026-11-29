@@ -19512,6 +19512,22 @@ and the cut seams do not count as analyzed, so the change is never read as
 completely classified. The field is omitted when the evidence pass was healthy
 or no supplement ran, so those summaries are unchanged.
 
+When the current change names Rust files but reverse-dependency package-scope
+expansion is limited or unavailable under the selected root, the run's empty
+ranking is not a clean result. `pilot-summary.json` then carries additive
+top-level `analysis_status: "incomplete"` and `analysis_scope` object. The
+object records `selected_root` and `executed_root` (the same root: explicit
+roots are never silently widened), `limited_scope`, and `limitations[]`. Each
+limitation carries the producer-owned `kind`, `producer_stage`, `detail`,
+`recovery_kind` and `recovery`, plus `recovery_command`: either the verified
+root-correct `ripr pilot --root <ancestor> --out <ancestor>/target/ripr/pilot`
+invocation or `null` when no ancestor root is verified. Terminal, Markdown,
+JSON stdout and the saved summary carry the same incomplete status and
+producer limitation rather than a vacuous no-gap result. Both fields are
+omitted when the scope producer is complete, when the mode does not use
+package expansion, or when the change names no Rust files, so healthy schema
+`0.4` documents stay byte-identical.
+
 When the inventory's own seam-evidence pass fails (#13340), `pilot-summary.json`
 carries an optional top-level `inventory_evidence_limitations` array, the same
 entries `repo-exposure.json` lists in `limitations[]` (`category`

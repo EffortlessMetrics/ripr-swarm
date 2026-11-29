@@ -86,6 +86,12 @@ pub(crate) fn render_pilot_summary_json(
     out.push_str("  \"tool\": \"ripr\",\n");
     out.push_str("  \"scope\": \"repo\",\n");
     out.push_str("  \"status\": \"complete\",\n");
+    if let Some(change) = context
+        .current_change
+        .filter(|change| !change.scope_limitations().is_empty())
+    {
+        push_analysis_scope_json(&mut out, context.root, change);
+    }
     out.push_str(&format!(
         "  \"root\": \"{}\",\n",
         json_escape(&display_path(context.root))
@@ -823,6 +829,11 @@ fn render_pilot_summary_md_with_target(
             return out;
         }
         (None, None) => {
+            if let Some(close) = scope_incomplete_close(context) {
+                out.push_str(&close);
+                out.push('\n');
+                return out;
+            }
             match top.first() {
                 Some(entry)
                     if targeted_test_brief_outline_for_classified_seam(entry)
@@ -1320,7 +1331,13 @@ fn render_pilot_terminal_unescaped(
         );
     } else {
         // #8766: nothing was ranked, so no focused test was named and there
-        // is nothing to run "after adding" yet.
+        // is nothing to run "after adding" yet. A producer-limited scope is
+        // not clean even when no seam limit or parse decline also applies.
+        if let Some(close) = scope_incomplete_close(context) {
+            out.push_str(&close);
+            out.push('\n');
+            return out;
+        }
         match context.seam_limit {
             // A limit cut the list, so the unchecked spots may hold gaps.
             Some(limit) => out.push_str(&format!(
@@ -1765,11 +1782,98 @@ fn push_inventory_evidence_limitations(
     }
 }
 
+/// Structured form of a producer-limited change-analysis scope. This is
+/// additive and emitted only for an incomplete scope so healthy summaries
+/// stay byte-identical.
+fn push_analysis_scope_json(out: &mut String, root: &std::path::Path, change: &PilotCurrentChange) {
+    out.push_str("  \"analysis_status\": \"incomplete\",\n");
+    out.push_str("  \"analysis_scope\": {\n");
+    out.push_str(&format!(
+        "    \"selected_root\": \"{}\",\n",
+        json_escape(&display_path(root))
+    ));
+    out.push_str(&format!(
+        "    \"executed_root\": \"{}\",\n",
+        json_escape(&display_path(root))
+    ));
+    out.push_str("    \"limited_scope\": \"current_change_package_attribution\",\n");
+    out.push_str("    \"limitations\": [\n");
+    for (index, scope) in change.scope_limitations().iter().enumerate() {
+        if index > 0 {
+            out.push_str(",\n");
+        }
+        let limitation = &scope.limitation;
+        let detail = limitation
+            .bounded_detail
+            .as_deref()
+            .unwrap_or_else(|| limitation.plain_label());
+        out.push_str("      {\n");
+        out.push_str(&format!(
+            "        \"kind\": \"{}\",\n",
+            limitation.kind.as_str()
+        ));
+        out.push_str(&format!(
+            "        \"producer_stage\": \"{}\",\n",
+            limitation.producer_stage.as_str()
+        ));
+        out.push_str(&format!(
+            "        \"detail\": \"{}\",\n",
+            json_escape(detail)
+        ));
+        out.push_str(&format!(
+            "        \"recovery_kind\": \"{}\",\n",
+            limitation.recovery.kind.as_str()
+        ));
+        out.push_str(&format!(
+            "        \"recovery\": \"{}\",\n",
+            json_escape(&limitation.recovery.detail)
+        ));
+        match scope.recovery_command.as_deref() {
+            Some(command) => out.push_str(&format!(
+                "        \"recovery_command\": \"{}\"\n",
+                json_escape(command)
+            )),
+            None => out.push_str("        \"recovery_command\": null\n"),
+        }
+        out.push_str("      }");
+    }
+    out.push_str("\n    ]\n");
+    out.push_str("  },\n");
+}
+
 fn push_changed_file_limitations(
     out: &mut String,
     change: Option<&PilotCurrentChange>,
     markdown: bool,
 ) {
+    for scope in change.map_or(&[][..], PilotCurrentChange::scope_limitations) {
+        let limitation = &scope.limitation;
+        let prefix = if markdown {
+            "- Analysis incomplete"
+        } else {
+            "  analysis incomplete"
+        };
+        let detail = limitation
+            .bounded_detail
+            .as_deref()
+            .unwrap_or_else(|| limitation.plain_label());
+        out.push_str(&terminal_safe(format!(
+            "{prefix}: analysis incomplete: {}: {detail} {}\n",
+            limitation.kind.as_str(),
+            limitation.recovery.detail
+        )));
+        match scope.recovery_command.as_deref() {
+            Some(command) => out.push_str(&terminal_safe(format!(
+                "{} corrected root verified; rerun: `{}`\n",
+                if markdown { "- A" } else { "  a" },
+                command
+            ))),
+            None => out.push_str(&terminal_safe(format!(
+                "{} no verified ancestor root command applies; the selected root was preserved\n",
+                if markdown { "- A" } else { "  a" }
+            ))),
+        }
+    }
     // #13340: the classification's own pass-wide failure has no path and is
     // not an absent file, so it is named on its own line before the files.
     for limitation in change.map_or(&[][..], PilotCurrentChange::evidence_limitations) {
@@ -1865,6 +1969,26 @@ fn push_current_change_json(
         None => out.push_str("    \"top_recommendation_in_change\": null\n"),
     }
     out.push_str("  },\n");
+}
+
+/// Closing guidance when the selected scope's own producer limitation makes
+/// an empty ranking incomplete. This intentionally withholds both the clean
+/// close and the snapshot-pair loop: neither answers the missing attribution.
+fn scope_incomplete_close(context: PilotSummaryContext<'_>) -> Option<String> {
+    let limitations = context.current_change?.scope_limitations();
+    if limitations.is_empty() {
+        return None;
+    }
+    let mut out = "Pilot analysis is incomplete for the selected root, so the empty ranking is not a clean result and no snapshot comparison applies yet.".to_string();
+    match limitations.iter().find_map(|scope| scope.recovery_command.as_deref()) {
+        Some(command) => out.push_str(&format!(
+            " Run the verified root-correct command `{command}`, or inspect the producer failure above."
+        )),
+        None => out.push_str(
+            " No verified ancestor root command applies; inspect the producer failure above while preserving the selected root.",
+        ),
+    }
+    Some(out)
 }
 
 /// Closing line when every language pilot did not rank is unavailable in

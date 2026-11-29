@@ -17,6 +17,15 @@ use crate::output::path::display_path;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// One producer limitation on the current change's package scope. The typed
+/// limitation stays the producer-owned fact; `recovery_command` is pilot's
+/// verified corrected-root invocation when one can be established.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PilotScopeLimitation {
+    pub(crate) limitation: AnalysisLimitation,
+    pub(crate) recovery_command: Option<String>,
+}
+
 /// What pilot knows about the current change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PilotCurrentChange {
@@ -48,6 +57,10 @@ pub(crate) enum PilotCurrentChange {
         /// `absent_file_limitations`: it is not an absent file. Empty for a
         /// healthy classification, and when none ran.
         evidence_limitations: Vec<AnalysisLimitation>,
+        /// Package/dependency scope limitations for the diff-first change
+        /// analysis. Empty when the reverse-dependency producer covers the
+        /// selected root or the mode does not use that scope expansion.
+        scope_limitations: Vec<PilotScopeLimitation>,
     },
     /// The default diff loaded and is empty: there is no current change.
     /// `working_tree` still records the diff source, which `ripr check` picks
@@ -111,6 +124,7 @@ impl PilotCurrentChange {
             diff_only: Vec::new(),
             absent_file_limitations: None,
             evidence_limitations: Vec::new(),
+            scope_limitations: Vec::new(),
         }
     }
 
@@ -326,6 +340,28 @@ impl PilotCurrentChange {
                 evidence_limitations,
                 ..
             } => evidence_limitations,
+            Self::NoChange { .. } | Self::Unavailable { .. } => &[],
+        }
+    }
+
+    /// Record package/dependency scope limitations for the change analysis.
+    pub(crate) fn with_scope_limitations(mut self, limitations: Vec<PilotScopeLimitation>) -> Self {
+        if let Self::Changed {
+            scope_limitations, ..
+        } = &mut self
+        {
+            *scope_limitations = limitations;
+        }
+        self
+    }
+
+    /// Package/dependency scope limitations; empty when the scope producer is
+    /// complete, when that expansion is not in use, and without a change.
+    pub(crate) fn scope_limitations(&self) -> &[PilotScopeLimitation] {
+        match self {
+            Self::Changed {
+                scope_limitations, ..
+            } => scope_limitations,
             Self::NoChange { .. } | Self::Unavailable { .. } => &[],
         }
     }
