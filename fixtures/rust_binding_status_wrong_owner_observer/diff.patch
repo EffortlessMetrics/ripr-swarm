@@ -2,7 +2,7 @@ diff --git a/src/lib.rs b/src/lib.rs
 index 0000000..1111111 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -16,7 +16,7 @@ pub fn receipt_binding_matches(
+@@ -15,7 +15,7 @@ pub fn receipt_binding_matches(
      current: &AttemptVerdict,
      recorded: &AttemptVerdict,
  ) -> bool {

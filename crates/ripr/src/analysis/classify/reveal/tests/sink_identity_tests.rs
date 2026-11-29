@@ -36,25 +36,32 @@ fn sink_identity_proximity_cannot_supply_yes_but_direct_and_helper_can() {
 #[test]
 fn sink_identity_equal_strength_bound_oracle_wins_in_either_order() {
     let probe = probe(ProbeFamily::Predicate, "status == expected");
-    let exact = test_with_assertions(
-        "status_observation",
-        vec![oracle(
-            "assert_eq!(status, expected);",
-            OracleKind::ExactValue,
-            OracleStrength::Strong,
-        )],
-    );
+    let exact = |name: &str| {
+        test_with_assertions(
+            name,
+            vec![oracle(
+                "assert_eq!(status, expected);",
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+            )],
+        )
+    };
+    let nearby = exact("nearby_status_observation");
+    let bound = exact("owner_status_observation");
+    // An import-path relation carries no sink identity (a proximity sibling
+    // beside a reaching test is not matched at all), so the tie must go to
+    // the direct-call oracle whichever is related first.
     for related in [
         vec![
-            (&exact, RelationReason::SameTestFile),
-            (&exact, RelationReason::DirectOwnerCall),
+            (&nearby, RelationReason::ImportPathAffinity),
+            (&bound, RelationReason::DirectOwnerCall),
         ],
         vec![
-            (&exact, RelationReason::DirectOwnerCall),
-            (&exact, RelationReason::SameTestFile),
+            (&bound, RelationReason::DirectOwnerCall),
+            (&nearby, RelationReason::ImportPathAffinity),
         ],
     ] {
-        let (_, discriminate, _) = reveal_evidence_proximity_reach(&probe, &related, &|_| true);
+        let (_, discriminate, _) = reveal_evidence(&probe, &related);
         assert_eq!(discriminate.state, StageState::Yes, "{discriminate:?}");
     }
 }

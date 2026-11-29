@@ -963,18 +963,35 @@ with a NoScope error, so it must run with a non-empty diff against
 
 ## Sink identity on the selected oracle (#12010)
 
-`rust_binding_status_wrong_owner_observer` rejects strong exposure from an
-oracle on a nearby status rather than the changed binding decision. It is
-registered with `must_not_promote` and a maximum `weakly_exposed` class.
-
 Reveal keeps the selected oracle's identity, strength and observation
 confirmation together. A file/module relation alone caps a `Yes`
 discriminator to `Weak` (`identity_unresolved`), unless the index shows the
 proximity test calls something that may run the owner (RIPR-SPEC-0094,
 #6297); an admitted producer-bound return/effect witness retains its
-existing authority. Equal-strength ties prefer an identity-bound, confirmed
-oracle regardless of order, so identity and a change reference cannot be
-combined from two different assertions.
+existing authority. The cap applies only to `Yes`, so it can lower a
+discriminate stage and never raise one. Equal-strength ties prefer a
+confirmed oracle, then one with identity, regardless of order, so identity
+and a change reference cannot be combined from two different tests.
+Identity comes from the relation reason, which is per test: inside a test
+that calls the owner directly, an assertion on another value that quotes the
+changed token is still selected with identity. Scoping that confirmation is
+the part not yet carried (below).
+
+Witnesses of the rule: the unit controls in
+`classify/reveal/tests/sink_identity_tests.rs` (proximity against
+direct/helper identity, an import-path oracle against a direct-call oracle
+in either order, and identity and change reference split across tests in
+either order, the last two failing when the tie-break or the one-oracle
+binding is removed), and the `owner_self_body_same_name_with_caller_control`
+golden, whose discriminate stage moves from `Yes` to `Weak`
+(`identity_unresolved`) while its class stays `weakly_exposed`. No
+end-to-end corpus reading changes class.
+
+`rust_binding_status_wrong_owner_observer` is a plain regression case,
+registered with `must_not_promote` and a maximum `weakly_exposed` class. Its
+nearby-value oracle relates by weak token substring, which the earlier
+name-only rule already keeps from crediting, so its reading does not depend
+on this cap.
 
 Not yet carried from public ripr #1751: ReturnValue confirmation scoped to
 after-tokens absent from the before-text. On swarm main several exact
@@ -982,7 +999,3 @@ return-value controls are confirmed only through shared identifiers, so that
 rule needs producer-bound return witnesses first. The shared-token
 structural-oracle control (`rust_catalog_description_structural_oracle`)
 lands with it.
-
-The paired controls in `classify/reveal/tests/sink_identity_tests.rs`
-exercise proximity/direct/helper identity, reversed equal-strength ties and
-the split of identity and change reference across oracles.
