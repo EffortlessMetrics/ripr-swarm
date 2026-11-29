@@ -535,8 +535,12 @@ pub(crate) fn temp_workspace(label: &str, files: &[(&str, &str)]) -> Result<Path
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_nanos();
+    // Darwin's clock reports microseconds, so parallel tests with the same
+    // label could get one directory and remove each other's fixture (#16104).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!(
-        "ripr-drop-in-{label}-{}-{nanos}",
+        "ripr-drop-in-{label}-{}-{nanos}-{serial}",
         std::process::id()
     ));
     for (path, text) in files {
