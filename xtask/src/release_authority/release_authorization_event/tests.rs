@@ -261,6 +261,7 @@ fn scene(kind: Kind) -> Result<Scene, String> {
         actor_id: Ok(ISSUER_ID),
         workflow_blob: Ok(Some(packet.workflow_blob.clone())),
         workflow_commit: packet.workflow_commit.clone(),
+        policy_pinned: Ok(true),
         tag,
         peeled_tree: Ok(Some(packet.source_tree.clone())),
         request: (!tag_backed).then(|| envelope.annotation().into_bytes()),
@@ -377,6 +378,15 @@ fn release_authorization_event_exact_events_are_admitted() -> Result<(), String>
                 value,
                 &json!(authorized.contains(&channel.as_str())),
                 "{kind:?} {channel}"
+            );
+        }
+        // The typed accessor and the rendered booleans are one answer.
+        for channel in Channel::ALL {
+            assert_eq!(
+                receipt.authorizes(*channel),
+                authorized.contains(&channel.as_str()),
+                "{kind:?} {}",
+                channel.as_str()
             );
         }
         assert_eq!(
@@ -798,6 +808,24 @@ fn release_authorization_event_tag_push_refusals() -> Result<(), String> {
             Unavailable,
         ),
         (
+            "policy is not the authorized commit's",
+            |s| {
+                s.facts.policy_pinned = Ok(false);
+                Ok(())
+            },
+            "workflow",
+            Rejected,
+        ),
+        (
+            "policy at the authorized commit unreadable",
+            |s| {
+                s.facts.policy_pinned = Err("io".to_string());
+                Ok(())
+            },
+            "workflow",
+            Unavailable,
+        ),
+        (
             "consumption unreadable",
             |s| {
                 s.state = State::Unavailable;
@@ -1013,4 +1041,32 @@ fn release_authorization_event_existing_state_resumes_or_verifies_only() -> Resu
         "passed"
     );
     Ok(())
+}
+
+// Review repair: a workflow step that gates on `verify-event`'s status must
+// not proceed on a replay of a completed authorization.
+#[test]
+fn release_authorization_event_only_an_admitted_live_event_exits_zero() {
+    use super::super::event_commands::exit_status;
+    use Outcome::{Admitted, Rejected, Unavailable, VerifyOnly};
+    for (outcome, live, verify_only_passes, passes) in [
+        (Admitted, true, false, true),
+        (VerifyOnly, true, false, false),
+        (Admitted, false, false, false),
+        (VerifyOnly, false, false, false),
+        (Rejected, true, false, false),
+        (Unavailable, true, false, false),
+        // `prepare-tag`: the exact tag already in place is a success.
+        (Admitted, true, true, true),
+        (VerifyOnly, true, true, true),
+        (VerifyOnly, false, true, false),
+        (Rejected, true, true, false),
+        (Unavailable, true, true, false),
+    ] {
+        assert_eq!(
+            exit_status(outcome, live, verify_only_passes).is_ok(),
+            passes,
+            "{outcome:?} live={live} verify_only_passes={verify_only_passes}"
+        );
+    }
 }

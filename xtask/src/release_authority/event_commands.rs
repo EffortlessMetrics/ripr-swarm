@@ -16,7 +16,7 @@ use super::release_authorization_consumption::{Consumption, RemoteTag, state_of}
 use super::release_authorization_event::{
     Authority, Envelope, EventFacts, Outcome, verify_event as decide_event,
 };
-use super::release_authorization_packet::{EventKind, Packet};
+use super::release_authorization_packet::{Channel, EventKind, Packet};
 use super::release_authorization_record::{Bindings, Locator, Receipt, verify};
 use super::release_authorization_tag::{
     Git, PreEvent, PushResult, TagRead, prepare_tag as decide_tag, tag_object_bytes,
@@ -42,6 +42,8 @@ fn number(flags: &Flags<'_>, flag: &str) -> Result<u64, String> {
 /// envelope and tag object it derives, and the consumption state.
 struct Durable {
     policy: AuthorizerPolicy,
+    /// The policy bytes the record was verified against.
+    policy_text: String,
     receipt: Receipt,
     envelope: Option<Envelope>,
     tag_bytes: Option<Vec<u8>>,
@@ -82,6 +84,7 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
 
     let mut out = Durable {
         policy,
+        policy_text,
         receipt,
         envelope: None,
         tag_bytes: None,
@@ -124,19 +127,16 @@ fn finish(
     value: &Json,
     outcome: Outcome,
     live: bool,
+    verify_only_passes: bool,
 ) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     text.push('\n');
     crate::write_report_in(out, name, &text)?;
     println!("Wrote {}/{name}", out.display());
     println!("outcome: {}", value["outcome"].as_str().unwrap_or_default());
-    match outcome {
-        Outcome::Admitted | Outcome::VerifyOnly if live => Ok(()),
-        Outcome::Admitted | Outcome::VerifyOnly => {
-            Err("a saved-fixture replay is never live authority".to_string())
-        }
-        Outcome::Rejected | Outcome::Unavailable => Err(format!(
-            "not admitted: {}",
+    exit_status(outcome, live, verify_only_passes).map_err(|refusal| match outcome {
+        Outcome::Rejected | Outcome::Unavailable => format!(
+            "{refusal}: {}",
             value["reasons"]
                 .as_array()
                 .into_iter()
@@ -144,7 +144,27 @@ fn finish(
                 .filter_map(Json::as_str)
                 .collect::<Vec<_>>()
                 .join("; ")
-        )),
+        ),
+        _ => refusal.to_string(),
+    })
+}
+
+/// The process status of a command for one outcome. `verify_only_passes` is
+/// true for `prepare-tag`, where it means the exact tag is already in place,
+/// and false for `verify-event`, where a step gating on the status must not
+/// proceed without write authority.
+pub(super) fn exit_status(
+    outcome: Outcome,
+    live: bool,
+    verify_only_passes: bool,
+) -> Result<(), &'static str> {
+    match outcome {
+        Outcome::Rejected | Outcome::Unavailable => Err("not admitted"),
+        _ if !live => Err("a saved-fixture replay is never live authority"),
+        Outcome::VerifyOnly if !verify_only_passes => {
+            Err("verify_only: the receipt records the state; this run has no write authority")
+        }
+        Outcome::Admitted | Outcome::VerifyOnly => Ok(()),
     }
 }
 
@@ -239,6 +259,7 @@ pub(super) fn prepare_tag(args: &[String]) -> Result<(), String> {
         &receipt.value,
         receipt.outcome,
         seen.receipt.live,
+        true,
     )
 }
 
@@ -272,16 +293,25 @@ pub(super) fn verify_event(args: &[String]) -> Result<(), String> {
         TagRead::Annotated(tag) => git.tree_of(&tag.object),
         _ => Ok(None),
     };
+    let workflow_commit = flags.required("--workflow-sha")?;
     let facts = EventFacts {
         event_name: flags.required("--event-name")?.to_string(),
         payload: json_file("--event-payload")
             .unwrap_or_else(|| Err("no event payload was supplied".to_string())),
         actor_id: number(&flags, "--actor-id"),
+        // Both are read from commit objects, so the directory this runs in
+        // cannot substitute another workflow file or another policy.
         workflow_blob: match packet {
-            Some(packet) => git.blob_id_of_file(&packet.workflow_path),
+            Some(packet) => git.blob_at(workflow_commit, &packet.workflow_path),
             None => Ok(None),
         },
-        workflow_commit: flags.required("--workflow-sha")?.to_string(),
+        policy_pinned: match packet {
+            Some(packet) => git
+                .file_at(&packet.workflow_commit, POLICY_PATH)
+                .map(|pinned| pinned.as_deref() == Some(seen.policy_text.as_bytes())),
+            None => Ok(false),
+        },
+        workflow_commit: workflow_commit.to_string(),
         tag,
         peeled_tree,
         request: flags.get("--request").map(read_bounded).transpose()?,
@@ -298,12 +328,28 @@ pub(super) fn verify_event(args: &[String]) -> Result<(), String> {
         pre_event: pre_event.as_ref(),
     };
     let receipt = decide_event(&facts, &authority);
+    let granted = Channel::ALL
+        .iter()
+        .filter(|channel| receipt.authorizes(**channel))
+        .map(|channel| channel.as_str())
+        .collect::<Vec<_>>();
+    println!(
+        "write authority: {}",
+        if granted.is_empty() {
+            "none".to_string()
+        } else {
+            granted.join(", ")
+        }
+    );
     let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
+    // Only an admitted event exits zero: a step that gates on this command's
+    // status must not proceed on a replay of a completed authorization.
     finish(
         &out,
         "event-receipt.json",
         &receipt.value,
         receipt.outcome,
         seen.receipt.live,
+        false,
     )
 }

@@ -1068,7 +1068,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "<out>/event-receipt.json (default target/ripr/reports/release-authority)",
             false,
             false,
-            "Inside the triggered workflow, re-reads the authorization record, re-derives the event envelope and tag object, and compares them with the observed event payload, tag object, actor, workflow bytes and consumption state (ripr#1652). Writes typed channel booleans that are all false unless the event is admitted. It reads through GET-only GitHub endpoints and local Git, pushes nothing, creates no ref, comment or release and requests no environment or credential.",
+            "Inside the triggered workflow, re-reads the authorization record, re-derives the event envelope and tag object, and compares them with the observed event payload, tag object, actor, the workflow file and authorizer policy in the workflow commit, and consumption state (ripr#1652). Writes typed channel booleans that are all false unless the event is admitted, and exits zero only when it is. It reads through GET-only GitHub endpoints and local Git, pushes nothing, creates no ref, comment or release and requests no environment or credential.",
         ),
         command_entry(
             "module-health [--threshold <n>]",

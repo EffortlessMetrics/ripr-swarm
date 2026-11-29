@@ -203,9 +203,14 @@ pub(crate) struct EventFacts {
     /// The event payload as delivered. Absent or unparseable is unavailable.
     pub(crate) payload: Result<Json, String>,
     pub(crate) actor_id: Result<u64, String>,
-    /// Git blob id of the workflow file actually checked out for this run.
-    pub(crate) workflow_blob: Result<Option<String>, String>,
+    /// The commit the runner reports this workflow run was loaded from.
     pub(crate) workflow_commit: String,
+    /// Git blob id of the workflow file in that commit's tree, read from the
+    /// commit object and never from the working tree.
+    pub(crate) workflow_blob: Result<Option<String>, String>,
+    /// Whether the authorizer policy this run verified the record against is
+    /// byte-for-byte the policy in the authorized workflow commit's tree.
+    pub(crate) policy_pinned: Result<bool, String>,
     /// Tag-backed events only: the tag object read from the repository and
     /// the tree its target commit peels to.
     pub(crate) tag: TagRead,
@@ -247,6 +252,16 @@ const EVENT_CHECKS: &[&str] = &[
 pub(crate) struct EventReceipt {
     pub(crate) outcome: Outcome,
     pub(crate) value: Json,
+    /// The channels this event may write to: empty unless admitted.
+    authorized: Vec<Channel>,
+}
+
+impl EventReceipt {
+    /// Whether this event carries write authority for `channel`. The receipt
+    /// JSON's `channel_authority` is rendered from this same answer.
+    pub(crate) fn authorizes(&self, channel: Channel) -> bool {
+        self.authorized.contains(&channel)
+    }
 }
 
 /// Decides whether this exact event carries this exact authorization.
@@ -257,15 +272,25 @@ pub(crate) fn verify_event(facts: &EventFacts, authority: &Authority<'_>) -> Eve
     let packet = authority.packet;
     // Typed booleans and identities only. Nothing here is a raw packet string
     // meant for a workflow expression, and nothing is true unless admitted.
+    let authorized = match packet {
+        Some(packet) if admitted => packet.authorized_channels(),
+        _ => Vec::new(),
+    };
+    let mut receipt = EventReceipt {
+        outcome,
+        value: Json::Null,
+        authorized,
+    };
     let channels = Channel::ALL
         .iter()
         .map(|channel| {
-            let authorized = admitted
-                && packet.is_some_and(|packet| packet.authorized_channels().contains(channel));
-            (channel.as_str().to_string(), json!(authorized))
+            (
+                channel.as_str().to_string(),
+                json!(receipt.authorizes(*channel)),
+            )
         })
         .collect::<serde_json::Map<_, _>>();
-    let value = with_receipt_id(json!({
+    receipt.value = with_receipt_id(json!({
         "schema": EVENT_RECEIPT_SCHEMA,
         "event_name": facts.event_name,
         "record_receipt_id": authority.record_receipt_id,
@@ -277,6 +302,7 @@ pub(crate) fn verify_event(facts: &EventFacts, authority: &Authority<'_>) -> Eve
             "actor_id": facts.actor_id.as_ref().ok(),
             "workflow_blob": facts.workflow_blob.as_ref().ok().and_then(Option::as_deref),
             "workflow_commit": facts.workflow_commit,
+            "policy_pinned": facts.policy_pinned.as_ref().ok(),
             "tag_object": match &facts.tag {
                 TagRead::Annotated(tag) => Some(tag.oid.as_str()),
                 _ => None,
@@ -292,7 +318,7 @@ pub(crate) fn verify_event(facts: &EventFacts, authority: &Authority<'_>) -> Eve
         "reasons": steps.reasons,
         "outcome": outcome.as_str(),
     }));
-    EventReceipt { outcome, value }
+    receipt
 }
 
 fn decide(
@@ -404,18 +430,31 @@ fn decide(
     }
     steps.pass("actor", "event sender is an allowed executor");
 
-    match &facts.workflow_blob {
+    let blob = match &facts.workflow_blob {
+        Ok(blob) => blob.as_deref(),
         Err(error) => return Err(steps.unavailable("workflow", error)),
-        Ok(blob)
-            if blob.as_deref() != Some(packet.workflow_blob.as_str())
-                || facts.workflow_commit != packet.workflow_commit =>
-        {
+    };
+    if blob != Some(packet.workflow_blob.as_str())
+        || facts.workflow_commit != packet.workflow_commit
+    {
+        return Err(steps.reject(
+            "workflow",
+            "the running workflow bytes or commit are not the authorized ones".to_string(),
+        ));
+    }
+    match &facts.policy_pinned {
+        Err(error) => return Err(steps.unavailable("workflow", error)),
+        Ok(false) => {
             return Err(steps.reject(
                 "workflow",
-                "the running workflow bytes or commit are not the authorized ones".to_string(),
+                "the authorizer policy read is not the one in the authorized workflow commit"
+                    .to_string(),
             ));
         }
-        Ok(_) => steps.pass("workflow", "workflow blob and commit match the packet"),
+        Ok(true) => steps.pass(
+            "workflow",
+            "workflow blob, commit and authorizer policy are the authorized commit's",
+        ),
     }
 
     let probe = packet.profile == Profile::ReservedProbe;

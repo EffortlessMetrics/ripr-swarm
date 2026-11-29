@@ -487,9 +487,20 @@ for each observation; no network remote was pushed to.
 the event nor the pre-event control. It re-reads the record, derives the
 envelope and tag object again, and compares them with what the run observed:
 the event name and payload, the tag object read from the repository, the
-actor, the checked-out workflow file and the consumption state. It writes
-`event-receipt.json` (`ripr-release-event-receipt/v1`) and exits zero only for
-`admitted` or `verify_only` on a record read live from GitHub.
+actor, the workflow file and authorizer policy in the workflow commit, and the
+consumption state. It writes `event-receipt.json`
+(`ripr-release-event-receipt/v1`) and exits zero only for `admitted` on a
+record read live from GitHub. `verify_only` exits nonzero: the receipt records
+the completed state, and a step that gates on this command's status does not
+proceed. A workflow that wants a verification-only path reads `outcome` from
+the receipt.
+
+The workflow file and the authorizer policy are read from Git commit objects,
+not from the directory the command runs in. The workflow blob is the one at
+the packet's workflow path in the tree of the `--workflow-sha` commit. The
+policy this run verified the record against must be byte for byte the policy
+in the tree of the packet's workflow commit. A commit that is not in the local
+object store reads as an absent file and is rejected.
 
 The packet, not the event, says which event may carry it. A tag-backed packet
 is admitted only by a `push` event; a continuation packet only by
@@ -508,7 +519,7 @@ is admitted only by a `push` event; a continuation packet only by
 | `target` | tag: the tag names the packet's commit, which has the packet's tree |
 | `continuation_request` | continuation: the request bytes equal the derived envelope and its newline |
 | `actor` | the supplied actor id is the payload sender and an allowed executor |
-| `workflow` | the checked-out workflow file's blob id and the workflow commit equal the packet's |
+| `workflow` | `--workflow-sha` equals the packet's workflow commit, the workflow file's blob id in that commit equals the packet's, and the policy read equals the policy in that commit |
 | `consumption_state` | see below |
 | `pre_event_agreement` | when a pre-event receipt is supplied, its authorization id, envelope id, tag object and record disposition equal this run's |
 
@@ -533,14 +544,27 @@ two readings would otherwise refuse a valid event.
 `credential_request_eligible` one more. They are `true` only for an `admitted`
 event and only for what the packet authorizes; a `verify_only`, `rejected` or
 `unavailable` receipt carries `false` throughout. No packet string is emitted
-for a workflow expression to interpret.
+for a workflow expression to interpret. A Rust consumer asks
+`EventReceipt::authorizes(channel)`, which is the answer the booleans are
+rendered from.
+
+### One use
+
+An admitted tag event stays admitted on a rerun until an `execution_started`
+consumption record exists, and `verify-event` posts nothing. The release
+workflow must post `execution_started` (rendered by `render-consumption`)
+after an admitted receipt and before its first credentialed step. From then on
+a rerun is a resume for a tag-backed RC or stable packet and a rejection for a
+probe. Until that workflow exists, one use per authorization is not
+established by this command alone.
 
 ### Claim boundary
 
-`verify-event` decides from the observations it is given. The actor id, the
-workflow commit and the event payload are supplied by the calling workflow
-from its own context, and this command cannot prove that the workflow passed
-them truthfully; that wiring is part of the release workflow
+`verify-event` decides from the observations it is given. `--actor-id`,
+`--workflow-sha`, `--event-name` and `--event-payload` are observations only
+when the calling workflow fills them from the runner's own context and not
+from an input. This command cannot prove that it did; that wiring is part of
+the release workflow
 ([ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)) and is
 not built here. No workflow consumes this receipt yet, and the tests use
 synthetic event payloads, not a real GitHub delivery.

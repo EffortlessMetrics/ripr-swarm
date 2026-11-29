@@ -797,3 +797,62 @@ fn release_authorization_tag_push_is_refused_for_replays_and_workflow_runs() {
         );
     }
 }
+
+// Review repair: the workflow file and the authorizer policy are read from a
+// commit object, so an edited working tree cannot stand in for the commit.
+#[test]
+fn release_authorization_tag_files_are_read_from_the_commit_not_the_checkout() -> Result<(), String>
+{
+    let sandbox = sandbox("release-authorization-commit-read")?;
+    let must = |args: &[&str]| -> Result<String, String> {
+        sandbox
+            .git
+            .text(args, None)?
+            .ok_or_else(|| format!("git {args:?} failed in the sandbox"))
+    };
+    let file = sandbox.git.dir.join("policy.toml");
+    std::fs::write(&file, "committed\n").map_err(|e| e.to_string())?;
+    must(&["add", "policy.toml"])?;
+    must(&[
+        "-c",
+        "user.name=sandbox",
+        "-c",
+        "user.email=sandbox@ripr.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "policy",
+    ])?;
+    let commit = must(&["rev-parse", "HEAD"])?;
+    let committed_blob = must(&["rev-parse", "HEAD:policy.toml"])?;
+
+    // The checkout now disagrees with the commit, staged and unstaged.
+    std::fs::write(&file, "edited in the working tree\n").map_err(|e| e.to_string())?;
+    must(&["add", "policy.toml"])?;
+    assert_eq!(
+        sandbox.git.blob_at(&commit, "policy.toml")?,
+        Some(committed_blob)
+    );
+    assert_eq!(
+        sandbox.git.file_at(&commit, "policy.toml")?,
+        Some(b"committed\n".to_vec())
+    );
+
+    // The earlier commit has no such file; neither does an absent commit, and
+    // nothing but a full object id is resolved.
+    assert_eq!(sandbox.git.blob_at(&sandbox.commit, "policy.toml")?, None);
+    assert_eq!(sandbox.git.file_at(&sandbox.commit, "policy.toml")?, None);
+    assert_eq!(sandbox.git.blob_at(&oid('9'), "policy.toml")?, None);
+    for not_an_id in ["HEAD", "", "--all", &commit[..12]] {
+        assert_eq!(
+            sandbox.git.blob_at(not_an_id, "policy.toml")?,
+            None,
+            "{not_an_id}"
+        );
+    }
+    // A directory in the commit's tree is not a file.
+    assert_eq!(sandbox.git.file_at(&commit, "")?, None);
+    Ok(())
+}

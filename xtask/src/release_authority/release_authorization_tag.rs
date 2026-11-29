@@ -258,9 +258,34 @@ impl Git {
         Ok(urls.iter().all(|url| names_repository(url, repository)))
     }
 
-    /// Git blob id of the bytes of one checked-out file.
-    pub(crate) fn blob_id_of_file(&self, path: &str) -> Result<Option<String>, String> {
-        self.text(&["hash-object", "--", path], None)
+    /// Git blob id of `path` in the tree of one commit object. Nothing is
+    /// read from the working tree, so an edited checkout cannot stand in for
+    /// the commit.
+    pub(crate) fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>, String> {
+        if !is_git_object(commit) {
+            return Ok(None);
+        }
+        Ok(self
+            .text(
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{commit}:{path}"),
+                ],
+                None,
+            )?
+            .filter(|oid| is_git_object(oid)))
+    }
+
+    /// The bytes of `path` in the tree of one commit object.
+    pub(crate) fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let Some(blob) = self.blob_at(commit, path)? else {
+            return Ok(None);
+        };
+        let args = ["cat-file", "blob", &blob].map(str::to_string);
+        let (ok, bytes) = self.run(&args, None)?;
+        Ok(ok.then_some(bytes))
     }
 
     pub(crate) fn worktree_clean(&self) -> Result<bool, String> {
