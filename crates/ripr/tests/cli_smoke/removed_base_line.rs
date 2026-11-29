@@ -24,8 +24,8 @@ struct Scenario<'a> {
     removed: [&'a str; 2],
 }
 
-/// Runs `ripr check` over the scenario and returns `(json, human)`.
-fn check(scenario: &Scenario<'_>) -> Result<(Value, String), Box<dyn std::error::Error>> {
+/// Runs `ripr check` over the scenario and returns `(json, human, human_full)`.
+fn check(scenario: &Scenario<'_>) -> Result<(Value, String, String), Box<dyn std::error::Error>> {
     let root = unique_external_workspace(scenario.label)?;
     let _cleanup = FixtureCleanup(&root);
     for (path, text) in scenario.files {
@@ -48,14 +48,29 @@ fn check(scenario: &Scenario<'_>) -> Result<(Value, String), Box<dyn std::error:
         &["check", "--root", ".", "--diff", "change.diff"],
     )?;
     assert!(human.status.success(), "{human:?}");
+    let full = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &[
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "change.diff",
+            "--format",
+            "human-full",
+        ],
+    )?;
+    assert!(full.status.success(), "{full:?}");
     Ok((
         serde_json::from_slice(&json.stdout)?,
         String::from_utf8(human.stdout)?,
+        String::from_utf8(full.stdout)?,
     ))
 }
 
 fn assert_old_lines(scenario: &Scenario<'_>) -> Result<(), Box<dyn std::error::Error>> {
-    let (report, human) = check(scenario)?;
+    let (report, human, full) = check(scenario)?;
     let findings = report["findings"].as_array().ok_or("missing findings")?;
     assert!(!findings.is_empty(), "{report}");
     for finding in findings {
@@ -77,6 +92,13 @@ fn assert_old_lines(scenario: &Scenario<'_>) -> Result<(), Box<dyn std::error::E
         assert!(human.contains(&row), "missing `{row}` in:\n{human}");
     }
     assert!(!human.contains("(current line "), "{human}");
+    // human-full: each removed finding's `source:` line names its old line.
+    for old_line in [2, 3] {
+        let source = format!(
+            "  source:  base_deleted \u{2014} base-side evidence, not a candidate edit target (old line {old_line})\n"
+        );
+        assert!(full.contains(&source), "`{source}` in:\n{full}");
+    }
     Ok(())
 }
 
@@ -106,7 +128,7 @@ fn rust_removed_statements_report_their_old_lines() -> Result<(), Box<dyn std::e
 #[test]
 fn rust_identical_removed_statements_withhold_the_old_line()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (report, human) = check(&Scenario {
+    let (report, human, full) = check(&Scenario {
         label: "removed-base-line-rust-twins",
         files: &[
             (
@@ -129,6 +151,13 @@ fn rust_identical_removed_statements_withhold_the_old_line()
     }
     assert!(human.contains("(current line "), "{human}");
     assert!(!human.contains("(old line "), "{human}");
+    assert!(
+        full.contains(
+            "  source:  base_deleted \u{2014} base-side evidence, not a candidate edit target\n"
+        ),
+        "{full}"
+    );
+    assert!(!full.contains("old line"), "{full}");
     Ok(())
 }
 

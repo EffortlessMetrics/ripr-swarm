@@ -30,8 +30,8 @@ use super::hover::{
 };
 use super::hover::{
     classified_seam_hover_response, diagnostic_at_position, diagnostic_covers_position,
-    diagnostic_hover_response, finding_hover_response, hover_response_without_evidence,
-    hover_with_analysis_health, is_gap_diagnostic, markdown_hover,
+    diagnostic_hover_response, hover_response_without_evidence, hover_with_analysis_health,
+    is_gap_diagnostic, markdown_hover,
 };
 use super::lens::{LensViewIdentity, code_lens_response, lens_view_identity};
 use super::payload_bounds::{
@@ -5000,8 +5000,15 @@ impl Backend {
             }
             for diagnostic in &overlapping {
                 if let Some(finding) = snapshot.finding_for_diagnostic(diagnostic) {
+                    // #15335: removed lines of one run share this position;
+                    // the hover lists the others with their old-file lines.
+                    let others: Vec<&crate::domain::Finding> = overlapping
+                        .iter()
+                        .filter_map(|other| snapshot.finding_for_diagnostic(other))
+                        .filter(|other| other.id != finding.id)
+                        .collect();
                     return Some(with_status(
-                        finding_hover_response(finding, diagnostic),
+                        super::hover::finding_hover_response_among(finding, diagnostic, &others),
                         &snapshot,
                     ));
                 }
@@ -13323,6 +13330,72 @@ mod delivery_selection_parity_tests {
             return Err(format!(
                 "overlapping gap diagnostic did not own the hover content: {hover_text}"
             ));
+        }
+        Ok(())
+    }
+
+    /// #15335: two statements removed together are projected onto one
+    /// current-file position, so their diagnostics overlap. The hover names
+    /// the old line of the finding it describes and lists the other removed
+    /// statement with its own old line.
+    #[test]
+    fn hover_over_removed_lines_sharing_a_position_names_every_old_line() -> Result<(), String> {
+        let harness = parity_backend()?;
+        let backend = harness.service.inner();
+        let uri = parity_uri("pricing.rs")?;
+        let removed = |id: &str, expression: &str, old_line: usize| {
+            let mut finding = crate::lsp::tests::sample_finding();
+            finding.id = id.to_string();
+            finding.probe.expression = expression.to_string();
+            finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+            finding.base_line = Some(old_line);
+            finding
+        };
+        let diagnostic = |id: &str| tower_lsp_server::ls_types::Diagnostic {
+            message: format!("diagnostic {id}"),
+            data: Some(serde_json::json!({"finding_id": id})),
+            range: tower_lsp_server::ls_types::Range::new(
+                tower_lsp_server::ls_types::Position::new(3, 0),
+                tower_lsp_server::ls_types::Position::new(3, 20),
+            ),
+            ..Default::default()
+        };
+        let mut diagnostics = parity_workspace_diagnostics(vec![(
+            uri.clone(),
+            vec![
+                diagnostic("probe:removed:first"),
+                diagnostic("probe:removed:second"),
+            ],
+        )]);
+        diagnostics.snapshot.findings = vec![
+            removed("probe:removed:first", "log.push(total);", 2),
+            removed("probe:removed:second", "log.push(total * 2);", 3),
+        ];
+        commit(backend, diagnostics)?;
+        let params = HoverParams {
+            text_document_position_params: tower_lsp_server::ls_types::TextDocumentPositionParams {
+                text_document: tower_lsp_server::ls_types::TextDocumentIdentifier::new(uri),
+                position: tower_lsp_server::ls_types::Position::new(3, 1),
+            },
+            work_done_progress_params: tower_lsp_server::ls_types::WorkDoneProgressParams::default(
+            ),
+        };
+        let hover = backend
+            .hover_for_position(&params)
+            .ok_or_else(|| "removed findings should provide a hover".to_string())?;
+        let tower_lsp_server::ls_types::HoverContents::Markup(markup) = hover.contents else {
+            return Err("hover is not markdown".to_string());
+        };
+        let text = markup.value;
+        for expected in [
+            "not a candidate edit target (old line 2)",
+            "## Other removed code at this position",
+            "- old line 3: `log.push(total * 2);` (",
+            "finding `probe:removed:second`",
+        ] {
+            if !text.contains(expected) {
+                return Err(format!("hover lost `{expected}`:\n{text}"));
+            }
         }
         Ok(())
     }

@@ -2169,6 +2169,25 @@ fn explain_agent_non_current_findings_fail_closed_with_a_currentness_stop() {
     }
 }
 
+/// #15335: the `stop=` reason names the old-file line of removed code and
+/// stays a `stop=` line.
+#[test]
+fn explain_agent_stop_names_the_old_line_of_removed_code() {
+    let mut f = weak_gap("probe:old", 5);
+    f.source_currentness = SourceCurrentness::BaseDeleted;
+    let without = explained(&f);
+    assert!(!without.contains("old line"), "{without}");
+    f.base_line = Some(15);
+    let text = explained(&f);
+    assert!(
+        text.contains(
+            "not a candidate edit target (old line 15)); nothing is offered from the test side"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("done=") && !text.contains("open="), "{text}");
+}
+
 #[test]
 fn explain_agent_suppressed_gap_is_not_open_but_unsuppressed_is() {
     let gap = weak_gap("probe:a", 2);
