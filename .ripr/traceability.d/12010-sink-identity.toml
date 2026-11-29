@@ -27,6 +27,10 @@ tests = [
 ]
 
 [[extend]]
+id = "RIPR-SPEC-0231"
+tests = ["crates/ripr/tests/literal_only_assertion_credit.rs::assertions_that_read_the_owner_keep_their_class"]
+
+[[extend]]
 id = "RIPR-SPEC-0158"
 tests = ["crates/ripr/tests/return_diagnostic_confirmation.rs::guarded_error_constructor_change_names_its_limit_without_inventing_a_test_gap"]
 

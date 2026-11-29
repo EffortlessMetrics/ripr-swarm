@@ -17369,7 +17369,11 @@ pub(super) fn let_bound_owner_call<'a>(
         let admitted_uses = literal_matches_binding_uses(&assertion.text, operand).unwrap_or(1);
         return (whole_word_offsets(&reviewed, operand).len() == admitted_uses
             && if assertion.line == let_line {
-                same_line_scalar_binding_precedes(test, binding_at, assertion)
+                // #14968: a read through a binding keeps its class, so a
+                // same-line bound result lends its identity to an exact pin
+                // but never promotes a relational check to one (#12010).
+                !matches!(assertion.kind, crate::domain::OracleKind::RelationalCheck)
+                    && same_line_scalar_binding_precedes(test, binding_at, assertion)
             } else {
                 assertion.line > let_line
                     && same_block_after(&masked, binding_at, test.start_line, assertion)
