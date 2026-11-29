@@ -9,7 +9,7 @@
 
 use super::CheckOutput;
 use crate::analysis_outcome::AnalysisOutcomeKind;
-use crate::domain::{ExposureClass, Finding, LanguageStatus, OracleStrength};
+use crate::domain::{ExposureClass, Finding, LanguageStatus, OracleStrength, SourceCurrentness};
 
 /// Why a check run does not establish completion, in record order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,7 +107,19 @@ impl CheckVerification {
 ///   nothing or have an assertion ripr refused to credit
 ///   (`assertion_not_credited`, strength `none`), is not a finished
 ///   workflow.
-fn is_test_unclosable_limit(finding: &Finding, exact_tests: &ExactTests<'_>) -> bool {
+///
+/// One base-side finding qualifies besides candidate-current ones (#15274
+/// repro 6): the `static_unknown` twin of a removed line whose replacement,
+/// at the same owner, file and line, has an `exposed` candidate-current
+/// finding in this run (`replaced`). The twin is kept on purpose when the
+/// replacement's family does not model the replaced value (an operator or
+/// clamp change read as `call_deletion`, #7807), and no test edit can reach
+/// the deleted text; the same reach and exact-pin rules still apply to it.
+fn is_test_unclosable_limit(
+    finding: &Finding,
+    exact_tests: &ExactTests<'_>,
+    replaced: &ReplacedLines<'_>,
+) -> bool {
     let owner_is_function = finding.probe.owner.is_some();
     let contributing = || {
         finding
@@ -115,7 +127,16 @@ fn is_test_unclosable_limit(finding: &Finding, exact_tests: &ExactTests<'_>) -> 
             .iter()
             .filter(|test| test.is_contributing())
     };
-    finding.is_candidate_actionable()
+    let replaced_twin = finding.source_currentness == SourceCurrentness::BaseDeleted
+        && finding.class == ExposureClass::StaticUnknown
+        && finding.probe.owner.as_ref().is_some_and(|owner| {
+            replaced.contains(&(
+                owner.0.as_str(),
+                finding.probe.location.file.as_path(),
+                finding.probe.location.line,
+            ))
+        });
+    (finding.is_candidate_actionable() || replaced_twin)
         && matches!(
             finding.class,
             ExposureClass::StaticUnknown
@@ -137,7 +158,14 @@ fn is_test_unclosable_limit(finding: &Finding, exact_tests: &ExactTests<'_>) -> 
         })
         && finding.related_tests.iter().any(|test| {
             reaches(test, owner_is_function)
-                && if test.is_contributing() {
+                // #15274 repro 6: a removed line's twin carries a
+                // contributing row its probe could not grade (`unknown`);
+                // only that row may use the voucher below. `none`, weak and
+                // smoke rows, and every row of any other finding, keep the
+                // ordinary rule.
+                && if test.is_contributing()
+                    && !(replaced_twin && test.oracle_strength == OracleStrength::Unknown)
+                {
                     pins_exactly(test)
                 } else {
                     // Row eligibility reads the role, never `miss`
@@ -163,6 +191,11 @@ fn is_test_unclosable_limit(finding: &Finding, exact_tests: &ExactTests<'_>) -> 
 /// (name, file, start line) so same-named tests in different inline modules
 /// stay distinct (#14821 review).
 type ExactTests<'a> = std::collections::BTreeSet<(&'a str, &'a std::path::Path, &'a str, usize)>;
+
+/// (owner, file, line) of each non-withheld, candidate-current, non-preview
+/// `exposed` finding: the replacements a base-side `static_unknown` twin may
+/// stand beside (#15274 repro 6).
+type ReplacedLines<'a> = std::collections::BTreeSet<(&'a str, &'a std::path::Path, usize)>;
 
 fn reaches(test: &crate::domain::RelatedTest, owner_is_function: bool) -> bool {
     test.relation_reason
@@ -254,6 +287,23 @@ impl CheckOutput {
                     .map(move |test| (owner, test.file.as_path(), test.name.as_str(), test.line))
             })
             .collect();
+        let replaced: ReplacedLines<'_> = self
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding.class == ExposureClass::Exposed
+                    && !withheld.contains(finding.id.as_str())
+                    && finding.is_candidate_actionable()
+                    && finding.language_status != Some(LanguageStatus::Preview)
+            })
+            .filter_map(|finding| {
+                Some((
+                    finding.probe.owner.as_ref()?.0.as_str(),
+                    finding.probe.location.file.as_path(),
+                    finding.probe.location.line,
+                ))
+            })
+            .collect();
         let mut exposed = 0usize;
         let mut limits: Vec<(ExposureClass, usize)> = Vec::new();
         for finding in &self.findings {
@@ -264,7 +314,7 @@ impl CheckOutput {
                 }
                 continue;
             }
-            if is_withheld || !is_test_unclosable_limit(finding, &exact_tests) {
+            if is_withheld || !is_test_unclosable_limit(finding, &exact_tests, &replaced) {
                 return None;
             }
             match limits.iter_mut().find(|(class, _)| *class == finding.class) {
@@ -596,6 +646,61 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_lines_static_unknown_twin_beside_its_exposed_replacement_is_a_limit()
+    -> Result<(), String> {
+        // #15274 repro 6: `self.bal += n;` replaced by `self.bal += n.max(0);`.
+        // The replacement (`a`) reads exposed; the removed line keeps a
+        // base-side static_unknown twin at the same owner, file and line,
+        // whose reaching row the producer could not grade.
+        let twin_of = |findings: &mut Vec<Finding>| {
+            let mut twin = finding(
+                "twin",
+                ExposureClass::StaticUnknown,
+                OracleStrength::Unknown,
+            );
+            twin.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+            twin.related_tests[0].name = "test_a".to_string();
+            findings.truncate(1);
+            findings.push(twin);
+        };
+        let mut findings = limits_only();
+        twin_of(&mut findings);
+        assert_eq!(
+            complete_with(findings)?.verification().closable_limits,
+            Some(vec![(ExposureClass::StaticUnknown, 1)])
+        );
+        let refuses = |findings: Vec<Finding>| -> Result<(), String> {
+            let verdict = complete_with(findings)?.verification();
+            assert_eq!(verdict.closable_limits, None, "{verdict:?}");
+            Ok(())
+        };
+        // No exposed replacement at that line: the base-side twin stays work.
+        let mut unpaired = limits_only();
+        twin_of(&mut unpaired);
+        unpaired[1].probe.location.line += 1;
+        refuses(unpaired)?;
+        let mut weak_replacement = limits_only();
+        twin_of(&mut weak_replacement);
+        weak_replacement[0].class = ExposureClass::WeaklyExposed;
+        refuses(weak_replacement)?;
+        // Only the static_unknown catch-all, and only a base-deleted one.
+        let mut other_class = limits_only();
+        twin_of(&mut other_class);
+        other_class[1].class = ExposureClass::InfectionUnknown;
+        refuses(other_class)?;
+        let mut moved = limits_only();
+        twin_of(&mut moved);
+        moved[1].source_currentness = crate::domain::SourceCurrentness::MovedOrRenamed;
+        refuses(moved)?;
+        // An ungraded row still needs the same-owner exact voucher.
+        let mut unvouched = limits_only();
+        twin_of(&mut unvouched);
+        unvouched[1].related_tests[0].name = "test_z".to_string();
+        refuses(unvouched)?;
+        Ok(())
+    }
+
+    #[test]
     fn any_test_closable_finding_keeps_the_refusal() -> Result<(), String> {
         let refuses = |findings: Vec<Finding>| -> Result<(), String> {
             let verdict = complete_with(findings)?.verification();
@@ -747,12 +852,16 @@ mod tests {
                 .is_some()
         );
 
-        // Preview-language and base-side evidence never completes.
+        // Preview-language and base-side evidence never completes. The
+        // base-side finding sits on its own line: at `a`'s owner, file and
+        // line it would be the removed-line twin of an exposed replacement,
+        // which #15274 repro 6 admits as a limit (tested above).
         let mut preview = limits_only();
         preview[1].language_status = Some(crate::domain::LanguageStatus::Preview);
         refuses(preview)?;
         let mut stale = limits_only();
         stale[1].source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        stale[1].probe.location.line += 1;
         refuses(stale)?;
 
         // A withheld unexposed finding: a policy cannot legitimize a gap.

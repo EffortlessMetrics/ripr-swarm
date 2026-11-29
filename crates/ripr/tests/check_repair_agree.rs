@@ -1458,6 +1458,95 @@ fn uncommitted_change_check_names_the_commit_step_before_the_repair_start() -> R
     Ok(())
 }
 
+/// #16518: `git commit -- <paths>` records each worktree copy, so when the
+/// production file the start refuses over is staged apart from its worktree
+/// copy (`MM`), the commit `ripr check` used to print would replace the staged
+/// work. Check then prints no commit and no start, names the reasons and the
+/// read-only staged diff pilot prints for the same file (#16409), and leaves
+/// the staged blob untouched. The positive control (the same file only
+/// unstaged) keeps the commit step.
+#[test]
+fn check_never_prints_a_commit_over_a_file_staged_apart() -> Result<(), String> {
+    const STAGED: &str = "pub const GREETING: &str = \"hiya\";\n\npub fn greet(name: &str) -> String {\n    format!(\"{GREETING}, {name}\")\n}\n\npub fn shout(name: &str) -> String {\n    format!(\"{name}!\")\n}\n";
+    let control = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let check = control.ripr(&["check", "--base", "HEAD"])?;
+    assert!(
+        check.contains("--literal-pathspecs commit -m \"<message>\" -- src/lib.rs"),
+        "control: an only-unstaged file keeps the commit step:\n{check}"
+    );
+
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    repo.write("src/lib.rs", STAGED)?;
+    repo.git(&["add", "src/lib.rs"])?;
+    repo.write("src/lib.rs", CONST_NEW)?;
+    let status = repo.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+    assert!(
+        status.starts_with("MM "),
+        "precondition, src/lib.rs is staged apart: {status:?}"
+    );
+    let staged_blob = repo.git_stdout(&["rev-parse", ":src/lib.rs"])?;
+    let check = repo.ripr(&["check", "--base", "HEAD"])?;
+    let inspect = format!(
+        "git -C {} --literal-pathspecs diff --cached -- src/lib.rs",
+        repo.canonical_root()?
+    );
+    assert!(
+        !check.contains("--literal-pathspecs commit")
+            && !check.contains("\n  ripr repair ")
+            && !check.contains("Commit your production change first"),
+        "check prints no commit and no start over the staged copy:\n{check}"
+    );
+    assert!(
+        check.contains("no commit ripr can print records your files as they are")
+            && check.contains("`src/lib.rs` has staged changes that differ from its working copy")
+            && check.contains(&inspect)
+            && check.contains("rerun `ripr check`"),
+        "check names the reason and the read-only staged diff:\n{check}"
+    );
+    let json = repo.ripr(&["check", "--base", "HEAD", "--format", "json"])?;
+    assert!(
+        !json.contains("--literal-pathspecs commit") && !json.contains("\"ripr repair "),
+        "the JSON carries no commit and no start:\n{json}"
+    );
+    match json_repair_route(&json) {
+        Ok(route) => {
+            return Err(format!(
+                "a refused route must carry no repair entry: {route}\n{json}"
+            ));
+        }
+        Err(error) => assert!(
+            error.starts_with("the finding route must carry a repair entry:"),
+            "expected the missing-repair error, got: {error}"
+        ),
+    }
+    assert_eq!(
+        repo.git_stdout(&["rev-parse", ":src/lib.rs"])?,
+        staged_blob,
+        "producing the output leaves the staged blob untouched"
+    );
+    Ok(())
+}
+
+/// #16518 review: a dirty premise at a standalone nested Cargo project (check's
+/// top-level gate keeps that root) prints no commit step: the attempt refuses
+/// every root that is not the exact Git top-level once a commit is due, and the
+/// hazard read cannot verify the files from it. Check names the top-level as
+/// pilot does (`pilot_at_a_subdirectory_root_prints_no_commit_step_and_no_runnable_start`)
+/// instead of calling the copies unreadable.
+#[test]
+fn check_at_a_standalone_nested_root_names_the_top_level_not_a_commit() -> Result<(), String> {
+    let repo = outer_repo(false, true, false)?;
+    let check = repo.ripr(&["check", "--root", "crate", "--base", "HEAD"])?;
+    assert!(
+        !check.contains("--literal-pathspecs commit")
+            && !check.contains("\n  ripr repair ")
+            && !check.contains("could not be read")
+            && check.contains("is not the exact Git top-level"),
+        "a dirty standalone nested root names the top-level, not a commit:\n{check}"
+    );
+    Ok(())
+}
+
 /// The `finding_routes[0].repair` object of a `ripr check --format json`
 /// run. `text` is stdout followed by stderr; only the first JSON value is read.
 fn json_repair_route(text: &str) -> Result<serde_json::Value, String> {

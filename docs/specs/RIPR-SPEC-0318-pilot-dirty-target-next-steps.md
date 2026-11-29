@@ -279,9 +279,11 @@ is `git -C <root> --literal-pathspecs status --short --untracked-files=all
 (`--untracked-files=all` names an untracked file even under
 `status.showUntrackedFiles=no`), which prints the staged diff and names the untracked
 files. The JSON
-reads `path_commit_unsafe`. Pilot never writes the index. `ripr check` and
-the editor print the same shared commit without this check; that is tracked
-in #16518.
+reads `path_commit_unsafe`. Pilot never writes the index. `ripr check`
+(seam and gap routes) and the editor apply the same check through the shared
+`app::path_commit_unsafe` refusal (#16518): neither prints the commit or the
+start, both name the same reasons and inspect command, and check's advisory
+ends "rerun `ripr check`".
 
 ## Required Evidence
 
