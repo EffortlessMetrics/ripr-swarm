@@ -1824,7 +1824,7 @@ tests = [
   "crates/ripr/tests/cli_smoke.rs::pilot_names_typescript_diff_first_route_when_repo_has_no_rust_seams",
   "crates/ripr/tests/cli_smoke.rs::pilot_names_python_check_route_when_repo_has_no_rust_seams",
   "crates/ripr/tests/cli_smoke.rs::pilot_says_perl_is_unavailable_when_repo_has_no_rust_seams",
-  "crates/ripr/tests/cli_smoke.rs::pilot_keeps_rust_output_byte_identical_when_rust_seams_exist",
+  "crates/ripr/tests/cli_smoke.rs::pilot_scopes_rust_ranking_when_typescript_is_not_scanned",
   "crates/ripr/tests/cli_smoke.rs::pilot_ranks_and_labels_seams_in_the_current_change",
   "crates/ripr/tests/cli_smoke.rs::pilot_says_it_withholds_the_seam_on_the_current_change",
   "crates/ripr/tests/cli_smoke.rs::pilot_ranks_the_current_change_past_the_inventory_seam_limit",
