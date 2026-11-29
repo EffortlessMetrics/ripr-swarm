@@ -153,11 +153,6 @@ pub(crate) struct TsAliasMap {
     /// Those listings were too large to fingerprint, so cached facts could
     /// outlive them. Every fallback list then stays unresolved.
     fallback_withheld: bool,
-    /// Directory listings read while resolving, kept for this map's life.
-    /// A map is compiled for one analysis run, so a directory is listed once
-    /// per run however many imports land in it (workers racing on an
-    /// uncached directory may each read it; all get the first stored).
-    listings: Listings,
     /// In-workspace package names (#4554), consulted after `paths`.
     ///
     /// Shared, not owned: every cache miss hands the map to the parse worker,
@@ -701,7 +696,7 @@ impl TsAliasMap {
         };
         let stem = stem.to_string_lossy().to_lowercase();
         let stem = stem.split('.').next().unwrap_or_default();
-        match self.listings.list_exact(&self.root, parent) {
+        match list_exact(&self.root, parent) {
             // No such directory in any letter case: nothing can be in it.
             Listed::Absent => true,
             Listed::Unknown => false,
@@ -750,7 +745,7 @@ impl TsAliasMap {
         let candidate = self.anchored(candidate_base)?;
         let parent = candidate.parent()?;
         let stem = candidate.file_name()?.to_str()?;
-        let Listed::Names(names) = self.listings.list_exact(&self.root, parent) else {
+        let Listed::Names(names) = list_exact(&self.root, parent) else {
             return None;
         };
         let mut found: Vec<PathBuf> = Vec::new();
@@ -766,7 +761,7 @@ impl TsAliasMap {
             && names.spells(stem)?
             && self.root.join(&candidate).is_dir()
         {
-            let inner = self.listings.names_in(&self.root.join(&candidate))?;
+            let inner = names_in(&self.root.join(&candidate))?;
             if !inner.lowered.contains_key("package.json") {
                 self.listed_files(&candidate, &inner, "index", &ALL[..4], &mut found)?;
             }
@@ -840,7 +835,7 @@ impl TsAliasMap {
         let mut budget = MAX_FALLBACK_PROBE_ENTRIES;
         for (dir, recursive) in probed {
             dir.hash(&mut hasher);
-            let spelling = self.listings.on_disk_spelling(&self.root, &dir);
+            let spelling = on_disk_spelling(&self.root, &dir);
             spelling.hash(&mut hasher);
             if spelling != DiskSpelling::Exact {
                 continue;
@@ -1442,7 +1437,6 @@ fn parse_alias_map(
         extensionless_search_unknown,
         fallback_probe: 0,
         fallback_withheld: false,
-        listings: Listings::default(),
         packages: Default::default(),
         digest: Default::default(),
         config_dir,
@@ -1717,7 +1711,7 @@ enum DiskSpelling {
 
 /// One directory's entry names.
 #[derive(Debug, Default)]
-struct DirNames {
+pub(crate) struct DirNames {
     exact: std::collections::HashSet<String>,
     /// Lowercased name → how many entries fold to it.
     lowered: HashMap<String, usize>,
@@ -1745,76 +1739,53 @@ enum Listed {
     Unknown,
 }
 
-/// Directory listings by absolute path; `None` for one that cannot be read.
-/// Clones share the listings.
-#[derive(Debug, Clone, Default)]
-struct Listings(
-    std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, Option<std::sync::Arc<DirNames>>>>>,
-);
+/// Every entry name in the absolute directory `dir`, or `None` when any part
+/// of the listing fails. Inside an analysis run the listing is read once and
+/// shared (`run_cached_directory_listing`); outside one, and on a worker
+/// thread, every call reads the disk, so no listing outlives the run that
+/// read it.
+fn names_in(dir: &Path) -> Option<std::sync::Arc<DirNames>> {
+    super::related_tests::run_cached_directory_listing(dir, || {
+        let mut names = DirNames::default();
+        for entry in std::fs::read_dir(dir).ok()? {
+            let name = entry.ok()?.file_name().to_string_lossy().into_owned();
+            *names.lowered.entry(name.to_lowercase()).or_default() += 1;
+            names.exact.insert(name);
+        }
+        Some(std::sync::Arc::new(names))
+    })
+}
 
-impl Listings {
-    /// Every entry name in `dir`, or `None` when any part of the listing
-    /// fails.
-    fn names_in(&self, dir: &Path) -> Option<std::sync::Arc<DirNames>> {
-        let read = || {
-            let mut names = DirNames::default();
-            for entry in std::fs::read_dir(dir).ok()? {
-                let name = entry.ok()?.file_name().to_string_lossy().into_owned();
-                *names.lowered.entry(name.to_lowercase()).or_default() += 1;
-                names.exact.insert(name);
-            }
-            Some(std::sync::Arc::new(names))
+fn on_disk_spelling(root: &Path, relative: &Path) -> DiskSpelling {
+    use std::path::Component;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let name = match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => name,
+            _ => return DiskSpelling::Unknown,
         };
-        // A poisoned lock only loses the reuse. The directory is read with
-        // the lock released, so one large listing does not stall workers
-        // that need a cached one.
-        if let Ok(listings) = self.0.lock()
-            && let Some(known) = listings.get(dir)
-        {
-            return known.clone();
-        }
-        let names = read();
-        if let Ok(mut listings) = self.0.lock() {
-            // Two workers may both read an uncached directory; the first
-            // listing stored is the one every caller of this map gets.
-            return listings.entry(dir.to_path_buf()).or_insert(names).clone();
-        }
-        names
-    }
-
-    fn on_disk_spelling(&self, root: &Path, relative: &Path) -> DiskSpelling {
-        use std::path::Component;
-        let mut current = root.to_path_buf();
-        for component in relative.components() {
-            let name = match component {
-                Component::CurDir => continue,
-                Component::Normal(name) => name,
-                _ => return DiskSpelling::Unknown,
+        let Some(names) = names_in(&current) else {
+            return DiskSpelling::Unknown;
+        };
+        let name = name.to_string_lossy();
+        if !names.exact.contains(name.as_ref()) {
+            return if names.lowered.contains_key(&name.to_lowercase()) {
+                DiskSpelling::CaseVariant
+            } else {
+                DiskSpelling::Absent
             };
-            let Some(names) = self.names_in(&current) else {
-                return DiskSpelling::Unknown;
-            };
-            let name = name.to_string_lossy();
-            if !names.exact.contains(name.as_ref()) {
-                return if names.lowered.contains_key(&name.to_lowercase()) {
-                    DiskSpelling::CaseVariant
-                } else {
-                    DiskSpelling::Absent
-                };
-            }
-            current.push(name.as_ref());
         }
-        DiskSpelling::Exact
+        current.push(name.as_ref());
     }
+    DiskSpelling::Exact
+}
 
-    fn list_exact(&self, root: &Path, dir: &Path) -> Listed {
-        match self.on_disk_spelling(root, dir) {
-            DiskSpelling::Exact => self
-                .names_in(&root.join(dir))
-                .map_or(Listed::Unknown, Listed::Names),
-            DiskSpelling::Absent => Listed::Absent,
-            DiskSpelling::CaseVariant | DiskSpelling::Unknown => Listed::Unknown,
-        }
+fn list_exact(root: &Path, dir: &Path) -> Listed {
+    match on_disk_spelling(root, dir) {
+        DiskSpelling::Exact => names_in(&root.join(dir)).map_or(Listed::Unknown, Listed::Names),
+        DiskSpelling::Absent => Listed::Absent,
+        DiskSpelling::CaseVariant | DiskSpelling::Unknown => Listed::Unknown,
     }
 }
 
@@ -2964,8 +2935,7 @@ mod tests {
     fn on_disk_spelling_tells_a_case_variant_from_an_absent_path() {
         let root = temp_dir("disk-spelling");
         write(&root, "generated/Owner.ts", "export {}");
-        let listings = Listings::default();
-        let spelled = |relative: &str| listings.on_disk_spelling(&root, Path::new(relative));
+        let spelled = |relative: &str| on_disk_spelling(&root, Path::new(relative));
         assert_eq!(spelled("generated/Owner.ts"), DiskSpelling::Exact);
         assert_eq!(spelled("./generated/./Owner.ts"), DiskSpelling::Exact);
         assert_eq!(spelled("generated/owner.ts"), DiskSpelling::CaseVariant);
@@ -3046,12 +3016,6 @@ mod tests {
             Some("src/style.css.ts")
         );
         write(&root, "generated/style.d.css.ts", "export {}");
-        // A map keeps the listings it read; the next run compiles a new one.
-        assert_eq!(
-            resolved(&map, "@/style.css").as_deref(),
-            Some("src/style.css.ts")
-        );
-        let map = fallback_map(&root, r#"["generated/*","src/*"]"#)?;
         assert_eq!(resolved(&map, "@/style.css"), None);
         let _ = std::fs::remove_dir_all(&root);
         // Two routed files at the earlier target are ambiguous, not absent.
