@@ -2336,7 +2336,13 @@ fn ignored_perl_executable_compact_line(
 ) -> Option<String> {
     preview
         .and_then(|preview| preview.ignored_configured_executable.as_deref())
-        .map(|refused| format!("- {}", ignored_perl_executable_disclosure(refused)))
+        .map(|refused| {
+            format!(
+                "- {}; set {}=1 to trust it",
+                ignored_perl_executable_disclosure(refused),
+                crate::config::PERL_EXECUTABLE_OPT_IN_ENV
+            )
+        })
 }
 
 /// Compact-screen line for a refused PATH exporter (#5349 finding 1).
@@ -4856,8 +4862,9 @@ mod tests {
         assert_fits_one_screen(&compact);
         let text = compact.join("\n");
         assert!(
-            text.contains("ignoring [perl].executable `sh` from ripr.toml (not run)"),
-            "compact doctor must keep the opt-in refusal visible:\n{text}"
+            text.contains("ignoring [perl].executable `sh` from ripr.toml (not run)")
+                && text.contains("RIPR_ALLOW_REPO_PERL_EXECUTABLE=1"),
+            "compact doctor must keep the opt-in refusal and recovery route visible:\n{text}"
         );
         assert!(
             !text.contains("- Perl preview:"),

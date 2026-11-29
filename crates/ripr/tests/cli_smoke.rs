@@ -36923,8 +36923,9 @@ fn repo_config_perl_executable_runs_only_with_user_opt_in() -> Result<(), Box<dy
         "ripr doctor ran repository code without opt-in\nstdout:\n{stdout}"
     );
     assert!(
-        stdout.contains("ignoring [perl].executable `sh` from ripr.toml (not run)"),
-        "doctor must say the executable was not run: {stdout}"
+        stdout.contains("ignoring [perl].executable `sh` from ripr.toml (not run)")
+            && stdout.contains("RIPR_ALLOW_REPO_PERL_EXECUTABLE=1"),
+        "doctor must say the executable was not run and name the opt-in: {stdout}"
     );
 
     let trusted = run_command_with_env(bin, &root, &["check", "--base", "HEAD"], &[(opt_in, "1")])?;
