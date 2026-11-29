@@ -78,18 +78,13 @@ pub fn receipt_movement_is_improved(movement: &str) -> bool {
 pub fn receipt_movement_is_unchanged(movement: &str) -> bool {
     matches!(
         movement.trim().to_ascii_lowercase().as_str(),
-        "unchanged"
-            | "receipt_unchanged"
-            | "movement_unchanged"
-            | "unchanged_after_attempt"
-            | RECEIPT_MOVEMENT_UNCHANGED
+        "unchanged" | "receipt_unchanged" | "movement_unchanged" | RECEIPT_MOVEMENT_UNCHANGED
     )
 }
 
 pub fn receipt_movement_is_recognized(movement: &str) -> bool {
     recognized_receipt_movement_lifecycle(movement).is_some()
         || receipt_movement_is_improved(movement)
-        || receipt_movement_is_unchanged(movement)
         || matches!(
             movement.trim().to_ascii_lowercase().as_str(),
             "closed" | "resolved" | "receipt_movement_resolved"

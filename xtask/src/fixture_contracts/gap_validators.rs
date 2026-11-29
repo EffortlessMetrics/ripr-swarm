@@ -2015,7 +2015,7 @@ fn validate_gap_decision_ledger_case(
     if let Some(movement) = audit_string(record, &["receipt", "movement"]) {
         match movement.as_str() {
             "improved" => *has_receipt_improved = true,
-            "unchanged_after_attempt" => *has_receipt_unchanged = true,
+            "unchanged" => *has_receipt_unchanged = true,
             "resolved" | "worsened" | "missing_receipt" | "not_applicable" => {}
             other => violations.push(format!(
                 "gap-decision ledger case {case_id} has unsupported receipt movement {other}"

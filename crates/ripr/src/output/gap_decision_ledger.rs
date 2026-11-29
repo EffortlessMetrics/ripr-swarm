@@ -7596,7 +7596,7 @@ mod tests {
             kind: "NoActionAlreadyObserved".to_string(),
             repairability: "no_action".to_string(),
             receipt: Some(GapReceipt {
-                movement: Some("invented_future_movement".to_string()),
+                movement: Some("unchanged_after_attempt".to_string()),
                 ..GapReceipt::default()
             }),
             ..GapRecord::default()
@@ -7607,7 +7607,7 @@ mod tests {
             warnings
                 .iter()
                 .any(|warning| warning.contains("unknown receipt movement")
-                    && warning.contains("invented_future_movement")),
+                    && warning.contains("unchanged_after_attempt")),
             "expected unknown receipt movement warning, got {warnings:?}"
         );
     }
@@ -7621,7 +7621,6 @@ mod tests {
             "not_applicable",
             "changed",
             "resolved",
-            "unchanged_after_attempt",
         ] {
             let record = GapRecord {
                 gap_id: format!("gap:receipt-{movement}"),
