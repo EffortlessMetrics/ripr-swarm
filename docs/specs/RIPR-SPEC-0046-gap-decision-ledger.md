@@ -293,11 +293,16 @@ which `<` does not open raw HTML and `@name` does not notify an account.
 whether movement is:
 
 - `improved`;
-- `unchanged_after_attempt`;
+- `unchanged` (routing projections may present the resulting state as
+  `unchanged_after_attempt`);
 - `resolved`;
-- `worsened`;
+- `regressed` (legacy inputs may spell this `worsened`);
 - `missing_receipt`;
 - `not_applicable`.
+
+`unchanged_after_attempt` is routing/status vocabulary, not the canonical raw
+receipt movement token. Ledger readers canonicalize the receipt movement
+before feeding the published summary counters.
 
 Verification commands should regenerate the evidence needed to reassess the
 same gap decision.
@@ -463,8 +468,9 @@ Receipt movement:
   path to the same `gap_id`.
 - If the missing discriminator is now observed, movement is `improved` or
   `resolved`.
-- If the same gap remains, movement is `unchanged_after_attempt` with the next
-  repair route still visible.
+- If the same gap remains, movement is `unchanged` with the next repair route
+  still visible; routing projections may report that state as
+  `unchanged_after_attempt`.
 
 Missing artifacts:
 
@@ -583,6 +589,7 @@ The ledger should expose or feed these metrics when implemented:
 - `gap_decision_repairable_total`;
 - `gap_decision_static_limitation_total`;
 - `gap_decision_no_action_total`;
+- `gap_decision_unknown_total`;
 - `gap_decision_missing_artifact_total`;
 - `gap_decision_projection_pr_comment_eligible`;
 - `gap_decision_projection_gate_candidate`;

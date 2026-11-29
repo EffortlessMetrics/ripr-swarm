@@ -366,21 +366,21 @@ fn derive_receipt_status(
     attempt_ledger_value: Option<&Value>,
 ) -> ReceiptStatusCounts {
     // receipts_present = receipt_improved_total + receipt_unchanged_after_attempt_total.
-    // Both are advisory counts; if the summary block is absent we emit NotAvailable.
+    // Both counters are published together by the ledger writer. Missing
+    // counters are unknown evidence, not explicit zeroes (honest-absent rule).
     let receipts_present = if let Some(summary) = value_path(gap_ledger_value, &["summary"]) {
         let improved = summary
             .get("receipt_improved_total")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+            .and_then(Value::as_u64);
         let unchanged = summary
             .get("receipt_unchanged_after_attempt_total")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        // If neither field is present at all, we have no evidence — NotAvailable.
-        // Both default to 0 when the key is absent but the summary block exists,
-        // so we check whether the block itself was present (which it was if we
-        // reached this branch).
-        U64OrNotAvailable::Value(improved.saturating_add(unchanged))
+            .and_then(Value::as_u64);
+        match (improved, unchanged) {
+            (Some(improved), Some(unchanged)) => {
+                U64OrNotAvailable::Value(improved.saturating_add(unchanged))
+            }
+            _ => U64OrNotAvailable::NotAvailable,
+        }
     } else {
         U64OrNotAvailable::NotAvailable
     };
@@ -1852,6 +1852,87 @@ mod tests {
             ),
             "receipt_status.missing_receipts must be 3"
         );
+    }
+
+    #[test]
+    fn canonical_unchanged_receipt_flows_from_ledger_writer_to_summary_reader() -> Result<(), String>
+    {
+        let record = serde_json::json!({
+            "gap_id": "gap:unchanged",
+            "canonical_gap_id": "gap:unchanged",
+            "kind": "MissingValueAssertion",
+            "language": "rust",
+            "language_status": "stable",
+            "scope": "pr_local",
+            "evidence_class": "return_value",
+            "gap_state": "unchanged_after_attempt",
+            "policy_state": "blocked",
+            "repairability": "repairable",
+            "receipt": {"state": "complete", "movement": "unchanged"},
+            "authority_boundary": "gate_decision_artifact_only"
+        });
+        let report = crate::output::gap_decision_ledger::build_gap_decision_ledger_report(
+            crate::output::gap_decision_ledger::GapDecisionLedgerInput {
+                root: ".".to_string(),
+                generated_at: "test".to_string(),
+                source_kind:
+                    crate::output::gap_decision_ledger::GapDecisionLedgerSourceKind::Records,
+                records_path: "records.json".to_string(),
+                records_json: Ok(serde_json::json!({"records": [record]}).to_string()),
+            },
+        );
+        let rendered =
+            crate::output::gap_decision_ledger::render_gap_decision_ledger_json(&report)?;
+        let ledger: Value = serde_json::from_str(&rendered)
+            .map_err(|error| format!("rendered ledger is not JSON: {error}"))?;
+        assert_eq!(
+            ledger["summary"]["receipt_unchanged_after_attempt_total"].as_u64(),
+            Some(1),
+            "writer must count canonical unchanged movement: {rendered}"
+        );
+
+        let summary = build_pr_evidence_summary(None, Some(&ledger), None, None, None, None);
+        assert!(
+            matches!(
+                summary.receipt_status.receipts_present,
+                U64OrNotAvailable::Value(1)
+            ),
+            "summary reader must surface the canonical unchanged receipt as one present receipt"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn receipts_present_distinguishes_explicit_zero_from_absent_counters() {
+        let explicit_zero = serde_json::json!({
+            "summary": {
+                "receipt_improved_total": 0,
+                "receipt_unchanged_after_attempt_total": 0
+            }
+        });
+        let summary = build_pr_evidence_summary(None, Some(&explicit_zero), None, None, None, None);
+        assert!(
+            matches!(
+                summary.receipt_status.receipts_present,
+                U64OrNotAvailable::Value(0)
+            ),
+            "explicit zero counters must remain numeric zero"
+        );
+
+        for ledger in [
+            serde_json::json!({"summary": {}}),
+            serde_json::json!({"summary": {"receipt_improved_total": 0}}),
+            serde_json::json!({"summary": {"receipt_unchanged_after_attempt_total": 0}}),
+        ] {
+            let summary = build_pr_evidence_summary(None, Some(&ledger), None, None, None, None);
+            assert!(
+                matches!(
+                    summary.receipt_status.receipts_present,
+                    U64OrNotAvailable::NotAvailable
+                ),
+                "incomplete counters must not be coerced to zero: {ledger}"
+            );
+        }
     }
 
     /// A repairable gap with no receipt evidence shows up as missing_receipts >= 1.

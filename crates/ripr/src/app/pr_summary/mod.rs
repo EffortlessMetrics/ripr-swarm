@@ -83,6 +83,10 @@ pub(crate) fn execute_pr_summary(options: SummaryOptions) -> Result<(), String> 
             }
         }
     }
+    if let Some(value) = load_json(&repo, GAP_DECISION_LEDGER_JSON).value.as_ref() {
+        crate::output::gap_decision_ledger::validate_supported_schema_version(value)
+            .map_err(|error| format!("pr-summary input {GAP_DECISION_LEDGER_JSON}: {error}"))?;
+    }
     let summary = summary_text(&repo);
     let path = repo.join(PR_SUMMARY_MD);
     if options.check {
@@ -442,6 +446,36 @@ mod tests {
         let md = read(&root, PR_EVIDENCE_SUMMARY_MD)?;
         if !md.starts_with("# PR Evidence Summary v1\n\n**Run Status**: ") {
             return Err(format!("unexpected v1 markdown:\n{md}"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_gap_ledger_schema_is_refused_before_outputs_are_written() -> Result<(), String> {
+        let root = fixture_root("ledger-schema-future")?;
+        let ledger = root.join(GAP_DECISION_LEDGER_JSON);
+        fs::create_dir_all(ledger.parent().ok_or("ledger has no parent")?)
+            .map_err(|error| format!("create reports dir: {error}"))?;
+        fs::write(
+            &ledger,
+            serde_json::json!({"schema_version": "0.2", "records": []}).to_string(),
+        )
+        .map_err(|error| format!("write ledger: {error}"))?;
+
+        let Err(error) = run_pr_summary(&args_for(&root, &[])) else {
+            return Err("future ledger schema accepted".to_string());
+        };
+        if !error.contains("unsupported_schema") || !error.contains("0.2") {
+            return Err(format!("unexpected schema refusal: {error}"));
+        }
+        for relative in [
+            PR_SUMMARY_MD,
+            PR_EVIDENCE_SUMMARY_JSON,
+            PR_EVIDENCE_SUMMARY_MD,
+        ] {
+            if root.join(relative).exists() {
+                return Err(format!("schema refusal wrote {relative}"));
+            }
         }
         Ok(())
     }

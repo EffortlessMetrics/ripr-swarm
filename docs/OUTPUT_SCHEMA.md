@@ -21072,6 +21072,7 @@ JSON shape:
     "repairable_total": 9,
     "static_limitation_total": 1,
     "no_action_total": 5,
+    "unknown_total": 2,
     "missing_artifact_total": 1,
     "projection_pr_comment_eligible": 5,
     "projection_gate_candidate": 1,
@@ -21161,6 +21162,15 @@ Python/TypeScript/Perl-only projections skipped), and `blocked` when no
 records can be read because the artifact is missing, unreadable, or
 malformed. The summary counts are projection inputs only;
 they are not gate authority.
+
+A persisted object carrying `schema_version` must carry the supported value
+`"0.1"`; readers reject another version or a non-string value as
+`unsupported_schema` rather than interpreting it with the wrong contract.
+Legacy unversioned record containers remain readable. `summary.unknown_total`
+counts records whose `kind` is `Unknown` or whose `repairability` is `unknown`
+so unclassified records remain visible in denominator reconciliation; it is a
+disclosure count, not a partition complement to the other classification
+counters.
 
 `source_subject` records which source contents the ledger was computed from
 (see [Gap artifact source subject](#gap-artifact-source-subject)). The ledger

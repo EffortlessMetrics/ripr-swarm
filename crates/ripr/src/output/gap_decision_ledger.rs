@@ -167,6 +167,7 @@ struct GapDecisionLedgerSummary {
     repairable_total: usize,
     static_limitation_total: usize,
     no_action_total: usize,
+    unknown_total: usize,
     missing_artifact_total: usize,
     projection_pr_comment_eligible: usize,
     projection_gate_candidate: usize,
@@ -1277,6 +1278,7 @@ fn parse_gap_record_source_json_with_root(
         .and_then(|object| object.get("generated_at"))
         .and_then(Value::as_str)
         .map(ToString::to_string);
+    validate_supported_schema_version(&value)?;
     let mut records = gap_records_from_value(&value)?;
     // FIX (round-1 review): every persisted-ledger parse path enriches
     // legacy string-only records with the typed regeneration specs, so the
@@ -3630,6 +3632,25 @@ fn evidence_ids_from_repo_evidence(evidence: &Value, seam_id: &str) -> Vec<Strin
     ids
 }
 
+pub(crate) fn validate_supported_schema_version(value: &Value) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Ok(());
+    };
+    let Some(schema_version) = object.get("schema_version") else {
+        // Legacy record containers predating the envelope carry no schema field.
+        return Ok(());
+    };
+    match schema_version.as_str() {
+        Some(SCHEMA_VERSION) => Ok(()),
+        Some(found) => Err(format!(
+            "unsupported_schema: gap decision ledger schema_version `{found}` is not supported; supported schema_version is `{SCHEMA_VERSION}`; use a ripr version that supports the ledger schema or regenerate the ledger"
+        )),
+        None => Err(format!(
+            "unsupported_schema: gap decision ledger schema_version must be a string equal to `{SCHEMA_VERSION}`; regenerate the ledger with the command that wrote it"
+        )),
+    }
+}
+
 fn gap_records_from_value(value: &Value) -> Result<Vec<GapRecord>, String> {
     if let Some(records) = value.as_array() {
         return parse_record_array(records);
@@ -3668,7 +3689,11 @@ fn parse_record_array(records: &[Value]) -> Result<Vec<GapRecord>, String> {
 }
 
 fn parse_record(record: &Value) -> Result<GapRecord, String> {
-    serde_json::from_value(record.clone()).map_err(|err| format!("invalid GapRecord: {err}; regenerate the input with the command that wrote it, then rerun"))
+    let record: GapRecord = serde_json::from_value(record.clone()).map_err(|err| format!("invalid GapRecord: {err}; regenerate the input with the command that wrote it, then rerun"))?;
+    if let Some(error) = invalid_receipt_movement_message(&record) {
+        return Err(error);
+    }
+    Ok(record)
 }
 
 fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
@@ -3695,6 +3720,9 @@ fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
         if record.scope == "artifact_missing" {
             summary.missing_artifact_total += 1;
         }
+        if record.kind == "Unknown" || record.repairability == "unknown" {
+            summary.unknown_total += 1;
+        }
         if commands_complete && projection_eligible(record, "pr_comment") {
             summary.projection_pr_comment_eligible += 1;
         }
@@ -3720,27 +3748,60 @@ fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
         if record.kind == "MissingOutputContract" {
             summary.missing_output_contract_total += 1;
         }
-        if record
+        let movement = record
             .receipt
             .as_ref()
-            .and_then(|receipt| receipt.movement.as_deref())
-            == Some("improved")
-        {
+            .and_then(|receipt| receipt.movement.as_deref());
+        if matches!(movement, Some("improved" | "receipt_movement_improved")) {
             summary.receipt_improved_total += 1;
         }
-        if record
-            .receipt
-            .as_ref()
-            .and_then(|receipt| receipt.movement.as_deref())
-            == Some("unchanged_after_attempt")
-        {
+        if matches!(
+            movement,
+            Some("unchanged" | "receipt_movement_unchanged" | "unchanged_after_attempt")
+        ) {
             summary.receipt_unchanged_after_attempt_total += 1;
         }
     }
     summary
 }
 
+fn invalid_receipt_movement_message(record: &GapRecord) -> Option<String> {
+    const SUPPORTED_MOVEMENTS: &[&str] = &[
+        "improved",
+        "unchanged",
+        "regressed",
+        "worsened",
+        "resolved",
+        "changed",
+        "missing_receipt",
+        "not_applicable",
+        "unchanged_after_attempt",
+        "receipt_movement_improved",
+        "receipt_movement_unchanged",
+        "receipt_movement_regressed",
+        "receipt_movement_resolved",
+        "receipt_missing",
+        "receipt_not_applicable",
+    ];
+    let movement = record
+        .receipt
+        .as_ref()
+        .and_then(|receipt| receipt.movement.as_deref())?;
+    if SUPPORTED_MOVEMENTS.contains(&movement) {
+        None
+    } else {
+        Some(format!(
+            "gap record {} receipt movement `{movement}` is not supported; expected one of: {}; regenerate the input with the command that wrote it, then rerun",
+            fallback_gap_id(record),
+            SUPPORTED_MOVEMENTS.join(", ")
+        ))
+    }
+}
+
 fn validate_record(record: &GapRecord, warnings: &mut Vec<String>) {
+    if let Some(error) = invalid_receipt_movement_message(record) {
+        warnings.push(error);
+    }
     if record.gap_id.trim().is_empty() {
         warnings.push("gap record is missing gap_id".to_string());
     }
@@ -4150,10 +4211,14 @@ mod tests {
         assert!(json.contains("\"kind\": \"gap_decision_ledger\""));
         assert!(json.contains("\"MissingOutputContract\""));
         assert!(json.contains("\"AddOutputGolden\""));
+        assert!(json.contains("\"unknown_total\": 2"));
+        assert!(json.contains("\"receipt_unchanged_after_attempt_total\": 1"));
 
         let markdown = render_gap_decision_ledger_markdown(&report);
         assert!(markdown.starts_with("# RIPR Gap Decision Ledger"));
         assert!(markdown.contains("gate candidates=`1`"));
+        assert!(markdown.contains("unknown: `2`"), "{markdown}");
+        assert!(markdown.contains("unchanged=`1`"), "{markdown}");
         assert!(
             markdown
                 .contains("Gate-decision artifacts remain the only configured pass/fail authority")
@@ -7577,6 +7642,110 @@ mod tests {
         assert!(warnings.is_empty());
     }
 
+    #[test]
+    fn persisted_ledger_rejects_an_unsupported_schema_version() {
+        let source = serde_json::json!({
+            "schema_version": "0.2",
+            "records": [minimal_record()]
+        });
+        let error = parse_gap_records_json(&source.to_string())
+            .expect_err("a future ledger schema must not parse as 0.1 records");
+        assert!(error.contains("unsupported_schema"), "{error}");
+        assert!(error.contains("0.2"), "{error}");
+        assert!(error.contains("0.1"), "{error}");
+    }
+
+    #[test]
+    fn persisted_ledger_accepts_the_supported_schema_version() -> Result<(), String> {
+        let source = serde_json::json!({
+            "schema_version": "0.1",
+            "records": [minimal_record()]
+        });
+        let records = parse_gap_records_json(&source.to_string())?;
+        assert_eq!(records.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn gap_record_rejects_an_unknown_receipt_movement() {
+        let mut record = minimal_record();
+        record["receipt"] = serde_json::json!({"movement": "unchanged-ish"});
+        let source = serde_json::json!({"records": [record]});
+        let error = parse_gap_records_json(&source.to_string())
+            .expect_err("an unknown receipt movement must fail closed");
+        assert!(error.contains("receipt movement"), "{error}");
+        assert!(error.contains("unchanged-ish"), "{error}");
+    }
+
+    #[test]
+    fn validate_record_warns_on_an_unknown_receipt_movement() {
+        let record = GapRecord {
+            gap_id: "gap:bad-movement".to_string(),
+            source_currentness: Some("candidate_current".to_string()),
+            kind: "MissingValueAssertion".to_string(),
+            receipt: Some(GapReceipt {
+                movement: Some("unchanged-ish".to_string()),
+                ..GapReceipt::default()
+            }),
+            ..GapRecord::default()
+        };
+        let mut warnings = Vec::new();
+        validate_record(&record, &mut warnings);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("receipt movement")
+                    && warning.contains("unchanged-ish")),
+            "warnings: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn summarize_records_counts_canonical_unchanged_receipt_movement() {
+        for movement in [
+            "unchanged",
+            "receipt_movement_unchanged",
+            "unchanged_after_attempt",
+        ] {
+            let summary = summarize_records(&[GapRecord {
+                gap_id: "gap:unchanged".to_string(),
+                source_currentness: Some("candidate_current".to_string()),
+                kind: "MissingValueAssertion".to_string(),
+                repairability: "repairable".to_string(),
+                receipt: Some(GapReceipt {
+                    movement: Some(movement.to_string()),
+                    ..GapReceipt::default()
+                }),
+                ..GapRecord::default()
+            }]);
+            assert_eq!(
+                summary.receipt_unchanged_after_attempt_total, 1,
+                "movement {movement} must feed the published unchanged counter"
+            );
+        }
+    }
+
+    #[test]
+    fn summarize_records_discloses_unknown_or_unclassified_records() {
+        for (kind, repairability) in [
+            ("Unknown", "unknown"),
+            ("Unknown", "repairable"),
+            ("MissingValueAssertion", "unknown"),
+        ] {
+            let summary = summarize_records(&[GapRecord {
+                gap_id: "gap:unknown".to_string(),
+                source_currentness: Some("candidate_current".to_string()),
+                kind: kind.to_string(),
+                repairability: repairability.to_string(),
+                ..GapRecord::default()
+            }]);
+            assert_eq!(
+                summary.unknown_total, 1,
+                "kind={kind} repairability={repairability}"
+            );
+        }
+    }
+
     // ── summarize_records counters ───────────────────────────────────────────
 
     #[test]
@@ -7659,7 +7828,7 @@ mod tests {
                 kind: "MissingValueAssertion".to_string(),
                 repairability: "no_action".to_string(),
                 receipt: Some(GapReceipt {
-                    movement: Some("unchanged_after_attempt".to_string()),
+                    movement: Some("unchanged".to_string()),
                     ..GapReceipt::default()
                 }),
                 ..GapRecord::default()

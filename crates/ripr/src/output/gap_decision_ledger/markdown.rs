@@ -76,10 +76,11 @@ pub(crate) fn render_gap_decision_ledger_markdown(report: &GapDecisionLedgerRepo
     out.push_str("## Summary\n\n");
     out.push_str(&format!("- Records: `{}`\n", report.summary.records_total));
     out.push_str(&format!(
-        "- Repairable: `{}`; static limitations: `{}`; no action: `{}`; missing artifacts: `{}`\n",
+        "- Repairable: `{}`; static limitations: `{}`; no action: `{}`; unknown: `{}`; missing artifacts: `{}`\n",
         report.summary.repairable_total,
         report.summary.static_limitation_total,
         report.summary.no_action_total,
+        report.summary.unknown_total,
         report.summary.missing_artifact_total
     ));
     out.push_str(&format!(
@@ -93,7 +94,7 @@ pub(crate) fn render_gap_decision_ledger_markdown(report: &GapDecisionLedgerRepo
         report.summary.ripr_zero_target_count, report.summary.ripr_plus_target_count
     ));
     out.push_str(&format!(
-        "- Receipts: improved=`{}`, unchanged_after_attempt=`{}`\n",
+        "- Receipts: improved=`{}`, unchanged=`{}`\n",
         report.summary.receipt_improved_total, report.summary.receipt_unchanged_after_attempt_total
     ));
     out.push_str(&format!(
