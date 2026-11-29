@@ -340,3 +340,62 @@ impl InstallProducer {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_root(label: &str) -> Result<PathBuf, String> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ripr-install-producer-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        Ok(root)
+    }
+
+    #[test]
+    fn foreign_dependency_compiler_evidence_is_refused() -> Result<(), String> {
+        let root = unique_root("foreign-dependency")?;
+        let expected = root.join("extracted");
+        let foreign = root.join("foreign");
+        let target = root.join("target");
+        for directory in [&expected, &foreign, &target] {
+            std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        }
+        let expected_manifest = expected.join("Cargo.toml");
+        let foreign_manifest = foreign.join("Cargo.toml");
+        std::fs::write(&expected_manifest, "[package]\n").map_err(|error| error.to_string())?;
+        std::fs::write(&foreign_manifest, "[package]\n").map_err(|error| error.to_string())?;
+        let output = target.join("libripr_contract.rlib");
+        std::fs::write(&output, b"artifact").map_err(|error| error.to_string())?;
+        let artifact = serde_json::json!({
+            "profile": {"test": false},
+            "target": {"kind": ["lib"]},
+            "manifest_path": foreign_manifest,
+            "package_id": "path+file:///foreign#ripr-contract@0.11.0",
+            "filenames": [output],
+        });
+        let artifacts = vec![&artifact];
+        let dependency = InstallDependency {
+            package_name: "ripr-contract".to_string(),
+            package_version: "0.11.0".to_string(),
+            manifest: expected_manifest,
+        };
+        let result = validate_dependency_artifact(&artifacts, &dependency, &target);
+        let _cleanup = std::fs::remove_dir_all(&root);
+        let error = match result {
+            Ok(()) => return Err("foreign dependency compiler evidence was accepted".to_string()),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("requires one compiler artifact for dependency ripr-contract; got 0"),
+            "unexpected refusal: {error}"
+        );
+        Ok(())
+    }
+}
