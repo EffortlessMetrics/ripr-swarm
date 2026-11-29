@@ -27,14 +27,14 @@ fn locator() -> Locator {
 }
 
 /// A repository with one commit, and an empty bare repository to push to.
-struct Sandbox {
-    git: Git,
+pub(crate) struct Sandbox {
+    pub(crate) git: Git,
     remote: PathBuf,
     commit: String,
     tree: String,
 }
 
-fn sandbox(label: &str) -> Result<Sandbox, String> {
+pub(crate) fn sandbox(label: &str) -> Result<Sandbox, String> {
     let root = crate::tests::temp_dir(label);
     let (work, remote) = (root.join("control"), root.join("remote.git"));
     for dir in [&work, &remote] {
@@ -80,8 +80,16 @@ impl Sandbox {
         self.remote.display().to_string()
     }
 
+    /// Points `full_ref` at `oid` in the control repository.
+    pub(crate) fn point(&self, full_ref: &str, oid: &str) -> Result<(), String> {
+        self.git
+            .text(&["update-ref", full_ref, oid], None)?
+            .map(|_| ())
+            .ok_or_else(|| format!("could not point {full_ref} at {oid}"))
+    }
+
     /// The packet of `kind`, authorized for this sandbox's commit and tree.
-    fn packet(&self, kind: Kind) -> Result<Packet, String> {
+    pub(crate) fn packet(&self, kind: Kind) -> Result<Packet, String> {
         let mut draft = draft(kind);
         draft["source"]["commit"] = Json::String(self.commit.clone());
         draft["source"]["tree"] = Json::String(self.tree.clone());

@@ -226,6 +226,8 @@ pub(crate) struct Authority<'a> {
     pub(crate) record_disposition: &'a str,
     pub(crate) record_admits: bool,
     pub(crate) envelope: Option<&'a Envelope>,
+    /// Why an authorized packet has no envelope, when it has none.
+    pub(crate) envelope_refusal: Option<&'a str>,
     pub(crate) expected_tag_object: Option<&'a str>,
     pub(crate) consumption: &'a Consumption,
     /// The pre-event receipt, when the controller retained one for this run.
@@ -353,7 +355,10 @@ fn decide(
     let Some(envelope) = authority.envelope else {
         return Err(steps.reject(
             "record_authorized",
-            "no envelope derives from the packet".to_string(),
+            format!(
+                "no envelope derives from the packet: {}",
+                authority.envelope_refusal.unwrap_or("none was derived")
+            ),
         ));
     };
     steps.pass("record_authorized", "live authorized record re-fetched");
@@ -420,15 +425,21 @@ fn decide(
         Ok(actor) => *actor,
         Err(error) => return Err(steps.unavailable("actor", error)),
     };
+    // The sender id is an account id. An App id is a different number space,
+    // so an `app` entry never matches a sender: an App's event is authorized
+    // by listing its bot account as a `user` executor.
     if payload["sender"]["id"].as_u64() != Some(actor)
-        || !packet.executors.iter().any(|(_, id)| *id == actor)
+        || !packet
+            .executors
+            .iter()
+            .any(|(kind, id)| kind == "user" && *id == actor)
     {
         return Err(steps.reject(
             "actor",
-            format!("actor {actor} is not the event sender or not an allowed executor"),
+            format!("actor {actor} is not the event sender or not an allowed `user` executor"),
         ));
     }
-    steps.pass("actor", "event sender is an allowed executor");
+    steps.pass("actor", "event sender is an allowed `user` executor");
 
     let blob = match &facts.workflow_blob {
         Ok(blob) => blob.as_deref(),

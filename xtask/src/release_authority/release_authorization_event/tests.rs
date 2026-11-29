@@ -222,6 +222,7 @@ struct Scene {
     admits: bool,
     state: State,
     pre_event: Option<Json>,
+    envelope_refusal: Option<&'static str>,
     facts: EventFacts,
 }
 
@@ -278,6 +279,7 @@ fn scene(kind: Kind) -> Result<Scene, String> {
         disposition: "authorized",
         admits: true,
         pre_event: None,
+        envelope_refusal: None,
         facts,
     })
 }
@@ -297,7 +299,9 @@ impl Scene {
                 record_receipt_id: "sha256:record",
                 record_disposition: self.disposition,
                 record_admits: self.admits,
-                envelope: self.admits.then_some(&self.envelope),
+                envelope: (self.admits && self.envelope_refusal.is_none())
+                    .then_some(&self.envelope),
+                envelope_refusal: self.envelope_refusal,
                 expected_tag_object: self.expected.as_deref(),
                 consumption: &consumption,
                 pre_event: self.pre_event.as_ref(),
@@ -397,6 +401,7 @@ fn release_authorization_event_exact_events_are_admitted() -> Result<(), String>
         assert_eq!(receipt.value["external_mutation_attempts"], false);
         assert_eq!(receipt.value["credential_requests"], false);
         let checks = receipt.value["checks"].as_array().ok_or("no checks")?;
+        assert_eq!(checks.len(), EVENT_CHECKS.len(), "{kind:?}");
         assert!(
             checks
                 .iter()
@@ -772,6 +777,28 @@ fn release_authorization_event_tag_push_refusals() -> Result<(), String> {
             Rejected,
         ),
         (
+            // Review repair: an App id and an account id are different number
+            // spaces, so an `app` entry with the sender's number is no match.
+            "actor number is only an app executor",
+            |s| {
+                s.packet.executors = vec![("app".to_string(), ISSUER_ID)];
+                Ok(())
+            },
+            "actor",
+            Rejected,
+        ),
+        (
+            // Review repair: an authorized packet with no envelope is a
+            // recorded rejection, not a missing receipt.
+            "authorized packet derives no envelope",
+            |s| {
+                s.envelope_refusal = Some("a continuation carries exactly one channel");
+                Ok(())
+            },
+            "record_authorized",
+            Rejected,
+        ),
+        (
             "workflow bytes moved",
             |s| {
                 s.facts.workflow_blob = Ok(Some(oid('9')));
@@ -1069,4 +1096,70 @@ fn release_authorization_event_only_an_admitted_live_event_exits_zero() {
             "{outcome:?} live={live} verify_only_passes={verify_only_passes}"
         );
     }
+}
+
+// Review repair: the verdict over observations read by the production Git
+// readers from a real annotated tag, not over a synthetic `TagRead`.
+#[test]
+fn release_authorization_event_real_tag_read_is_admitted_and_a_moved_ref_is_not()
+-> Result<(), String> {
+    use super::super::release_authorization_tag::tests::sandbox;
+
+    let sandbox = sandbox("release-authorization-event-real-tag")?;
+    let git = &sandbox.git;
+    let mut scene = scene(Kind::PublicRc)?;
+    scene.packet = sandbox.packet(Kind::PublicRc)?;
+    scene.envelope = Envelope::derive(&scene.packet, &locator())?;
+    let full_ref = scene.packet.event_ref.clone().ok_or("not tag-backed")?;
+    let bytes = tag_object_bytes(&scene.packet, &scene.envelope)?;
+    let expected = git.hash_tag(&bytes, true)?;
+    let point = |oid: &str| sandbox.point(&full_ref, oid);
+    let observe = |scene: &mut Scene| -> Result<(), String> {
+        scene.facts.tag = git.read_tag(&full_ref);
+        scene.facts.peeled_tree = match &scene.facts.tag {
+            TagRead::Annotated(tag) => git.tree_of(&tag.object),
+            _ => Ok(None),
+        };
+        Ok(())
+    };
+    scene.expected = Some(expected.clone());
+    scene.payload()?["after"] = json!(expected);
+
+    point(&expected)?;
+    observe(&mut scene)?;
+    match &scene.facts.tag {
+        TagRead::Annotated(tag) if tag.oid == expected => {}
+        other => return Err(format!("the pushed tag read as {other:?}")),
+    }
+    let receipt = scene.verdict();
+    assert_eq!(
+        receipt.outcome,
+        Outcome::Admitted,
+        "{}",
+        receipt.value["reasons"]
+    );
+
+    // The same ref holding another annotated tag of the same commit, even
+    // when the event payload names that other object.
+    let other_bytes = String::from_utf8_lossy(&bytes).replacen("\n\n", "\n\nx", 1);
+    let other = git.hash_tag(other_bytes.as_bytes(), true)?;
+    assert_ne!(other, expected);
+    point(&other)?;
+    let mut moved = scene.clone();
+    observe(&mut moved)?;
+    moved.payload()?["after"] = json!(other);
+    let receipt = moved.verdict();
+    assert_eq!(receipt.outcome, Outcome::Rejected);
+    assert_eq!(state_of_check(&receipt.value, "tag_object"), "rejected");
+    assert_no_authority("another annotated tag", &receipt.value);
+
+    // The same ref as a lightweight tag of the authorized commit.
+    point(&scene.packet.source_commit)?;
+    let mut lightweight = scene.clone();
+    observe(&mut lightweight)?;
+    let receipt = lightweight.verdict();
+    assert_eq!(receipt.outcome, Outcome::Rejected);
+    assert_eq!(state_of_check(&receipt.value, "tag_object"), "rejected");
+    assert_no_authority("lightweight tag", &receipt.value);
+    Ok(())
 }

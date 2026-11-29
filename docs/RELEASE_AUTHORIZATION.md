@@ -502,6 +502,11 @@ policy this run verified the record against must be byte for byte the policy
 in the tree of the packet's workflow commit. A commit that is not in the local
 object store reads as an absent file and is rejected.
 
+The event sender is a GitHub account id. An App's id and its bot account's id
+are different numbers, so an `app` executor entry never matches a sender, the
+same as for a consumption comment's author. An App's event is authorized by
+listing its bot account id as a `user` executor.
+
 The packet, not the event, says which event may carry it. A tag-backed packet
 is admitted only by a `push` event; a continuation packet only by
 `workflow_dispatch` or `repository_dispatch`.
@@ -509,7 +514,7 @@ is admitted only by a `push` event; a continuation packet only by
 | Check | Passes when |
 | --- | --- |
 | `event_payload` | the event payload was read and is an object |
-| `record_authorized` | the re-fetched record is `authorized` and an envelope derives from it |
+| `record_authorized` | the re-fetched record is `authorized` and an envelope derives from it; an authorized packet with no envelope is a written rejection that states why |
 | `event_kind` | the event name is one the packet's event kind allows |
 | `repository` | payload repository id and full name equal the packet's |
 | `event_ref` | tag: the payload is an unforced creation of exactly the packet's tag ref |
@@ -518,7 +523,7 @@ is admitted only by a `push` event; a continuation packet only by
 | `tagger` | tag: the tag name and tagger line are the derived ones |
 | `target` | tag: the tag names the packet's commit, which has the packet's tree |
 | `continuation_request` | continuation: the request bytes equal the derived envelope and its newline |
-| `actor` | the supplied actor id is the payload sender and an allowed executor |
+| `actor` | the supplied actor id is the payload sender and one of the packet's `user` executors |
 | `workflow` | `--workflow-sha` equals the packet's workflow commit, the workflow file's blob id in that commit equals the packet's, and the policy read equals the policy in that commit |
 | `consumption_state` | see below |
 | `pre_event_agreement` | when a pre-event receipt is supplied, its authorization id, envelope id, tag object and record disposition equal this run's |

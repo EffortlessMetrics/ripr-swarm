@@ -46,6 +46,8 @@ struct Durable {
     policy_text: String,
     receipt: Receipt,
     envelope: Option<Envelope>,
+    /// Why an authorized packet has no envelope, when it has none.
+    envelope_refusal: Option<String>,
     tag_bytes: Option<Vec<u8>>,
     expected_tag_object: Option<String>,
     remote: RemoteTag,
@@ -87,6 +89,7 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
         policy_text,
         receipt,
         envelope: None,
+        envelope_refusal: None,
         tag_bytes: None,
         expected_tag_object: None,
         remote: RemoteTag::NotTagBacked,
@@ -96,7 +99,15 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
     let Some(packet) = out.receipt.packet().cloned() else {
         return Ok(out);
     };
-    let envelope = Envelope::derive(&packet, &locator)?;
+    // A packet with no envelope is a verdict for the decision to record, not
+    // an error that leaves an earlier receipt standing in the output.
+    let envelope = match Envelope::derive(&packet, &locator) {
+        Ok(envelope) => envelope,
+        Err(refusal) => {
+            out.envelope_refusal = Some(refusal);
+            return Ok(out);
+        }
+    };
     if packet.event_kind == EventKind::AnnotatedTagPush {
         let bytes = tag_object_bytes(&packet, &envelope)?;
         out.expected_tag_object = Some(git.hash_tag(&bytes, false)?);
@@ -323,6 +334,7 @@ pub(super) fn verify_event(args: &[String]) -> Result<(), String> {
         record_disposition: seen.receipt.disposition.as_str(),
         record_admits: seen.receipt.admits(),
         envelope: seen.envelope.as_ref(),
+        envelope_refusal: seen.envelope_refusal.as_deref(),
         expected_tag_object: seen.expected_tag_object.as_deref(),
         consumption: &seen.consumption,
         pre_event: pre_event.as_ref(),
