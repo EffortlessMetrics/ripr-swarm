@@ -252,6 +252,7 @@ fn assert_surfaces_agree(fixture: &Fixture, command: &str, confidence: &str) -> 
             python_first_use: Some(&first_use),
             language_routes: None,
             current_change: None,
+            scope_attribution: None,
             seam_limit: None,
             repo_exposure_byte_bound: None,
             inventory_evidence_limitations: &[],

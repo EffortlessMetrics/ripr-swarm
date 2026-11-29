@@ -45,6 +45,10 @@ pub(crate) struct PilotSummaryContext<'a> {
     /// The current change (see `PilotCurrentChange`). `None` when it was not
     /// collected (the timeout summary).
     pub(crate) current_change: Option<&'a super::PilotCurrentChange>,
+    /// A changed production Rust file inside the explicitly selected scope
+    /// could not be attributed to the package/analysis scope pilot actually
+    /// executed. The run's packet is complete, but its analysis is not.
+    pub(crate) scope_attribution: Option<&'a PilotScopeAttributionLimit>,
     /// Set when a seam limit (pilot budget or inventory limit) cut the
     /// classified seams before ranking, so counts over them are lower bounds.
     pub(crate) seam_limit: Option<&'a crate::analysis::SeamLimitInfo>,
@@ -57,6 +61,20 @@ pub(crate) struct PilotSummaryContext<'a> {
     /// stand-in. Empty for a healthy run, which keeps the summary
     /// byte-identical. Distinct from `current_change`'s own supplement pass.
     pub(crate) inventory_evidence_limitations: &'a [crate::analysis_outcome::AnalysisLimitation],
+}
+
+/// The bounded fact that pilot's selected root could not attribute a changed
+/// production Rust file to the analyzed package scope. `repository_root` is
+/// the verified Git work-tree top level used only to offer a corrective
+/// command; pilot does not widen the selected analysis root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PilotScopeAttributionLimit {
+    pub(crate) selected_root: PathBuf,
+    pub(crate) executed_root: PathBuf,
+    pub(crate) repository_root: PathBuf,
+    /// Diff paths (repository-relative) whose production behavior was not in
+    /// the analyzed production-file set.
+    pub(crate) unattributed_changed_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

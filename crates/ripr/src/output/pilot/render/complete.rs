@@ -3,7 +3,7 @@ use super::render_helpers::{
     yes_no,
 };
 use super::why_line;
-use crate::agent::loop_commands::shell_path;
+use crate::agent::loop_commands::{shell_arg, shell_path};
 use crate::analysis::ClassifiedSeam;
 use crate::domain::LanguageId;
 use crate::output::agent_seam_packets::{
@@ -24,7 +24,8 @@ use crate::output::pilot::ranking::{
 use crate::output::pilot::types::PilotPythonFirstUseStatus;
 use crate::output::pilot::{
     ChangeSeams, PILOT_SUMMARY_SCHEMA_VERSION, PilotCurrentChange, PilotLanguageRoute,
-    PilotLanguageRoutes, PilotPythonFirstUse, PilotSummaryContext, RUST_EXCLUDED_GUIDANCE,
+    PilotLanguageRoutes, PilotPythonFirstUse, PilotScopeAttributionLimit, PilotSummaryContext,
+    RUST_EXCLUDED_GUIDANCE,
 };
 use crate::output::python_repair_card::PythonRepairCard;
 
@@ -69,6 +70,20 @@ const PYTHON_PREVIEW_DEFERRED_FEATURES: &[&str] = &[
     "generated_tests",
 ];
 
+fn scope_attribution_recovery_command(limit: &PilotScopeAttributionLimit) -> String {
+    let root = display_path(&limit.repository_root);
+    let out_dir = display_path(&limit.repository_root.join("target/ripr/pilot"));
+    format!(
+        "ripr pilot --root {} --out {}",
+        shell_arg(&root),
+        shell_arg(&out_dir)
+    )
+}
+
+fn scope_attribution_files(limit: &PilotScopeAttributionLimit) -> String {
+    limit.unattributed_changed_files.join(", ")
+}
+
 pub(crate) fn render_pilot_summary_json(
     classified: &[ClassifiedSeam],
     context: PilotSummaryContext<'_>,
@@ -100,6 +115,30 @@ pub(crate) fn render_pilot_summary_json(
         None => out.push_str("\"state\": \"missing\", \"path\": null"),
     }
     out.push_str("},\n");
+
+    if let Some(limit) = context.scope_attribution {
+        out.push_str("  \"analysis_completeness\": {\n");
+        out.push_str("    \"status\": \"incomplete\",\n");
+        out.push_str("    \"reason\": \"scope_package_attribution_failed\",\n");
+        out.push_str(&format!(
+            "    \"selected_root\": \"{}\",\n    \"executed_root\": \"{}\",\n    \"limited_scope\": \"selected_root\",\n    \"repository_root\": \"{}\",\n",
+            json_escape(&display_path(&limit.selected_root)),
+            json_escape(&display_path(&limit.executed_root)),
+            json_escape(&display_path(&limit.repository_root))
+        ));
+        out.push_str("    \"unattributed_changed_files\": [");
+        for (idx, file) in limit.unattributed_changed_files.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("\"{}\"", json_escape(file)));
+        }
+        out.push_str("],\n");
+        out.push_str(&format!(
+            "    \"corrected_root_command\": \"{}\"\n  }},\n",
+            json_escape(&scope_attribution_recovery_command(limit))
+        ));
+    }
 
     out.push_str("  \"outputs\": {\n");
     push_path_field(
@@ -232,8 +271,10 @@ pub(crate) fn render_pilot_summary_json(
     let withheld_only = top.is_empty()
         && (withheld_static_limitations(classified) > 0 || unreadable_skips(context) > 0)
         && python_top_repair_card(context.python_first_use).is_none();
-    let loop_withheld =
-        unanalyzed_only(context).is_some() || rust_excluded(context).is_some() || withheld_only;
+    let loop_withheld = unanalyzed_only(context).is_some()
+        || rust_excluded(context).is_some()
+        || withheld_only
+        || context.scope_attribution.is_some();
     if loop_withheld {
         out.push_str("    \"after_snapshot_command\": null,\n");
         out.push_str("    \"outcome_command\": null,\n");
@@ -467,6 +508,17 @@ fn render_pilot_summary_md_with_target(
     if let Some(scope) = scope_line(context, true, ranked) {
         out.push_str(&format!("- Scope: {scope}\n"));
     }
+    if let Some(limit) = context.scope_attribution {
+        out.push_str(&format!(
+            "- Analysis: incomplete — the selected root `{}` was analyzed as requested, but changed production Rust file(s) `{}` could not be attributed to its package scope, so their gaps were not analyzed\n",
+            display_path(&limit.executed_root),
+            scope_attribution_files(limit)
+        ));
+        out.push_str(&format!(
+            "- Correct-root recovery: `{}` (explicit narrow scope is preserved; pilot did not silently widen it)\n",
+            scope_attribution_recovery_command(limit)
+        ));
+    }
     push_changed_file_limitations(&mut out, context.current_change, true);
     // #6602: a seam limit cut the classified list before ranking, so every
     // Rust seam count below covers only the seams that were kept, and the
@@ -563,6 +615,11 @@ fn render_pilot_summary_md_with_target(
                     "Pilot ranks Rust seams and found none in this repository. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
                 );
             }
+        } else if let Some(limit) = context.scope_attribution {
+            out.push_str(&format!(
+                "None ranked: analysis of the selected root is incomplete; `{}` was not attributed to its package scope, so no clean-result conclusion follows.\n\n",
+                scope_attribution_files(limit)
+            ));
         } else if let Some(unanalyzed) = unanalyzed_only(context) {
             out.push_str(&format!(
                 "None: {UNANALYZED_ONLY_VERDICT} Found: {}.\n\n",
@@ -808,6 +865,15 @@ fn render_pilot_summary_md_with_target(
             out.push('\n');
             return out;
         }
+        (None, None) if context.scope_attribution.is_some() => {
+            let limit = context.scope_attribution.expect("checked above");
+            out.push_str(
+                "Analysis of the selected root is incomplete, so the snapshot/outcome loop is withheld. To analyze the verified package root, run:\n\n",
+            );
+            out.push_str(&scope_attribution_recovery_command(limit));
+            out.push('\n');
+            return out;
+        }
         // #5497: with every seam withheld there is no gap to test, so the
         // snapshot pair would only measure an edit nobody was asked to make.
         // #13624: nothing was ranked because a path was unreadable, so there is
@@ -952,6 +1018,17 @@ fn render_pilot_terminal_unescaped(
     let ranked = terminal_rank_label(scope_rank_label(context, top.is_empty()));
     if let Some(scope) = scope_line(context, false, ranked) {
         out.push_str(&format!("  scope: {scope}\n"));
+    }
+    if let Some(limit) = context.scope_attribution {
+        out.push_str(&format!(
+            "  analysis: incomplete — selected root {} was analyzed as requested, but changed production Rust file(s) {} could not be attributed to its package scope\n",
+            display_path(&limit.executed_root),
+            scope_attribution_files(limit)
+        ));
+        out.push_str(&format!(
+            "  correct-root recovery: {}\n",
+            scope_attribution_recovery_command(limit)
+        ));
     }
     push_changed_file_limitations(&mut out, context.current_change, false);
     // #5497: the terminal is where most users read the empty ranking, so it
@@ -1149,6 +1226,13 @@ fn render_pilot_terminal_unescaped(
             );
         }
         false
+    } else if let Some(limit) = context.scope_attribution {
+        out.push_str("Top recommendation:\n");
+        out.push_str(&format!(
+            "  none ranked: analysis of the selected root is incomplete; {} was not attributed to its package scope\n\n",
+            scope_attribution_files(limit)
+        ));
+        false
     } else if let Some(unanalyzed) = unanalyzed_only(context) {
         out.push_str("Top recommendation:\n");
         out.push_str(&format!(
@@ -1321,6 +1405,13 @@ fn render_pilot_terminal_unescaped(
     } else {
         // #8766: nothing was ranked, so no focused test was named and there
         // is nothing to run "after adding" yet.
+        if let Some(limit) = context.scope_attribution {
+            out.push_str(&format!(
+                "Analysis of the selected root is incomplete, so there is no clean-result conclusion. Correct root recovery: {}\n",
+                scope_attribution_recovery_command(limit)
+            ));
+            return out;
+        }
         match context.seam_limit {
             // A limit cut the list, so the unchecked spots may hold gaps.
             Some(limit) => out.push_str(&format!(

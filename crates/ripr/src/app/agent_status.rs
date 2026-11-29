@@ -1816,6 +1816,54 @@ fn pilot_rust_excluded_message(excluded: &PilotRustExclusion) -> String {
     )
 }
 
+struct PilotScopeAttribution {
+    files: Vec<String>,
+    corrected_root_command: String,
+}
+
+/// The narrow-root attribution failure pilot recorded (#16556). Recommending
+/// the same `ripr pilot` command then repeats a known-incomplete run, so
+/// status surfaces the corrected-root command (or, if absent, nothing) as a
+/// limitation rather than bootstrapping pilot again.
+fn pilot_scope_attribution_incomplete(root: &Path) -> Option<PilotScopeAttribution> {
+    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let summary = serde_json::from_str::<Value>(&text).ok()?;
+    let complete = summary.pointer("/status").and_then(Value::as_str) == Some("complete");
+    let no_seams = summary
+        .pointer("/top_actionable_seams")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    let no_repair_start = summary
+        .pointer("/next/repair_command")
+        .is_some_and(Value::is_null);
+    let completeness = summary.pointer("/analysis_completeness")?;
+    let incomplete = completeness.get("status").and_then(Value::as_str) == Some("incomplete")
+        && completeness.get("reason").and_then(Value::as_str)
+            == Some("scope_package_attribution_failed");
+    if !(complete && no_seams && no_repair_start && incomplete) {
+        return None;
+    }
+    let files = completeness
+        .get("unattributed_changed_files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let corrected_root_command = completeness
+        .get("corrected_root_command")
+        .and_then(Value::as_str)?
+        .to_string();
+    Some(PilotScopeAttribution {
+        files,
+        corrected_root_command,
+    })
+}
+
 /// Seams a complete `ripr pilot` run withheld as static limitations when it
 /// ranked none and recorded no repair start (#5497). Running pilot again
 /// unchanged withholds them again, so status must not send the user back.
@@ -2348,6 +2396,22 @@ fn legacy_next_command(
                         .to_string(),
                 command,
             });
+        }
+        if let Some(limit) = pilot_scope_attribution_incomplete(root) {
+            let files = if limit.files.is_empty() {
+                "the changed Rust file(s)".to_string()
+            } else {
+                format!("`{}`", limit.files.join("`, `"))
+            };
+            warnings.push(AgentStatusWarning {
+                kind: "pilot_scope_attribution_incomplete".to_string(),
+                artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                message: format!(
+                    "the last complete `ripr pilot` run ranked no gap because analysis of the selected narrow root was incomplete: {files} could not be attributed to its package scope, so their gaps were not analyzed. Running the same pilot command repeats that incomplete run; run `{}` for the verified package root, or keep the narrow root as an explicit limitation",
+                    limit.corrected_root_command
+                ),
+            });
+            return None;
         }
         if pilot_found_no_repair_target(root) {
             warnings.push(AgentStatusWarning {

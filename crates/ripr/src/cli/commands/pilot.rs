@@ -285,6 +285,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 python_first_use: None,
                 language_routes: None,
                 current_change: None,
+                scope_attribution: None,
                 seam_limit: None,
                 repo_exposure_byte_bound: None,
                 inventory_evidence_limitations: &[],
@@ -521,6 +522,12 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     .with_declined_rust_files(declined_rust_files.clone());
     let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
     timings.record("language_scan", scan_started, None);
+    let scope_attribution = detect_pilot_scope_attribution_limit(
+        &input.root,
+        &analyzed_production_files,
+        &current_change,
+        git_timeout,
+    );
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,
         mode: &input.mode,
@@ -532,6 +539,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         python_first_use: python_first_use.as_ref(),
         language_routes: Some(&language_routes),
         current_change: Some(&current_change),
+        scope_attribution: scope_attribution.as_ref(),
         seam_limit: summary_limit.as_ref(),
         repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
         inventory_evidence_limitations: &inventory_evidence_limitations,
@@ -1391,12 +1399,259 @@ fn publish_timeout_packet(
     Ok(())
 }
 
+/// Detect the narrow-root attribution failure named in #16556. Git diff paths
+/// are repository-relative while repo exposure compares root-relative files.
+/// When an explicitly selected subdirectory (usually inside `src/`) maps a
+/// changed production Rust file onto a root-relative path that Cargo/source
+/// layout no longer recognizes, the seam inventory has not analyzed that
+/// behavior. This never widens the root: it uses the verified Git top level
+/// only to bind the coordinate comparison and to offer a corrected command.
+fn detect_pilot_scope_attribution_limit(
+    root: &Path,
+    analyzed_production_files: &[PathBuf],
+    current_change: &output::pilot::PilotCurrentChange,
+    git_timeout: Option<Duration>,
+) -> Option<output::pilot::PilotScopeAttributionLimit> {
+    if !current_change.is_changed() {
+        return None;
+    }
+    let timeout = git_timeout.unwrap_or(Duration::from_secs(5));
+    let repository_root = crate::git::discovered_work_tree_toplevel(root, timeout)?;
+    let selected_root = std::fs::canonicalize(root).ok()?;
+    if selected_root == repository_root {
+        return None;
+    }
+    let prefix = selected_root.strip_prefix(&repository_root).ok()?;
+    let context = analysis::SourceRoleContext::empty();
+    let mut unattributed = Vec::new();
+    for changed in current_change.changed_rust_files() {
+        if changed.is_absolute() {
+            continue;
+        }
+        // The diff loader can carry either repository-relative paths
+        // (`src/lib.rs`) or paths already rebound to the selected root
+        // (`lib.rs` when the root is `src/`). Use worktree presence at the
+        // selected root to disambiguate the rebound form; a path outside the
+        // narrow root is not evidence the root failed to analyze it.
+        let (repository_path, inner) = if let Ok(inner) = changed.strip_prefix(prefix) {
+            (changed.clone(), inner.to_path_buf())
+        } else if analysis::is_regular_source_below_root(&selected_root, &changed) {
+            (prefix.join(&changed), changed.clone())
+        } else {
+            continue;
+        };
+        if !analysis::seeds_diff_probes(&repository_path, &context)
+            || inner.as_os_str().is_empty()
+            || analyzed_production_files
+                .iter()
+                .any(|analyzed| analyzed == &inner)
+        {
+            continue;
+        }
+        let path = repository_path.to_string_lossy().replace('\\', "/");
+        if !unattributed.contains(&path) {
+            unattributed.push(path);
+        }
+    }
+    if unattributed.is_empty() {
+        return None;
+    }
+    unattributed.sort();
+    Some(output::pilot::PilotScopeAttributionLimit {
+        selected_root: root.to_path_buf(),
+        executed_root: root.to_path_buf(),
+        repository_root,
+        unattributed_changed_files: unattributed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    struct CwdRestore(PathBuf);
+
+    impl Drop for CwdRestore {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    fn enter_cwd(path: &std::path::Path) -> Result<CwdRestore, String> {
+        let original = std::env::current_dir().map_err(|err| err.to_string())?;
+        std::env::set_current_dir(path).map_err(|err| err.to_string())?;
+        Ok(CwdRestore(original))
+    }
+
+    fn git(root: &std::path::Path, args: &[&str]) -> Result<(), String> {
+        crate::git::run_git(root, args).map_err(|err| format!("git {args:?}: {err}"))?;
+        Ok(())
+    }
+
+    fn commit_fixture(root: &std::path::Path, message: &str) -> Result<(), String> {
+        git(root, &["add", "-A"])?;
+        git(
+            root,
+            &[
+                "-c",
+                "user.email=a@b.c",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        )
+    }
+
+    fn rust_subdir_scope_fixture(name: &str, clean: bool) -> Result<std::path::PathBuf, String> {
+        let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let io = |error: std::io::Error| error.to_string();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).map_err(io)?;
+        std::fs::create_dir_all(root.join("tests")).map_err(io)?;
+        git(&root, &["init", "-q"])?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"scratch\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .map_err(io)?;
+        if clean {
+            std::fs::write(
+                root.join("src/lib.rs"),
+                "pub fn answer() -> u64 {\n    42\n}\n",
+            )
+            .map_err(io)?;
+            std::fs::write(
+                root.join("tests/discount.rs"),
+                "use scratch::answer;\n\n#[test]\nfn exact_answer() {\n    assert_eq!(answer(), 42);\n}\n",
+            )
+            .map_err(io)?;
+            commit_fixture(&root, "clean")?;
+        } else {
+            std::fs::write(
+                root.join("src/lib.rs"),
+                "pub fn discount(total: u64) -> u64 {\n    if total >= 20 {\n        total / 2\n    } else {\n        total\n    }\n}\n",
+            )
+            .map_err(io)?;
+            std::fs::write(
+                root.join("tests/discount.rs"),
+                "use scratch::discount;\n\n#[test]\nfn below_boundary() {\n    assert_eq!(discount(10), 10);\n}\n",
+            )
+            .map_err(io)?;
+            commit_fixture(&root, "initial")?;
+            std::fs::write(
+                root.join("src/lib.rs"),
+                "pub fn discount(total: u64) -> u64 {\n    if total > 20 {\n        total / 2\n    } else {\n        total\n    }\n}\n",
+            )
+            .map_err(io)?;
+            commit_fixture(&root, "change boundary")?;
+        }
+        Ok(root)
+    }
+
+    #[test]
+    fn pilot_subdirectory_scope_honesty_covers_implicit_explicit_ranked_and_clean()
+    -> Result<(), String> {
+        let _cwd = crate::testing::cwd_lock::hold_cwd();
+        let root = rust_subdir_scope_fixture("ripr-pilot-subdir-scope", false)?;
+        let out = |name: &str| root.join(name).display().to_string();
+
+        let original = enter_cwd(&root.join("src"))?;
+        pilot(&args(&["--root", ".", "--out", &out("narrow-pilot")]))?;
+        let narrow_json = std::fs::read_to_string(root.join("narrow-pilot/pilot-summary.json"))
+            .map_err(|err| err.to_string())?;
+        let narrow: serde_json::Value =
+            serde_json::from_str(&narrow_json).map_err(|err| err.to_string())?;
+        assert_eq!(narrow["status"], "complete");
+        assert_eq!(narrow["analysis_completeness"]["status"], "incomplete");
+        assert_eq!(
+            narrow["analysis_completeness"]["reason"],
+            "scope_package_attribution_failed"
+        );
+        assert_eq!(
+            narrow["analysis_completeness"]["unattributed_changed_files"],
+            serde_json::json!(["src/lib.rs"])
+        );
+        assert!(narrow["next"]["after_snapshot_command"].is_null());
+        assert!(narrow["next"]["outcome_command"].is_null());
+        let narrow_md = std::fs::read_to_string(root.join("narrow-pilot/pilot-summary.md"))
+            .map_err(|err| err.to_string())?;
+        assert!(narrow_md.contains("Analysis: incomplete"), "{narrow_md}");
+        assert!(
+            !narrow_md.contains("No gap was found, so there is no test to add"),
+            "{narrow_md}"
+        );
+
+        pilot(&args(&["--out", &out("implicit-pilot")]))?;
+        let implicit_json = std::fs::read_to_string(root.join("implicit-pilot/pilot-summary.json"))
+            .map_err(|err| err.to_string())?;
+        let implicit: serde_json::Value =
+            serde_json::from_str(&implicit_json).map_err(|err| err.to_string())?;
+        assert!(
+            implicit["top_actionable_seams"]
+                .as_array()
+                .is_some_and(|seams| !seams.is_empty()),
+            "{implicit_json}"
+        );
+        assert!(
+            implicit.get("analysis_completeness").is_none(),
+            "{implicit_json}"
+        );
+        drop(original);
+
+        pilot(&args(&[
+            "--root",
+            &root.display().to_string(),
+            "--out",
+            &out("root-pilot"),
+        ]))?;
+        let correct_json = std::fs::read_to_string(root.join("root-pilot/pilot-summary.json"))
+            .map_err(|err| err.to_string())?;
+        let correct: serde_json::Value =
+            serde_json::from_str(&correct_json).map_err(|err| err.to_string())?;
+        assert!(
+            correct["top_actionable_seams"]
+                .as_array()
+                .is_some_and(|seams| !seams.is_empty()),
+            "{correct_json}"
+        );
+        assert!(
+            correct.get("analysis_completeness").is_none(),
+            "{correct_json}"
+        );
+
+        let clean = rust_subdir_scope_fixture("ripr-pilot-clean-root", true)?;
+        let clean_out = clean.join("clean-pilot").display().to_string();
+        pilot(&args(&[
+            "--root",
+            &clean.display().to_string(),
+            "--out",
+            &clean_out,
+        ]))?;
+        let clean_json = std::fs::read_to_string(clean.join("clean-pilot/pilot-summary.json"))
+            .map_err(|err| err.to_string())?;
+        let clean_summary: serde_json::Value =
+            serde_json::from_str(&clean_json).map_err(|err| err.to_string())?;
+        assert_eq!(clean_summary["status"], "complete");
+        assert!(
+            clean_summary.get("analysis_completeness").is_none(),
+            "{clean_json}"
+        );
+        assert!(
+            clean_summary["top_actionable_seams"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+            "{clean_json}"
+        );
+        let _ = std::fs::remove_dir_all(&clean);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 
     #[cfg(feature = "lang-python")]
@@ -2432,6 +2687,7 @@ mod tests {
                 python_first_use: None,
                 language_routes: None,
                 current_change: None,
+                scope_attribution: None,
                 seam_limit: None,
                 repo_exposure_byte_bound: None,
                 inventory_evidence_limitations: &[],

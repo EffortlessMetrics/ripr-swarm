@@ -19358,6 +19358,35 @@ stdout and suppresses the human terminal. Packet files are still written under
 }
 ```
 
+When pilot's explicitly selected narrow root cannot attribute a changed
+production Rust file to the package scope it analyzed, `status` remains
+`complete` because the packet artifacts were written, but the summary carries
+an optional top-level `analysis_completeness` object (#16556):
+
+```json
+{
+  "status": "incomplete",
+  "reason": "scope_package_attribution_failed",
+  "selected_root": ".",
+  "executed_root": ".",
+  "limited_scope": "selected_root",
+  "repository_root": "/work/repo",
+  "unattributed_changed_files": ["src/lib.rs"],
+  "corrected_root_command": "ripr pilot --root /work/repo --out /work/repo/target/ripr/pilot"
+}
+```
+
+`selected_root` and `executed_root` agree because pilot preserves explicit-root
+intent; it does not silently widen the analysis. `limited_scope` names the
+scope that was actually bounded. The corrected-root command is advisory recovery
+text bound to the verified Git work-tree root, not a mutation of this run. In
+this state `next.after_snapshot_command` and `next.outcome_command` are `null`:
+comparing two narrow packets would measure a scope that did not analyze the
+changed production file. `ripr agent status` reads the same field and reports
+the corrected-root recovery instead of recommending the known-incomplete pilot
+command again. The field is omitted when attribution is complete, so ordinary
+summaries are byte-identical and the schema version stays `0.4`.
+
 For Python preview roots with a diff-scoped repair card, `python_first_use`
 is populated:
 

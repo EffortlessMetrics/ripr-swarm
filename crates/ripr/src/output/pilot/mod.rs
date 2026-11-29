@@ -27,7 +27,8 @@ pub(crate) use render::{
     render_pilot_timeout_terminal,
 };
 pub(crate) use types::{
-    PILOT_SUMMARY_SCHEMA_VERSION, PilotArtifacts, PilotPythonFirstUse, PilotSummaryContext,
+    PILOT_SUMMARY_SCHEMA_VERSION, PilotArtifacts, PilotPythonFirstUse, PilotScopeAttributionLimit,
+    PilotSummaryContext,
 };
 
 #[cfg(test)]
