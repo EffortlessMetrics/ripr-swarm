@@ -1,0 +1,7 @@
+# Registers the shadowed and foreign field-read refusals (#16551) under
+# RIPR-SPEC-0225.
+[[extend]]
+id = "RIPR-SPEC-0225"
+tests = [
+  "crates/ripr/src/analysis/classify/activation.rs::tests::a_field_read_is_told_from_a_method_call_and_a_message",
+]
