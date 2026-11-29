@@ -3190,6 +3190,36 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         Ok(())
     }
 
+    /// Read the smoke child's readiness byte with a bounded wait. The fixed
+    /// child writes the byte or exits and closes the pipe, but a scheduling or
+    /// shell defect must still fail the test instead of hanging its worker.
+    /// On a timeout the caller's owned child is dropped, which terminates the
+    /// pipe writer and lets the detached reader finish.
+    #[cfg(unix)]
+    fn read_fast_child_readiness(mut pipe: std::process::ChildStdout) -> Result<(), String> {
+        use std::io::Read as _;
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut byte = [0_u8; 1];
+            let result = pipe
+                .read_exact(&mut byte)
+                .map(|()| byte)
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+        let received = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|error| {
+                format!("fast-child readiness byte was not observed within 2s: {error}")
+            })?;
+        let byte = received.map_err(|error| format!("read fast-child readiness byte: {error}"))?;
+        if byte != *b"x" {
+            return Err(format!("fast child readiness byte was {byte:?}"));
+        }
+        Ok(())
+    }
+
     /// #5348: a child that exits in a few milliseconds must not cost a full
     /// 50 ms poll interval. Up to 20 trials, stopping at the first under the
     /// bound, absorb load spikes. The clock starts only after the child proves
@@ -3205,8 +3235,6 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
     #[cfg(unix)]
     #[test]
     fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> {
-        use std::io::Read as _;
-
         let bound = crate::process_owner::POLL_BACKOFF_CEILING;
         // The old fixed 50 ms sleep can never come in under the bound, so
         // more attempts cost no discrimination and absorb a loaded runner.
@@ -3223,18 +3251,11 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
                 .stderr(Stdio::null());
             let mut child =
                 OwnedProcess::spawn(command).map_err(|err| format!("spawn fast child: {err}"))?;
-            let mut readiness = child
+            let readiness = child
                 .stdout_pipe()
                 .take()
                 .ok_or("fast child stdout pipe missing")?;
-            let mut byte = [0_u8; 1];
-            readiness
-                .read_exact(&mut byte)
-                .map_err(|err| format!("read fast-child readiness byte: {err}"))?;
-            if byte != *b"x" {
-                return Err(format!("fast child readiness byte was {byte:?}"));
-            }
-            drop(readiness);
+            read_fast_child_readiness(readiness)?;
             let started = Instant::now();
             let wait = poll_child(&mut child, Some(Duration::from_mins(2)), "fast-child");
             let elapsed = started.elapsed();
