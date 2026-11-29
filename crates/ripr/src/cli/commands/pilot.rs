@@ -1422,24 +1422,35 @@ fn detect_pilot_scope_attribution_limit(
         return None;
     }
     let prefix = selected_root.strip_prefix(&repository_root).ok()?;
-    let context = analysis::SourceRoleContext::empty();
-    let mut unattributed = Vec::new();
+    let mut mapped_changes = Vec::new();
     for changed in current_change.changed_rust_files() {
         if changed.is_absolute() {
             continue;
         }
-        // The diff loader can carry either repository-relative paths
-        // (`src/lib.rs`) or paths already rebound to the selected root
-        // (`lib.rs` when the root is `src/`). Use worktree presence at the
-        // selected root to disambiguate the rebound form; a path outside the
-        // narrow root is not evidence the root failed to analyze it.
-        let (repository_path, inner) = if let Ok(inner) = changed.strip_prefix(prefix) {
-            (changed.clone(), inner.to_path_buf())
-        } else if analysis::is_regular_source_below_root(&selected_root, &changed) {
-            (prefix.join(&changed), changed.clone())
-        } else {
-            continue;
-        };
+        // The diff loader normally carries paths already rebound to the
+        // selected root (`lib.rs` when the root is `src/`). Prefer that
+        // reading whenever the file exists there: a package can itself sit
+        // in `src/`, so a leading `src` component is not proof of
+        // repository coordinates. Only when no such file exists below the
+        // selected root may the shared repository-relative form apply.
+        let (repository_path, inner) =
+            if analysis::is_regular_source_below_root(&selected_root, &changed) {
+                (prefix.join(&changed), changed.clone())
+            } else if let Ok(inner) = changed.strip_prefix(prefix) {
+                (changed.clone(), inner.to_path_buf())
+            } else {
+                continue;
+            };
+        mapped_changes.push((repository_path, inner));
+    }
+    let context = analysis::context_for_files(
+        &repository_root,
+        mapped_changes
+            .iter()
+            .map(|(repository_path, _)| repository_path.as_path()),
+    );
+    let mut unattributed = Vec::new();
+    for (repository_path, inner) in mapped_changes {
         if !analysis::seeds_diff_probes(&repository_path, &context)
             || inner.as_os_str().is_empty()
             || analyzed_production_files

@@ -1854,13 +1854,15 @@ fn pilot_scope_attribution_incomplete(root: &Path) -> Option<PilotScopeAttributi
                 .collect()
         })
         .unwrap_or_default();
-    let corrected_root_command = completeness
-        .get("corrected_root_command")
-        .and_then(Value::as_str)?
-        .to_string();
+    // Do not repeat a command string verbatim from a mutable checkout
+    // artifact. Rebuild it through the shared shell-quoting owner from the
+    // repository root fact instead.
+    let repository_root = completeness
+        .get("repository_root")
+        .and_then(Value::as_str)?;
     Some(PilotScopeAttribution {
         files,
-        corrected_root_command,
+        corrected_root_command: pilot_select_command(repository_root),
     })
 }
 
