@@ -2019,10 +2019,9 @@ fn macro_binding_sites_in_tree(
                 // Two independent proofs suppress a root glob of a module this
                 // file declares: the out-of-line sibling module (#14031 — the
                 // workspace scan reports that module's own imports at their
-                // own file) and the proven-safe inline module (the import's
-                // narrow local proof). Either proof alone leaves a shape the
-                // other covers, so a root glob is suppressed when either
-                // holds.
+                // own file) and the inline module whose own narrow local proof
+                // holds. Either proof alone leaves a shape the other covers,
+                // so a root glob is suppressed when either holds.
                 if item.star_token().is_some()
                     && !own
                     && (glob_is_root_sibling_module(&import, &item, root)
