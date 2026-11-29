@@ -249,3 +249,49 @@ fn sink_identity_reads_the_owner_call_through_its_qualified_and_compared_spellin
         assert!(!operand_reads_owner_call(operand, "discount"), "{operand}");
     }
 }
+
+/// RIPR-SPEC-0094 (#6297, #7063): a same-file or same-module test that the
+/// index shows may run the owner keeps the sink identity its confirmation
+/// relies on. Proximity with no reach evidence stays unresolved, so the
+/// #12010 identity cap still withholds it.
+#[test]
+fn sink_identity_proximity_with_reach_evidence_keeps_its_identity() {
+    let probe = owned_probe(
+        ProbeFamily::Predicate,
+        "current.status == recorded.status",
+        "decision",
+    );
+    let exact = test_with_assertions(
+        "status_observation",
+        vec![oracle(
+            "assert_eq!(record.status, \"terminal\");",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )],
+    );
+    for reason in [RelationReason::SameTestFile, RelationReason::SameModule] {
+        let (_, unresolved, _) =
+            reveal_evidence_proximity_reach(&probe, &[(&exact, reason)], &|_| false);
+        assert_eq!(
+            unresolved.state,
+            StageState::Weak,
+            "{reason:?} without reach evidence: {unresolved:?}"
+        );
+        assert!(
+            unresolved.summary.contains("identity_unresolved"),
+            "{reason:?} without reach evidence: {unresolved:?}"
+        );
+
+        let (_, resolved, _) =
+            reveal_evidence_proximity_reach(&probe, &[(&exact, reason)], &|_| true);
+        assert_eq!(
+            resolved.state,
+            StageState::Yes,
+            "{reason:?} with reach evidence: {resolved:?}"
+        );
+        assert!(
+            !resolved.summary.contains("identity_unresolved"),
+            "{reason:?} with reach evidence: {resolved:?}"
+        );
+    }
+}

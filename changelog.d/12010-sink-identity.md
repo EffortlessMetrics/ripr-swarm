@@ -1,4 +1,5 @@
 <!-- section: Fixed -->
+- Keep a proximity-related oracle's sink identity when the index shows the test may run the owner, so the #12010 identity cap withholds only proximity without reach evidence (#12010).
 - Keep strong Rust discrimination tied to the assertion that observes the changed result or effect; retain independently authenticated whole-return pins while keeping predicate oracles paired to their boundary calls, reject proximity-only oracles, unchanged return tokens, stale results and intercepted collection reads (including unread external trait dispatch and rebound crate-name imports) while retaining validated wrapper, array, async and error observers (#12010).
 - Retain the imported precise guarded-error-return limitation when only the return changes: name the unresolved producer edge and withhold an unverifiable test prescription (public `EffortlessMetrics/ripr#1579`, distinct from swarm #1579).
 - Keep the split-test predicate honesty control non-promoting while preserving the independently pinned whole-return positive required by RIPR-SPEC-0108 and RIPR-SPEC-0226 (#12010).

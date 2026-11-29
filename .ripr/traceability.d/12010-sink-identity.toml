@@ -29,3 +29,10 @@ tests = [
 [[extend]]
 id = "RIPR-SPEC-0158"
 tests = ["crates/ripr/tests/return_diagnostic_confirmation.rs::guarded_error_constructor_change_names_its_limit_without_inventing_a_test_gap"]
+
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests/sink_identity_tests.rs::sink_identity_proximity_with_reach_evidence_keeps_its_identity",
+  "crates/ripr/src/analysis/classify/reveal/tests/sink_identity_tests.rs::sink_identity_proximity_cannot_supply_yes_but_direct_and_helper_can",
+]
