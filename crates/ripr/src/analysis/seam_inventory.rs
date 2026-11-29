@@ -11559,15 +11559,13 @@ marker = "libtest_mimic::Trial"
         mode: u32,
     ) -> Result<(), String> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let before =
-            std::fs::metadata(path).map_err(|err| format!("stat before chmod: {err}"))?;
+        let before = std::fs::metadata(path).map_err(|err| format!("stat before chmod: {err}"))?;
         let before_ctime = (before.ctime(), before.ctime_nsec());
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .map_err(|err| format!("chmod {mode:o}: {err}"))?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let now =
-                std::fs::metadata(path).map_err(|err| format!("stat after chmod: {err}"))?;
+            let now = std::fs::metadata(path).map_err(|err| format!("stat after chmod: {err}"))?;
             if (now.ctime(), now.ctime_nsec()) != before_ctime {
                 return Ok(());
             }
