@@ -1016,6 +1016,94 @@ fn release_authorization_record_unavailable_reads_are_never_authorized() -> Resu
     Ok(())
 }
 
+// A saved-fixture directory goes through the real fixture loader and parsers:
+// it evaluates the same record the same way, is never live authority, needs
+// the cited ruling as its own comment file, and a missing file is unavailable.
+#[test]
+fn release_authorization_record_fixture_directory_replays_without_authority() -> Result<(), String>
+{
+    use super::super::github_reader::FixtureReader;
+    let api = |comment: &CommentObservation| {
+        json!({
+            "id": comment.id,
+            "issue_url": format!(
+                "https://api.github.com/repos/{REPOSITORY}/issues/{}",
+                comment.issue
+            ),
+            "user": {"id": comment.author_id, "login": comment.author_login},
+            "created_at": comment.created_at,
+            "updated_at": comment.updated_at,
+            "body": comment.body,
+        })
+    };
+    let case = case(Kind::PublicRc)?;
+    let dir = crate::tests::temp_dir("release-authorization-fixture");
+    let write = |name: &str, value: &Json| {
+        std::fs::write(dir.join(name), value.to_string()).map_err(|e| format!("{name}: {e}"))
+    };
+    write(
+        "repository.json",
+        &json!({"id": REPOSITORY_ID, "full_name": REPOSITORY}),
+    )?;
+    let mut by_issue = std::collections::BTreeMap::<u64, Vec<Json>>::new();
+    for comment in &case.world.comments {
+        write(&format!("comment-{}.json", comment.id), &api(comment))?;
+        by_issue
+            .entry(comment.issue)
+            .or_default()
+            .push(api(comment));
+    }
+    for (issue, comments) in &by_issue {
+        write(
+            &format!("issue-{issue}-comments.json"),
+            &Json::from(comments.clone()),
+        )?;
+    }
+    let replay = |dir: &std::path::Path| {
+        verify(
+            &FixtureReader::new(dir),
+            &case.policy,
+            &case.locator,
+            &case.bindings,
+            &now,
+        )
+    };
+
+    let receipt = replay(&dir);
+    if receipt.disposition != Disposition::Authorized
+        || receipt.admits()
+        || receipt.live
+        || receipt.value["live_authority"] != false
+        || receipt.value["record_source"] != "saved_fixture"
+        || receipt.authorization_id.as_deref() != Some(case.authorization_id.as_str())
+    {
+        return Err(format!(
+            "replay: {} {:?} {}",
+            receipt.disposition.as_str(),
+            receipt.reasons,
+            receipt.value["live_authority"]
+        ));
+    }
+
+    // Without the ruling's own comment file the release candidate is unread.
+    std::fs::remove_file(dir.join("comment-4242.json")).map_err(|e| e.to_string())?;
+    let receipt = replay(&dir);
+    if receipt.disposition != Disposition::Unavailable
+        || check_state(&receipt, "policy_ruling") != "unavailable"
+        || !receipt
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("fixture_unavailable"))
+    {
+        return Err(format!(
+            "missing ruling file: {} {:?}",
+            receipt.disposition.as_str(),
+            receipt.reasons
+        ));
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+}
+
 // 18: a credential-shaped value rejects and is not echoed.
 #[test]
 fn release_authorization_record_secret_values_reject_and_are_withheld() -> Result<(), String> {

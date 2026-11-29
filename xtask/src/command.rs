@@ -619,6 +619,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-authority render-consumption --input <consumption-draft.json> [--out <dir>]",
         "release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]",
         "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
+        "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
         "module-health [--threshold <n>]",
         "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
@@ -1060,6 +1061,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             true,
             false,
             "Re-verifies one exact authorization record, derives the event envelope and the exact annotated tag object, reads the consumption state and the remote ref, and writes a pre-event receipt (ripr#1652). Without --push it only plans. With --push exact-tag it pushes one <oid>:<ref> no-force refspec and nothing else; it never moves, replaces or deletes a ref, refuses a --fixture replay and a CI or workflow run, creates no release and requests no environment or credential. Judgment required: the push is the release authorization event.",
+        ),
+        command_entry(
+            "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
+            "external_state_read",
+            "<out>/event-receipt.json (default target/ripr/reports/release-authority)",
+            false,
+            false,
+            "Inside the triggered workflow, re-reads the authorization record, re-derives the event envelope and tag object, and compares them with the observed event payload, tag object, actor, workflow bytes and consumption state (ripr#1652). Writes typed channel booleans that are all false unless the event is admitted. It reads through GET-only GitHub endpoints and local Git, pushes nothing, creates no ref, comment or release and requests no environment or credential.",
         ),
         command_entry(
             "module-health [--threshold <n>]",

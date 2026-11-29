@@ -12,8 +12,8 @@ read-only verifier.
 Consumption records, the event envelope, the annotated tag and the pre-event
 control (`prepare-tag`) belong to
 [ripr#1652](https://github.com/EffortlessMetrics/ripr/issues/1652) and are
-described from [Consumption records](#consumption-records) on. Verifying the
-event inside the triggered workflow is not built yet.
+described from [Consumption records](#consumption-records) on, followed by
+the verdict the triggered workflow computes for its own event (`verify-event`).
 
 ## Commands
 
@@ -23,6 +23,7 @@ cargo xtask release-authority render-revocation --input <revocation-draft.json> 
 cargo xtask release-authority render-consumption --input <consumption-draft.json> [--out <dir>]
 cargo xtask release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
 ```
 
 `render-packet` reads a draft, which is a packet without `authorization_id`,
@@ -475,9 +476,71 @@ other ref.
 ### Claim boundary
 
 A `ready` receipt says that these observations, at the time they were read,
-permit this one tag. It is not the event verdict: the triggered workflow must
-re-fetch the record and re-derive the envelope and tag object itself, and
-that verifier is not built yet. Until it is, a pushed tag is bound to its
-authorization only by this control. The tests run against local bare
-repositories and a stand-in for each observation; no network remote was
-pushed to.
+permit this one tag. It is not the event verdict: the triggered workflow
+re-fetches the record and re-derives the envelope and tag object itself with
+`verify-event`. The tests run against local bare repositories and a stand-in
+for each observation; no network remote was pushed to.
+
+## Event verification
+
+`verify-event` runs inside the workflow the event triggered. It trusts neither
+the event nor the pre-event control. It re-reads the record, derives the
+envelope and tag object again, and compares them with what the run observed:
+the event name and payload, the tag object read from the repository, the
+actor, the checked-out workflow file and the consumption state. It writes
+`event-receipt.json` (`ripr-release-event-receipt/v1`) and exits zero only for
+`admitted` or `verify_only` on a record read live from GitHub.
+
+The packet, not the event, says which event may carry it. A tag-backed packet
+is admitted only by a `push` event; a continuation packet only by
+`workflow_dispatch` or `repository_dispatch`.
+
+| Check | Passes when |
+| --- | --- |
+| `event_payload` | the event payload was read and is an object |
+| `record_authorized` | the re-fetched record is `authorized` and an envelope derives from it |
+| `event_kind` | the event name is one the packet's event kind allows |
+| `repository` | payload repository id and full name equal the packet's |
+| `event_ref` | tag: the payload is an unforced creation of exactly the packet's tag ref |
+| `tag_object` | tag: the ref holds an annotated tag whose id, and the payload's `after`, equal the derived id |
+| `annotation` | tag: the tag message is byte for byte the derived envelope |
+| `tagger` | tag: the tag name and tagger line are the derived ones |
+| `target` | tag: the tag names the packet's commit, which has the packet's tree |
+| `continuation_request` | continuation: the request bytes equal the derived envelope and its newline |
+| `actor` | the supplied actor id is the payload sender and an allowed executor |
+| `workflow` | the checked-out workflow file's blob id and the workflow commit equal the packet's |
+| `consumption_state` | see below |
+| `pre_event_agreement` | when a pre-event receipt is supplied, its authorization id, envelope id, tag object and record disposition equal this run's |
+
+Consumption decides between a first run, a resume and a replay:
+
+| State | Tag-backed RC or stable | Probe | Continuation |
+| --- | --- | --- | --- |
+| `unused` | rejected (the tag is the reservation) | rejected | admitted |
+| `reserved_tag_exact` | admitted | admitted | rejected |
+| `execution_started` | admitted (resume) | rejected | admitted (resume) |
+| `completed_exact`, `consumed` | `verify_only` | rejected | `verify_only` |
+| `failed_terminal`, `cleanup_pending`, `conflict` | rejected | rejected | rejected |
+| `unavailable` | unavailable | unavailable | unavailable |
+
+The record receipt id is not part of the pre-event agreement. It covers the
+number of comments on the record issue, so an unrelated comment between the
+two readings would otherwise refuse a valid event.
+
+### What the receipt grants
+
+`channel_authority` holds one boolean per channel and
+`credential_request_eligible` one more. They are `true` only for an `admitted`
+event and only for what the packet authorizes; a `verify_only`, `rejected` or
+`unavailable` receipt carries `false` throughout. No packet string is emitted
+for a workflow expression to interpret.
+
+### Claim boundary
+
+`verify-event` decides from the observations it is given. The actor id, the
+workflow commit and the event payload are supplied by the calling workflow
+from its own context, and this command cannot prove that the workflow passed
+them truthfully; that wiring is part of the release workflow
+([ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)) and is
+not built here. No workflow consumes this receipt yet, and the tests use
+synthetic event payloads, not a real GitHub delivery.

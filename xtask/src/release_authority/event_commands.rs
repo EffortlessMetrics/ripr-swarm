@@ -1,5 +1,5 @@
-//! `prepare-tag`: gathers the observations and hands them to the pure
-//! decision (ripr#1652).
+//! `prepare-tag` and `verify-event`: the two commands that gather the
+//! observations and hand them to the pure decisions (ripr#1652).
 //!
 //! Neither command decides anything. The record verdict belongs to
 //! `release_authorization_record`, the consumption state to
@@ -13,11 +13,13 @@ use serde_json::Value as Json;
 use super::authorizer_policy::{AuthorizerPolicy, POLICY_PATH};
 use super::github_reader::{FixtureReader, LiveReader, RecordReader};
 use super::release_authorization_consumption::{Consumption, RemoteTag, state_of};
-use super::release_authorization_event::{Envelope, Outcome};
+use super::release_authorization_event::{
+    Authority, Envelope, EventFacts, Outcome, verify_event as decide_event,
+};
 use super::release_authorization_packet::{EventKind, Packet};
 use super::release_authorization_record::{Bindings, Locator, Receipt, verify};
 use super::release_authorization_tag::{
-    Git, PreEvent, PushResult, prepare_tag as decide_tag, tag_object_bytes,
+    Git, PreEvent, PushResult, TagRead, prepare_tag as decide_tag, tag_object_bytes,
 };
 use super::{DEFAULT_OUT, Flags, parse_plain_u64, read_bounded};
 
@@ -234,6 +236,72 @@ pub(super) fn prepare_tag(args: &[String]) -> Result<(), String> {
     finish(
         &out,
         "pre-event-receipt.json",
+        &receipt.value,
+        receipt.outcome,
+        seen.receipt.live,
+    )
+}
+
+pub(super) fn verify_event(args: &[String]) -> Result<(), String> {
+    let mut known = RECORD_FLAGS.to_vec();
+    known.extend([
+        "--remote",
+        "--event-name",
+        "--event-payload",
+        "--actor-id",
+        "--workflow-sha",
+        "--request",
+        "--pre-event-receipt",
+    ]);
+    let flags = Flags::parse(args, &known)?;
+    let git = Git::new(Path::new("."));
+    let seen = durable(&flags, &git, flags.required("--remote")?)?;
+    let packet = seen.packet();
+    let json_file = |flag: &str| -> Option<Result<Json, String>> {
+        flags.get(flag).map(|path| {
+            read_bounded(path).and_then(|bytes| {
+                serde_json::from_slice(&bytes).map_err(|e| format!("{path} is not JSON: {e}"))
+            })
+        })
+    };
+    let tag = match packet.and_then(|packet| packet.event_ref.as_deref()) {
+        Some(full_ref) => git.read_tag(full_ref),
+        None => TagRead::Missing,
+    };
+    let peeled_tree = match &tag {
+        TagRead::Annotated(tag) => git.tree_of(&tag.object),
+        _ => Ok(None),
+    };
+    let facts = EventFacts {
+        event_name: flags.required("--event-name")?.to_string(),
+        payload: json_file("--event-payload")
+            .unwrap_or_else(|| Err("no event payload was supplied".to_string())),
+        actor_id: number(&flags, "--actor-id"),
+        workflow_blob: match packet {
+            Some(packet) => git.blob_id_of_file(&packet.workflow_path),
+            None => Ok(None),
+        },
+        workflow_commit: flags.required("--workflow-sha")?.to_string(),
+        tag,
+        peeled_tree,
+        request: flags.get("--request").map(read_bounded).transpose()?,
+    };
+    let pre_event = json_file("--pre-event-receipt").transpose()?;
+    let authority = Authority {
+        packet,
+        record_receipt_id: seen.receipt.receipt_id(),
+        record_disposition: seen.receipt.disposition.as_str(),
+        record_admits: seen.receipt.admits(),
+        envelope: seen.envelope.as_ref(),
+        expected_tag_object: seen.expected_tag_object.as_deref(),
+        consumption: &seen.consumption,
+        pre_event: pre_event.as_ref(),
+    };
+    let receipt = decide_event(&facts, &authority);
+    let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
+    finish(
+        &out,
+        "event-receipt.json",
         &receipt.value,
         receipt.outcome,
         seen.receipt.live,

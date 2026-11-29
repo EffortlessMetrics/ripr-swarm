@@ -202,3 +202,815 @@ fn release_authorization_event_continuation_needs_one_channel_and_environment() 
     }
     Ok(())
 }
+
+// ---- Event verdict (ripr#1652 negative controls) --------------------------
+
+use serde_json::json;
+
+use super::super::release_authorization_consumption::{Consumption, State};
+use super::super::release_authorization_packet::tests::{ISSUER_ID, oid};
+use super::super::release_authorization_tag::{TagRead, parse_tag_object, tag_object_bytes};
+
+/// One event as the workflow would observe it, plus the re-fetched durable
+/// side. `scene` builds the exact admitted case; each row then moves one fact.
+#[derive(Clone)]
+struct Scene {
+    packet: Packet,
+    envelope: Envelope,
+    expected: Option<String>,
+    disposition: &'static str,
+    admits: bool,
+    state: State,
+    pre_event: Option<Json>,
+    facts: EventFacts,
+}
+
+fn tag_read(packet: &Packet, envelope: &Envelope, expected: &str) -> Result<TagRead, String> {
+    let bytes = tag_object_bytes(packet, envelope)?;
+    Ok(TagRead::Annotated(parse_tag_object(expected, &bytes)?))
+}
+
+fn scene(kind: Kind) -> Result<Scene, String> {
+    let packet = parsed(&draft(kind))?;
+    let envelope = Envelope::derive(&packet, &locator())?;
+    let tag_backed = packet.event_kind == EventKind::AnnotatedTagPush;
+    let expected = tag_backed.then(|| oid('e'));
+    let mut payload = json!({
+        "repository": {"id": REPOSITORY_ID, "full_name": REPOSITORY},
+        "sender": {"id": ISSUER_ID},
+    });
+    let tag = match &expected {
+        Some(expected) => {
+            payload["ref"] = json!(packet.event_ref);
+            payload["created"] = json!(true);
+            payload["deleted"] = json!(false);
+            payload["forced"] = json!(false);
+            payload["after"] = json!(expected);
+            tag_read(&packet, &envelope, expected)?
+        }
+        None => TagRead::Missing,
+    };
+    let facts = EventFacts {
+        event_name: if tag_backed {
+            "push"
+        } else {
+            "workflow_dispatch"
+        }
+        .to_string(),
+        payload: Ok(payload),
+        actor_id: Ok(ISSUER_ID),
+        workflow_blob: Ok(Some(packet.workflow_blob.clone())),
+        workflow_commit: packet.workflow_commit.clone(),
+        tag,
+        peeled_tree: Ok(Some(packet.source_tree.clone())),
+        request: (!tag_backed).then(|| envelope.annotation().into_bytes()),
+    };
+    Ok(Scene {
+        state: if tag_backed {
+            State::ReservedTagExact
+        } else {
+            State::Unused
+        },
+        packet,
+        envelope,
+        expected,
+        disposition: "authorized",
+        admits: true,
+        pre_event: None,
+        facts,
+    })
+}
+
+impl Scene {
+    fn verdict(&self) -> EventReceipt {
+        let consumption = Consumption {
+            state: self.state,
+            detail: "as observed".to_string(),
+            records: Vec::new(),
+            ignored: Vec::new(),
+        };
+        verify_event(
+            &self.facts,
+            &Authority {
+                packet: self.admits.then_some(&self.packet),
+                record_receipt_id: "sha256:record",
+                record_disposition: self.disposition,
+                record_admits: self.admits,
+                envelope: self.admits.then_some(&self.envelope),
+                expected_tag_object: self.expected.as_deref(),
+                consumption: &consumption,
+                pre_event: self.pre_event.as_ref(),
+            },
+        )
+    }
+
+    fn payload(&mut self) -> Result<&mut Json, String> {
+        self.facts.payload.as_mut().map_err(|e| e.clone())
+    }
+
+    fn tag(
+        &mut self,
+    ) -> Result<&mut super::super::release_authorization_tag::TagObservation, String> {
+        match &mut self.facts.tag {
+            TagRead::Annotated(tag) => Ok(tag),
+            other => Err(format!("the scene has no annotated tag: {other:?}")),
+        }
+    }
+}
+
+fn state_of_check<'a>(value: &'a Json, id: &str) -> &'a str {
+    value["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|check| check["id"] == id)
+        .and_then(|check| check["state"].as_str())
+        .unwrap_or("absent")
+}
+
+/// Nothing a non-admitted receipt says can be read as authority.
+fn assert_no_authority(label: &str, value: &Json) {
+    let channels = value["channel_authority"].as_object();
+    assert!(
+        channels.is_some_and(|map| !map.is_empty() && map.values().all(|v| v == false)),
+        "{label}: {}",
+        value["channel_authority"]
+    );
+    assert_eq!(value["credential_request_eligible"], false, "{label}");
+    assert_eq!(value["external_mutation_attempts"], false, "{label}");
+    assert_eq!(value["credential_requests"], false, "{label}");
+}
+
+#[test]
+fn release_authorization_event_exact_events_are_admitted() -> Result<(), String> {
+    for kind in KINDS {
+        let scene = scene(kind)?;
+        let receipt = scene.verdict();
+        assert_eq!(
+            receipt.outcome,
+            Outcome::Admitted,
+            "{kind:?}: {}",
+            receipt.value["reasons"]
+        );
+        assert_eq!(receipt.value["schema"], EVENT_RECEIPT_SCHEMA);
+        assert_eq!(receipt.value["outcome"], "admitted");
+        assert_eq!(
+            receipt.value["authorization_id"],
+            scene.packet.authorization_id.as_str()
+        );
+        assert_eq!(
+            receipt.value["event_envelope_id"],
+            scene.envelope.id.as_str()
+        );
+        // Channel authority is exactly the packet's, as typed booleans.
+        let authorized: Vec<&str> = scene
+            .packet
+            .authorized_channels()
+            .iter()
+            .map(|channel| channel.as_str())
+            .collect();
+        for (channel, value) in receipt.value["channel_authority"]
+            .as_object()
+            .ok_or("no channel authority")?
+        {
+            assert_eq!(
+                value,
+                &json!(authorized.contains(&channel.as_str())),
+                "{kind:?} {channel}"
+            );
+        }
+        assert_eq!(
+            receipt.value["credential_request_eligible"],
+            !scene.packet.environments.is_empty(),
+            "{kind:?}"
+        );
+        assert_eq!(receipt.value["external_mutation_attempts"], false);
+        assert_eq!(receipt.value["credential_requests"], false);
+        let checks = receipt.value["checks"].as_array().ok_or("no checks")?;
+        assert!(
+            checks
+                .iter()
+                .all(|check| matches!(check["state"].as_str(), Some("passed" | "not_applicable"))),
+            "{kind:?}: {checks:?}"
+        );
+        // The receipt id is the digest of the receipt without it.
+        let mut body = receipt.value.clone();
+        let id = body
+            .as_object_mut()
+            .and_then(|map| map.remove("receipt_id"))
+            .ok_or("no receipt id")?;
+        assert_eq!(with_receipt_id(body)["receipt_id"], id, "{kind:?}");
+    }
+    Ok(())
+}
+
+type Move = fn(&mut Scene) -> Result<(), String>;
+
+fn refusals(kind: Kind, rows: &[(&str, Move, &str, Outcome)]) -> Result<(), String> {
+    for (label, change, check, outcome) in rows {
+        let mut scene = scene(kind)?;
+        change(&mut scene)?;
+        let receipt = scene.verdict();
+        let value = &receipt.value;
+        assert_eq!(receipt.outcome, *outcome, "{label}: {}", value["reasons"]);
+        assert_eq!(value["outcome"], outcome.as_str(), "{label}");
+        assert_eq!(
+            state_of_check(value, check),
+            outcome.as_str(),
+            "{label}: {}",
+            value["checks"]
+        );
+        // The refusing check is the only failed one, and nothing after it ran.
+        let checks = value["checks"].as_array().ok_or("no checks")?;
+        let at = checks
+            .iter()
+            .position(|entry| entry["id"] == *check)
+            .ok_or("unknown check")?;
+        assert!(
+            checks[at + 1..]
+                .iter()
+                .all(|entry| entry["state"] == "not_evaluated"),
+            "{label}: {checks:?}"
+        );
+        assert!(
+            value["reasons"]
+                .as_array()
+                .is_some_and(|reasons| reasons.len() == 1),
+            "{label}"
+        );
+        assert_no_authority(label, value);
+    }
+    Ok(())
+}
+
+#[test]
+fn release_authorization_event_tag_push_refusals() -> Result<(), String> {
+    use Outcome::{Rejected, Unavailable};
+    let rows: Vec<(&str, Move, &str, Outcome)> = vec![
+        (
+            "payload unreadable",
+            |s| {
+                s.facts.payload = Err("no payload".to_string());
+                Ok(())
+            },
+            "event_payload",
+            Unavailable,
+        ),
+        (
+            "payload not an object",
+            |s| {
+                s.facts.payload = Ok(json!([]));
+                Ok(())
+            },
+            "event_payload",
+            Unavailable,
+        ),
+        (
+            "record unavailable",
+            |s| {
+                (s.admits, s.disposition) = (false, "unavailable");
+                Ok(())
+            },
+            "record_authorized",
+            Unavailable,
+        ),
+        (
+            "record revoked",
+            |s| {
+                (s.admits, s.disposition) = (false, "revoked");
+                Ok(())
+            },
+            "record_authorized",
+            Rejected,
+        ),
+        (
+            "record expired",
+            |s| {
+                (s.admits, s.disposition) = (false, "expired");
+                Ok(())
+            },
+            "record_authorized",
+            Rejected,
+        ),
+        (
+            "manual dispatch for a tag packet",
+            |s| {
+                s.facts.event_name = "workflow_dispatch".to_string();
+                Ok(())
+            },
+            "event_kind",
+            Rejected,
+        ),
+        (
+            "release UI event",
+            |s| {
+                s.facts.event_name = "release".to_string();
+                Ok(())
+            },
+            "event_kind",
+            Rejected,
+        ),
+        (
+            "pull request event",
+            |s| {
+                s.facts.event_name = "pull_request".to_string();
+                Ok(())
+            },
+            "event_kind",
+            Rejected,
+        ),
+        (
+            "fork with the same name",
+            |s| {
+                s.payload()?["repository"]["id"] = json!(REPOSITORY_ID + 1);
+                Ok(())
+            },
+            "repository",
+            Rejected,
+        ),
+        (
+            "renamed repository",
+            |s| {
+                s.payload()?["repository"]["full_name"] = json!("someone/ripr");
+                Ok(())
+            },
+            "repository",
+            Rejected,
+        ),
+        (
+            "branch push",
+            |s| {
+                s.payload()?["ref"] = json!("refs/heads/main");
+                Ok(())
+            },
+            "event_ref",
+            Rejected,
+        ),
+        (
+            "another tag",
+            |s| {
+                s.payload()?["ref"] = json!("refs/tags/v0.11.1");
+                Ok(())
+            },
+            "event_ref",
+            Rejected,
+        ),
+        (
+            "tag deletion",
+            |s| {
+                s.payload()?["deleted"] = json!(true);
+                Ok(())
+            },
+            "event_ref",
+            Rejected,
+        ),
+        (
+            "tag move",
+            |s| {
+                s.payload()?["created"] = json!(false);
+                Ok(())
+            },
+            "event_ref",
+            Rejected,
+        ),
+        (
+            "forced push",
+            |s| {
+                s.payload()?["forced"] = json!(true);
+                Ok(())
+            },
+            "event_ref",
+            Rejected,
+        ),
+        (
+            "forced flag missing",
+            |s| {
+                s.payload()?
+                    .as_object_mut()
+                    .and_then(|map| map.remove("forced"))
+                    .map(|_| ())
+                    .ok_or_else(|| "no forced flag".to_string())
+            },
+            "event_ref",
+            Rejected,
+        ),
+        (
+            "lightweight tag",
+            |s| {
+                s.facts.tag = TagRead::Lightweight("commit".to_string());
+                Ok(())
+            },
+            "tag_object",
+            Rejected,
+        ),
+        (
+            "tag missing",
+            |s| {
+                s.facts.tag = TagRead::Missing;
+                Ok(())
+            },
+            "tag_object",
+            Unavailable,
+        ),
+        (
+            "tag unreadable",
+            |s| {
+                s.facts.tag = TagRead::Unavailable("io".to_string());
+                Ok(())
+            },
+            "tag_object",
+            Unavailable,
+        ),
+        (
+            "another tag object",
+            |s| {
+                s.tag()?.oid = oid('d');
+                Ok(())
+            },
+            "tag_object",
+            Rejected,
+        ),
+        (
+            "event names another object",
+            |s| {
+                s.payload()?["after"] = json!(oid('d'));
+                Ok(())
+            },
+            "tag_object",
+            Rejected,
+        ),
+        (
+            "annotation edited",
+            |s| {
+                s.tag()?.message.push_str("extra\n");
+                Ok(())
+            },
+            "annotation",
+            Rejected,
+        ),
+        (
+            "annotation of another packet",
+            |s| {
+                let mut other = s.packet.clone();
+                other.nonce = "f".repeat(32);
+                s.tag()?.message = Envelope::derive(&other, &locator())?.annotation();
+                Ok(())
+            },
+            "annotation",
+            Rejected,
+        ),
+        (
+            "annotation for another record",
+            |s| {
+                let mut elsewhere = locator();
+                elsewhere.comment_id += 1;
+                s.tag()?.message = Envelope::derive(&s.packet.clone(), &elsewhere)?.annotation();
+                Ok(())
+            },
+            "annotation",
+            Rejected,
+        ),
+        (
+            "another tagger",
+            |s| {
+                s.tag()?.tagger = "Someone <s@example.invalid> 1 +0000".to_string();
+                Ok(())
+            },
+            "tagger",
+            Rejected,
+        ),
+        (
+            "another tag name inside the object",
+            |s| {
+                s.tag()?.tag = "v0.11.1".to_string();
+                Ok(())
+            },
+            "tagger",
+            Rejected,
+        ),
+        (
+            "tag of a tag",
+            |s| {
+                s.tag()?.kind = "tag".to_string();
+                Ok(())
+            },
+            "target",
+            Rejected,
+        ),
+        (
+            "another commit",
+            |s| {
+                s.tag()?.object = oid('9');
+                Ok(())
+            },
+            "target",
+            Rejected,
+        ),
+        (
+            "another tree",
+            |s| {
+                s.facts.peeled_tree = Ok(Some(oid('9')));
+                Ok(())
+            },
+            "target",
+            Rejected,
+        ),
+        (
+            "commit absent",
+            |s| {
+                s.facts.peeled_tree = Ok(None);
+                Ok(())
+            },
+            "target",
+            Rejected,
+        ),
+        (
+            "tree unreadable",
+            |s| {
+                s.facts.peeled_tree = Err("io".to_string());
+                Ok(())
+            },
+            "target",
+            Unavailable,
+        ),
+        (
+            "actor unreadable",
+            |s| {
+                s.facts.actor_id = Err("no actor".to_string());
+                Ok(())
+            },
+            "actor",
+            Unavailable,
+        ),
+        (
+            "actor is not the sender",
+            |s| {
+                s.payload()?["sender"]["id"] = json!(ISSUER_ID + 1);
+                Ok(())
+            },
+            "actor",
+            Rejected,
+        ),
+        (
+            "actor is not an executor",
+            |s| {
+                s.facts.actor_id = Ok(ISSUER_ID + 1);
+                s.payload()?["sender"]["id"] = json!(ISSUER_ID + 1);
+                Ok(())
+            },
+            "actor",
+            Rejected,
+        ),
+        (
+            "workflow bytes moved",
+            |s| {
+                s.facts.workflow_blob = Ok(Some(oid('9')));
+                Ok(())
+            },
+            "workflow",
+            Rejected,
+        ),
+        (
+            "workflow file absent",
+            |s| {
+                s.facts.workflow_blob = Ok(None);
+                Ok(())
+            },
+            "workflow",
+            Rejected,
+        ),
+        (
+            "workflow commit moved",
+            |s| {
+                s.facts.workflow_commit = oid('9');
+                Ok(())
+            },
+            "workflow",
+            Rejected,
+        ),
+        (
+            "workflow unreadable",
+            |s| {
+                s.facts.workflow_blob = Err("io".to_string());
+                Ok(())
+            },
+            "workflow",
+            Unavailable,
+        ),
+        (
+            "consumption unreadable",
+            |s| {
+                s.state = State::Unavailable;
+                Ok(())
+            },
+            "consumption_state",
+            Unavailable,
+        ),
+        (
+            "tag event without its reservation",
+            |s| {
+                s.state = State::Unused;
+                Ok(())
+            },
+            "consumption_state",
+            Rejected,
+        ),
+        (
+            "terminal failure",
+            |s| {
+                s.state = State::FailedTerminal;
+                Ok(())
+            },
+            "consumption_state",
+            Rejected,
+        ),
+        (
+            "cleanup pending",
+            |s| {
+                s.state = State::CleanupPending;
+                Ok(())
+            },
+            "consumption_state",
+            Rejected,
+        ),
+        (
+            "conflicting records",
+            |s| {
+                s.state = State::Conflict;
+                Ok(())
+            },
+            "consumption_state",
+            Rejected,
+        ),
+        (
+            "pre-event receipt for another authorization",
+            |s| {
+                s.pre_event = Some(json!({
+                    "authorization_id": format!("sha256:{}", "9".repeat(64)),
+                    "event_envelope_id": s.envelope.id,
+                    "expected_tag_object": s.expected,
+                    "record_disposition": "authorized",
+                }));
+                Ok(())
+            },
+            "pre_event_agreement",
+            Rejected,
+        ),
+        (
+            "pre-event receipt for another tag object",
+            |s| {
+                s.pre_event = Some(json!({
+                    "authorization_id": s.packet.authorization_id,
+                    "event_envelope_id": s.envelope.id,
+                    "expected_tag_object": oid('d'),
+                    "record_disposition": "authorized",
+                }));
+                Ok(())
+            },
+            "pre_event_agreement",
+            Rejected,
+        ),
+        (
+            "empty pre-event receipt",
+            |s| {
+                s.pre_event = Some(json!({}));
+                Ok(())
+            },
+            "pre_event_agreement",
+            Rejected,
+        ),
+    ];
+    refusals(Kind::StableGithub, &rows)
+}
+
+#[test]
+fn release_authorization_event_continuation_refusals() -> Result<(), String> {
+    use Outcome::Rejected;
+    let rows: Vec<(&str, Move, &str, Outcome)> = vec![
+        (
+            "tag push for a continuation packet",
+            |s| {
+                s.facts.event_name = "push".to_string();
+                Ok(())
+            },
+            "event_kind",
+            Rejected,
+        ),
+        (
+            "no request",
+            |s| {
+                s.facts.request = None;
+                Ok(())
+            },
+            "continuation_request",
+            Rejected,
+        ),
+        (
+            "request without the final newline",
+            |s| {
+                s.facts.request = Some(s.envelope.canonical.clone());
+                Ok(())
+            },
+            "continuation_request",
+            Rejected,
+        ),
+        (
+            "request of another channel's packet",
+            |s| {
+                let other = parsed(&draft(Kind::OpenVsx))?;
+                s.facts.request = Some(
+                    Envelope::derive(&other, &locator())?
+                        .annotation()
+                        .into_bytes(),
+                );
+                Ok(())
+            },
+            "continuation_request",
+            Rejected,
+        ),
+        (
+            "request with a widened channel",
+            |s| {
+                let text = s
+                    .envelope
+                    .annotation()
+                    .replace("\"channel\":", "\"channel \":");
+                s.facts.request = Some(text.into_bytes());
+                Ok(())
+            },
+            "continuation_request",
+            Rejected,
+        ),
+        (
+            "continuation already reserved by a tag",
+            |s| {
+                s.state = State::ReservedTagExact;
+                Ok(())
+            },
+            "consumption_state",
+            Rejected,
+        ),
+    ];
+    refusals(Kind::VsMarketplace, &rows)
+}
+
+// Existing exact state resumes or verifies; a probe packet is never reused.
+#[test]
+fn release_authorization_event_existing_state_resumes_or_verifies_only() -> Result<(), String> {
+    for (kind, state, expected) in [
+        (
+            Kind::StableGithub,
+            State::ExecutionStarted,
+            Outcome::Admitted,
+        ),
+        (
+            Kind::StableGithub,
+            State::CompletedExact,
+            Outcome::VerifyOnly,
+        ),
+        (Kind::StableGithub, State::Consumed, Outcome::VerifyOnly),
+        (Kind::PublicRc, State::CompletedExact, Outcome::VerifyOnly),
+        (
+            Kind::VsMarketplace,
+            State::ExecutionStarted,
+            Outcome::Admitted,
+        ),
+        // A replayed continuation verifies and grants nothing.
+        (Kind::VsMarketplace, State::Consumed, Outcome::VerifyOnly),
+        (Kind::Probe, State::ReservedTagExact, Outcome::Admitted),
+        (Kind::Probe, State::ExecutionStarted, Outcome::Rejected),
+        (Kind::Probe, State::CompletedExact, Outcome::Rejected),
+        (Kind::Probe, State::Consumed, Outcome::Rejected),
+    ] {
+        let mut scene = scene(kind)?;
+        scene.state = state;
+        let receipt = scene.verdict();
+        assert_eq!(receipt.outcome, expected, "{kind:?} {state:?}");
+        if expected != Outcome::Admitted {
+            // Verify-only grants nothing either: no channel, no credential.
+            assert_no_authority(&format!("{kind:?} {state:?}"), &receipt.value);
+        }
+    }
+    // An agreeing pre-event receipt passes; a later bystander comment changes
+    // the record receipt id, which is deliberately not compared.
+    let mut scene = scene(Kind::StableGithub)?;
+    scene.pre_event = Some(json!({
+        "record_receipt_id": "sha256:an-earlier-reading",
+        "authorization_id": scene.packet.authorization_id,
+        "event_envelope_id": scene.envelope.id,
+        "expected_tag_object": scene.expected,
+        "record_disposition": "authorized",
+    }));
+    let receipt = scene.verdict();
+    assert_eq!(
+        receipt.outcome,
+        Outcome::Admitted,
+        "{}",
+        receipt.value["reasons"]
+    );
+    assert_eq!(
+        state_of_check(&receipt.value, "pre_event_agreement"),
+        "passed"
+    );
+    Ok(())
+}

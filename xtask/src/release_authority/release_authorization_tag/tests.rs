@@ -259,6 +259,53 @@ fn release_authorization_tag_unreadable_remote_is_not_absent() -> Result<(), Str
     Ok(())
 }
 
+// 1: a lightweight tag is not an annotated tag, whatever its name.
+#[test]
+fn release_authorization_tag_lightweight_and_malformed_objects_are_not_tags() -> Result<(), String>
+{
+    let sandbox = sandbox("release-authority-tag-lightweight")?;
+    let name = "refs/tags/v0.11.0";
+    if sandbox.git.read_tag(name) != TagRead::Missing {
+        return Err("an absent ref was read as something".to_string());
+    }
+    sandbox
+        .git
+        .text(&["update-ref", name, &sandbox.commit], None)?
+        .ok_or("could not create the lightweight tag")?;
+    match sandbox.git.read_tag(name) {
+        TagRead::Lightweight(kind) if kind == "commit" => {}
+        other => return Err(format!("a lightweight tag read as {other:?}")),
+    }
+    if sandbox.git.remote_tag("-upload-pack=x", name) == RemoteTag::Absent
+        || sandbox
+            .git
+            .remote_tag(&sandbox.remote.join("missing").display().to_string(), name)
+            == RemoteTag::Absent
+    {
+        return Err("an unreadable remote was reported as an absent tag".to_string());
+    }
+
+    let good = "object 1\ntype commit\ntag v1\ntagger t 1 +0000\n\nmessage\n";
+    parse_tag_object("x", good.as_bytes())?;
+    for (label, bytes) in [
+        (
+            "extra header",
+            good.replacen("tagger", "gpgsig x\ntagger", 1),
+        ),
+        (
+            "repeated header",
+            good.replacen("tag v1", "tag v1\ntag v2", 1),
+        ),
+        ("missing tagger", good.replacen("tagger t 1 +0000\n", "", 1)),
+        ("no message separator", good.replacen("\n\n", "\n", 1)),
+    ] {
+        if parse_tag_object("x", bytes.as_bytes()).is_ok() {
+            return Err(format!("{label}: accepted"));
+        }
+    }
+    Ok(())
+}
+
 struct Scene {
     tag: Derived,
     expected: String,
