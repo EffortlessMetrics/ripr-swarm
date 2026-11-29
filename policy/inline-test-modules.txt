@@ -3,22 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/agent/loop_commands.rs|1
-crates/ripr/src/analysis/classifier.rs|1
-crates/ripr/src/analysis/classifier/evidence.rs|1
-crates/ripr/src/analysis/classifier/evidence/side_flip.rs|1
-crates/ripr/src/analysis/classifier/evidence/side_flip/guard.rs|1
-crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count.rs|1
-crates/ripr/src/analysis/classifier/evidence/tuple_match/derived_admission.rs|2
-crates/ripr/src/analysis/classifier/evidence/tuple_match/derived_admission/terminal_flow.rs|1
-crates/ripr/src/analysis/classifier/evidence/tuple_match/direct.rs|1
-crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs|1
-crates/ripr/src/analysis/classifier/finding.rs|1
-crates/ripr/src/analysis/classifier/owner.rs|1
-crates/ripr/src/analysis/classify/absorbing_tail.rs|1
-crates/ripr/src/analysis/classify/activation.rs|1
-crates/ripr/src/analysis/classify/argument_fold.rs|1
-crates/ripr/src/analysis/classify/argument_fold/parse_helper.rs|1
 crates/ripr/src/analysis/classify/arm_selection.rs|1
 crates/ripr/src/analysis/classify/arm_selection/field_selector.rs|2
 crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs|1
