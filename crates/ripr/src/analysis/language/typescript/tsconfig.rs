@@ -154,8 +154,9 @@ pub(crate) struct TsAliasMap {
     /// outlive them. Every fallback list then stays unresolved.
     fallback_withheld: bool,
     /// Directory listings read while resolving, kept for this map's life.
-    /// A map is compiled for one analysis run, so each directory is listed
-    /// once per run however many imports land in it.
+    /// A map is compiled for one analysis run, so a directory is listed once
+    /// per run however many imports land in it (workers racing on an
+    /// uncached directory may each read it; all get the first stored).
     listings: Listings,
     /// In-workspace package names (#4554), consulted after `paths`.
     ///
@@ -1764,15 +1765,20 @@ impl Listings {
             }
             Some(std::sync::Arc::new(names))
         };
-        // A poisoned lock only loses the reuse.
-        let Ok(mut listings) = self.0.lock() else {
-            return read();
-        };
-        if let Some(known) = listings.get(dir) {
+        // A poisoned lock only loses the reuse. The directory is read with
+        // the lock released, so one large listing does not stall workers
+        // that need a cached one.
+        if let Ok(listings) = self.0.lock()
+            && let Some(known) = listings.get(dir)
+        {
             return known.clone();
         }
         let names = read();
-        listings.insert(dir.to_path_buf(), names.clone());
+        if let Ok(mut listings) = self.0.lock() {
+            // Two workers may both read an uncached directory; the first
+            // listing stored is the one every caller of this map gets.
+            return listings.entry(dir.to_path_buf()).or_insert(names).clone();
+        }
         names
     }
 
