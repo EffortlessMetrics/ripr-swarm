@@ -285,6 +285,25 @@ reads `path_commit_unsafe`. Pilot never writes the index. `ripr check`
 start, both name the same reasons and inspect command, and check's advisory
 ends "rerun `ripr check`".
 
+A merge, cherry-pick or revert in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD`
+or `REVERT_HEAD`, read with `rev-parse --git-path`, with no rebase state)
+blocks every path commit at once (#16440). Git 2.43 refuses a path commit
+during a merge or cherry-pick, and during a conflicted revert the path
+commit succeeds but clears `REVERT_HEAD`. The state is `path_commit_unsafe`
+for every file, and the advisory names the operation once:
+
+```text
+no repair start offered: no commit ripr can print records your files as they are: a merge is in progress (Git refuses a commit naming files until it is finished); finish it with `git merge --continue` or abort it with `git merge --abort`; inspect them with `git -C <root> status`, then finish or abort the merge and rerun `ripr pilot`
+```
+
+A rebase stop (edit or conflicted pick) keeps the commit step, because Git
+records a path commit there and keeps the rebase state. Markers that cannot
+be read leave every file unverified. `a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit`
+pins check, pilot (terminal, Markdown, JSON) and agent-status replay for a
+real conflicted merge, cherry-pick and revert, with ordinary and rebase
+edit-stop controls, and that the marker and the staged resolution are
+untouched.
+
 ## Required Evidence
 
 - `pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies`
