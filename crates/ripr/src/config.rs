@@ -421,13 +421,20 @@ pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
 /// `[languages]` header of its own and may still gain one.
 pub(crate) fn languages_table_is_written(config: &RiprConfig) -> bool {
     languages_enabled_is_explicit(config)
-        || config.source_text().is_some_and(|text| {
-            text.lines().any(|line| {
-                line.split('#')
-                    .next()
-                    .is_some_and(|code| code.trim() == "[languages]")
-            })
-        })
+        || config
+            .source_text()
+            .is_some_and(|text| text.lines().any(line_is_languages_header))
+}
+
+/// Whether `line` is the `[languages]` table header in any spelling TOML
+/// reads as that table: inner whitespace, a quoted key, a trailing comment.
+/// An array-of-tables or dotted header is another table.
+fn line_is_languages_header(line: &str) -> bool {
+    let code = line.split('#').next().unwrap_or(line).trim();
+    code.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .map(str::trim)
+        .is_some_and(|key| matches!(key, "languages" | "\"languages\"" | "'languages'"))
 }
 
 pub(crate) fn load_for_root(root: &Path) -> Result<RiprConfig, String> {

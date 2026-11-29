@@ -410,9 +410,20 @@ fn the_hint_without_a_list_is_a_block_to_add() -> Result<(), String> {
 /// and adding that line under the existing header validates.
 #[test]
 fn the_hint_for_a_table_without_a_list_is_a_line_to_set() -> Result<(), String> {
+    // Every spelling TOML reads as the `languages` table header.
+    for before in [
+        "[languages] # adapters\n",
+        "[ languages ]\n",
+        "[\"languages\"]\n",
+    ] {
+        hint_for_bare_table_is_a_line_to_set(before)?;
+    }
+    Ok(())
+}
+
+fn hint_for_bare_table_is_a_line_to_set(before: &str) -> Result<(), String> {
     let repo = Repo::create()?;
     repo.git(&["rm", "-q", "over.py"])?;
-    let before = "[languages] # adapters\n";
     repo.write("ripr.toml", before)?;
     std::fs::create_dir(repo.0.join("docs")).map_err(|e| e.to_string())?;
     repo.write("docs/tool.ts", OLD_TS)?;
@@ -439,7 +450,7 @@ fn the_hint_for_a_table_without_a_list_is_a_line_to_set() -> Result<(), String> 
         Ok(())
     } else {
         Err(format!(
-            "the edited ripr.toml must validate:\n{}{}",
+            "the edited ripr.toml ({before:?}) must validate:\n{}{}",
             String::from_utf8_lossy(&validate.stdout),
             String::from_utf8_lossy(&validate.stderr)
         ))
