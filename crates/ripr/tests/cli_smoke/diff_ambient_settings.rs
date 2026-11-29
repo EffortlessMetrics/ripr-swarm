@@ -458,9 +458,11 @@ fn a_personal_binary_attribute_does_not_change_the_analyzed_input() -> TestResul
     }
     // The same attribute from the user's own attributes file.
     use_private_attributes(&root, "", None)?;
-    let personal = root.join(".git/personal-attributes");
-    fs::write(&personal, "*.rs -diff\n")?;
-    let personal = personal.to_string_lossy().replace('\\', "/");
+    fs::write(root.join(".git/personal-attributes"), "*.rs -diff\n")?;
+    // Git spells the path itself: the fixture root is canonical, which on
+    // Windows is a `\\?\` path git cannot open as a config value.
+    let git_dir = fixture_git_output(&root, &["rev-parse", "--absolute-git-dir"])?;
+    let personal = format!("{}/personal-attributes", git_dir.trim());
     fixture_git_ok(&root, &["config", "core.attributesFile", &personal])?;
     assert!(
         zero_context(&root)?.contains("Binary files "),
@@ -507,6 +509,10 @@ fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
     fixture_git_ok(&top, &["init", "-q"])?;
     for (key, value) in [
         ("core.autocrlf", "false"),
+        // Where `git init` finds no symlink support (Windows) it sets this
+        // to false, and `git add` then keeps `src/link.rs` a symlink: no
+        // type change, and git prints a symlink as text under any attribute.
+        ("core.symlinks", "true"),
         ("commit.gpgsign", "false"),
         ("user.name", "Ambient"),
         ("user.email", "ambient@example.invalid"),
