@@ -158,11 +158,18 @@ nested Cargo project keeps the start, as check does, although the attempt
 still refuses it there; that check-side policy is tracked separately
 (#16428).
 
-A committed change adds no step. A dirty test-surface file adds none
-either, because the preflight defers it to the start's exact check; that
-check can still refuse it (the selected external test file, #15265, or a
-test file outside the packet's surface), so pilot makes no claim that the
-start begins (#16409). Pilot names every production file the preflight
+A committed change adds no step. The preflight defers a dirty test-surface
+file to the start's exact surface check, and pilot then asks that check
+itself (`seam_start_surface_refusals`, #16519) with the same calls in the
+same order the before phase makes: the selected external test file when it
+differs from HEAD (#15265), then every tracked dirty path the packet's own
+edit-cage policy does not allow (a test file outside the packet's surface,
+a symlink, an oversized or unreadable file). Each file it names joins the
+commit step after the preflight's files, so the printed commit clears both
+refusals. When any committed file is a test file the step reads "commit
+your change" rather than "commit your production change"
+(`commit_step_subject`). A failure of that check offers no start, as an
+unreadable preflight does. Pilot names every production file the preflight
 reports, including one it did not rank (a dirty `Cargo.toml` inside the
 root), because the start refuses over each of them. The refusal itself is unchanged; Rule 4 states what the
 pilot summary JSON carries for the same observation.
@@ -176,9 +183,9 @@ the commit. Running the printed commit therefore clears the start's
 dirty-premise refusal. The before phase's own early preflight, and its
 refusal text, are unchanged: it still defers those two kinds of path to the
 exact check, so a start run before the commit can name only part of the set.
-Symlinks, oversized and unreadable files still defer, and a dirty test file
-outside the packet's surface can still refuse; that refusal stays
-authoritative.
+Symlinks, oversized and unreadable files still defer in the preflight, and
+the exact surface check above names them instead (#16519); that check stays
+the authority.
 
 ### Rule 4: the pilot summary JSON reads the same premise
 
@@ -189,13 +196,14 @@ that one answer. `--format json` prints the same document the run saves.
 When the top seam has a repair start, `next.repair_start_premise` is written
 ahead of `next.repair_command`:
 
-- `no_known_block`: the preflight names no file and no held inline target
-  differs from HEAD. `repair_command` carries the start, as before. This is
-  not a clean claim. The preflight defers dirty test-surface files (the
-  selected external test file and others), symlinks, oversized and
-  unreadable files to the start's exact check, which can still refuse.
+- `no_known_block`: neither the preflight nor the exact surface check names
+  a file, and no held inline target differs from HEAD. `repair_command`
+  carries the start, as before. It is still not a clean claim: the start
+  can refuse for reasons outside the dirty premise (for example its ignore
+  rules), which the before phase reports itself.
 - `commit_required`: the start refuses until `files` are committed. These
-  are the Rule 3 files, then a held inline target that differs from HEAD,
+  are the Rule 3 files (the preflight's, then the exact surface check's),
+  then a held inline target that differs from HEAD,
   each once; a held target alone is enough. No listed file has a Rule 5
   hazard (otherwise the state is `path_commit_unsafe`).
   `commit_prerequisite_command` is the shared commit the human surfaces
@@ -285,6 +293,25 @@ reads `path_commit_unsafe`. Pilot never writes the index. `ripr check`
 start, both name the same reasons and inspect command, and check's advisory
 ends "rerun `ripr check`".
 
+A merge, cherry-pick or revert in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD`
+or `REVERT_HEAD`, read with `rev-parse --git-path`, with no rebase state)
+blocks every path commit at once (#16440). Git 2.43 refuses a path commit
+during a merge or cherry-pick, and during a conflicted revert the path
+commit succeeds but clears `REVERT_HEAD`. The state is `path_commit_unsafe`
+for every file, and the advisory names the operation once:
+
+```text
+no repair start offered: no commit ripr can print records your files as they are: a merge is in progress (Git refuses a commit naming files until it is finished); finish it with `git merge --continue` or abort it with `git merge --abort`; inspect them with `git -C <root> status`, then finish or abort the merge and rerun `ripr pilot`
+```
+
+A rebase stop (edit or conflicted pick) keeps the commit step, because Git
+records a path commit there and keeps the rebase state. Markers that cannot
+be read leave every file unverified. `a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit`
+pins check, pilot (terminal, Markdown, JSON) and agent-status replay for a
+real conflicted merge, cherry-pick and revert, with ordinary and rebase
+edit-stop controls, and that the marker and the staged resolution are
+untouched.
+
 ## Required Evidence
 
 - `pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies`
@@ -331,13 +358,13 @@ ends "rerun `ripr check`".
   for exactly one probe, shared by both surfaces.
 - `pilot_json_withholds_a_repair_start_its_premise_refuses`
   (`crates/ripr/tests/check_repair_agree.rs`) runs the built binary on a
-  committed control, a dirty test file only, an unstaged and a staged
-  production edit, and a staged selected inline target (index equal to the
-  worktree) with an empty preflight. In each case JSON stdout equals the
-  saved `pilot-summary.json` and the human run saves the same `next` block.
-  The committed control and the test-file case read `no_known_block` and keep
-  the terminal's start in `repair_command`; the committed control's start
-  begins. Blocked cases give a `null`
+  committed control; a dirty selected test file, a dirty test file outside
+  the packet's surface and an oversized dirty file (#16519); an unstaged and
+  a staged production edit; and a staged selected inline target (index equal
+  to the worktree) with an empty preflight. In each case JSON stdout equals
+  the saved `pilot-summary.json` and the human run saves the same `next`
+  block. The committed control reads `no_known_block`, keeps the terminal's
+  start in `repair_command`, and that start begins. Blocked cases give a `null`
   `repair_command`, the terminal's start as `withheld_repair_command`, and
   the files and `-C` root of the commit the human surfaces print. That start
   refuses, and after running the JSON's commit it begins.

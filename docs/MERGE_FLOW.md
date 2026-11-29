@@ -487,9 +487,15 @@ identifiers), `Location`, `#[track_caller]`, any `path` attribute in the body
 or on the module, a `use` that imports a location, include or comma-neutral
 macro name, a `macro_rules!` of a comma-neutral name, a non-test cfg, and in
 the owner a location construct after the first relocated module (every later
-line moves up). Residual the verifier cannot see: a macro defined in another
-file (or a glob-imported dependency macro) that expands to `line!()` or shadows
-a comma-neutral name (a `#[path]` inside inline modules resolves under every
+line moves up), and a moved module that runs proptest while its owner has a
+tracked `proptest-regressions/<rel>.txt` seed file whose records are not all
+at the target's seed path yet (the copy lands first, in its own PR). Residual the verifier
+cannot see: another file that reads an owner's source with `include_str!` and
+asserts on its test text (`include-readers <owners>` lists them, and `apply`
+prints each one for review); a macro defined in another
+file (or a glob-imported dependency macro) that expands to `line!()` or
+`proptest!` (whose seeds then key on the moved file) or shadows a comma-neutral
+name (a `#[path]` inside inline modules resolves under every
 prefix of their names, and one on an inline module itself fails
 `indirect-owners`); the required run still
 builds and runs every test. A
