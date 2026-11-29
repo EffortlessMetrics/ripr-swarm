@@ -1473,6 +1473,11 @@ fn push_editor_commands(
                 ));
                 lines.push(format!("- then repair: `{repair}`"));
             }
+            // #16518: no path commit records the dirty files as they are.
+            super::actions::SeamStartStep::UnsafeCommit(unsafe_commit) => lines.push(format!(
+                "- repair: no start offered while no commit ripr can print records your files as they are: {}; inspect them with `{}`",
+                unsafe_commit.reasons, unsafe_commit.inspect
+            )),
             // #16381: a dirty file whose name breaks a line can be named in
             // no printed commit, and the start refuses until it is committed.
             super::actions::SeamStartStep::Withheld => lines.push(

@@ -718,78 +718,21 @@ struct HeldInlineTarget {
     commit_hazard: Option<crate::edit_cage::PathCommitHazard>,
 }
 
-/// [`StartStep::UnsafeCommit`] for `hazards` at `root` (#16409). The
-/// inspect command is read-only: `git -C <root> --literal-pathspecs diff
-/// --cached -- <files>` over the files with staged work, or `git -C <root>
-/// --literal-pathspecs status --short --untracked-files=all -- <files>` when
-/// every file is untracked (`status -v` for a mix). `--untracked-files=all`
-/// keeps an untracked file named even under `status.showUntrackedFiles=no`.
+/// [`StartStep::UnsafeCommit`] for `hazards` at `root` (#16409): the shared
+/// [`crate::app::path_commit_unsafe`] reasons and read-only inspect command
+/// `ripr check` and the editor print for the same files (#16518).
 fn unsafe_commit_step(
     root: &std::path::Path,
     hazards: &[(String, crate::edit_cage::PathCommitHazard)],
 ) -> StartStep {
-    use crate::agent::loop_commands::shell_arg;
-    use crate::edit_cage::PathCommitHazard;
     let root_display = crate::agent::loop_commands::bound_root(
         &crate::agent::loop_commands::root_path_display(root),
     );
-    let quoted = |files: &[&str]| {
-        files
-            .iter()
-            .map(|file| shell_arg(file))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let staged: Vec<&str> = hazards
-        .iter()
-        .filter(|(_, hazard)| *hazard != PathCommitHazard::Untracked)
-        .map(|(file, _)| file.as_str())
-        .collect();
-    let all: Vec<&str> = hazards.iter().map(|(file, _)| file.as_str()).collect();
-    // Each form is read-only. Untracked files appear in no cached diff, so a
-    // mix of untracked and staged files reads `status -v`, which prints the
-    // staged diff and names the untracked files in one command.
-    let inspect = if staged.is_empty() {
-        format!(
-            "git -C {} --literal-pathspecs status --short --untracked-files=all -- {}",
-            shell_arg(&root_display),
-            quoted(&all)
-        )
-    } else if staged.len() != all.len() {
-        format!(
-            "git -C {} --literal-pathspecs status -v --untracked-files=all -- {}",
-            shell_arg(&root_display),
-            quoted(&all)
-        )
-    } else {
-        format!(
-            "git -C {} --literal-pathspecs diff --cached -- {}",
-            shell_arg(&root_display),
-            quoted(&staged)
-        )
-    };
-    let reasons = hazards
-        .iter()
-        .map(|(file, hazard)| match hazard {
-            PathCommitHazard::StagedDiffers => format!(
-                "`{file}` has staged changes that differ from its working copy (a commit naming it would replace them with the working copy)"
-            ),
-            PathCommitHazard::Untracked => {
-                format!("`{file}` is untracked (a commit naming it would fail)")
-            }
-            PathCommitHazard::Unverified => format!(
-                "`{file}`'s staged and working copies could not be read (a commit naming it is not known to be safe)"
-            ),
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    let advisory = format!(
-        "no repair start offered: no commit ripr can print records your files as they are: {reasons}; inspect them with `{inspect}`, then commit, add or unstage them yourself and rerun `ripr pilot`"
-    );
+    let unsafe_commit = crate::app::path_commit_unsafe(&root_display, hazards);
     StartStep::UnsafeCommit {
-        files: all.into_iter().map(str::to_string).collect(),
-        advisory,
-        inspect,
+        advisory: unsafe_commit.advisory("ripr pilot"),
+        files: unsafe_commit.files,
+        inspect: unsafe_commit.inspect,
     }
 }
 

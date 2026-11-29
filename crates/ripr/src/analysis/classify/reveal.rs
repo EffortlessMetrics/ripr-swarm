@@ -3114,8 +3114,15 @@ fn analyze_related_assertions(
             // Like the out-parameter and recording-double reads, it needs a
             // direct owner call that no import, cross-package namesake or
             // body-level shadow can redirect.
-            let assigned_field_read = matches!(probe.family, ProbeFamily::FieldConstruction)
-                && credits_oracle
+            // #15274 repro 6: a changed write that makes a call
+            // (`self.bal += n.max(0);`) is a `call_deletion` probe; deleting
+            // that statement leaves the field as it was, which the same read
+            // rule tells apart (it refuses an expected value that restates
+            // the seeded field).
+            let assigned_field_read = matches!(
+                probe.family,
+                ProbeFamily::FieldConstruction | ProbeFamily::CallDeletion
+            ) && credits_oracle
                 && *reason == RelationReason::DirectOwnerCall
                 && !import_defeats_owner
                 && !cross_package_defeats_owner
