@@ -876,10 +876,10 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     // Perl preview dump is verbose-only, but this line is a safety
     // contract (`repo_config_perl_executable_runs_only_with_user_opt_in`).
     if !verbose
-        && let Some(line) =
-            ignored_perl_executable_compact_line(environment.facts.perl_preview.as_ref())
+        && let Some(disclosure) =
+            ignored_perl_executable_compact_lines(environment.facts.perl_preview.as_ref())
     {
-        lines.push(line);
+        lines.extend(disclosure);
     }
     // Same rule for a refused PATH exporter: a security refusal stays
     // visible on the default screen (#5349 finding 1).
@@ -2331,17 +2331,19 @@ fn perl_not_enabled_line(
     ))
 }
 
-fn ignored_perl_executable_compact_line(
+fn ignored_perl_executable_compact_lines(
     preview: Option<&output::doctor::DoctorPerlPreview>,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     preview
         .and_then(|preview| preview.ignored_configured_executable.as_deref())
         .map(|refused| {
-            format!(
-                "- {}; set {}=1 to trust it",
-                ignored_perl_executable_disclosure(refused),
-                crate::config::PERL_EXECUTABLE_OPT_IN_ENV
-            )
+            vec![
+                format!("- {}", ignored_perl_executable_disclosure(refused)),
+                format!(
+                    "  Opt in: set {}=1 to trust it",
+                    crate::config::PERL_EXECUTABLE_OPT_IN_ENV
+                ),
+            ]
         })
 }
 
@@ -4861,10 +4863,21 @@ mod tests {
         let compact = render_screen(&report, &environment, false, true);
         assert_fits_one_screen(&compact);
         let text = compact.join("\n");
+        let disclosure_at = compact
+            .iter()
+            .position(|line| {
+                line.as_str() == "- ignoring [perl].executable `sh` from ripr.toml (not run)"
+            })
+            .expect("compact doctor must keep the opt-in refusal visible");
+        assert_eq!(
+            compact[disclosure_at + 1],
+            "  Opt in: set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it",
+            "the recovery route must belong to the configured-executable refusal:\n{text}"
+        );
         assert!(
-            text.contains("ignoring [perl].executable `sh` from ripr.toml (not run)")
-                && text.contains("RIPR_ALLOW_REPO_PERL_EXECUTABLE=1"),
-            "compact doctor must keep the opt-in refusal and recovery route visible:\n{text}"
+            compact[disclosure_at].len() <= 80 && compact[disclosure_at + 1].len() <= 80,
+            "the shortest configured-executable refusal must not wrap on an 80-column terminal:\n{}",
+            compact[disclosure_at..disclosure_at + 2].join("\n")
         );
         assert!(
             !text.contains("- Perl preview:"),
