@@ -826,9 +826,11 @@ then the ripr check command pilot names carries --worktree.
 
 Given no current change, or a root where the diff cannot be loaded,
 when a user runs ripr pilot,
-then the ranking is unchanged, the terminal and Markdown name the whole
-repository as pilot's scope, and pilot-summary.json records current_change
-state no_change or unavailable.
+then the ranking is unchanged, the terminal and Markdown name pilot's actual
+repository scope (the whole repository for a Rust-only repository, otherwise
+the Rust seam scan when one ran or no repository-wide ranking when it did
+not), and pilot-summary.json records current_change state
+no_change or unavailable.
 ```
 
 ### Human handoff labels an assertion with placeholders as a shape
