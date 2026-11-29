@@ -34,6 +34,7 @@ fn finding(class: ExposureClass, related: Vec<RelatedTest>) -> Finding {
         id: "probe:src_lib_rs:1:predicate".to_string(),
         canonical_gap: None,
         probe: Probe {
+            before_condition: None,
             id: ProbeId("probe:src_lib_rs:1:predicate".to_string()),
             family: ProbeFamily::Predicate,
             location: SourceLocation::new("src/lib.rs", 1, 1),
@@ -77,6 +78,7 @@ fn finding(class: ExposureClass, related: Vec<RelatedTest>) -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -162,6 +164,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
                 relation_confidence: RelationConfidence::High,
             })],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),

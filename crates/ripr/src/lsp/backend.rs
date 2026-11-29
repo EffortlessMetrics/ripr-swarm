@@ -14,7 +14,10 @@ use super::capabilities::{
     workspace_folder_set_from_initialize_params,
 };
 use super::client_features::ClientFeatureProfile;
-use super::config::{LspAnalysisConfig, pulled_options_or_rejections, pulled_rejection_summary};
+use super::config::{
+    LspAnalysisConfig, PushedSettingRejection, pulled_options_or_rejections,
+    pulled_rejection_summary, unannounced_pushed_rejections,
+};
 use super::diagnostics::{
     AnalysisPendingRecovery, DiagnosticBatch, DiagnosticRefreshPlan, DiagnosticResultIdCache,
     WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
@@ -63,11 +66,12 @@ use crate::analysis::cancellation::AnalysisAbortKind;
 use crate::config::{
     CONFIG_FILE_NAME, JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, LspDiagnosticProfile,
     PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS, TYPESCRIPT_PROJECT_MARKERS,
-    TYPESCRIPT_SOURCE_DIR_MARKERS, is_detectable_package_source_name,
-    is_detectable_python_source_name, is_detectable_typescript_source_name,
-    is_python_excluded_dir_everywhere, is_typescript_excluded_dir_everywhere,
-    javascript_led_manifest_name, javascript_led_source_dir_marker_name,
-    python_project_marker_name, python_source_dir_marker_name, typescript_project_marker_name,
+    TYPESCRIPT_SOURCE_DIR_MARKERS, TYPESCRIPT_WORKSPACE_CONTAINERS,
+    is_detectable_package_source_name, is_detectable_python_source_name,
+    is_detectable_typescript_source_name, is_python_excluded_dir_everywhere,
+    is_typescript_excluded_dir_everywhere, javascript_led_manifest_name,
+    javascript_led_source_dir_marker_name, python_project_marker_name,
+    python_source_dir_marker_name, typescript_project_marker_name,
     typescript_source_dir_marker_name,
 };
 use crate::domain::{StageEvidence, StageState};
@@ -76,13 +80,13 @@ use crate::output::agent_seam_packets::{
     render_agent_gap_record_packet_json, suggested_assertion_for_classified_seam,
     targeted_test_brief_outline_for_classified_seam, validate_agent_gap_record_packet,
 };
-use crate::output::evidence_record::repair_start_command_for;
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::gap_decision_ledger::{
     DEFAULT_GAP_DECISION_LEDGER_OUT, GapRecord, parse_gap_records_json_for_root,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -139,8 +143,8 @@ use tower_lsp_server::ls_types::{
     Diagnostic, DidChangeConfigurationParams, DidChangeTextDocumentParams,
     DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
-    DocumentDiagnosticReport, DocumentDiagnosticReportResult, ExecuteCommandParams, FileEvent,
-    Hover, HoverParams, InitializeParams, InitializeResult, InitializedParams, LSPAny,
+    DocumentDiagnosticReport, DocumentDiagnosticReportResult, ExecuteCommandParams, FileChangeType,
+    FileEvent, Hover, HoverParams, InitializeParams, InitializeResult, InitializedParams, LSPAny,
     LogTraceParams, MessageType, PositionEncodingKind, Registration,
     RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
     ShowMessageParams, TraceValue, UnchangedDocumentDiagnosticReport, Unregistration, Uri,
@@ -201,6 +205,10 @@ pub(super) struct Backend {
     /// (#15461 review).
     pending_pull_marker_served_recovery: Mutex<Option<String>>,
     latest_analysis: Mutex<Option<Arc<AnalysisSnapshot>>>,
+    /// Findings whose gap became `exposed` between the previous committed
+    /// snapshot and `latest_analysis` (#13636). Written with the snapshot
+    /// commit and cleared whenever the snapshot is dropped.
+    resolved_findings: Mutex<Vec<super::resolved_findings::ResolvedFinding>>,
     diagnostic_result_ids: Mutex<Option<Arc<DiagnosticResultIdCache>>>,
     analysis_health: Mutex<AnalysisHealth>,
     pull_diagnostics: Mutex<bool>,
@@ -253,6 +261,17 @@ pub(super) struct Backend {
     /// clears it so a later recurrence shows again. Mirrors
     /// `last_component_degradation`.
     last_analysis_failure_shown: Mutex<Option<String>>,
+    /// The unresolvable-base failure that withdraws the retained snapshot
+    /// (#15312). Set when an attempt ends with `base_unresolvable`; cleared
+    /// when an attempt publishes, ends with another failure kind, or the
+    /// input context resets. An attempt in flight leaves it latched, so pull
+    /// and push agree while a retry runs.
+    base_withdrawal: Mutex<Option<AnalysisFailure>>,
+    /// Fingerprint of the malformed payload or section in the last pushed
+    /// notification (#15312), so a client re-pushing the same malformed
+    /// shape is not warned twice. Rejected values need no memory here: the
+    /// retained session layer holds them until they are repaired.
+    last_pushed_settings_warning: Mutex<Option<u64>>,
     /// Languages whose "adapter not enabled" notice a generic client has
     /// already been shown (#8585). A language is shown once while it stays
     /// unavailable; leaving the set (adapter enabled, or its files no longer
@@ -279,6 +298,9 @@ pub(super) struct Backend {
     /// would pin a handler task forever and leave the sidecar alive but
     /// silent. Expiry fails the one request through its ordinary error arm.
     client_request_timeout: Duration,
+    /// Set when the session ends (#16091), so a handler waiting on the
+    /// client stops waiting for an answer that can no longer arrive.
+    session_ended: super::session_end::SessionEnded,
     #[cfg(test)]
     consumed_source_barrier: Mutex<Option<ConsumedSourceBarrier>>,
     #[cfg(test)]
@@ -383,6 +405,7 @@ impl Backend {
             pending_push_marker_uris: Mutex::new(BTreeMap::new()),
             pending_pull_marker_served_recovery: Mutex::new(None),
             latest_analysis: Mutex::new(None),
+            resolved_findings: Mutex::new(Vec::new()),
             diagnostic_result_ids: Mutex::new(None),
             analysis_health: Mutex::new(AnalysisHealth::default()),
             pull_diagnostics: Mutex::new(false),
@@ -398,6 +421,8 @@ impl Backend {
             last_scope_outcome: Mutex::new(None),
             pull_delivery_disclosure_logged_for: Mutex::new(None),
             last_analysis_failure_shown: Mutex::new(None),
+            base_withdrawal: Mutex::new(None),
+            last_pushed_settings_warning: Mutex::new(None),
             unavailable_language_notices_shown: Mutex::new(BTreeSet::new()),
             initialize_failure_disclosure_omitted: AtomicBool::new(false),
             refresh_scheduler: Arc::new(RefreshScheduler::default()),
@@ -407,6 +432,7 @@ impl Backend {
             #[cfg(test)]
             last_requested_workspace_revision: AtomicU64::new(0),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
+            session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
             consumed_source_barrier: Mutex::new(None),
             #[cfg(test)]
@@ -434,16 +460,26 @@ impl Backend {
         &self,
         request: impl std::future::Future<Output = tower_lsp_server::jsonrpc::Result<T>>,
     ) -> tower_lsp_server::jsonrpc::Result<T> {
-        match tokio::time::timeout(self.client_request_timeout, request).await {
-            Ok(result) => result,
-            Err(_) => Err(tower_lsp_server::jsonrpc::Error {
-                code: tower_lsp_server::jsonrpc::ErrorCode::InternalError,
-                message: std::borrow::Cow::Owned(format!(
+        let failed = |message: String| tower_lsp_server::jsonrpc::Error {
+            code: tower_lsp_server::jsonrpc::ErrorCode::InternalError,
+            message: std::borrow::Cow::Owned(message),
+            data: None,
+        };
+        tokio::select! {
+            // An answer that already arrived wins over a simultaneous end.
+            biased;
+            bounded = tokio::time::timeout(self.client_request_timeout, request) => match bounded {
+                Ok(result) => result,
+                Err(_) => Err(failed(format!(
                     "ripr server-to-client request exceeded its {}s liveness bound; treating the unanswered client as failed (#5278)",
                     self.client_request_timeout.as_secs()
-                )),
-                data: None,
-            }),
+                ))),
+            },
+            // #16091: after `exit` or the end of input the answer can never
+            // arrive; waiting out the bound only keeps the process alive.
+            () = self.session_ended.wait() => Err(failed(
+                "ripr session ended before the client answered a server-to-client request; the request is abandoned (#16091)".to_string(),
+            )),
         }
     }
 
@@ -1010,6 +1046,7 @@ impl Backend {
                         (pending, version)
                     })
                     .unwrap_or((None, None));
+                let pending_quarantine = self.disclosed_quarantine(pending_quarantine);
                 if !snapshot.served_diagnostics_for_uri(uri).is_empty()
                     && let Some((path, reason)) = pending_quarantine.as_ref()
                 {
@@ -1112,7 +1149,7 @@ impl Backend {
                         (quarantine, version)
                     })
                     .unwrap_or((None, None));
-                if let Some((_, reason)) = quarantine {
+                if let Some((_, reason)) = self.disclosed_quarantine(quarantine) {
                     let version = self.negotiated_version(raw_version);
                     self.client
                         .publish_diagnostics(uri, withdrawn_quarantine_diagnostics(reason), version)
@@ -1493,6 +1530,9 @@ impl Backend {
         let Ok(mut stored_result_ids) = self.diagnostic_result_ids.lock() else {
             return None;
         };
+        let Ok(mut resolved_findings) = self.resolved_findings.lock() else {
+            return None;
+        };
         let Ok(mut documents) = self.quarantine.documents.lock() else {
             return None;
         };
@@ -1523,6 +1563,12 @@ impl Backend {
             cleared,
         );
         *last_diagnostic_uris = plan.current_uris.clone();
+        // #13636: name the gaps a saved test now appears to expose, so the
+        // editor does not just go quiet when their diagnostics stop.
+        *resolved_findings = latest_analysis
+            .as_deref()
+            .map(|previous| super::resolved_findings::resolved_since(previous, &snapshot))
+            .unwrap_or_default();
         *latest_analysis = Some(snapshot);
         *stored_result_ids = Some(diagnostic_result_ids);
         Some(transitions)
@@ -1605,6 +1651,11 @@ impl Backend {
                 .unwrap_or(false);
         if let Ok(mut latest_analysis) = self.latest_analysis.lock() {
             *latest_analysis = None;
+            // Cleared under the snapshot guard (commit lock order), so a
+            // status read never pairs no snapshot with stale rows.
+            if let Ok(mut resolved_findings) = self.resolved_findings.lock() {
+                resolved_findings.clear();
+            }
         }
         if let Ok(mut diagnostic_result_ids) = self.diagnostic_result_ids.lock() {
             *diagnostic_result_ids = None;
@@ -1651,13 +1702,15 @@ impl Backend {
             return;
         }
         let _transition = self.workspace_root_transition.lock().await;
-        let failure = self.configuration_failure();
+        let withdrawal = self.retained_evidence_withdrawal();
         let has_snapshot = self.latest_pull_snapshot().is_some();
-        if failure.is_none() && has_snapshot {
+        if withdrawal.is_none() && has_snapshot {
             return;
         }
-        let recovery =
-            Self::push_marker_recovery(self.analysis_pending_recovery(), analysis_starting);
+        let recovery = Self::push_marker_recovery(
+            withdrawal.unwrap_or_else(|| self.analysis_pending_recovery()),
+            analysis_starting,
+        );
         let withdrawn = has_snapshot;
         let signature = Self::pending_push_marker_signature(&recovery, withdrawn);
         let items = if withdrawn {
@@ -1703,14 +1756,17 @@ impl Backend {
     /// snapshot owns both surfaces, so nothing is sent once one exists
     /// without a latched failure.
     async fn refresh_pending_marker_surfaces(&self) {
-        if self.latest_pull_snapshot().is_some() && self.configuration_failure().is_none() {
+        let withdrawal = self.retained_evidence_withdrawal();
+        if self.latest_pull_snapshot().is_some() && withdrawal.is_none() {
             return;
         }
         self.publish_analysis_pending_push_markers(false).await;
         if !(self.pull_diagnostics_enabled() && self.diagnostic_refresh_support_enabled()) {
             return;
         }
-        let identity = self.analysis_pending_recovery().payload_identity();
+        let identity = withdrawal
+            .unwrap_or_else(|| self.analysis_pending_recovery())
+            .payload_identity();
         let route_unchanged = self
             .pending_pull_marker_served_recovery
             .lock()
@@ -1801,10 +1857,15 @@ impl Backend {
 
     /// Cancels every active and pending refresh when the session ends
     /// (`exit` or end of input), without the terminal diagnostics clear that
-    /// `shutdown` performs (#11439).
+    /// `shutdown` performs (#11439), and releases handlers waiting on a
+    /// server-to-client answer that can no longer arrive (#16091).
     pub(super) fn session_end_hook(&self) -> super::session_end::SessionEndHook {
         let scheduler = Arc::clone(&self.refresh_scheduler);
-        Arc::new(move || scheduler.stop())
+        let session_ended = self.session_ended.clone();
+        Arc::new(move || {
+            scheduler.stop();
+            session_ended.mark();
+        })
     }
 
     #[cfg(test)]
@@ -1918,6 +1979,11 @@ impl Backend {
         if root_uri.is_some() || !relative_pattern_support {
             let absolute = crate::output::path::path_display_lossy(&root);
             watchers.extend(super::watched_source_drift::committed_source_watchers(
+                root_uri.as_ref(),
+                absolute.trim_end_matches('/'),
+            ));
+            // #15988: the detection inputs of packages below the root.
+            watchers.extend(nested_package_watchers(
                 root_uri.as_ref(),
                 absolute.trim_end_matches('/'),
             ));
@@ -2290,6 +2356,9 @@ impl Backend {
     pub(super) fn clear_latest_analysis_for_test(&self) {
         if let Ok(mut latest) = self.latest_analysis.lock() {
             *latest = None;
+            if let Ok(mut resolved_findings) = self.resolved_findings.lock() {
+                resolved_findings.clear();
+            }
         }
     }
 
@@ -2312,10 +2381,12 @@ impl Backend {
         if let Ok(mut health) = self.analysis_health.lock() {
             health.attempt_id = Some(2);
             health.state = AnalysisAttemptState::Failed;
-            health.failure = Some(AnalysisFailure {
+            let failure = AnalysisFailure {
                 kind,
                 message: bounded_failure_message(message),
-            });
+            };
+            self.latch_base_withdrawal(&failure);
+            health.failure = Some(failure);
         }
     }
 
@@ -2501,10 +2572,27 @@ impl Backend {
         health.state = AnalysisAttemptState::Failed;
         health.reason = Some(request.reason.as_str().to_string());
         health.requested_scope = Some(request.scope.as_str().to_string());
-        health.failure = Some(AnalysisFailure {
+        let failure = AnalysisFailure {
             kind,
             message: bounded_failure_message(message),
-        });
+        };
+        self.latch_base_withdrawal(&failure);
+        health.failure = Some(failure);
+    }
+
+    /// Latch or release the #15312 withdrawal for an attempt that ended in
+    /// `failure`: only an unresolvable base withdraws the retained snapshot.
+    fn latch_base_withdrawal(&self, failure: &AnalysisFailure) {
+        if let Ok(mut latched) = self.base_withdrawal.lock() {
+            *latched =
+                (failure.kind == AnalysisFailureKind::BaseUnresolvable).then(|| failure.clone());
+        }
+    }
+
+    fn release_base_withdrawal(&self) {
+        if let Ok(mut latched) = self.base_withdrawal.lock() {
+            *latched = None;
+        }
     }
 
     fn mark_attempt_cancelled(&self, request: &RefreshRequest) {
@@ -2540,6 +2628,7 @@ impl Backend {
                     .fetch_max(request.workspace_revision, Ordering::AcqRel);
                 health.state = AnalysisAttemptState::Succeeded;
                 health.failure = None;
+                self.release_base_withdrawal();
                 let snapshot_id = snapshot_id_for_generation(request.generation);
                 health.snapshot_id = Some(snapshot_id.clone());
                 health.last_success_snapshot_id = Some(snapshot_id);
@@ -2943,20 +3032,34 @@ impl Backend {
                     value.analysis_outcome.clone(),
                     withheld_findings_summary(value),
                     value.partial_scope.clone(),
+                    // Read under the snapshot guard (the commit's lock order:
+                    // `latest_analysis`, then `resolved_findings`), so the
+                    // rows always belong to the snapshot read here.
+                    self.resolved_findings
+                        .lock()
+                        .map(|rows| rows.clone())
+                        .unwrap_or_default(),
                 )
             })
         });
-        let (snapshot_identity, components, analysis_outcome, withheld_summary, partial_scope) =
-            match snapshot_state {
-                Some((identity, components, analysis_outcome, withheld, partial_scope)) => (
-                    identity,
-                    components,
-                    analysis_outcome,
-                    withheld,
-                    partial_scope,
-                ),
-                None => (None, Vec::new(), None, None, None),
-            };
+        let (
+            snapshot_identity,
+            components,
+            analysis_outcome,
+            withheld_summary,
+            partial_scope,
+            resolved_findings,
+        ) = match snapshot_state {
+            Some((identity, components, analysis_outcome, withheld, partial_scope, resolved)) => (
+                identity,
+                components,
+                analysis_outcome,
+                withheld,
+                partial_scope,
+                resolved,
+            ),
+            None => (None, Vec::new(), None, None, None, Vec::new()),
+        };
         let snapshot_input = snapshot_identity.map(|identity| identity.status_payload());
         let current_input = match (
             health.current_input_identity.as_deref(),
@@ -3081,6 +3184,10 @@ impl Backend {
             // and the `diagnostic_profile = "full"` recovery route, so
             // `finding_count` and the served listings reconcile on the wire.
             "withheld_findings": withheld_findings_status_payload(withheld_summary),
+            // Gaps the committed snapshot now finds `exposed` that the
+            // previous one listed as gaps (#13636): clients render these so a
+            // vanished diagnostic reads as progress, not a silent failure.
+            "resolved_findings": super::resolved_findings::resolved_findings_status(&resolved_findings),
             // Typed bounded per-component outcomes for the committed snapshot
             // (#1997, RIPR-SPEC-0141): the single typed authority for
             // optional-component degradation. Empty until a snapshot commits.
@@ -3353,6 +3460,7 @@ impl Backend {
         if let Ok(mut last) = self.last_analysis_failure_shown.lock() {
             *last = None;
         }
+        self.release_base_withdrawal();
         if let Ok(mut health) = self.analysis_health.lock() {
             health.state = AnalysisAttemptState::Stopped;
             health.attempt_id = None;
@@ -3439,6 +3547,29 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|guard| guard.as_ref().cloned())
+    }
+
+    /// The route under which the retained snapshot is withdrawn from service,
+    /// or `None` while it may be served. A latched configuration failure
+    /// withdraws it (#8731). So does a latest attempt that failed because the
+    /// requested base does not resolve (#15312): the retained findings answer
+    /// a base the session no longer asks about, and serving them unmarked
+    /// reads as the current answer. Other failures keep the retained
+    /// snapshot, which still answers the same question for an older save.
+    /// The latch holds while a retry is queued or running, so the retained
+    /// findings do not reappear between two failures.
+    fn retained_evidence_withdrawal(&self) -> Option<AnalysisPendingRecovery> {
+        if self.configuration_failure().is_some() {
+            return Some(AnalysisPendingRecovery::FixConfiguration);
+        }
+        self.base_withdrawal
+            .lock()
+            .ok()
+            .and_then(|latched| latched.clone())
+            .map(|failure| AnalysisPendingRecovery::AnalysisFailed {
+                kind: failure.kind,
+                detail: failure.message,
+            })
     }
 
     /// The recovery route the pre-analysis pull marker may promise (#7774):
@@ -3577,27 +3708,63 @@ impl Backend {
     }
 
     async fn apply_session_configuration_change(&self, settings: &LSPAny) {
-        if !LspAnalysisConfig::has_session_option_changes(settings) {
-            return;
+        // #15312: the push path is lenient, so an ignored pushed value falls
+        // back silently. Name every ignored part of this notification that
+        // has not been named already. A rejected value stays in the retained
+        // session layer until a push repairs or clears it, so the owner skips
+        // values that layer already holds (`unannounced_pushed_rejections`).
+        let current = self.analysis_config();
+        let mut rejections = unannounced_pushed_rejections(settings, current.as_ref());
+        // A malformed payload or section is not retained, so a client that
+        // re-pushes it verbatim on every settings change is recognized only
+        // by consecutive notifications. Compare the exact malformed subjects,
+        // not the clipped display text.
+        let shape_fingerprint = rejections
+            .iter()
+            .any(PushedSettingRejection::is_shape)
+            .then(|| {
+                let mut hasher = std::hash::DefaultHasher::new();
+                for rejection in rejections.iter().filter(|part| part.is_shape()) {
+                    rejection.subject.to_string().hash(&mut hasher);
+                }
+                hasher.finish()
+            });
+        let shape_repeated = self
+            .last_pushed_settings_warning
+            .lock()
+            .map(|mut last| std::mem::replace(&mut *last, shape_fingerprint) == shape_fingerprint)
+            .unwrap_or(false);
+        if shape_repeated {
+            rejections.retain(|part| !part.is_shape());
         }
-        let Some(current) = self.analysis_config() else {
-            return;
-        };
-        let Some(next) = current.with_changed_session_options(settings) else {
-            return;
-        };
-        if next == current {
-            return;
+        let warning = (!rejections.is_empty()).then(|| {
+            let listed = rejections
+                .iter()
+                .map(|rejection| bounded_failure_message(&rejection.line))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            format!("ripr ignored pushed ripr settings: {listed}.")
+        });
+        // Commit the settings before any client I/O. The judgment above and
+        // this merge read the same layer with no await between them, so a
+        // newer notification cannot commit in between; awaiting the warning
+        // first would let an older push, suspended on a slow client, resume
+        // and overwrite a newer repair of the same key.
+        let mut committed = false;
+        if LspAnalysisConfig::has_session_option_changes(settings)
+            && let Some(current) = current
+            && let Some(next) = current.with_changed_session_options(settings)
+            && next != current
+        {
+            self.set_analysis_config(next);
+            committed = true;
         }
-        let previous_warnings = current.ignored_initialization_option_warnings();
-        let new_warnings: Vec<String> = next
-            .ignored_initialization_option_warnings()
-            .into_iter()
-            .filter(|warning| !previous_warnings.contains(warning))
-            .collect();
-        self.set_analysis_config(next);
-        for warning in new_warnings {
-            self.client.log_message(MessageType::WARNING, warning).await;
+        if let Some(warning) = warning {
+            self.disclose_configuration_reload_failure(warning.clone(), warning)
+                .await;
+        }
+        if !committed {
+            return;
         }
         if self.configuration_failure().is_some() {
             // Keep the config_invalid signal visible while repository
@@ -3668,6 +3835,13 @@ impl Backend {
         if let Ok(mut features) = self.client_features.lock() {
             *features = profile;
         }
+    }
+
+    /// Drives the push-path settings change directly, so a test can hold
+    /// client egress and observe what was committed before it (#15312).
+    #[cfg(test)]
+    pub(super) async fn apply_session_configuration_change_for_test(&self, settings: &LSPAny) {
+        self.apply_session_configuration_change(settings).await;
     }
 
     /// Poison the profile store so tests can exercise the fail-closed
@@ -3892,6 +4066,15 @@ impl Backend {
             kinds.diagnostics_input_changed |= kind == WorkspaceInputKind::DiagnosticsInput;
         }
         kinds.diagnostics_input_changed |= self.watched_events_drift_committed_sources(changes);
+        if !kinds.config_changed
+            && let Some(root) = self.effective_root()
+        {
+            kinds.config_changed = changes.iter().any(|event| {
+                path_from_file_uri(&event.uri).is_some_and(|path| {
+                    event_may_change_detection_unclassified(&root, &path, event.typ)
+                })
+            });
+        }
         kinds
     }
 
@@ -3909,6 +4092,13 @@ impl Backend {
         else {
             return false;
         };
+        // The current configuration, not the snapshot's: a configuration
+        // change schedules its own refresh.
+        let analysis_config = self.analysis_config();
+        let default_languages = crate::config::LanguagesConfig::default();
+        let languages = analysis_config
+            .as_ref()
+            .map_or(&default_languages, |config| &config.repo_config().languages);
         let committed = super::watched_source_drift::CommittedSources {
             root: &snapshot.root,
             consumed: &snapshot.rust_consumed_sources,
@@ -3921,6 +4111,7 @@ impl Backend {
                     .flat_map(|finding| finding.related_tests.iter())
                     .map(|test| test.file.as_path()),
             ),
+            languages,
         };
         super::watched_source_drift::events_drift_committed_sources(&committed, changes, &|uri| {
             self.quarantine
@@ -4127,6 +4318,9 @@ impl Backend {
                 DocumentStalenessReason::SavedContentNotYetAnalyzed => {
                     "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr.refresh` if it does not."
                 }
+                DocumentStalenessReason::OutsideAnalyzedRoot => {
+                    super::diagnostics::OUTSIDE_ANALYZED_ROOT_ROUTE
+                }
             };
             return markdown_hover(format!(
                 "**ripr** evidence for this file is paused: {}. {route}",
@@ -4254,7 +4448,21 @@ impl Backend {
         &self,
         uri: &Uri,
     ) -> Option<(PathBuf, DocumentStalenessReason)> {
-        self.quarantine.document_quarantine(uri)
+        self.disclosed_quarantine(self.quarantine.document_quarantine(uri))
+    }
+
+    /// The quarantine reason as disclosed to the client. The ledger records
+    /// an out-of-root document as `NoAnalyzedSavedContent` (nothing analyzed
+    /// it), but its "save, then refresh" route can never succeed: analysis
+    /// covers only the selected root. Name that cause instead. Fails closed:
+    /// with no effective root, or a path inside it, the stored reason stays.
+    fn disclosed_quarantine(
+        &self,
+        quarantine: Option<(PathBuf, DocumentStalenessReason)>,
+    ) -> Option<(PathBuf, DocumentStalenessReason)> {
+        let (path, reason) = quarantine?;
+        let reason = disclosed_staleness_reason(self.effective_root().as_deref(), &path, reason);
+        Some((path, reason))
     }
 
     fn document_path_for_uri(&self, uri: &Uri) -> Option<PathBuf> {
@@ -4265,7 +4473,7 @@ impl Backend {
     /// reason)` only on the first disclosure of the episode so one episode
     /// emits exactly one disclosure.
     fn mark_withdrawal_disclosed(&self, uri: &Uri) -> Option<(PathBuf, DocumentStalenessReason)> {
-        self.quarantine.mark_withdrawal_disclosed(uri)
+        self.disclosed_quarantine(self.quarantine.mark_withdrawal_disclosed(uri))
     }
 
     /// Mark the pull-side partial-delivery disclosures for one snapshot input
@@ -4327,7 +4535,7 @@ impl Backend {
         // Serialize with refresh commits and root transitions, then read the
         // snapshot, so a concurrent clear cannot be followed by a stale marker.
         let _transition = self.workspace_root_transition.lock().await;
-        if self.configuration_failure().is_some() {
+        if self.retained_evidence_withdrawal().is_some() {
             return;
         }
         let marker_snapshot = self
@@ -4556,20 +4764,15 @@ impl Backend {
         // untouched: the client's view is the marker, not these findings.
         if !self.pull_diagnostics_enabled() {
             let transition = self.workspace_root_transition.lock().await;
-            if self.configuration_failure().is_some() {
-                let items = analysis_pending_withdrawal_diagnostics(
-                    AnalysisPendingRecovery::FixConfiguration,
-                );
+            if let Some(recovery) = self.retained_evidence_withdrawal() {
+                let signature = Self::pending_push_marker_signature(&recovery, true);
+                let items = analysis_pending_withdrawal_diagnostics(recovery);
                 let version = self.negotiated_version(decision_version);
-                let signature = Self::pending_push_marker_signature(
-                    &AnalysisPendingRecovery::FixConfiguration,
-                    true,
-                );
+                // Always republish: the quarantine entry replaced the
+                // client's withdrawal marker with a dirty-buffer marker
+                // without touching the tracked signature, so an equal
+                // signature does not mean the client still shows it.
                 if let Ok(mut pending) = self.pending_push_marker_uris.lock() {
-                    if pending.get(uri) == Some(&signature) {
-                        drop(transition);
-                        return;
-                    }
                     pending.insert(uri.clone(), signature);
                 }
                 self.client
@@ -4609,16 +4812,18 @@ impl Backend {
         Option<i32>,
         bool,
     ) {
-        self.with_document_state(uri, |state| {
-            let pending = quarantine_for_pending_from_state(state, pending_analyzed);
-            let version = if state.buffer_authority_unknown {
-                None
-            } else {
-                state.version
-            };
-            (pending, version, quarantine_from_state(state).is_some())
-        })
-        .unwrap_or((None, None, false))
+        let (pending, version, is_quarantined) = self
+            .with_document_state(uri, |state| {
+                let pending = quarantine_for_pending_from_state(state, pending_analyzed);
+                let version = if state.buffer_authority_unknown {
+                    None
+                } else {
+                    state.version
+                };
+                (pending, version, quarantine_from_state(state).is_some())
+            })
+            .unwrap_or((None, None, false));
+        (self.disclosed_quarantine(pending), version, is_quarantined)
     }
 
     #[cfg(test)]
@@ -4967,8 +5172,33 @@ fn workspace_input_kind(root: &Path, path: &Path) -> Option<WorkspaceInputKind> 
     {
         return Some(WorkspaceInputKind::JavascriptPackagePresence);
     }
-    path_is_detectable_package_source(root, path)
-        .then_some(WorkspaceInputKind::JavascriptPackagePresence)
+    if path_is_detectable_package_source(root, path) {
+        return Some(WorkspaceInputKind::JavascriptPackagePresence);
+    }
+    nested_package_input_kind(root, path)
+}
+
+/// The TypeScript/JavaScript detection inputs of a package below the root
+/// (#15988). The detector's own path form decides, so the watcher and
+/// `detect_nested_typescript_package` cannot drift.
+#[cfg(feature = "lang-typescript")]
+fn nested_package_input_kind(root: &Path, path: &Path) -> Option<WorkspaceInputKind> {
+    use crate::config::NestedDetectionInput;
+    let relative = root_relative_components(root, path)?;
+    Some(
+        match crate::config::nested_typescript_detection_input(&relative)? {
+            NestedDetectionInput::ProjectMarker => WorkspaceInputKind::TypescriptProjectMarker,
+            NestedDetectionInput::TypescriptSource => WorkspaceInputKind::TypescriptSourcePresence,
+            NestedDetectionInput::PackageLedPresence => {
+                WorkspaceInputKind::JavascriptPackagePresence
+            }
+        },
+    )
+}
+
+#[cfg(not(feature = "lang-typescript"))]
+fn nested_package_input_kind(_root: &Path, _path: &Path) -> Option<WorkspaceInputKind> {
+    None
 }
 
 /// Package-led JavaScript form of [`path_is_detectable_source_dir_typescript`]:
@@ -5152,6 +5382,93 @@ fn workspace_input_watchers() -> Vec<LSPAny> {
         .collect()
 }
 
+/// Globs for the detection inputs of packages below the root (#15988), the
+/// transport for [`nested_package_input_kind`]: TypeScript source in a
+/// directory one level down, and in a workspace container's packages that
+/// plus the package-led JavaScript manifest and source. Project markers are
+/// already watched recursively. Empty when the adapter is compiled out.
+/// Root-relative: [`nested_package_watchers`] anchors them.
+fn nested_package_globs() -> Vec<String> {
+    if TYPESCRIPT_WORKSPACE_CONTAINERS.is_empty() {
+        return Vec::new();
+    }
+    let containers = format!("{{{}}}/*", TYPESCRIPT_WORKSPACE_CONTAINERS.join(","));
+    let typescript = "{ts,tsx,mts,cts}";
+    let package_source = crate::analysis::TYPESCRIPT_SOURCE_EXTENSIONS
+        .iter()
+        .chain(crate::analysis::JAVASCRIPT_SOURCE_EXTENSIONS)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut globs = Vec::new();
+    for dir in TYPESCRIPT_SOURCE_DIR_MARKERS {
+        globs.push(format!("*/{dir}/**/*.{typescript}"));
+        globs.push(format!("{containers}/{dir}/**/*.{typescript}"));
+    }
+    for manifest in JAVASCRIPT_LED_MANIFESTS {
+        globs.push(format!("{containers}/{manifest}"));
+    }
+    globs.push(format!("{containers}/*.{{{package_source}}}"));
+    for dir in JAVASCRIPT_LED_SOURCE_DIRS {
+        globs.push(format!("{containers}/{dir}/**/*.{{{package_source}}}"));
+    }
+    globs
+}
+
+/// [`nested_package_globs`] anchored at the root, registered with the root
+/// diagnostics inputs so they follow root transitions. A client such as VS
+/// Code matches a string glob against the absolute path, so a bare relative
+/// string never reports a created file; `root_uri` anchors a
+/// `RelativePattern`, and without it `absolute_root` (glob-safe, validated by
+/// the caller) prefixes each pattern.
+fn nested_package_watchers(root_uri: Option<&Uri>, absolute_root: &str) -> Vec<LSPAny> {
+    nested_package_globs()
+        .into_iter()
+        .map(|pattern| match root_uri {
+            Some(base) => serde_json::json!({
+                "globPattern": {"baseUri": base.as_str(), "pattern": pattern}
+            }),
+            None => serde_json::json!({"globPattern": format!("{absolute_root}/{pattern}")}),
+        })
+        .collect()
+}
+
+/// Whether a watched event that no input kind names can still change
+/// no-config detection (#15988), so the configuration reload should run and
+/// its comparison decide. Two shapes, both read through
+/// [`workspace_input_kind`] so they follow the detector:
+///
+/// - a `Cargo.toml` created or deleted beside a package-led manifest: with a
+///   Cargo manifest only `src` counts as the package's JavaScript source
+///   (#11418);
+/// - a deleted path that could be a folder holding detection inputs. A folder
+///   removed as one entry is reported as the folder, not as the files it
+///   held, so the test is whether a project marker or a source file directly
+///   inside it would be an input.
+///
+/// A content-only change is never one of these.
+fn event_may_change_detection_unclassified(root: &Path, path: &Path, typ: FileChangeType) -> bool {
+    if typ == FileChangeType::CHANGED || !path_is_within_root(root, path) {
+        return false;
+    }
+    let reloads = |candidate: &Path| {
+        workspace_input_kind(root, candidate)
+            .is_some_and(WorkspaceInputKind::reloads_repository_config)
+    };
+    if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+        return JAVASCRIPT_LED_MANIFESTS
+            .iter()
+            .any(|manifest| reloads(&path.with_file_name(manifest)));
+    }
+    typ == FileChangeType::DELETED
+        && workspace_input_kind(root, path).is_none()
+        && TYPESCRIPT_PROJECT_MARKERS
+            .iter()
+            .copied()
+            .chain(["index.ts", "index.js"])
+            .any(|inside| reloads(&path.join(inside)))
+}
+
 /// Root-scoped globs for the package-led JavaScript source files: direct
 /// children of the root plus each `JAVASCRIPT_LED_SOURCE_DIRS` subtree. Empty
 /// when the adapter is compiled out, like the other detection inputs.
@@ -5305,8 +5622,14 @@ mod workspace_input_tests {
                 Some(WorkspaceInputKind::TypescriptProjectMarker),
                 "root marker {marker}"
             );
+            // One level down is a package root the detector reads (#15988);
+            // two levels down outside a workspace container is not.
             assert_eq!(
                 workspace_input_kind(&root, &root.join("pkg").join(marker)),
+                Some(WorkspaceInputKind::TypescriptProjectMarker)
+            );
+            assert_eq!(
+                workspace_input_kind(&root, &root.join("pkg/deep").join(marker)),
                 None
             );
             assert_eq!(workspace_input_kind(&root, &outside.join(marker)), None);
@@ -5415,6 +5738,197 @@ mod workspace_input_tests {
                     "{source}"
                 );
             }
+        }
+    }
+
+    /// #15988: the nested globs are pinned literally, anchored at the root
+    /// in both client forms, and each matches the path class it is for.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn nested_package_watchers_are_root_anchored_literal_globs() -> Result<(), String> {
+        let expected = [
+            "*/src/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts}",
+            "*/tests/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/package.json",
+            "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+        ];
+        assert_eq!(nested_package_globs(), expected);
+
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let base = file_uri_for_path(&root).map_err(|err| format!("root URI failed: {err}"))?;
+        let anchored = nested_package_watchers(Some(&base), "unused");
+        let expected_anchored = expected
+            .iter()
+            .map(|pattern| {
+                serde_json::json!({
+                    "globPattern": {"baseUri": base.as_str(), "pattern": pattern}
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(anchored, expected_anchored);
+
+        let absolute = nested_package_watchers(None, "/work/repo");
+        let expected_absolute = expected
+            .iter()
+            .map(|pattern| serde_json::json!({"globPattern": format!("/work/repo/{pattern}")}))
+            .collect::<Vec<_>>();
+        assert_eq!(absolute, expected_absolute);
+
+        // The unanchored once-per-session set carries none of them.
+        let unanchored = workspace_input_watchers();
+        for pattern in expected {
+            assert!(
+                !unanchored.iter().any(|watcher| watcher
+                    .get("globPattern")
+                    .and_then(|glob| glob.as_str())
+                    == Some(pattern)),
+                "{pattern}"
+            );
+        }
+        Ok(())
+    }
+
+    /// #15988: events no input kind names that still ask for the reload, and
+    /// their nearest look-alikes that do not.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn unclassified_events_that_can_change_detection_ask_for_the_reload() {
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let asks = |relative: &str, typ| {
+            event_may_change_detection_unclassified(&root, &root.join(relative), typ)
+        };
+
+        // A Cargo manifest beside a package-led manifest, at the root or in a
+        // workspace container's package.
+        for manifest in [
+            "Cargo.toml",
+            "packages/app/Cargo.toml",
+            "libs/core/Cargo.toml",
+        ] {
+            assert!(asks(manifest, FileChangeType::CREATED), "{manifest}");
+            assert!(asks(manifest, FileChangeType::DELETED), "{manifest}");
+            assert!(!asks(manifest, FileChangeType::CHANGED), "{manifest}");
+        }
+        for manifest in ["website/Cargo.toml", "packages/app/src/Cargo.toml"] {
+            assert!(!asks(manifest, FileChangeType::CREATED), "{manifest}");
+        }
+
+        // A deleted folder that could hold detection inputs.
+        for folder in [
+            "library",
+            "packages",
+            "packages/app",
+            "packages/app/src",
+            "packages/app/src/deep",
+            "library/src",
+            "library/tests/deep",
+            "src",
+            "src/deep",
+        ] {
+            assert!(asks(folder, FileChangeType::DELETED), "{folder}");
+            assert!(!asks(folder, FileChangeType::CREATED), "{folder}");
+            assert!(!asks(folder, FileChangeType::CHANGED), "{folder}");
+        }
+        for elsewhere in [
+            "packages/app/docs",
+            "library/docs/deep",
+            "website/lib/deep",
+            "node_modules/pkg",
+            ".cache/pkg",
+            "tools/a/b",
+        ] {
+            assert!(!asks(elsewhere, FileChangeType::DELETED), "{elsewhere}");
+        }
+        // A classified input keeps its own kind and is not counted twice.
+        assert!(!asks("packages/app/tsconfig.json", FileChangeType::DELETED));
+        // Outside the root.
+        assert!(!event_may_change_detection_unclassified(
+            &root,
+            &root.with_file_name("other").join("packages/app"),
+            FileChangeType::DELETED
+        ));
+    }
+
+    /// #15988: the inputs `detect_nested_typescript_package` reads below the
+    /// root. A directory one level down is a TypeScript package root; a
+    /// workspace container's child is that and a package-led JavaScript root.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn nested_package_inputs_classify_like_the_detector() {
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let kind = |relative: &str| workspace_input_kind(&root, &root.join(relative));
+
+        for marker in [
+            "library/tsconfig.json",
+            "packages/tsconfig.json",
+            "packages/app/tsconfig.json",
+            "apps/web/jsconfig.json",
+            "src/tsconfig.json",
+        ] {
+            assert_eq!(
+                kind(marker),
+                Some(WorkspaceInputKind::TypescriptProjectMarker),
+                "{marker}"
+            );
+        }
+        for source in [
+            "library/src/index.ts",
+            "library/tests/deep/a.mts",
+            "packages/app/src/index.ts",
+            "libs/core/tests/a.tsx",
+            "libraries/ui/src/deep/view.cts",
+        ] {
+            assert_eq!(
+                kind(source),
+                Some(WorkspaceInputKind::TypescriptSourcePresence),
+                "{source}"
+            );
+        }
+        for input in [
+            "packages/app/package.json",
+            "apps/web/package.json",
+            "packages/app/index.js",
+            "packages/app/src/index.js",
+            "packages/app/src/deep/view.jsx",
+            "libs/core/test/a.mjs",
+            "libraries/ui/tests/a.cjs",
+        ] {
+            assert_eq!(
+                kind(input),
+                Some(WorkspaceInputKind::JavascriptPackagePresence),
+                "{input}"
+            );
+        }
+        for non_input in [
+            // Only a workspace container's packages are package-led roots.
+            "tools/gen/package.json",
+            "website/package.json",
+            "website/index.js",
+            "website/src/app.js",
+            "packages/package.json",
+            // One package level only.
+            "packages/app/nested/package.json",
+            "packages/app/nested/src/index.ts",
+            "packages/scope/app/tsconfig.json",
+            "library/deep/src/index.ts",
+            // Hidden and excluded directories are never package roots.
+            ".github/src/index.ts",
+            "node_modules/pkg/tsconfig.json",
+            "packages/node_modules/package.json",
+            "packages/.cache/package.json",
+            "packages/app/src/node_modules/p/i.js",
+            // The names the root rules refuse stay refused in a package.
+            "packages/app/eslint.config.js",
+            "packages/app/src/types.d.ts",
+            "packages/app/lib/app.js",
+            "library/src/api.generated.ts",
+        ] {
+            assert_eq!(kind(non_input), None, "{non_input}");
         }
     }
 
@@ -7857,8 +8371,7 @@ impl Backend {
         // recovery route instead — the same stable pending identity the
         // pre-analysis state uses, so the client re-renders instead of
         // holding the stale payload.
-        if self.configuration_failure().is_some() {
-            let recovery = AnalysisPendingRecovery::FixConfiguration;
+        if let Some(recovery) = self.retained_evidence_withdrawal() {
             self.note_pending_pull_marker_served(&recovery);
             return Ok(analysis_pending_document_report_withdrawn(
                 params.previous_result_id,
@@ -7971,8 +8484,7 @@ impl Backend {
         // withdraws the retained evidence from service (#8731), same as the
         // document pull path: serve the typed withdrawal marker per tracked
         // URI under the FixConfiguration recovery route.
-        if self.configuration_failure().is_some() {
-            let recovery = AnalysisPendingRecovery::FixConfiguration;
+        if let Some(recovery) = self.retained_evidence_withdrawal() {
             self.note_pending_pull_marker_served(&recovery);
             return Ok(analysis_pending_workspace_report_withdrawn(&params, recovery).into());
         }
@@ -8014,15 +8526,18 @@ impl Backend {
             // version directly (LSP 3.17).
             let (quarantine_reason, raw_version) = self
                 .with_document_state(&uri, |state| {
-                    let reason = quarantine_from_state(state).map(|(_, reason)| reason);
+                    let quarantine = quarantine_from_state(state);
                     let version = if state.buffer_authority_unknown {
                         None
                     } else {
                         state.version
                     };
-                    (reason, version)
+                    (quarantine, version)
                 })
                 .unwrap_or((None, None));
+            let quarantine_reason = self
+                .disclosed_quarantine(quarantine_reason)
+                .map(|(_, reason)| reason);
             // Quarantined (dirty-buffer) documents serve one Information
             // marker under a distinct result id, same as the document pull
             // handler (#1970/#7771); other documents are unaffected.
@@ -8461,6 +8976,9 @@ impl Backend {
         &self,
         snapshot: Option<&AnalysisSnapshot>,
     ) -> serde_json::Value {
+        // Read the root before the document lock so the status projection
+        // discloses the same out-of-root reason as hover and pull (#15462).
+        let effective_root = self.effective_root();
         let Ok(documents) = self.quarantine.documents.lock() else {
             return serde_json::json!([]);
         };
@@ -8538,10 +9056,14 @@ impl Backend {
                     } else {
                         serde_json::Value::Null
                     },
-                    "staleness_reason": state
-                        .quarantine
-                        .as_ref()
-                        .map(|quarantine| quarantine.reason.as_str()),
+                    "staleness_reason": state.quarantine.as_ref().map(|quarantine| {
+                        disclosed_staleness_reason(
+                            effective_root.as_deref(),
+                            &state.path,
+                            quarantine.reason,
+                        )
+                        .as_str()
+                    }),
                     "last_saved_content_identity": state.saved_digest,
                     "analyzed_saved_content_identity": state.analyzed_saved_digest,
                     "analyzed_input_identity": state.analyzed_input_identity,
@@ -9389,6 +9911,9 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
         }
         DocumentStalenessReason::SavedContentNotYetAnalyzed => {
             "they return when ripr analyzes the saved file; run `ripr.refresh` if they do not"
+        }
+        DocumentStalenessReason::OutsideAnalyzedRoot => {
+            "open this file's repository in its own editor window or session; saving or refreshing analyzes only the selected workspace root"
         }
     };
     format!(
@@ -10506,6 +11031,7 @@ mod top_limitation_selection_tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,
@@ -12458,6 +12984,7 @@ mod delivery_selection_parity_tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,
@@ -13693,6 +14220,7 @@ mod list_actionable_items_tests {
             diagnostic_uri_index: None,
             delivery_selection: selection.map(Arc::new),
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,
@@ -14420,6 +14948,36 @@ mod list_actionable_items_tests {
         Ok(())
     }
 
+    /// #13636: an `exposed` preview finding is not withheld: there is no gap
+    /// to repair, so it must not read as a preview finding "not shown in the
+    /// editor". The same finding as `weakly_exposed` is still disclosed.
+    #[test]
+    fn exposed_preview_findings_are_not_disclosed_as_withheld() -> Result<(), String> {
+        for (language, file) in [
+            (crate::domain::LanguageId::Python, "src/click/core.py"),
+            (crate::domain::LanguageId::TypeScript, "src/v4/core/util.ts"),
+        ] {
+            let mut snapshot = snapshot_with_selection(Some(applied_selection()?));
+            let mut finding = preview_finding(language, file);
+            finding.class = crate::domain::ExposureClass::Exposed;
+            snapshot.findings = vec![finding];
+            snapshot.diagnostic_profile = LspDiagnosticProfile::Actionable;
+            assert_eq!(super::withheld_preview_summary(&snapshot).0, 0, "{file}");
+            let disclosure = super::profile_withholding_pull_disclosure(&snapshot);
+            assert!(
+                !disclosure
+                    .as_deref()
+                    .is_some_and(|text| text.contains("preview-language")),
+                "{file}: {disclosure:?}"
+            );
+
+            // Discriminator: the same finding as a gap is still disclosed.
+            snapshot.findings[0].class = crate::domain::ExposureClass::WeaklyExposed;
+            assert_eq!(super::withheld_preview_summary(&snapshot).0, 1, "{file}");
+        }
+        Ok(())
+    }
+
     /// #11798: a withheld non-preview (Rust) gap-class finding is counted as
     /// a static-gap withholding, never as a preview one, and the pull
     /// disclosure names the count, static vocabulary and the `full` route. A
@@ -14963,6 +15521,7 @@ mod pull_disclosure_dedup_tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,
@@ -15586,4 +16145,26 @@ mod disk_bytes_equal_text_tests {
         }
         Ok(())
     }
+}
+
+/// The staleness reason a surface discloses (#15462): a never-saved document
+/// outside the analyzed root can never gain analyzed saved content in this
+/// session, so it reads `outside_analyzed_root` instead of the save-then-
+/// refresh route. Fails closed to the stored reason without a root.
+pub(super) fn disclosed_staleness_reason(
+    root: Option<&Path>,
+    path: &Path,
+    reason: DocumentStalenessReason,
+) -> DocumentStalenessReason {
+    // Only an absolute (local file) path can be outside the root. A buffer
+    // with no admitted file path (an `untitled:` document, for example) keeps
+    // the stored reason: saving it into the root can still lift the pause.
+    if reason == DocumentStalenessReason::NoAnalyzedSavedContent
+        && path.is_absolute()
+        && let Some(root) = root
+        && !path_is_within_root(root, path)
+    {
+        return DocumentStalenessReason::OutsideAnalyzedRoot;
+    }
+    reason
 }

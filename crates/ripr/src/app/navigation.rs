@@ -91,6 +91,10 @@ impl RepairRoute {
 /// The command runs from any directory: `git -C <root>` anchors it at the
 /// analyzed root, `--literal-pathspecs` keeps names like `src/[ab].py`
 /// literal, and the files are shell-quoted and spelled relative to that root.
+/// A file name holding a line break never reaches it: the dirty-premise
+/// sources refuse such a name
+/// ([`super::repair_attempt::refuse_line_break_paths`]), so the route is
+/// withheld rather than offered without its commit (#16381).
 pub(crate) fn commit_prerequisite_command(root_display: &str, files: &[String]) -> Option<String> {
     if files.is_empty() {
         return None;
@@ -104,6 +108,67 @@ pub(crate) fn commit_prerequisite_command(root_display: &str, files: &[String]) 
         "git -C {} --literal-pathspecs commit -m \"<message>\" -- {files}",
         shell_arg(root_display)
     ))
+}
+
+/// What a surface that prints a seam repair start may print before it, from
+/// the before phase's own dirty-premise preflight (#16381). `ripr pilot`
+/// observes it once per run through [`seam_start_premise`], in `ripr check`'s
+/// order (`seam_route` in `task_first`), so the two screens cannot disagree
+/// about whether the printed start can begin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SeamStartPremise {
+    /// The tracked production files the preflight names, all inside the
+    /// root, including deleted files and dirty files carrying an inline
+    /// `#[cfg(test)]` module other than the held target (#16408). Empty when
+    /// it names none; that does not promise the start begins (a dirty test
+    /// file outside the packet's surface can still refuse).
+    Dirty(Vec<String>),
+    /// No start may be printed: `ripr check`'s one-line advisory for the same
+    /// state (an unreadable premise, or a root whose start refuses whatever
+    /// is committed, #15488).
+    Withheld(String),
+}
+
+/// The [`SeamStartPremise`] at `root` for a seam whose dirty held inline
+/// target is `held_target` (reported separately by the caller): an unreadable premise offers no start
+/// ("could not validate the prerequisites"), as `ripr check` does. A clean
+/// premise below a subdirectory root that check's gate withholds, or a dirty
+/// premise at any root that is not the exact Git top-level (where the
+/// attempt refuses whatever is committed), names that top-level with check's
+/// subdirectory advisory instead of a commit step and start. Otherwise the
+/// premise is returned as is.
+pub(crate) fn seam_start_premise(root: &Path, held_target: Option<&str>) -> SeamStartPremise {
+    let Ok(files) = super::repair_attempt::seam_start_dirty_premise(root, held_target) else {
+        return SeamStartPremise::Withheld(
+            RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "could not validate the prerequisites for the repair start",
+            }
+            .advisory(""),
+        );
+    };
+    // A clean premise prints no commit step, so it takes check's own gate
+    // (`enclosing_git_top_level_above`): a plain subdirectory root withholds
+    // the start as check does, and a standalone nested Cargo project keeps it
+    // as check does (#15488; that start's disagreement with the attempt is
+    // #16428). A commit step instead promises that the start runs after it,
+    // and the attempt refuses every root that is not the exact Git top-level
+    // with no standalone exception, so a dirty premise asks the attempt's
+    // own check: no commit spelled from such a root clears it, whether the
+    // dirty files sit inside the root or outside it (`../...`, #13962).
+    let top = if files.is_empty() {
+        crate::edit_cage::enclosing_git_top_level_above(root)
+    } else {
+        crate::edit_cage::exact_git_top_level_above(root)
+    };
+    if let Some(top) = top {
+        return SeamStartPremise::Withheld(
+            RepairRouteRefusal::SubdirectoryRoot {
+                top_level: root_path_display(&top),
+            }
+            .advisory(""),
+        );
+    }
+    SeamStartPremise::Dirty(files)
 }
 
 /// The gap-bound repair start the check pipeline computed for a TypeScript
@@ -167,10 +232,21 @@ pub(crate) enum RepairRouteRefusal {
         language: String,
         file: String,
     },
+    /// The root is below the Git top-level, where a repair attempt cannot
+    /// start (#15488): a start printed here would refuse at the before
+    /// phase, so the check screen names the top-level instead.
+    SubdirectoryRoot {
+        top_level: String,
+    },
     /// The root's typed config could not be loaded.
     ConfigUnreadable,
     /// Classifying seams in the finding's file failed.
     ClassificationFailed,
+    /// Classifying seams in the finding's file was stopped because the check
+    /// time budget ran out. The lookup runs after the analysis and spends
+    /// only what the analysis left of `--timeout`, so a file with thousands
+    /// of spots cannot keep `ripr check` running past its budget.
+    LookupBudgetSpent,
     /// The repo seam-limit authority was unreadable, or the classified
     /// candidate set exceeded the configured limit.
     SeamLimit,
@@ -262,12 +338,22 @@ impl RepairRouteRefusal {
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)
             ),
+            Self::SubdirectoryRoot { top_level } => format!(
+                "no repair start offered: this root is not the exact Git top-level \
+                 ({top_level}), and a repair attempt starts only there; rerun \
+                 `ripr check` from {top_level}, then use the start it prints there"
+            ),
             Self::ConfigUnreadable => "no repair start offered: the root's config could not be \
                  read; fix the ripr.toml error at the root, then rerun `ripr check`"
                 .to_string(),
             Self::ClassificationFailed => format!(
                 "no repair start offered: classifying the finding's spots failed; \
                  `{full_gate_command}` may print the underlying error"
+            ),
+            Self::LookupBudgetSpent => format!(
+                "no repair start offered: looking it up in this finding's file ran out of the \
+                 check time budget (`--timeout`), so it was stopped; the finding above is \
+                 complete, and `{full_gate_command}` looks the start up without that budget"
             ),
             Self::SeamLimit => {
                 format!(
@@ -1277,6 +1363,17 @@ mod tests {
                 && !config.contains("full gate's answer"),
             "config refusal must name the file and the rerun: {config}"
         );
+        // A lookup the check budget stopped names the budget and the command
+        // that looks the start up without it; it is not a failure.
+        let spent = RepairRouteRefusal::LookupBudgetSpent.advisory(gate);
+        assert!(
+            spent.starts_with("no repair start offered: ")
+                && spent.contains("check time budget (`--timeout`)")
+                && spent.contains("the finding above is complete")
+                && spent.contains(gate)
+                && !spent.contains("failed"),
+            "{spent}"
+        );
         let classification = RepairRouteRefusal::ClassificationFailed.advisory(gate);
         assert!(
             classification.contains("classifying the finding's spots failed")
@@ -1320,6 +1417,18 @@ mod tests {
         assert!(
             !budget.contains("ripr repair"),
             "seam-budget refusal must not route to the same truncated gate: {budget}"
+        );
+        // #15488: a subdirectory root names the top-level to rerun from,
+        // never a start under that root.
+        let subdir = RepairRouteRefusal::SubdirectoryRoot {
+            top_level: "repo".to_string(),
+        }
+        .advisory(gate);
+        assert_eq!(
+            subdir,
+            "no repair start offered: this root is not the exact Git top-level \
+             (repo), and a repair attempt starts only there; rerun \
+             `ripr check` from repo, then use the start it prints there"
         );
     }
 

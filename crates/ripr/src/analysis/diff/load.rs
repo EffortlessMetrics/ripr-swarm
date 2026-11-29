@@ -7,6 +7,7 @@ use crate::domain::LanguageId;
 mod base_advice;
 #[cfg(test)]
 mod contract_tests;
+mod section_heading;
 
 /// A loaded diff together with the base ref that produced it (#3940).
 ///
@@ -181,7 +182,7 @@ pub(crate) fn load_diff_with_effective_base_core(
             // #4480: stdin is bounded by the shared CLI input cap, so a
             // producer that never closes the pipe cannot grow memory forever.
             let buffer = crate::bounded_input::read_reader(std::io::stdin().lock())
-                .map_err(|err| format!("failed to read diff from stdin: {err}"))?;
+                .map_err(|err| format!("failed to read diff from stdin: {err}; check that the command feeding stdin writes a complete unified diff under the input limit, then rerun"))?;
             return Ok(LoadedDiff {
                 text: decode_diff_text("diff from stdin", buffer)?,
                 effective_base: None,
@@ -1116,12 +1117,13 @@ pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
 
 /// The refusal for a bare repository: it is a repository, but it has no
 /// checked-out source for the analysis to read, so the next action is a
-/// work tree, not "run inside a repository" (#14104).
+/// work tree, not "run inside a repository" (#14104). The work-tree route
+/// has one owner: bound to the repository, and aware of an empty repository.
 pub(crate) fn bare_repository_message(root: &Path) -> String {
     format!(
         "This root is a bare Git repository with no work tree (the analysis did not run). \
-         Check out a work tree from it (`git worktree add <path>` or `git clone`), then pass \
-         `--root <path>` to that work tree. Root: `{}`",
+         {}, then pass `--root <path>` to that work tree. Root: `{}`",
+        crate::work_tree_route::bare_root_work_tree_route_or_plain(root),
         root.display(),
     )
 }
@@ -1501,6 +1503,33 @@ pub(crate) fn default_base_unresolved_message(
     resolve_default_base(root, git_timeout).err()
 }
 
+/// Check only fetched history and preserve the loader's repair for Git's
+/// quiet exit 1. Other failures do not establish unrelated histories.
+pub(crate) fn doctor_base_history(
+    root: &Path,
+    base: &str,
+    timeout: Option<Duration>,
+) -> Result<(), CoreError> {
+    let output = crate::git::local_merge_base(root, base, timeout)?;
+    if output.status.success() && !output.stdout.trim_ascii().is_empty() {
+        return Ok(());
+    }
+    if output.status.code() == Some(1)
+        && output.stdout.trim_ascii().is_empty()
+        && output.stderr.trim_ascii().is_empty()
+    {
+        let (diagnosis, _) = no_merge_base_diagnosis(root, base, "HEAD", timeout);
+        return Err(CoreError::message(format!(
+            "Default base `{base}` has no merge base with HEAD. {diagnosis}"
+        )));
+    }
+    let reason =
+        git_reason_line(&output.stderr).unwrap_or_else(|| "Git did not return a merge base".into());
+    Err(CoreError::message(format!(
+        "Could not verify history between `{base}` and HEAD: {reason}"
+    )))
+}
+
 /// A quiet failed HEAD lookup is not enough to establish an unborn branch:
 /// loose-ref damage and inaccessible ref targets can also return silent exit 1.
 /// Git's recursive symbolic lookup distinguishes those without assuming a ref
@@ -1735,14 +1764,25 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
 /// origin --auto` creates it once the default branch's tracking ref exists,
 /// hence the `git fetch origin` before it. False when there is no `origin` or
 /// Git cannot answer, so the advice is only given where it can apply.
-fn origin_lacks_head_pointer(root: &Path, git_timeout: Option<Duration>) -> bool {
+pub(crate) fn origin_lacks_head_pointer(root: &Path, git_timeout: Option<Duration>) -> bool {
     let succeeds = |args: &[&str]| {
         crate::git::run_git_output_with_deadline(root, args, git_timeout)
             .ok()
             .map(|output| output.status.success())
     };
     succeeds(&["remote", "get-url", "origin"]) == Some(true)
-        && succeeds(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) == Some(false)
+        && (succeeds(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) == Some(false)
+            || crate::git::run_git_output_with_deadline(
+                root,
+                &[
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    "refs/remotes/origin/HEAD",
+                ],
+                git_timeout,
+            )
+            .is_ok_and(|output| output.status.code() == Some(1)))
 }
 
 /// Widens a single-branch clone so a fetch brings every branch of `origin`.
@@ -2608,7 +2648,8 @@ const PR_EVIDENCE_DIFF_DEADLINE: Duration = Duration::from_mins(5);
 /// `PR_DIFF` presentation was Git's three-line default). No
 /// `--submodule=short`: submodule rendering stays exactly as the
 /// PR-evidence path produced it, so ordinary repositories see
-/// byte-identical `PR_DIFF`. The packet artifact records evidence, so the
+/// byte-identical `PR_DIFF`, except that hunk headers end at the closing
+/// `@@` since #14230. The packet artifact records evidence, so the
 /// decode stays strict like the pre-#3930 helper: non-UTF-8 stdout is a
 /// named error, never silently recorded with replacement characters. The
 /// diff runs under `PR_EVIDENCE_DIFF_DEADLINE` (#4363), so a hung git ends
@@ -2999,6 +3040,30 @@ enum GitOperation {
     CherryPick,
 }
 
+/// Doctor's advisory for an interrupted Git operation, or `None` when none is
+/// in progress (or Git did not answer). It shares the marker probe with the
+/// check-time warning so the two surfaces cannot disagree, and states the next
+/// step once: finish or abort the operation, then rerun.
+pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
+    let operation = git_operation_in_progress(root, git_timeout)?;
+    let (name, finish, abort) = match operation {
+        GitOperation::RebaseMerge | GitOperation::RebaseApply => {
+            ("rebase", "git rebase --continue", "git rebase --abort")
+        }
+        GitOperation::Merge => ("merge", "git merge --continue", "git merge --abort"),
+        GitOperation::CherryPick => (
+            "cherry-pick",
+            "git cherry-pick --continue",
+            "git cherry-pick --abort",
+        ),
+    };
+    Some(format!(
+        "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
+         their regions as changes and exits 2 (analysis incomplete); \
+         finish it (`{finish}`) or abort it (`{abort}`), then rerun `ripr check`"
+    ))
+}
+
 fn git_operation_warning(operation: GitOperation) -> String {
     let (operation, context) = match operation {
         GitOperation::RebaseMerge | GitOperation::RebaseApply => (
@@ -3096,7 +3161,7 @@ fn run_git_diff_bytes(
     // would be parsed as a diff option, so refuse it at the sink.
     if range.starts_with('-') {
         return Err(
-            format!("refusing to diff `{range}`: a revision range cannot start with `-`").into(),
+            format!("refusing to diff `{range}`: a revision range cannot start with `-`; pass a revision or range such as `origin/main..HEAD`").into(),
         );
     }
     // `diff.orderFile=/dev/null` neutralizes ambient file ordering (#5325):
@@ -3113,11 +3178,10 @@ fn run_git_diff_bytes(
     // as a copy section that carries only its difference from another file.
     // It is a config pin, not a flag, so a caller extra such as
     // `--no-renames` still decides for its own invocation.
-    // The next four pins restore git's own defaults so the analyzed patch
+    // The next three pins restore git's own defaults so the analyzed patch
     // and its identities do not depend on the machine (#15954):
-    // `diff.algorithm` (histogram or patience give different hunks, so
-    // different changed lines, for an ambiguous edit), `diff.indentHeuristic`
-    // (off, a sliding insertion is reported one line later),
+    // `diff.indentHeuristic` (off, a sliding insertion is reported one line
+    // later),
     // `diff.renameLimit` (below the rename count, each rename becomes a
     // deletion plus a whole new file) and `core.bigFileThreshold` (below a
     // source file's size, the file arrives as `Binary files differ`).
@@ -3128,8 +3192,6 @@ fn run_git_diff_bytes(
         "diff.orderFile=/dev/null",
         "-c",
         "diff.renames=true",
-        "-c",
-        "diff.algorithm=myers",
         "-c",
         "diff.indentHeuristic=true",
         "-c",
@@ -3160,10 +3222,17 @@ fn run_git_diff_bytes(
     // The abbreviated form follows `core.abbrev` and, unset, an automatic
     // length that grows with the object count, so a shallow CI clone and a
     // full local clone produced different patch bytes for one range.
+    // `--diff-algorithm=myers` restores git's default hunk algorithm
+    // (#15954): histogram or patience give different hunks, so different
+    // changed lines, for an ambiguous edit. It is a flag, not a
+    // `diff.algorithm` config pin, because a path's diff driver
+    // (`*.rs diff=rust` with `diff.rust.algorithm` set) outranks the config
+    // key and only the flag outranks the driver.
     let unified_arg = format!("--unified={unified}");
     args.extend_from_slice(&[
         "--no-ext-diff",
         "--full-index",
+        "--diff-algorithm=myers",
         "--no-textconv",
         "--no-color",
         crate::git::SUBMODULE_POINTERS_ONLY,
@@ -3233,7 +3302,11 @@ fn run_git_diff_bytes(
         return Err(format!("git diff failed: {stderr}{hint}").into());
     }
 
-    Ok(output.stdout)
+    // The text after a hunk header's closing `@@` follows the path's diff
+    // driver, which no flag above can pin (#14230).
+    let mut patch = output.stdout;
+    section_heading::strip_hunk_section_headings(&mut patch);
+    Ok(patch)
 }
 
 /// Name the cause and the repair when `<base>...HEAD` has no merge base.
@@ -3262,9 +3335,7 @@ pub(crate) fn no_merge_base_diagnosis(
 ) -> (String, bool) {
     if is_shallow_repository(root, git_timeout) {
         let text = format!(
-            "This is a shallow clone, so `{base}` and `{head}` share no fetched history \
-             (the analysis did not run). Fetch the full history with `git fetch --unshallow` \
-             (in GitHub Actions, set `fetch-depth: 0` on actions/checkout), then re-run."
+            "This is a shallow clone, so `{base}` and `{head}` {SHALLOW_NO_MERGE_BASE_REPAIR}"
         );
         (text, true)
     } else {
@@ -3274,6 +3345,25 @@ pub(crate) fn no_merge_base_diagnosis(
         );
         (text, false)
     }
+}
+
+/// The fixed tail of the shallow-clone verdict of [`no_merge_base_diagnosis`].
+/// Every producer of that verdict ends its error with the diagnosis, so the
+/// tail is the verdict's own terminal marker.
+const SHALLOW_NO_MERGE_BASE_REPAIR: &str = "share no fetched history (the analysis did not run). \
+     Fetch the full history with `git fetch --unshallow` (in GitHub Actions, set `fetch-depth: 0` \
+     on actions/checkout), then re-run.";
+
+/// Whether an error's innermost text carries the shallow-clone verdict of
+/// [`no_merge_base_diagnosis`] (#15321). This reads the verdict the owner
+/// already reached when the failure was produced rather than re-probing the
+/// repository later. It is still a text contract, not a typed kind: it holds
+/// because every producer ends its error with the diagnosis. The match is
+/// anchored to the end, so a root path or ref name embedded earlier in the
+/// text (for example in the unclassified `git -C <root> diff` hint, which
+/// ends differently) cannot trigger it.
+pub(crate) fn names_shallow_no_merge_base(error_text: &str) -> bool {
+    error_text.ends_with(SHALLOW_NO_MERGE_BASE_REPAIR)
 }
 
 /// Whether `root` is a shallow clone. `false` when Git cannot answer, so a

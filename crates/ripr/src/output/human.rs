@@ -396,7 +396,10 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     drill_in: Option<&FindingDrillIn>,
     provenance: CheckDiffProvenance,
 ) -> String {
-    let mut out = render_header_summary(output, config, true);
+    let triage = triage::select_human_triage(output, config);
+    let all_clear = !output.findings.is_empty()
+        && triage::reads_all_clear(&triage, output, drill_in, provenance);
+    let mut out = render_header_summary(output, config, true, all_clear);
     render_analysis_outcome_disclosure(&mut out, output, true);
     render_suppression_policy_block(&mut out, output);
     render_owner_opt_out_block(&mut out, output);
@@ -410,7 +413,6 @@ pub(crate) fn render_bounded_with_config_and_navigation(
             // paragraph: `Start here:` opens after a blank line here, as it
             // does after the analysis-outcome block on a run with findings.
             out.push('\n');
-            let triage = triage::select_human_triage(output, config);
             triage::render_human_triage(&mut out, &triage, output, config, drill_in, provenance);
         }
         let mut tail = String::new();
@@ -425,18 +427,17 @@ pub(crate) fn render_bounded_with_config_and_navigation(
             }
         }
         render_working_tree_disclosure(&mut tail, output);
-        render_preview_language_advisories(&mut tail, output);
+        render_preview_language_advisories(&mut tail, output, config);
         render_language_runs(&mut tail, output);
         push_after_paragraph(&mut out, &tail);
         return out;
     }
 
-    let triage = triage::select_human_triage(output, config);
     triage::render_human_triage(&mut out, &triage, output, config, drill_in, provenance);
     let mut tail = String::new();
     render_all_no_path_disclosure(&mut tail, output);
     render_working_tree_disclosure(&mut tail, output);
-    render_preview_language_advisories(&mut tail, output);
+    render_preview_language_advisories(&mut tail, output, config);
     render_language_runs(&mut tail, output);
     push_after_paragraph(&mut out, &tail);
     out
@@ -476,7 +477,7 @@ pub(crate) fn render_full_with_config_and_navigation(
     config: &RiprConfig,
     drill_in: Option<&FindingDrillIn>,
 ) -> String {
-    let mut out = render_header_summary(output, config, false);
+    let mut out = render_header_summary(output, config, false, false);
 
     render_analysis_outcome_disclosure(&mut out, output, false);
     render_suppression_policy_block(&mut out, output);
@@ -498,7 +499,7 @@ pub(crate) fn render_full_with_config_and_navigation(
         // changes were NOT analyzed. An empty result here does NOT mean those changes
         // are covered — they were excluded from the committed-history diff.
         render_working_tree_disclosure(&mut out, output);
-        render_preview_language_advisories(&mut out, output);
+        render_preview_language_advisories(&mut out, output, config);
         render_language_runs(&mut out, output);
         return out;
     }
@@ -517,7 +518,7 @@ pub(crate) fn render_full_with_config_and_navigation(
         .map(|_| shared::SharedReport::build_with_origins(&visible, Some(&output.value_origins)))
         .filter(shared::SharedReport::is_shared);
     if let Some(shared) = &shared {
-        shared.render_catalogue(&mut out);
+        shared.render_catalogue(&mut out, &visible);
     }
     let findings_rendered = visible.len();
     for (ordinal, finding) in visible.iter().enumerate() {
@@ -573,7 +574,7 @@ pub(crate) fn render_full_with_config_and_navigation(
     // changes were NOT analyzed. Fires whether or not the committed diff had findings —
     // those uncommitted edits are still unanalyzed regardless.
     render_working_tree_disclosure(&mut tail, output);
-    render_preview_language_advisories(&mut tail, output);
+    render_preview_language_advisories(&mut tail, output, config);
     render_language_runs(&mut tail, output);
     push_after_paragraph(&mut out, &tail);
     out
@@ -636,7 +637,12 @@ fn render_analyzed_revisions(out: &mut String, output: &CheckOutput) {
 /// `plain` selects the bounded (default) human wording (#8165): plain words
 /// only, no schema tokens. `human-full` passes `false` and keeps the schema
 /// summary byte-for-byte.
-fn render_header_summary(output: &CheckOutput, config: &RiprConfig, plain: bool) -> String {
+pub(super) fn render_header_summary(
+    output: &CheckOutput,
+    config: &RiprConfig,
+    plain: bool,
+    all_clear: bool,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "ripr static RIPR exposure analysis\nmode: {}\nroot: {}\n",
@@ -715,9 +721,44 @@ fn render_header_summary(output: &CheckOutput, config: &RiprConfig, plain: bool)
                 .infection_unknown
                 .saturating_add(s.propagation_unknown)
                 .saturating_add(s.static_unknown);
+            // #15295: both of these bucket names claim a test gets to the
+            // change. Say how many findings in each rest on a link ripr could
+            // not confirm, so the line agrees with the reason under them.
+            // A finding a policy or an owner opt-out withholds has already
+            // left its bucket, so it must not be counted here either: the
+            // note would land on a finding whose reach is established.
+            let withheld = output.withheld_finding_ids();
+            let unconfirmed = |class: crate::domain::ExposureClass, bucket: usize| {
+                let count = output
+                    .findings
+                    .iter()
+                    .filter(|finding| {
+                        finding.class == class
+                            && !withheld.contains(finding.id.as_str())
+                            && sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
+                    })
+                    .count()
+                    .min(bucket);
+                if count == 0 {
+                    String::new()
+                } else {
+                    format!(" ({count} through a test link ripr could not confirm)")
+                }
+            };
             let mut classes = format!(
-                "{} appear noticed by tests, {} partly noticed, {} reached but not noticed, {} no test path",
-                s.exposed, s.weakly_exposed, s.reachable_unrevealed, s.no_static_path,
+                "{} appear noticed by tests, {} partly noticed{}, {} reached but not noticed{}, {} no test path",
+                s.exposed,
+                s.weakly_exposed,
+                unconfirmed(
+                    crate::domain::ExposureClass::WeaklyExposed,
+                    s.weakly_exposed
+                ),
+                s.reachable_unrevealed,
+                unconfirmed(
+                    crate::domain::ExposureClass::ReachableUnrevealed,
+                    s.reachable_unrevealed
+                ),
+                s.no_static_path,
             );
             if unknown > 0 {
                 classes.push_str(&format!(", {unknown} unclear"));
@@ -730,12 +771,24 @@ fn render_header_summary(output: &CheckOutput, config: &RiprConfig, plain: bool)
                     s.proof_harness_only
                 ));
             }
+            // #15313: two checks (a predicate and a return value) can sit on one
+            // edited line. Name the line count the `Counts:` line also prints, so a
+            // reader can match "2 changed behaviors" to their one-line edit.
+            let on_lines = shared_line_note(output);
+            // #15313: `found` means "listed for review", and a reader takes it as a
+            // gap count. `all_clear` is the decision behind the Start here
+            // `State: no test gap found` (`triage::reads_all_clear`); the Summary
+            // says so in the same words, and only then.
+            let listed = if all_clear {
+                format!("No test gap: {unsuppressed} listed")
+            } else {
+                format!("{unsuppressed} found")
+            };
             out.push_str(&format!(
-                "Summary: {} changed {} checked: {}. {} found, {} suppressed by your settings{owner_opt_out}{base_side}\n\n",
+                "Summary: {} changed {} checked{on_lines}: {}. {listed}, {} suppressed by your settings{owner_opt_out}{base_side}\n\n",
                 s.probes,
                 if s.probes == 1 { "behavior" } else { "behaviors" },
                 classes,
-                unsuppressed,
                 suppressed,
             ));
         }
@@ -759,7 +812,7 @@ fn render_header_summary(output: &CheckOutput, config: &RiprConfig, plain: bool)
         // #10691: the stable tokens stay (they are the schema vocabulary);
         // each is glossed once so the line reads without the specs.
         out.push_str(&wrap_human_prose(
-            "Terms: exposed = tests appear to notice the change; weakly_exposed = tests reach it but check it only loosely; reachable_unrevealed = tests reach it but nothing appears to notice a change; no_static_path = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not hidden by your suppression policy",
+            "Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not hidden by your suppression policy",
             "",
             "  ",
         ));
@@ -767,6 +820,24 @@ fn render_header_summary(output: &CheckOutput, config: &RiprConfig, plain: bool)
     }
     render_language_file_breakdown(&mut out, output);
     out
+}
+
+/// #15313: names the candidate-line count when several checks share a line
+/// (" on 1 candidate line"). Empty when each check has its own line or the run
+/// carries no analysis outcome. The count is the producer's own
+/// `candidate_line_count`, the number the `Counts:` line prints.
+fn shared_line_note(output: &CheckOutput) -> String {
+    let Some(outcome) = &output.analysis_outcome else {
+        return String::new();
+    };
+    let lines = outcome.counts.candidate_line_count;
+    if lines == 0 || lines >= outcome.counts.probe_count {
+        return String::new();
+    }
+    format!(
+        " on {lines} candidate {}",
+        if lines == 1 { "line" } else { "lines" }
+    )
 }
 
 /// #8389: base-side findings (`base_deleted`, `moved_or_renamed`) are counted
@@ -933,7 +1004,11 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             ));
         }
         if let Some(path) = &limitation.path {
-            out.push_str(&format!("; file: {path}"));
+            // #16455: a line break in the name must not split the line.
+            out.push_str(&format!(
+                "; file: {}",
+                crate::output::path::prose_path_text(path)
+            ));
         }
         if let Some(count) = limitation.affected_items {
             out.push_str(&format!("; affected items: {count}"));
@@ -1330,7 +1405,14 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
         .findings
         .iter()
         .any(|finding| finding.related_tests_total() > finding.related_tests.len());
-    let related_tests_count = if !any_packed {
+    let related_tests_count = if !any_packed
+        && retained_related_tests > 0
+        && no_path_note::all_rows_lack_call_path(output)
+    {
+        format!(
+            "{retained_related_tests} related test(s) with no established call path to the changed code"
+        )
+    } else if !any_packed {
         format!("{retained_related_tests} statically linked related test(s)")
     } else {
         let rows = if output.findings.len() == 1 {
@@ -1495,7 +1577,7 @@ pub(super) fn wrap_human_prose(
 ///   preview adapter is not enabled in `ripr.toml`; the empty result must not
 ///   be read as clean. A copy-paste-ready TOML block is appended so enabling
 ///   the adapter is a single edit.
-fn render_preview_language_advisories(out: &mut String, output: &CheckOutput) {
+fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, config: &RiprConfig) {
     // One combined snippet per run (#15288): applying a per-language snippet
     // one at a time would switch the other languages back off.
     let snippet_count = enable_snippet_advisories(output).count();
@@ -1531,7 +1613,7 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput) {
                 advisory.file_count, file_label, language,
             ));
             if snippet_count == 1 {
-                out.push_str(&enable_snippet_block(output));
+                out.push_str(&enable_snippet_block(output, config));
             }
             if let Some(hint) = nested_python_root_hint(advisory, &output.root) {
                 out.push_str(&hint);
@@ -1561,7 +1643,7 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput) {
         }
     }
     if snippet_count > 1 {
-        out.push_str(&enable_snippet_block(output));
+        out.push_str(&enable_snippet_block(output, config));
     }
 }
 
@@ -1614,8 +1696,8 @@ fn enable_snippet_advisories(
         })
 }
 
-fn enable_snippet_block(output: &CheckOutput) -> String {
-    let enabled_line = preview_enablement_toml(output);
+fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
+    let enabled_line = preview_enablement_toml(output, config);
     format!("\nTo enable, add to ripr.toml:\n\n[languages]\n{enabled_line}\n")
 }
 
@@ -1666,20 +1748,31 @@ fn nested_python_root_hint(
 /// Names Rust only when the analyzed root has Rust markers or a crate nested
 /// below it (#7648): a root with `backend/Cargo.toml` has its Rust files
 /// analyzed, and a list without `rust` would switch that off.
-fn preview_enablement_toml(output: &CheckOutput) -> String {
-    let rust_detected = crate::domain::enablement_tip_keeps_rust(&output.root);
+///
+/// A configuration that sets `[languages].enabled` is the list being
+/// replaced, so the line starts from it, as the `ripr doctor` tip does
+/// (#15989): a list that leaves `rust` out keeps it out, and a preview
+/// language it enables stays even when this diff has no file of that
+/// language. `config` is the one the analysis ran under, so a candidate-tree
+/// check reads the candidate's list, not the checkout's.
+fn preview_enablement_toml(output: &CheckOutput, config: &RiprConfig) -> String {
+    let explicit = crate::config::languages_enabled_is_explicit(config)
+        .then(|| config.languages().enabled().to_vec());
+    // An explicit list is kept as written, `rust` included; otherwise `rust`
+    // is named only where Rust markers are found.
+    let keep_rust = explicit.is_some() || crate::domain::enablement_tip_keeps_rust(&output.root);
     // Keep the preview languages this diff shows are already on (their
     // advisories say so), then add every language still off, so one edit
-    // enables them all (#15288). A preview language enabled in ripr.toml but
-    // absent from this diff has no advisory and is not listed.
+    // enables them all (#15288).
     let wire_id = |wire: &str| match crate::domain::LanguageId::from_wire(wire) {
         Some(crate::domain::LanguageId::JavaScript) => Some(crate::domain::LanguageId::TypeScript),
         other => other,
     };
-    let mut enabled: Vec<crate::domain::LanguageId> = Vec::new();
-    if rust_detected {
-        enabled.push(crate::domain::LanguageId::Rust);
-    }
+    let mut enabled: Vec<crate::domain::LanguageId> = match explicit {
+        Some(configured) => configured,
+        None if keep_rust => vec![crate::domain::LanguageId::Rust],
+        None => Vec::new(),
+    };
     for advisory in output
         .preview_language_advisories
         .iter()
@@ -1699,7 +1792,7 @@ fn preview_enablement_toml(output: &CheckOutput) -> String {
             None => unknown.push(&advisory.language),
         }
     }
-    let suggestion = crate::domain::enablement_tip_languages(&enabled, rust_detected, to_add);
+    let suggestion = crate::domain::enablement_tip_languages(&enabled, keep_rust, to_add);
     let mut names: Vec<&str> = suggestion
         .iter()
         .map(crate::domain::LanguageId::as_str)
@@ -1828,9 +1921,9 @@ pub(crate) fn render_finding_with_context_command_and_files(
         }
         _ => None,
     };
-    out.push_str(&explain::render_verdict_explanation(
+    out.push_str(&sections::name_finding_language(
         finding,
-        owner_signature.as_deref(),
+        explain::render_verdict_explanation(finding, owner_signature.as_deref()),
     ));
     out.push_str(&format!("\nNext: {context_command}\n"));
     push_powershell_variant(&mut out, "", context_command);
@@ -1912,6 +2005,7 @@ mod evidence_lines;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;
+mod no_path_note;
 mod sections;
 mod shared;
 mod triage;
@@ -2439,7 +2533,7 @@ mod tests {
                 analyzed_revisions: None,
             };
 
-            let rendered = render_header_summary(&output, &RiprConfig::default(), false);
+            let rendered = render_header_summary(&output, &RiprConfig::default(), false, false);
 
             let expected = format!("root: {}\n", crate::output::path::human_path(&root));
             assert!(
@@ -4021,6 +4115,172 @@ mod tests {
             );
             assert!(full.contains(&format!("({expected}, confidence")), "{full}");
         }
+    }
+
+    /// #15336: a reached-class finding whose reach the evidence does not
+    /// establish renders `note`, not a configured `warning`, on the digest,
+    /// the full render and the `explain` render; reach `yes` keeps `warning`,
+    /// and a configured `off` passes through.
+    #[test]
+    fn unconfirmed_reach_finding_renders_at_note_severity() {
+        use crate::config::ConfigSeverity;
+        let confirmed = sample_finding();
+        assert_eq!(
+            confirmed.ripr.reach.state,
+            StageState::Yes,
+            "fixture subject"
+        );
+        let default = RiprConfig::default();
+        let digest = |finding: &Finding, config: &RiprConfig| {
+            super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+        };
+        let explain = |finding: &Finding| {
+            super::render_finding_with_context_command(
+                finding,
+                &default,
+                "ripr context --finding x",
+                Path::new("."),
+            )
+        };
+        assert!(digest(&confirmed, &default).contains("severity: warning,"));
+        assert!(render_finding(&confirmed).starts_with("WARNING "));
+        assert!(explain(&confirmed).starts_with("WARNING "));
+        for class in [
+            ExposureClass::WeaklyExposed,
+            ExposureClass::ReachableUnrevealed,
+        ] {
+            let mut unconfirmed = confirmed.clone();
+            unconfirmed.class = class.clone();
+            unconfirmed.ripr.reach = stage(
+                StageState::Weak,
+                Confidence::Low,
+                "No test is seen calling sample; tests share only a name token",
+            );
+            assert!(super::sections::reach_claim_is_unsupported(
+                &unconfirmed.class,
+                &unconfirmed.ripr
+            ));
+            let rendered = digest(&unconfirmed, &default);
+            assert!(
+                rendered.contains("severity: note,"),
+                "{class:?}: {rendered}"
+            );
+            assert!(
+                !rendered.contains("severity: warning"),
+                "{class:?}: {rendered}"
+            );
+            let full = render_finding(&unconfirmed);
+            assert!(full.starts_with("NOTE "), "{class:?}: {full}");
+            let explained = explain(&unconfirmed);
+            assert!(explained.starts_with("NOTE "), "{class:?}: {explained}");
+            // Only a configured `warning` is downgraded; every other
+            // configured severity passes through.
+            for (configured, word) in [
+                (ConfigSeverity::Off, "off"),
+                (ConfigSeverity::Info, "info"),
+                (ConfigSeverity::Note, "note"),
+            ] {
+                let mut config = RiprConfig::default();
+                config.severity.findings.weakly_exposed = configured;
+                config.severity.findings.reachable_unrevealed = configured;
+                assert!(
+                    digest(&unconfirmed, &config).contains(&format!("severity: {word},")),
+                    "{class:?} {word}"
+                );
+            }
+            // Reach `yes` in the same class keeps `warning`.
+            let mut confirmed_same_class = confirmed.clone();
+            confirmed_same_class.class = class.clone();
+            assert!(
+                digest(&confirmed_same_class, &default).contains("severity: warning,"),
+                "{class:?}"
+            );
+            // Callee-only reach disclaims owner invocation even when its
+            // state reads `yes`, so it is downgraded too (#7003).
+            let mut callee_only = confirmed_same_class.clone();
+            callee_only.ripr.reach = stage(
+                StageState::Yes,
+                Confidence::Low,
+                &format!("{CALLEE_ONLY_REACH_PREFIX}: observes_callee_outcome"),
+            );
+            assert!(
+                digest(&callee_only, &default).contains("severity: note,"),
+                "{class:?}"
+            );
+        }
+        // Classes outside the two reached buckets are untouched by the rule.
+        let mut exposed = confirmed.clone();
+        exposed.class = ExposureClass::Exposed;
+        exposed.ripr.reach = stage(StageState::Weak, Confidence::Low, "weak");
+        assert!(!super::sections::reach_claim_is_unsupported(
+            &exposed.class,
+            &exposed.ripr
+        ));
+    }
+
+    /// #15336: the `State:` words follow the selected finding's reach, and
+    /// the first-run legend (the same render `--legend` forces), the repeat
+    /// pointer and the `human-full` `Terms:` line never say these buckets
+    /// prove a reaching test. The rendered check JSON keeps the same summary,
+    /// class and severity for both cases.
+    #[test]
+    fn unconfirmed_reach_state_and_glossaries_do_not_claim_reach() -> Result<(), String> {
+        let confirmed = sample_finding();
+        let mut unconfirmed = confirmed.clone();
+        unconfirmed.ripr.reach = stage(
+            StageState::Weak,
+            Confidence::Low,
+            "No test is seen calling sample; tests share only a name token",
+        );
+        let possible = "State: a possible test gap (test reach not confirmed)";
+        let mut pointer_config = RiprConfig::default();
+        pointer_config.reports.human_legend = crate::config::HumanLegend::Pointer;
+        let mut json = Vec::new();
+        for (finding, unconfirmed_reach) in [(confirmed, false), (unconfirmed, true)] {
+            let output = bounded_output_with_findings(vec![finding]);
+            let rendered_json: serde_json::Value = serde_json::from_str(
+                &crate::output::json::render_with_config(&output, &RiprConfig::default(), None),
+            )
+            .map_err(|err| err.to_string())?;
+            let finding_json = &rendered_json["findings"][0];
+            assert!(finding_json.is_object(), "{rendered_json}");
+            json.push((
+                rendered_json["summary"].clone(),
+                finding_json["class"].clone(),
+                finding_json["severity"].clone(),
+            ));
+            let first = super::render_bounded_with_config(&output, &RiprConfig::default());
+            let repeat = super::render_bounded_with_config(&output, &pointer_config);
+            let full = super::render_full_with_config(&output, &RiprConfig::default());
+            for rendered in [&first, &repeat] {
+                assert_eq!(rendered.contains(possible), unconfirmed_reach, "{rendered}");
+                assert_eq!(
+                    rendered.contains("State: a test gap to inspect or repair"),
+                    !unconfirmed_reach,
+                    "{rendered}"
+                );
+            }
+            for rendered in [&first, &full] {
+                // `human-full` wraps its `Terms:` line; compare flowed text.
+                let flowed = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(!flowed.contains("tests reach it but"), "{rendered}");
+                assert!(
+                    flowed.contains(
+                        "both can rest on a test link ripr could not confirm; the reach stage says which"
+                    ),
+                    "{rendered}"
+                );
+            }
+            assert!(first.contains(super::HUMAN_EVIDENCE_LEGEND), "{first}");
+            assert!(!repeat.contains("Summary terms:"), "{repeat}");
+            assert_eq!(
+                repeat.matches("    Terms: rerun with `--legend`").count(),
+                1,
+                "{repeat}"
+            );
+        }
+        assert_eq!(json[0], json[1], "machine classes and counts must not move");
+        Ok(())
     }
 
     /// rc rehearsal (py-pricing): Start here picked the card-less constant
@@ -6893,9 +7153,16 @@ mod tests {
                 "{rendered}"
             );
             // The `limitation:` row uses the same scope-qualified reason.
+            // #15325: a JavaScript finding's human text names JavaScript; the
+            // producer string (checked above) stays TypeScript-worded.
+            let shown = if language == LanguageId::JavaScript {
+                specific.replace("TypeScript", "JavaScript")
+            } else {
+                specific.to_string()
+            };
             let card = render_finding(&repo);
             assert!(
-                card.contains(&format!("limitation: {scope_reason}; {specific}")),
+                card.contains(&format!("limitation: {scope_reason}; {shown}")),
                 "{card}"
             );
             assert!(!render_finding(&diff).contains("repo-mode findings"));
@@ -6911,6 +7178,139 @@ mod tests {
                 "typed scope, not the evidence line, selects the reason"
             );
         }
+    }
+
+    /// #15325: a JavaScript finding is analyzed by the shared TypeScript
+    /// adapter, whose producer strings say "TypeScript preview". The human
+    /// block (digest and full) names the finding's own language; a TypeScript
+    /// finding keeps its label.
+    #[test]
+    fn javascript_finding_human_text_names_javascript_not_typescript() {
+        for complete_packet in [false, true] {
+            let mut js = typescript_preview_finding(complete_packet);
+            js.language = Some(LanguageId::JavaScript);
+            js.probe.location = SourceLocation::new("lib/price.js", 12, 1);
+            let ts = typescript_preview_finding(complete_packet);
+
+            let js_outputs = [
+                render(&single_finding_output(js.clone())),
+                render_full_with_config(&single_finding_output(js.clone()), &RiprConfig::default()),
+                render_finding(&js),
+            ];
+            for rendered in js_outputs {
+                if !complete_packet {
+                    assert!(rendered.contains("JavaScript preview"), "{rendered}");
+                }
+                // The shared-adapter note names both languages once; it is the
+                // only permitted TypeScript mention for a JavaScript finding.
+                let rest = rendered.replace("TypeScript/JavaScript", "");
+                assert!(!rest.contains("TypeScript"), "{rendered}");
+            }
+
+            // Negative control: the same adapter text for a TypeScript finding
+            // keeps the TypeScript label.
+            let ts_rendered = render(&single_finding_output(ts.clone()));
+            assert!(
+                !ts_rendered
+                    .replace("TypeScript/JavaScript", "")
+                    .contains("JavaScript"),
+                "{ts_rendered}"
+            );
+            let ts_block = render_finding(&ts);
+            assert!(ts_block.contains("TypeScript"), "{ts_block}");
+            assert!(
+                !ts_block
+                    .replace("TypeScript/JavaScript", "")
+                    .contains("JavaScript"),
+                "{ts_block}"
+            );
+            if !complete_packet {
+                assert!(ts_rendered.contains("TypeScript preview"), "{ts_rendered}");
+            }
+        }
+    }
+
+    /// #15325: the JavaScript projection renames only adapter-phrase
+    /// `TypeScript` words, including one split from its phrase word by a wrap
+    /// break, and leaves shared-adapter names, other words and TypeScript
+    /// findings unchanged.
+    #[test]
+    fn javascript_projection_renames_only_adapter_phrases() {
+        let mut js = typescript_preview_finding(false);
+        js.language = Some(LanguageId::JavaScript);
+        let block = "Next step \u{2014} TypeScript preview advisory: x\n\
+            Missing check: Only heuristic TypeScript test links; see the TypeScript\n    preview card\n\
+            limitation: changed TypeScript equality-boundary\n\
+            note: TypeScript/JavaScript preview evidence only; runtime Bun/TypeScript execution\n\
+            Related test: parses TypeScript files; TypeScriptFileFacts\n";
+        let named = super::sections::name_finding_language(&js, block.to_string());
+        assert_eq!(
+            named,
+            "Next step \u{2014} JavaScript preview advisory: x\n\
+            Missing check: Only heuristic JavaScript test links; see the JavaScript\n    preview card\n\
+            limitation: changed JavaScript equality-boundary\n\
+            note: TypeScript/JavaScript preview evidence only; runtime Bun/TypeScript execution\n\
+            Related test: parses TypeScript files; TypeScriptFileFacts\n"
+        );
+        assert_eq!(named.len(), block.len(), "wrap layout keeps its width");
+
+        let ts = typescript_preview_finding(false);
+        assert_eq!(
+            super::sections::name_finding_language(&ts, block.to_string()),
+            block
+        );
+    }
+
+    /// #15325: the project's own text keeps its words. A JavaScript literal or
+    /// test name that reads like an adapter phrase is quoted as written, in
+    /// the full block and the digest, while the adapter's own prose is renamed.
+    #[test]
+    fn javascript_projection_keeps_project_text_that_reads_like_adapter_phrases() {
+        let mut js = typescript_preview_finding(false);
+        js.language = Some(LanguageId::JavaScript);
+        js.probe.location = SourceLocation::new("lib/mode.js", 3, 1);
+        js.probe.before = Some("return \"TypeScript preview disabled\";".to_string());
+        js.probe.after = Some("return \"TypeScript preview enabled\";".to_string());
+        js.probe.expression = "return \"TypeScript preview enabled\";".to_string();
+        js.related_tests.push(RelatedTest {
+            name: "accepts TypeScript test files".to_string(),
+            file: PathBuf::from("test/mode.test.js"),
+            line: 5,
+            oracle_strength: OracleStrength::Weak,
+            oracle_kind: OracleKind::ExactValue,
+            oracle: Some("expect(mode()).toBe(\"TypeScript preview enabled\")".to_string()),
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: crate::domain::RelatedTestRole::Contributing,
+        });
+        for rendered in [
+            render_finding(&js),
+            render(&single_finding_output(js.clone())),
+        ] {
+            assert!(
+                rendered.contains("\"TypeScript preview enabled\""),
+                "{rendered}"
+            );
+            assert!(
+                !rendered.contains("JavaScript preview enabled"),
+                "{rendered}"
+            );
+            assert!(
+                !rendered.contains("JavaScript preview disabled"),
+                "{rendered}"
+            );
+            assert!(!rendered.contains("accepts JavaScript test"), "{rendered}");
+            assert!(rendered.contains("JavaScript preview"), "{rendered}");
+        }
+        let block = "  Related test: test/a.js:1 accepts TypeScript test files\n\
+            Next step \u{2014} TypeScript preview advisory: check `TypeScript preview` stays\n";
+        assert_eq!(
+            super::sections::name_finding_language(&js, block.to_string()),
+            "  Related test: test/a.js:1 accepts TypeScript test files\n\
+            Next step \u{2014} JavaScript preview advisory: check `TypeScript preview` stays\n"
+        );
     }
 
     fn single_finding_output(finding: Finding) -> CheckOutput {
@@ -8875,11 +9275,13 @@ mod tests {
         finding.probe.family = crate::domain::ProbeFamily::Predicate;
         finding.probe.before = Some("if total >= 100 { total - 10 } else { total }".to_string());
         finding.probe.after = Some("total > 200".to_string());
+        finding.probe.before_condition = Some("total >= 100".to_string());
 
         let rendered = render_finding(&finding);
 
-        assert!(rendered.contains("  before: if total >= 100 { total - 10 } else { total }\n"));
-        assert!(rendered.contains("  after:  total > 200\n"));
+        assert!(rendered.contains(
+            "  before: if total >= 100 { total - 10 } else { total }\n          old condition: total >= 100\n  after:  total > 200\n"
+        ));
         assert!(
             rendered.contains("(condition only; before is the whole old line; open "),
             "a condition-only after row over a whole old line must say so; got:\n{rendered}"
@@ -8920,6 +9322,31 @@ mod tests {
         arm.probe.before = Some("x if a > 1 => { 2 }".to_string());
         arm.probe.after = Some("x if a > 2 =>".to_string());
         assert!(!render_finding(&arm).contains(note));
+
+        // The old condition row (#15420) prints the condition the producer
+        // carried, and only over a whole old line: a line with none carried
+        // keeps the note without a row, and a carried value beside a cut
+        // `before` is not printed.
+        let row = "old condition:";
+        let carried = |before: &str, after: &str, condition: &str| {
+            let mut finding = sample_finding();
+            finding.probe.family = crate::domain::ProbeFamily::Predicate;
+            finding.probe.before = Some(before.to_string());
+            finding.probe.after = Some(after.to_string());
+            finding.probe.before_condition = Some(condition.to_string());
+            render_finding(&finding)
+        };
+        assert!(
+            carried("while n >= 1 { n -= 1 }", "n > 2", "n >= 1")
+                .contains("old condition: n >= 1\n")
+        );
+        let uncarried = predicate("while n >= 1 { n -= 1 }", "n > 2");
+        assert!(uncarried.contains(note) && !uncarried.contains(row));
+        assert!(!carried("total >= 100", "total > 200", "total >= 100").contains(row));
+        let two_heads = predicate("if a > 1 { 1 } else if b > 2 { 2 }", "b > 3");
+        assert!(two_heads.contains(note) && !two_heads.contains(row));
+        let pattern = predicate("if let Shape { side } = shape { side }", "side > 3");
+        assert!(pattern.contains(note) && !pattern.contains(row));
     }
 
     /// The `expr:` fallback is the same rendered fragment reached through a
@@ -9468,7 +9895,7 @@ mod tests {
                 .any(|line| Some(line) == evidence.as_deref()),
             "{pointer}"
         );
-        assert_eq!(full.lines().count() - 9, pointer.lines().count());
+        assert_eq!(full.lines().count() - 10, pointer.lines().count());
     }
 
     /// #9373 item 1: stage names and conservative state words are explained
@@ -9521,7 +9948,8 @@ mod tests {
             "changed behavior = one change point ripr checked",
             "appear noticed by tests = a test appears to notice the change",
             "partly noticed = tests appear to notice it only partly",
-            "reached but not noticed = tests reach it but nothing appears to notice",
+            "reached but not noticed = linked to a test, but nothing appears to notice",
+            "both can rest on a test link ripr could not confirm; the reach stage says which",
             "no test path = no test path found",
             // #9244 item 4 (leftover jargon): the remaining words the Summary
             // and Counts lines print.
@@ -9866,6 +10294,7 @@ mod tests {
             normalized_discriminator: "return_value".to_string(),
         });
         finding.probe = Probe {
+            before_condition: None,
             id: ProbeId("probe:lib_My_App_pm:8:perl_return".to_string()),
             location: SourceLocation::new("lib/My/App.pm", 8, 5),
             owner: Some(SymbolId(
@@ -10295,6 +10724,7 @@ mod tests {
             id: "probe:sample.rs:7:predicate".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:sample.rs:7:predicate".to_string()),
                 location: SourceLocation::new("src/sample.rs", 7, 3),
                 owner: None,
@@ -10365,6 +10795,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -10375,6 +10806,7 @@ mod tests {
             id: "probe:src_lib_rs:1:static_unknown".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:src_lib_rs:1:static_unknown".to_string()),
                 location: SourceLocation::new("src/lib.rs", 1, 1),
                 owner: None,
@@ -10414,6 +10846,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -10943,9 +11376,15 @@ mod tests {
 
         let rendered = render_finding(&finding);
 
+        // On Unix a backslash is a file-name byte, spelled `%5C` (#15908).
+        let expected = if cfg!(unix) {
+            "src%5Cpricing.ts:10"
+        } else {
+            "src/pricing.ts:10"
+        };
         assert!(
-            rendered.contains("src/pricing.ts:10"),
-            "expected forward-slash location path in human output; got:\n{rendered}"
+            rendered.contains(expected),
+            "expected {expected} in human output; got:\n{rendered}"
         );
         assert!(
             !rendered.contains(r"src\pricing.ts"),
@@ -10962,9 +11401,15 @@ mod tests {
 
         let rendered = render_finding(&finding);
 
+        // On Unix a backslash is a file-name byte, spelled `%5C` (#15908).
+        let expected = if cfg!(unix) {
+            "tests%5Csample.rs:"
+        } else {
+            "tests/sample.rs:"
+        };
         assert!(
-            rendered.contains("tests/sample.rs:"),
-            "expected forward-slash related-test path in human evidence; got:\n{rendered}"
+            rendered.contains(expected),
+            "expected {expected} in human evidence; got:\n{rendered}"
         );
         assert!(
             !rendered.contains(r"tests\sample.rs"),

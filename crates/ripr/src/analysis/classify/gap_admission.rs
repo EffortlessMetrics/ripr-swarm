@@ -1472,6 +1472,7 @@ mod tests {
             id: "probe:gap-admission".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:gap-admission".to_string()),
                 location: SourceLocation::new("src/lib.rs", 10, 1),
                 owner: None,
@@ -1514,6 +1515,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 

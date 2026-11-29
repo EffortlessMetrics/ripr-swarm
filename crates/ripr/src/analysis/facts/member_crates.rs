@@ -44,6 +44,17 @@ const TEST_DEPENDENCY_TABLES: &[&str] = &["dependencies", "dev-dependencies", "d
 /// and `[build-dependencies]` to the build script only (#11401).
 const LIBRARY_DEPENDENCY_TABLES: &[&str] = &["dependencies"];
 
+/// What a package's manifests say about first path segments (#16078).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ForeignDependencies {
+    /// Import names bound to a registry or git dependency a test target
+    /// sees, with nothing that may redirect them to a workspace file.
+    pub(crate) foreign: BTreeSet<String>,
+    /// Every dependency key of any table, plus the package's own name and
+    /// library name: a sysroot crate name among these is not the sysroot's.
+    pub(crate) declared: BTreeSet<String>,
+}
+
 /// Where a package's library root and its module files sit when that is not
 /// the default `src/lib.rs` with modules under `src/`: a manifest `[lib] path`
 /// (#14495), or a target path that resolves through a symlink (#15909). All
@@ -124,6 +135,9 @@ pub(crate) struct MemberCrates {
     /// Per source directory: the custom `[lib] path` root of its nearest
     /// package, read once per analysis (#14495).
     custom_lib_roots: Arc<Mutex<BTreeMap<PathBuf, Option<CustomLibRoot>>>>,
+    /// Per source directory: the crate names its nearest package binds to a
+    /// registry or git dependency (#16078).
+    foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<ForeignDependencies>>>>,
 }
 
 impl MemberCrates {
@@ -138,7 +152,43 @@ impl MemberCrates {
             imported_macro_exports: Arc::default(),
             declared_test_only_entries: Arc::default(),
             custom_lib_roots: Arc::default(),
+            foreign_dependencies: Arc::default(),
         }
+    }
+
+    /// The crate names the package holding `file` binds to a dependency
+    /// that is certainly not a workspace file: a registry or git entry in
+    /// any dependency table, read through `workspace = true` (#16078). A
+    /// path so named reaches no indexed function.
+    ///
+    /// Fail open: a name only `[build-dependencies]` declares, a name some
+    /// entry also binds to a `path` dependency or that is the package's own
+    /// library, a name (or its `package =` target) a `[patch]`, `[replace]`
+    /// or Cargo configuration between the file and the root mentions, an
+    /// entry that does not parse and a package without readable manifests
+    /// all contribute nothing.
+    pub(crate) fn foreign_dependency_names(&self, file: &Path) -> Arc<ForeignDependencies> {
+        let Some(root) = &self.root else {
+            return Arc::default();
+        };
+        let root = lexical(root);
+        let file = lexical(&root.join(file));
+        let Some(directory) = file.parent() else {
+            return Arc::default();
+        };
+        let cached = self
+            .foreign_dependencies
+            .lock()
+            .ok()
+            .and_then(|names| names.get(directory).cloned());
+        if let Some(names) = cached {
+            return names;
+        }
+        let names = Arc::new(foreign_dependency_names_in(&root, directory).unwrap_or_default());
+        if let Ok(mut cache) = self.foreign_dependencies.lock() {
+            cache.insert(directory.to_path_buf(), names.clone());
+        }
+        names
     }
 
     /// Whether manifest authority is available: synthetic indexes built
@@ -373,6 +423,80 @@ impl MemberCrates {
     /// manifest, nothing is a default root.
     pub(crate) fn is_default_target_root(&self, crate_root: &Path) -> bool {
         self.default_target_root_with_flags(crate_root, &["autolib", "autobins"])
+    }
+
+    /// [`Self::is_default_target_root`] read from the selected source epoch:
+    /// the committed-source overlay when one is active, so a dirty manifest
+    /// cannot confirm a root that the analyzed revision moved (#16277).
+    pub(crate) fn is_default_target_root_in_selected_epoch(&self, crate_root: &Path) -> bool {
+        self.default_target_root_with_flags_snapshot(crate_root, &["autolib", "autobins"], true)
+    }
+
+    /// Whether Cargo's automatic target discovery alone makes `file`
+    /// (root-relative, directly under `tests/`, `benches/` or `examples/`) a
+    /// crate root, with no other root able to declare it as a module: the
+    /// directory above holds the nearest package manifest, which leaves the
+    /// matching `autotests`/`autobenches`/`autoexamples` on and places no
+    /// target `path` directly in the package directory or in that target
+    /// directory (a `[lib] path = "lib.rs"` could declare
+    /// `mod tests { mod it; }`). The manifest is read from the selected
+    /// source epoch, the committed-source overlay when one is active.
+    /// Without manifest authority, or with an unreadable or virtual
+    /// manifest, the answer is no.
+    pub(crate) fn auto_discovers_target_root(&self, file: &Path) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let Some(directory) = file.parent() else {
+            return false;
+        };
+        let flag = match directory.file_name().and_then(|name| name.to_str()) {
+            Some("tests") => "autotests",
+            Some("benches") => "autobenches",
+            Some("examples") => "autoexamples",
+            _ => return false,
+        };
+        let Some(package_directory) = directory.parent() else {
+            return false;
+        };
+        let Some(root) = snapshot_root(root) else {
+            return false;
+        };
+        let package_directory = lexical(&root.join(package_directory));
+        let Some((package, _)) = nearest_package_snapshot(&root, &package_directory, true) else {
+            return false;
+        };
+        if package.directory != package_directory {
+            return false;
+        }
+        let manifest = &package.manifest;
+        let discovers = manifest
+            .get("package")
+            .and_then(|package| package.get(flag))
+            .is_none_or(|value| value.as_bool() == Some(true));
+        // A root's inline `mod tests { mod it; }` resolves next to the root
+        // file, so a target placed directly in the package directory or in
+        // this target directory may declare `file` as a module. A path that
+        // is not plain text is not trusted either.
+        let target_directory = directory.file_name().and_then(|name| name.to_str());
+        let shadows = |target: &toml::Value| {
+            target.get("path").is_some_and(|path| {
+                path.as_str().is_none_or(|text| {
+                    let parent = Path::new(text.trim_start_matches("./")).parent();
+                    parent.is_none_or(|parent| {
+                        parent.as_os_str().is_empty() || parent.to_str() == target_directory
+                    })
+                })
+            })
+        };
+        let moves_a_target = manifest.get("lib").is_some_and(shadows)
+            || ["bin", "test", "bench", "example"].iter().any(|kind| {
+                manifest
+                    .get(*kind)
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|targets| targets.iter().any(shadows))
+            });
+        discovers && !moves_a_target
     }
 
     /// Whether `crate_root`, a root-relative file, is the library root its
@@ -1472,6 +1596,107 @@ fn resolve(
     Some(names)
 }
 
+/// [`MemberCrates::foreign_dependency_names`] for a source directory,
+/// uncached. Manifests are read where the analyzed sources are read, so an
+/// uncommitted dependency edit cannot reclassify a committed-source call.
+fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<ForeignDependencies> {
+    let (package, chain) = nearest_package_snapshot(root, directory, true)?;
+    let manifests = ancestor_manifests_snapshot(root, &chain, true)?;
+    let workspace = manifests.iter().find_map(|(_, manifest)| {
+        manifest
+            .get("workspace")
+            .and_then(toml::Value::as_table)
+            .and_then(|workspace| workspace.get("dependencies"))
+            .and_then(toml::Value::as_table)
+    });
+    // `Some(true)`: a registry or git entry. `Some(false)`: a path entry.
+    let is_foreign = |spec: &toml::Value| match spec {
+        toml::Value::String(_) => Some(true),
+        toml::Value::Table(spec) if spec.contains_key("path") => Some(false),
+        toml::Value::Table(spec) => ["version", "git", "registry"]
+            .iter()
+            .any(|field| spec.contains_key(*field))
+            .then_some(true),
+        _ => None,
+    };
+    // The entry a key resolves to: its own, or the workspace's when it
+    // inherits.
+    let effective = |key: &str, spec: &'_ toml::Value| -> Option<toml::Value> {
+        let inherits = spec
+            .as_table()
+            .is_some_and(|spec| spec.get("workspace").and_then(toml::Value::as_bool) == Some(true));
+        if inherits {
+            workspace.and_then(|workspace| workspace.get(key)).cloned()
+        } else {
+            Some(spec.clone())
+        }
+    };
+    // Every name the manifest binds, whatever it binds it to. `std`, `core`
+    // and `alloc` are the sysroot crates only while none of these takes the
+    // name.
+    let mut declared: BTreeSet<String> = all_dependency_tables(&package.manifest)
+        .into_iter()
+        .flat_map(|table| table.keys())
+        .map(|key| normalized(key))
+        .collect();
+    declared.extend(package.library_identifier());
+    declared.extend(package.name().map(normalized));
+    // Positive evidence comes only from tables a test target sees: a
+    // `[build-dependencies]` entry names a crate for the build script alone.
+    // `foreign` maps each import name to the package names a patch may use.
+    let mut foreign: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for table in test_dependency_tables(&package.manifest, false) {
+        for (key, spec) in table {
+            let spec = effective(key, spec);
+            if spec.as_ref().and_then(is_foreign) == Some(true) {
+                let packages = foreign.entry(normalized(key)).or_default();
+                packages.insert(normalized(key));
+                packages.extend(
+                    spec.as_ref()
+                        .and_then(|spec| spec.get("package"))
+                        .and_then(toml::Value::as_str)
+                        .map(normalized),
+                );
+            }
+        }
+    }
+    let mut elsewhere = BTreeSet::new();
+    for table in all_dependency_tables(&package.manifest) {
+        for (key, spec) in table {
+            if effective(key, spec).as_ref().and_then(is_foreign) != Some(true) {
+                elsewhere.insert(normalized(key));
+            }
+        }
+    }
+    elsewhere.extend(package.library_identifier());
+    // A registry crate may re-export a package some `[patch]` redirects to
+    // a workspace file, so no registry name is settled while any manifest
+    // up to the root patches anything.
+    let patches_anything = manifests.iter().any(|(_, manifest)| {
+        manifest
+            .get("patch")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|sources| !sources.is_empty())
+    });
+    let foreign = foreign
+        .into_iter()
+        .filter(|(name, packages)| {
+            !patches_anything
+                && !elsewhere.contains(name)
+                && !packages.iter().any(|package| {
+                    manifests
+                        .iter()
+                        .any(|(_, manifest)| patches(manifest, package))
+                        || chain
+                            .iter()
+                            .any(|directory| config_mentions(directory, package))
+                })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    Some(ForeignDependencies { foreign, declared })
+}
+
 /// The import name a dependency entry gives the owner's library, when the
 /// entry is a path dependency on the owner's package.
 fn import_name(
@@ -2161,6 +2386,85 @@ mod tests {
         )?;
         assert!(!MemberCrates::new(&root).is_binary_target_root(Path::new("fuzz/parse.rs")));
         let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn auto_discovered_target_roots_require_discovery_and_no_shadowing_root() -> Result<(), String>
+    {
+        for (manifest, file, expected) in [
+            (PRICING.to_string(), "tests/it.rs", true),
+            (PRICING.to_string(), "benches/b.rs", true),
+            (PRICING.to_string(), "examples/e.rs", true),
+            (
+                format!("{PRICING}[lib]\npath = \"src/lib.rs\"\n"),
+                "tests/it.rs",
+                true,
+            ),
+            (
+                format!("{PRICING}autotests = false\n"),
+                "tests/it.rs",
+                false,
+            ),
+            (
+                format!("{PRICING}autotests = false\n"),
+                "benches/b.rs",
+                true,
+            ),
+            (
+                format!("{PRICING}[lib]\npath = \"lib.rs\"\n"),
+                "tests/it.rs",
+                false,
+            ),
+            (
+                format!("{PRICING}[[test]]\nname = \"all\"\npath = \"tests/all.rs\"\n"),
+                "tests/it.rs",
+                false,
+            ),
+            (PRICING.to_string(), "tests/src/lib.rs", false),
+            (PRICING.to_string(), "src/tests/it.rs", false),
+            ("[workspace]\n".to_string(), "tests/it.rs", false),
+        ] {
+            let root = temp_workspace("auto-target-root", &[("Cargo.toml", &manifest)])?;
+            let observed = MemberCrates::new(&root).auto_discovers_target_root(Path::new(file));
+            let _ = std::fs::remove_dir_all(&root);
+            assert_eq!(observed, expected, "{file}: {manifest}");
+        }
+        assert!(!MemberCrates::default().auto_discovers_target_root(Path::new("tests/it.rs")));
+        Ok(())
+    }
+
+    // #16277: the root checks that admit a test file's module chain read the
+    // manifest of the selected source epoch, so a dirty manifest cannot
+    // confirm a root that the committed revision moved, nor refuse one it
+    // keeps.
+    #[test]
+    fn module_chain_root_checks_read_the_selected_manifest_epoch() -> Result<(), String> {
+        use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+        const MOVED: &str =
+            "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n";
+        for (worktree, committed, expected) in [
+            (PRICING, MOVED, false),
+            (MOVED, PRICING, true),
+            (PRICING, PRICING, true),
+        ] {
+            let root = temp_workspace("chain-root-epoch", &[("Cargo.toml", worktree)])?;
+            let overlay = CommittedSourceOverlay::from_entries(
+                &root,
+                [("Cargo.toml", Some(committed.as_bytes()))],
+            );
+            let members = MemberCrates::new(&root);
+            let (default_root, auto_root) =
+                with_overlay(Some(std::sync::Arc::new(overlay)), || {
+                    (
+                        members.is_default_target_root_in_selected_epoch(Path::new("src/lib.rs")),
+                        members.auto_discovers_target_root(Path::new("tests/it.rs")),
+                    )
+                });
+            let _ = std::fs::remove_dir_all(&root);
+            assert_eq!(default_root, expected, "src/lib.rs: {committed}");
+            assert_eq!(auto_root, expected, "tests/it.rs: {committed}");
+        }
         Ok(())
     }
 
