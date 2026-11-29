@@ -689,7 +689,7 @@ impl InstalledCandidate {
             "executable_sha256": format!("{:x}", Sha256::digest(&self.executable_bytes)),
             "archive": self.archive.path, "executable": self.binary,
             "archive_source": if self.archive.staged { "publish_stage" } else { "admitted_checkout" },
-            "archive_entry_contract": "ordinary entries are committed blobs, or for the stripped source root exactly the inline-test strip of one; a dirty Cargo VCS record requires the stage marker naming the admitted commit",
+            "archive_entry_contract": "ordinary entries are committed blobs, or for the stripped source root exactly the inline-test strip of one; product dirt requires the stage marker naming the admitted commit, while companion archives outside the strip root carry no marker or strip evidence",
             "installed_executable": self.installed_binary,
             "compiler_artifact": self.producer.artifact,
             "compiler_installed_bytes_equal_at_capture": true,
@@ -1139,11 +1139,8 @@ fn dependency_prefix(package_prefix: &str, path: &str) -> Result<String, String>
         .split('/')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
-    // Dependency paths are relative to the package manifest's directory, not
-    // the package root path prefix itself.
-    if !parts.is_empty() {
-        parts.pop();
-    }
+    // Dependency paths are relative to the package manifest's directory,
+    // which is exactly what `package_prefix` names.
     for segment in path.split('/') {
         match segment {
             "" => return Err(format!("path dependency has an empty segment: {path:?}")),
