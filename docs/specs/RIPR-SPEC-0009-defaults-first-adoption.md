@@ -741,8 +741,9 @@ names the check route.
 
 Given a workspace with Rust seams and other-language files,
 when a user runs ripr pilot,
-then the terminal and Markdown output are unchanged and pilot-summary.json
-lists the other languages under language_routes with state supplementary.
+then the terminal and Markdown scope the Rust ranking to the Rust scan and
+name the other languages pilot did not scan, and pilot-summary.json lists
+those languages under language_routes with state supplementary.
 ```
 
 ### Pilot discloses absent changed-file coverage and recovery
