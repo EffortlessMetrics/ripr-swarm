@@ -4863,21 +4863,17 @@ mod tests {
         let compact = render_screen(&report, &environment, false, true);
         assert_fits_one_screen(&compact);
         let text = compact.join("\n");
-        let disclosure_at = compact
-            .iter()
-            .position(|line| {
-                line.as_str() == "- ignoring [perl].executable `sh` from ripr.toml (not run)"
-            })
-            .expect("compact doctor must keep the opt-in refusal visible");
-        assert_eq!(
-            compact[disclosure_at + 1],
-            "  Opt in: set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it",
+        let disclosure = "- ignoring [perl].executable `sh` from ripr.toml (not run)";
+        let recovery = "  Opt in: set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it";
+        assert!(
+            compact
+                .windows(2)
+                .any(|window| window[0] == disclosure && window[1] == recovery),
             "the recovery route must belong to the configured-executable refusal:\n{text}"
         );
         assert!(
-            compact[disclosure_at].len() <= 80 && compact[disclosure_at + 1].len() <= 80,
-            "the shortest configured-executable refusal must not wrap on an 80-column terminal:\n{}",
-            compact[disclosure_at..disclosure_at + 2].join("\n")
+            disclosure.len() <= 80 && recovery.len() <= 80,
+            "the shortest configured-executable refusal must not wrap on an 80-column terminal:\n{disclosure}\n{recovery}"
         );
         assert!(
             !text.contains("- Perl preview:"),
