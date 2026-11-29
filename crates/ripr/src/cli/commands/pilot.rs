@@ -1056,7 +1056,10 @@ fn verified_corrected_pilot_command(root: &Path) -> Option<String> {
     let selected = std::fs::canonicalize(root).ok()?;
     let (corrected, _) = super::check::resolve_project_root(root).ok()??;
     let corrected = std::fs::canonicalize(corrected).ok()?;
-    if corrected == selected || !selected.starts_with(&corrected) {
+    if corrected == selected
+        || !selected.starts_with(&corrected)
+        || !corrected.join("Cargo.toml").is_file()
+    {
         return None;
     }
     let corrected = crate::agent::loop_commands::root_path_display(&corrected);

@@ -276,7 +276,8 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     );
     for text in [&narrow.stdout, &narrow.md] {
         assert!(
-            text.contains("analysis incomplete") && text.contains("producer_failure"),
+            text.to_lowercase().contains("analysis incomplete")
+                && text.contains("producer_failure"),
             "terminal and Markdown must agree that analysis is incomplete: {text}"
         );
         assert!(
@@ -404,6 +405,78 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
         rust_disabled.summary.get("analysis_status").is_none(),
         "disabling Rust must not inherit the Rust package-expansion limitation: {:#}",
         rust_disabled.summary
+    );
+    Ok(())
+}
+
+#[test]
+fn pilot_subdirectory_without_verified_cargo_ancestor_records_no_recovery_command()
+-> Result<(), String> {
+    let repo = Repo::create(NO_TEST)?;
+    repo.git(&["add", "src/lib.rs"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "commit-source"])?;
+    repo.git(&["rm", "-q", "Cargo.toml"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "remove-manifest"])?;
+    repo.write("src/lib.rs", "// changed comment without a seam\n")?;
+    assert_eq!(
+        repo.git_output(&["status", "--porcelain"])?,
+        " M src/lib.rs\n",
+        "manifestless fixture must keep exactly the changed Rust file uncommitted"
+    );
+
+    let src = repo.root.join("src");
+    let out = src.join("target/ripr/pilot");
+    let run = pilot(
+        &repo,
+        &repo.root,
+        &["--root".to_string(), repo.path(&src)],
+        None,
+        &out,
+    )?;
+    assert_eq!(
+        run.summary["analysis_status"], "incomplete",
+        "the manifestless narrow root is still incomplete: {:#}",
+        run.summary
+    );
+    assert!(
+        run.summary["analysis_scope"]["limitations"][0]["recovery_command"].is_null(),
+        "a Git ancestor without a Cargo manifest is not a verified root-correct pilot command: {:#}",
+        run.summary
+    );
+    for text in [&run.stdout, &run.md] {
+        assert!(
+            text.to_lowercase()
+                .contains("no verified ancestor-root command applies"),
+            "both human surfaces must keep the honest limitation rather than inventing a recovery: {text}"
+        );
+        assert!(
+            !text.contains("corrected root verified; rerun:"),
+            "the manifestless ancestor must not be printed as a verified corrected root: {text}"
+        );
+    }
+
+    let src_arg = repo.path(&src);
+    let status_output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.root)
+        .args(["agent", "status", "--root", &src_arg])
+        .output()
+        .map_err(|error| error.to_string())?;
+    let status_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&status_output.stdout),
+        String::from_utf8_lossy(&status_output.stderr)
+    );
+    assert!(
+        status_output.status.success(),
+        "agent status failed: {status_text}"
+    );
+    assert!(
+        status_text.contains("could not verify an ancestor-root recovery command"),
+        "agent status must carry the explicit no-verified-recovery limitation: {status_text}"
+    );
+    assert!(
+        !status_text.contains("correct_pilot_scope"),
+        "agent status must not manufacture a corrected-root step without a verified command: {status_text}"
     );
     Ok(())
 }

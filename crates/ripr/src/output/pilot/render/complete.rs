@@ -1858,20 +1858,27 @@ fn push_changed_file_limitations(
             .as_deref()
             .unwrap_or_else(|| limitation.plain_label());
         out.push_str(&terminal_safe(format!(
-            "{prefix}: analysis incomplete: {}: {detail} {}\n",
+            "{prefix}: {}: {detail} {}\n",
             limitation.kind.as_str(),
             limitation.recovery.detail
         )));
         match scope.recovery_command.as_deref() {
-            Some(command) => out.push_str(&terminal_safe(format!(
-                "{} corrected root verified; rerun: `{}`\n",
-                if markdown { "- A" } else { "  a" },
-                command
-            ))),
-            None => out.push_str(&terminal_safe(format!(
-                "{} no verified ancestor root command applies; the selected root was preserved\n",
-                if markdown { "- A" } else { "  a" }
-            ))),
+            Some(command) => {
+                let prefix = if markdown {
+                    "- Corrected"
+                } else {
+                    "  corrected"
+                };
+                out.push_str(&terminal_safe(format!(
+                    "{prefix} root verified; rerun: `{command}`\n"
+                )));
+            }
+            None => {
+                let prefix = if markdown { "- No" } else { "  no" };
+                out.push_str(&terminal_safe(format!(
+                    "{prefix} verified ancestor-root command applies; the selected root was preserved\n"
+                )));
+            }
         }
     }
     // #13340: the classification's own pass-wide failure has no path and is
