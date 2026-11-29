@@ -3689,6 +3689,25 @@ fn analyze_related_assertions(
                             .owner_callee
                             .is_some_and(|owner| bound_result_identity(test, assertion, owner)))
                     || record_field_identity
+                    // #14562 / #14701: the assertion reads the owner's record
+                    // through the field this probe sets (`q.total_cents`). That
+                    // is the changed sink, read on the changed field, so the
+                    // read carries the identity its confirmation relies on. The
+                    // kept-field rule keeps a sibling-field read masked, so a
+                    // sibling field cannot be paired with the changed one.
+                    || (!import_defeats_owner
+                        && !cross_package_defeats_owner
+                        && !match_context.owner_shadowed
+                        && record_field.is_some_and(|field| {
+                            match_context.owner_callee.is_some_and(|owner| {
+                                owner_field_value_flow(
+                                    test,
+                                    &assertion.text,
+                                    owner,
+                                    Some(field),
+                                ) == OwnerValueFlow::Reaches
+                            })
+                        }))
                     || owner_return_pin_holds(
                         &assertion_context,
                         assertion,
