@@ -1835,7 +1835,12 @@ exactly one of the two. A strict matcher (`toBe`, `toEqual`,
 `toStrictEqual`, or one that compares by identity such as `strictEqual`)
 then passes on one version and fails on the other. An expected value that
 matches neither fails on both versions and grants nothing, and neither do
-two zeros of opposite sign, which a `===` comparison accepts alike. The changed line must be a
+two zeros of opposite sign, which a `===` comparison accepts alike. One
+argument must also be exactly a literal compared with its parameter in the
+old or new line (`5` against `years >= 5`): an input off every compared
+literal (`price(150)` for `amount >= 100 ? 120 : amount` to
+`amount > 100 ? 130 : amount`) separates the versions only through a changed
+arm value and says nothing about the predicate. The changed line must be a
 one-for-one replacement of the owner's complete one-line `return`, the owner
 a synchronous, non-generator function whose return runs for every call (no
 earlier branch, return or throw) and which never reassigns a parameter.

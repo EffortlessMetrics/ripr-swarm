@@ -10,7 +10,7 @@ const NEW_LINE: &str = "  return years > 5 ? 20 : years === 5 ? 15 : 0;";
 
 fn test_source(body: &str) -> String {
     format!(
-        "import {{ expect, it }} from \"vitest\";\nimport {{ discount }} from \"../src/pricing\";\n\nit(\"discounts\", () => {{\n{body}\n}});\n"
+        "import {{ expect, it }} from \"vitest\";\nimport {{ discount }} from \"../src/pricing\";\n\nit(\"discounts\", async () => {{\n{body}\n}});\n"
     )
 }
 
@@ -128,6 +128,33 @@ fn a_weak_negated_loose_or_partial_read_witnesses_nothing() -> Result<(), String
     ] {
         assert!(!separated(label, body)?, "{label}");
     }
+    Ok(())
+}
+
+#[test]
+fn an_input_off_every_compared_literal_witnesses_nothing() -> Result<(), String> {
+    // 150 gives 120 before and 130 after, but only because an arm value
+    // changed: 150 is on the same side of 100 in both versions.
+    let old = "  return years >= 100 ? 120 : years;";
+    let new = "  return years > 100 ? 130 : years;";
+    let owner = format!("export function discount(years: number): number {{\n{new}\n}}\n");
+    assert!(!separated_with(
+        "moved condition",
+        &owner,
+        old,
+        new,
+        &test_source("  expect(discount(150)).toBe(130);"),
+        true
+    )?);
+    // The same edit read at the compared literal is witnessed.
+    assert!(separated_with(
+        "moved condition at the boundary",
+        &owner,
+        old,
+        new,
+        &test_source("  expect(discount(100)).toBe(120);"),
+        true
+    )?);
     Ok(())
 }
 

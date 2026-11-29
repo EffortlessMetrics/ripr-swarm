@@ -13,11 +13,16 @@
 //! an expected value that matches neither (`toBe(99)`) fails on both and
 //! tells nothing apart, and two zeros of opposite sign never count. That is
 //! the fact a mutant run would observe for this call, computed instead of
-//! executed.
+//! executed. The input must also sit at a comparison of the changed line:
+//! one argument is exactly a literal operand compared with its parameter
+//! (`5` against `years >= 5`). An input away from every compared literal
+//! (`price(150)` for `amount >= 100 ? 120 : amount` to
+//! `amount > 100 ? 130 : amount`) separates the versions only through a
+//! changed arm value, which tells nothing about the predicate.
 //!
 //! Everything here fails closed: an asynchronous or generator owner, a
 //! statement before the return, a reassigned parameter, a non-literal or
-//! non-scalar argument, a wrapped or partial read of the result, a negated,
+//! non-scalar argument, an input off every compared literal, a wrapped or partial read of the result, a negated,
 //! loose, partial or asymmetric matcher, a shadowed owner name, a promise
 //! modifier, a fold of the `String`, `JSON` or `Math` globals, or any
 //! expression the evaluator cannot read grants nothing.
@@ -133,6 +138,11 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
             if !arguments
                 .iter()
                 .all(|argument| is_scalar_literal(argument.trim()))
+                || !argument_at_compared_literal(
+                    [old_expression, new_expression],
+                    &owner.params,
+                    &arguments,
+                )
                 || !observes_imported_owner_result(
                     test,
                     assertion,
@@ -158,4 +168,53 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
         }
     }
     false
+}
+
+/// Whether a comparison in one of `expressions` has a parameter on one side
+/// and, on the other, exactly the literal passed for that parameter. Only the
+/// operators `===`, `!==`, `==`, `!=`, `>=`, `<=`, `>` and `<` count; an
+/// operand is the text between the operator and the nearest delimiter, so a
+/// compound operand such as `years + 1` never matches.
+fn argument_at_compared_literal(
+    expressions: [&str; 2],
+    params: &[String],
+    arguments: &[String],
+) -> bool {
+    const OPERATORS: [&str; 8] = ["===", "!==", "==", "!=", ">=", "<=", ">", "<"];
+    const DELIMITERS: &[char] = &['(', ')', '?', ':', ',', '&', '|', ';', '=', '<', '>', '!'];
+    let pairs: Vec<(&str, &str)> = params
+        .iter()
+        .zip(arguments)
+        .map(|(param, argument)| (param.trim(), argument.trim()))
+        .collect();
+    expressions.iter().any(|expression| {
+        let mut index = 0;
+        while index < expression.len() {
+            let Some(operator) = OPERATORS
+                .iter()
+                .find(|operator| expression[index..].starts_with(**operator))
+            else {
+                index += expression[index..].chars().next().map_or(1, char::len_utf8);
+                continue;
+            };
+            let before = &expression[..index];
+            let after = &expression[index + operator.len()..];
+            index += operator.len();
+            // `=>`, `>>`, `<<` and a generic `<T>` are not comparisons.
+            let previous = before.chars().next_back();
+            if matches!(previous, Some('=' | '<' | '>'))
+                || matches!(after.chars().next(), Some('<' | '>'))
+            {
+                continue;
+            }
+            let left = before.rsplit(DELIMITERS).next().unwrap_or_default().trim();
+            let right = after.split(DELIMITERS).next().unwrap_or_default().trim();
+            if pairs.iter().any(|(param, argument)| {
+                (left == *param && right == *argument) || (left == *argument && right == *param)
+            }) {
+                return true;
+            }
+        }
+        false
+    })
 }

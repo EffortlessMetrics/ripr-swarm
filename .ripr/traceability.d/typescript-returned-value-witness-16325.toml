@@ -5,6 +5,8 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::inputs_on_which_both_versions_agree_witness_nothing",
   "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::a_weak_negated_loose_or_partial_read_witnesses_nothing",
   "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::an_owner_the_return_may_not_decide_witnesses_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::an_input_off_every_compared_literal_witnesses_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::a_sign_only_change_or_a_global_fold_witnesses_nothing",
   "fixtures/typescript_vitest_ternary_boundary_whole_call",
   "fixtures/typescript_vitest_ternary_boundary_off_input",
 ]
