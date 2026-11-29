@@ -2162,3 +2162,22 @@ Updated:
 - `expected/calibrated-gate/calibrated-high-confidence-new-gap/gate-decision.json`
 - `expected/calibrated-gate/calibration-disagreement/gate-decision.json`
 - `expected/calibrated-gate/visible-only-advisory/gate-decision.json`
+
+## Pending — boundary_gap (47)
+
+Reason:
+RIPR-SPEC-0068 #16016: the gate adoption expectations record a content hash
+of the PR-guidance input, and the re-pinned PR-guidance digest moved it. The
+six expectations re-pin that hash; every gate decision, count and status is
+unchanged, and the rendered Markdown is byte-identical.
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/gate-adoption/acknowledged/gate-decision.json`
+- `expected/gate-adoption/baseline-aware/gate-decision.json`
+- `expected/gate-adoption/baseline-new-gap/gate-decision.json`
+- `expected/gate-adoption/calibrated-gate/gate-decision.json`
+- `expected/gate-adoption/missing-baseline-config/gate-decision.json`
+- `expected/gate-adoption/visible-only/gate-decision.json`
