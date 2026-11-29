@@ -76,13 +76,16 @@ enum TailPath {
     Constant,
     /// #14815: `-x` replaced by `x`.
     Unary,
+    /// #13037 review: `x + 1` replaced by `x`, the bare-name tail sink. Not
+    /// a column of [`check`]; read by its own test below.
+    Bare,
 }
 
 impl TailPath {
     fn signature(self) -> &'static str {
         match self {
             Self::Constant => "pub fn ready() -> bool {",
-            Self::Unary => "pub fn ready(x: i32) -> i32 {",
+            Self::Unary | Self::Bare => "pub fn ready(x: i32) -> i32 {",
         }
     }
 
@@ -90,13 +93,14 @@ impl TailPath {
         match self {
             Self::Constant => "true",
             Self::Unary => "-x",
+            Self::Bare => "x + 1",
         }
     }
 
     fn new_tail(self) -> &'static str {
         match self {
             Self::Constant => "false",
-            Self::Unary => "x",
+            Self::Unary | Self::Bare => "x",
         }
     }
 
@@ -104,7 +108,7 @@ impl TailPath {
     fn pin_of(self, callee: &str) -> String {
         match self {
             Self::Constant => format!("assert_eq!({callee}(), false);"),
-            Self::Unary => format!("assert_eq!({callee}(5), 5);"),
+            Self::Unary | Self::Bare => format!("assert_eq!({callee}(5), 5);"),
         }
     }
 
@@ -375,6 +379,36 @@ fn gated_shapes_outside_mod_declarations_read_propagation_unknown() -> Result<()
         gap("cfg_use", real(format!("mod real;\n#[cfg(not(test))]\npub use real::ready;\n{STAND_IN}"))),
         gap("macro_mod_decl", real(format!("{DECLARE}declare!(real);\n#[cfg(not(test))]\npub use real::ready;\n{STAND_IN}"))),
     })
+}
+
+/// #13037 review: the bare-name tail sink (`x + 1` to `x`) reads only the
+/// new-side owner, so it asks the shared gate decision too. Each #14952 gated
+/// shape, and a `cfg` on the owner itself, reads `propagation_unknown`
+/// without propagation credit; the ungated direct import keeps its credit.
+#[test]
+fn the_bare_name_tail_sink_reads_the_same_gates() -> Result<(), String> {
+    let gated = rows! {
+        gap("inc_cfg", real(format!("#[cfg(not(test))]\ninclude!(\"real.rs\");\n{STAND_IN}"))),
+        gap("cfg_use", real(format!("mod real;\n#[cfg(not(test))]\npub use real::ready;\n{STAND_IN}"))),
+        gap("macro_mod_decl", real(format!("{DECLARE}declare!(real);\n#[cfg(not(test))]\npub use real::ready;\n{STAND_IN}"))),
+        gap("cfg_mod", real(format!("#[cfg(not(test))]\nmod real;\n#[cfg(not(test))]\npub use real::ready;\n{STAND_IN}"))),
+    };
+    let mut wrong = Vec::new();
+    for row in &gated {
+        let (class, finding) = (row.run)(TailPath::Bare)?;
+        if class != PU || finding.ripr.propagate.state == StageState::Yes {
+            wrong.push(format!(
+                "{}: {class:?} {:?}",
+                row.name, finding.ripr.propagate
+            ));
+        }
+    }
+    let (class, finding) = lib("src/real.rs", "mod real;\n", DIRECT, none)(TailPath::Bare)?;
+    if class != E || finding.ripr.propagate.state != StageState::Yes {
+        wrong.push(format!("pos_plain: {class:?} {:?}", finding.ripr.propagate));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
 }
 
 /// #14952 controls (`pos_plain`, `pos_unrelated_mod`,

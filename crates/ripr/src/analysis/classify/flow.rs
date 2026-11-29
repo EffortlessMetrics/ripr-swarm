@@ -542,12 +542,34 @@ fn return_value_sink(
     owner_fn: Option<&FunctionSummary>,
     owner: Option<SymbolId>,
 ) -> FlowSinkFact {
+    return_value_reading(probe, owner_fn, owner).0
+}
+
+/// #13037 review: whether the return sink of `probe` is the bare-name tail
+/// reading. That reading sees only the new-side owner, so the classifier
+/// asks the shared owner's gate decision
+/// ([`crate::analysis::diff::owner_may_be_swapped`], #15104) for these
+/// probes, as it does for the legacy constant-tail edge: a `cfg` twin the
+/// tests run instead would otherwise be credited through this owner's tail.
+pub(in crate::analysis) fn returns_bare_name_tail(probe: &Probe, owner: &FunctionSummary) -> bool {
+    probe.family == ProbeFamily::ReturnValue && return_value_reading(probe, Some(owner), None).1
+}
+
+/// The return sink, and whether the bare-name tail rule produced it.
+fn return_value_reading(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    owner: Option<SymbolId>,
+) -> (FlowSinkFact, bool) {
     if constructs_result_error(&probe.expression) {
-        return flow_sink(
-            FlowSinkKind::ErrorVariant,
-            result_error_text(&probe.expression),
-            probe.location.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::ErrorVariant,
+                result_error_text(&probe.expression),
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
     if let Some(return_fact) = nearest_return(owner_fn, probe.location.line) {
@@ -557,18 +579,24 @@ fn return_value_sink(
         if return_fact.line == probe.location.line
             && inline_tail_if_has_arm(&return_fact.text, &probe.expression)
         {
-            return flow_sink(
-                FlowSinkKind::ReturnValue,
-                return_sink_text(&probe.expression),
-                probe.location.line,
-                owner,
+            return (
+                flow_sink(
+                    FlowSinkKind::ReturnValue,
+                    return_sink_text(&probe.expression),
+                    probe.location.line,
+                    owner,
+                ),
+                false,
             );
         }
-        return flow_sink(
-            FlowSinkKind::ReturnValue,
-            return_sink_text(&return_fact.text),
-            return_fact.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&return_fact.text),
+                return_fact.line,
+                owner,
+            ),
+            false,
         );
     }
     // RIPR-SPEC-0360: a zero-initialized accumulator the owner returns as its
@@ -578,11 +606,14 @@ fn return_value_sink(
         && let Some(accumulator) =
             crate::analysis::syntax::loop_accumulator::loop_accumulator_at(&function.body, offset)
     {
-        return flow_sink(
-            FlowSinkKind::ReturnValue,
-            return_sink_text(&accumulator.local),
-            probe.location.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&accumulator.local),
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
     if !is_obvious_return_expression(&probe.expression) {
@@ -595,20 +626,39 @@ fn return_value_sink(
             && owner_fn
                 .is_some_and(|function| compares_one_parameter_to_items(&tail.text, function))
         {
-            return flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner);
+            return (
+                flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner),
+                false,
+            );
         }
-        return flow_sink(
-            FlowSinkKind::Unknown,
-            "unknown sink",
-            probe.location.line,
-            owner,
+        // #13037: a bare name the owner returns as its tail (`amount` in the
+        // `else` of the tail `if`, `out` ending a method) is the returned
+        // value itself, so the change reaches the return. Only the sink
+        // moves: whether a test pins that branch stays with the readers.
+        if let Some(tail) = bare_name_returned_tail(probe, owner_fn) {
+            return (
+                flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner),
+                true,
+            );
+        }
+        return (
+            flow_sink(
+                FlowSinkKind::Unknown,
+                "unknown sink",
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
-    flow_sink(
-        FlowSinkKind::ReturnValue,
-        return_sink_text(&probe.expression),
-        probe.location.line,
-        owner,
+    (
+        flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&probe.expression),
+            probe.location.line,
+            owner,
+        ),
+        false,
     )
 }
 
@@ -998,6 +1048,234 @@ fn predicate_as_owner_tail(
         line,
         text: expression,
     })
+}
+
+/// #13037: the probe as a bare name in a position whose value the owner
+/// returns: the body's tail, or, recursively, the tail of a plain block or of
+/// either branch of an `if` in such a position. Fails closed unless the owner
+/// declares a non-unit return type, the probe (before and after the edit) is
+/// one snake_case identifier with syntactic binding evidence at its own
+/// position (a parameter, or a preceding `let` in an enclosing block; see
+/// [`owner_binding_visible_at`]), and its line holds that identifier once, at
+/// a returned position. This withholds the item-like spellings and ambiguous
+/// patterns it can see; it is not name resolution. `self`, paths, generics,
+/// labelled or `async`/`unsafe` blocks, `match` arms, loops and closures add
+/// no sink here.
+fn bare_name_returned_tail(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+) -> Option<LocalTextFact> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasName},
+    };
+
+    fn returned_names(expr: ast::Expr, out: &mut Vec<ast::PathExpr>) {
+        match expr {
+            ast::Expr::PathExpr(path) => out.push(path),
+            ast::Expr::ParenExpr(paren) => {
+                if let Some(inner) = paren.expr() {
+                    returned_names(inner, out);
+                }
+            }
+            ast::Expr::BlockExpr(block) => {
+                if block.modifier().is_none()
+                    && let Some(tail) = block.tail_expr()
+                {
+                    returned_names(tail, out);
+                }
+            }
+            ast::Expr::IfExpr(if_expr) => {
+                if let Some(tail) = if_expr.then_branch().and_then(|block| block.tail_expr()) {
+                    returned_names(tail, out);
+                }
+                match if_expr.else_branch() {
+                    Some(ast::ElseBranch::Block(block)) => {
+                        returned_names(ast::Expr::BlockExpr(block), out);
+                    }
+                    Some(ast::ElseBranch::IfExpr(nested)) => {
+                        returned_names(ast::Expr::IfExpr(nested), out);
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let owner = owner_fn?;
+    if probe.owner.as_ref() != Some(&owner.id) || !probe.location.file.ends_with(&owner.file) {
+        return None;
+    }
+    let code = |text: &str| {
+        crate::analysis::language::mask_rust_comments_and_strings(text)
+            .trim()
+            .trim_end_matches(',')
+            .trim()
+            .to_string()
+    };
+    let name = code(&probe.expression);
+    // Syntax alone cannot tell a binding from a path pattern: `let Fallback
+    // = x;` is a unit-struct pattern when `struct Fallback;` is in scope, and
+    // `let LIMIT = x else { .. };` a constant pattern. So the name must be
+    // spelled as a binding (snake_case), the casing Rust's lints expect of a
+    // local and not of a constant, static, unit struct or variant. This is a
+    // spelling heuristic, not name resolution; it only admits the return
+    // sink, and credit still needs the reached-tail pin (#16162 review).
+    let is_identifier = name
+        .chars()
+        .next()
+        .is_some_and(|ch| ch == '_' || ch.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|ch| ch == '_' || ch.is_ascii_lowercase() || ch.is_ascii_digit())
+        && !matches!(name.as_str(), "_" | "self" | "true" | "false");
+    if !is_identifier || probe.after.as_deref().map(code).as_deref() != Some(name.as_str()) {
+        return None;
+    }
+    // A prefix `-`/`!` deleted from the same name (`-x` to `x`) is the
+    // #14815 unary-tail reading's shape: it admits the sink only after it
+    // establishes the base-side owner from the diff, refusing a `cfg`-gated
+    // base (#14952). Leave that shape to it rather than admit the sink here
+    // without that check (#16162 hosted base_owner_cfg_gates).
+    if probe.before.as_deref().map(code).is_some_and(|before| {
+        before
+            .strip_prefix(['-', '!'])
+            .is_some_and(|operand| operand.trim() == name)
+    }) {
+        return None;
+    }
+    let parse = parse_clean_source_file(&owner.body)?;
+    let tree = parse.tree();
+    let mut items = tree.syntax().children().filter_map(ast::Item::cast);
+    let Some(ast::Item::Fn(function)) = items.next() else {
+        return None;
+    };
+    if items.next().is_some()
+        || function.name()?.text() != owner.name
+        || code(&function.ret_type()?.ty()?.syntax().text().to_string()) == "()"
+    {
+        return None;
+    }
+    let body = function.body()?;
+    let line_of = |node: &ra_ap_syntax::SyntaxNode| {
+        let start = usize::from(node.text_range().start());
+        owner
+            .body
+            .get(..start)
+            .map(|before| owner.start_line + before.bytes().filter(|byte| *byte == b'\n').count())
+    };
+    let mut returned = Vec::new();
+    returned_names(body.tail_expr()?, &mut returned);
+    let mut at_probe = returned.iter().filter(|path| {
+        line_of(path.syntax()) == Some(probe.location.line)
+            && path.path().is_some_and(|path| {
+                path.qualifier().is_none()
+                    // The segment's whole text is the name: no generics.
+                    && path
+                        .segment()
+                        .is_some_and(|segment| segment.syntax().text() == name.as_str())
+            })
+    });
+    let found = at_probe.next()?;
+    if at_probe.next().is_some() {
+        return None;
+    }
+    if !owner_binding_visible_at(&function, &body, found.syntax(), &name)? {
+        return None;
+    }
+    let offset = probe.location.line.checked_sub(owner.start_line)?;
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
+    let line = masked.lines().nth(offset)?;
+    if identifiers(line)
+        .filter(|(word, _, _)| *word == name)
+        .count()
+        != 1
+    {
+        return None;
+    }
+    Some(LocalTextFact {
+        line: line_of(found.syntax())?,
+        text: name,
+    })
+}
+
+/// Whether `name` at `at` resolves to a binding the owner introduces: a
+/// `let` in a block enclosing `at` that precedes it, or else a parameter.
+/// `None` when an item declared in an enclosing block mentions the name (a
+/// `use`, `const` or `static` there may be what the name resolves to), or
+/// when a preceding `let .. else` names it (a refutable pattern, where a
+/// bare name may be a constant pattern), so the reader declines rather than
+/// guess (#16162 review). An initializer-less `let name;` declines too. A
+/// `let` in a
+/// disjoint scope, such as the other branch of an `if`, does not count.
+fn owner_binding_visible_at(
+    function: &ra_ap_syntax::ast::Fn,
+    body: &ra_ap_syntax::ast::BlockExpr,
+    at: &ra_ap_syntax::SyntaxNode,
+    name: &str,
+) -> Option<bool> {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasName},
+    };
+
+    let binds_name = |pat: Option<ast::Pat>| {
+        pat.is_some_and(|pat| {
+            std::iter::once(pat.syntax().clone())
+                .chain(pat.syntax().descendants())
+                .filter_map(ast::IdentPat::cast)
+                .any(|ident| ident.name().is_some_and(|bound| bound.text() == name))
+        })
+    };
+    let at_start = at.text_range().start();
+    let mut local = false;
+    for ancestor in at.ancestors() {
+        if let Some(statements) = ast::StmtList::cast(ancestor.clone()) {
+            for statement in statements.statements() {
+                match statement {
+                    ast::Stmt::Item(item) => {
+                        if identifiers(&item.syntax().text().to_string())
+                            .any(|(word, _, _)| word == name)
+                        {
+                            return None;
+                        }
+                    }
+                    ast::Stmt::LetStmt(binding) => {
+                        if binding.syntax().text_range().end() > at_start
+                            || !binds_name(binding.pat())
+                        {
+                            continue;
+                        }
+                        // A `let .. else` pattern is refutable, so a bare name
+                        // in it may be a constant pattern rather than a new
+                        // binding; syntax alone cannot tell, so decline.
+                        if binding.let_else().is_some() {
+                            return None;
+                        }
+                        // A deferred `let name;` is assigned later, and the
+                        // reveal-side owner-binding facts skip it, so the
+                        // same-named test-local refusal could not hold for it;
+                        // decline rather than credit it (#16162 review).
+                        binding.initializer()?;
+                        local = true;
+                    }
+                    ast::Stmt::ExprStmt(_) => {}
+                }
+            }
+        }
+        if &ancestor == body.syntax() {
+            break;
+        }
+    }
+    Some(
+        local
+            || function
+                .param_list()?
+                .params()
+                .any(|param| binds_name(param.pat())),
+    )
 }
 
 /// The branch value of a tail `if` whose branches are written inline on the
