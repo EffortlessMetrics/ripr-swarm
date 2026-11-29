@@ -1870,6 +1870,27 @@ impl ClassifiedProbeEvidence {
                 value_observer_identity: &|test, assertion| {
                     context.workspace_complete
                         && pin_syntax.admits(test, assertion, context.index)
+                        // RIPR-SPEC-0228 (#14407): when the changed expression is a
+                        // field assignment, the owner must not leave that field
+                        // ambiguous. An owner that writes the same field twice
+                        // leaves the asserted value undetermined once the changed
+                        // write is deleted, so this observer cannot claim the
+                        // field's value. A body that writes the field once, or
+                        // builds the value another way, is determinate.
+                        && (!matches!(context.probe.family, ProbeFamily::FieldConstruction)
+                            || !context.owner_fn.is_some_and(|owner| {
+                                crate::analysis::classify::assigned_field_of(
+                                    owner,
+                                    &context.probe,
+                                    context.index,
+                                )
+                                .as_deref()
+                                .is_some_and(|path| {
+                                    crate::analysis::classify::owner_writes_field_more_than_once(
+                                        &owner.body, path,
+                                    )
+                                })
+                            }))
                         && if crate::analysis::classify::assertion_observes_named_add_result(
                             context, test, assertion, pin_syntax,
                         ) {

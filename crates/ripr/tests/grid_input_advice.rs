@@ -71,12 +71,15 @@ fn unmapped_field_inputs_do_not_promise_literal_resolution() -> Result<(), Strin
                 "{summary}"
             );
             assert!(summary.contains("required value mapping"), "{summary}");
-            assert!(
-                finding["recommended_next_step"]
-                    .as_str()
-                    .ok_or("next step missing")?
-                    .contains("Static classification may remain unknown.")
-            );
+            // The unknown-class hedge is part of this advice's contract, but
+            // its exact wording belongs to the next-step authority (the hedge
+            // was shortened upstream). Assert the meaning-bearing part the way
+            // the classifier's own next-step tests do.
+            let next_step = finding["recommended_next_step"]
+                .as_str()
+                .ok_or("next step missing")?;
+            assert!(next_step.contains("old and new code"), "{next_step}");
+            assert!(next_step.contains("may remain unknown"), "{next_step}");
         }
     }
     Ok(())

@@ -29,10 +29,6 @@ case = "bytesize-format-unit-first-run"
 reason = "Tests discriminate the change but ripr abstains because the related test passes a call result or computed argument ripr does not evaluate (#12775; parent #12766). Delete this entry when the row credits."
 
 [[entry]]
-case = "cell-0005-wrapper-field-binding"
-reason = "Reviewed bounded missed credit (#7490; RIPR-SPEC-0005): the native tests fail for the listed runtime mutants, but no static credit is claimed for an arithmetic wrapper under an unsealed overflow configuration. Both 30 and 3904515754 map to 33 through wrapping u32 x + x / 10; checked addition instead rejects the latter. This retains one real wrapped-result usefulness loss, not a faulty-test claim or transparent-forwarder identity. Delete this entry when the full case gains authenticated profile/value-transfer authority or an independent discriminator, preserving constant-wrapper, shadow and overwrite refusals."
-
-[[entry]]
 case = "cell-0096-drop-of-stored-result"
 reason = "Tests discriminate the change but ripr abstains because propagation is not established: the owner is reached through a caller that does not forward its result, or the flow is not syntactically obvious (#12773; parent #12766). Delete this entry when the row credits."
 
@@ -91,10 +87,6 @@ reason = "Tests discriminate the change but ripr abstains because the changed sy
 [[entry]]
 case = "hex-decode-slice-odd"
 reason = "Tests discriminate the change but ripr abstains because the boundary operand is a local or computed value ripr cannot map to the related test input (#12771; parent #12766). Delete this entry when the row credits."
-
-[[entry]]
-case = "hex-from-hex-odd-variant"
-reason = "Reviewed bounded missed credit (#7490; RIPR-SPEC-0240): retained runtime truth remains discriminated, but the static request does not authenticate package/target/features or the exact Self::Error/question-mark return site. Source presence therefore does not establish execution of the exact OddLength assertion. Accept only this one-row loss of static credit, not generic feature or error-sink support. Delete the entry after both execution/configuration and exact sink identity are established on the full case with uncalled, shadow, variant and cache refusals preserved."
 
 [[entry]]
 case = "idiom-result-test-sum-accumulate"

@@ -6525,10 +6525,16 @@ pub(in crate::analysis) fn owner_writes_field_only_at_probe(body: &str, path: &s
     if path.is_empty() || path.contains('.') {
         return false;
     }
+    matches!(owner_self_field_mentions(body, path), Some(1))
+}
+
+/// #14407: how many times the owner's body names the written field `path`
+/// through `self`, or `None` when the body uses `self` in a way that may write
+/// the field (a method call, a bare `self`, a field access that is not a plain
+/// name).
+fn owner_self_field_mentions(body: &str, path: &str) -> Option<usize> {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let Some(open) = masked.find('{') else {
-        return false;
-    };
+    let open = masked.find('{')?;
     let block = &masked[open..];
     let mut field_mentions = 0usize;
     let plain = super::owner_pin::whole_word_offsets(block, "self")
@@ -6551,7 +6557,63 @@ pub(in crate::analysis) fn owner_writes_field_only_at_probe(body: &str, path: &s
             }
             true
         });
-    plain && field_mentions == 1
+    plain.then_some(field_mentions)
+}
+
+/// #14407: how many times the owner's body *writes* the field `path` through
+/// `self`, or `None` when the body uses `self` in a way that may write the
+/// field. A mention that only reads the field is not a write: the rewrite of
+/// `self.balance += amount` as `self.balance = self.balance + amount` names
+/// the field twice and writes it once.
+fn owner_self_field_writes(body: &str, path: &str) -> Option<usize> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(body);
+    let open = masked.find('{')?;
+    let block = &masked[open..];
+    let mut writes = 0usize;
+    let plain = super::owner_pin::whole_word_offsets(block, "self")
+        .into_iter()
+        .all(|offset| {
+            let Some(rest) = block[offset + "self".len()..].strip_prefix('.') else {
+                return false;
+            };
+            // `self.r#n` is the field `n`.
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
+            let field_len = rest
+                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .unwrap_or(rest.len());
+            let (field, after) = rest.split_at(field_len);
+            if field.is_empty() || after.trim_start().starts_with(['(', ':', '!']) {
+                return false;
+            }
+            if field == path && assigns_field(after.trim_start()) {
+                writes += 1;
+            }
+            true
+        });
+    plain.then_some(writes)
+}
+
+/// Whether the text that follows a field name assigns to it. A comparison
+/// (`==`, `<=`, ...) and a plain read do not.
+fn assigns_field(after: &str) -> bool {
+    if after.starts_with('=') && !after.starts_with("==") {
+        return true;
+    }
+    const COMPOUND: [&str; 10] = ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
+    COMPOUND.iter().any(|operator| after.starts_with(operator))
+}
+
+/// #14407: whether the owner's body writes the field `path` through `self`
+/// more than once. An earlier write of the same field leaves the asserted
+/// value undetermined once the changed write is deleted, so a reader of that
+/// field cannot claim the owner's value. A body that writes the field once
+/// (the changed write), or builds the value another way (a struct literal
+/// does), leaves it determinate.
+pub(in crate::analysis) fn owner_writes_field_more_than_once(body: &str, path: &str) -> bool {
+    if path.is_empty() || path.contains('.') {
+        return false;
+    }
+    matches!(owner_self_field_writes(body, path), Some(writes) if writes > 1)
 }
 
 /// #14407: whether every whole-word mention of `binding` in masked `text` is
