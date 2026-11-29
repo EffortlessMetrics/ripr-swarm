@@ -154,6 +154,12 @@ pub(super) fn missing(
     };
 
     if unresolved {
+        // An unresolved aggregate withholds the direct reading. It does not
+        // erase a pairing the seam path's own authority established from the
+        // activation rows it did resolve, so that reading decides first.
+        if super::boundary_oracle_paired(seam, owner, tests, index, syntax, boolean_pin.as_ref()) {
+            return false;
+        }
         return !chain.as_ref().is_some_and(|chain| {
             has_wrapper_boundary_oracle_pairing(
                 owner,
@@ -172,14 +178,15 @@ pub(super) fn missing(
         });
     }
 
-    !has_same_test_boundary_oracle_pairing(
+    let admitted = |test: &TestSummary, assertion: &crate::analysis::rust_index::OracleFact| {
+        syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, index)
+    };
+    let direct = has_same_test_boundary_oracle_pairing(
         &probe,
         Some(owner),
         tests,
         &direct_activation,
-        &|test, assertion| {
-            syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, index)
-        },
+        &admitted,
         &|test, assertion| {
             boolean_pin
                 .as_ref()
@@ -193,5 +200,34 @@ pub(super) fn missing(
             entry_loan: &loan,
         }),
         index,
-    )
+    );
+    // The discriminate stage already applied the seam path's own pairing
+    // authority before calling this path. A second, narrower reading of the
+    // same fact must not downgrade a pairing that authority established;
+    // this path only adds the wrapper and returned-value readings.
+    let seam_paired =
+        super::boundary_oracle_paired(seam, owner, tests, index, syntax, boolean_pin.as_ref());
+    if direct || seam_paired {
+        return false;
+    }
+    // #15664: a test-local asserting helper can receive the owner's result
+    // as a value, and the helper's own comparison observes the value it was
+    // handed. The same authority the discriminate stage uses must decide
+    // here, or one path reads a pairing as established while this one reads
+    // it as missing.
+    if direct_activation.missing_discriminators.is_empty()
+        && tests.iter().any(|test| {
+            super::helper_argument_boundary_pairing(
+                &probe,
+                owner,
+                *test,
+                &direct_activation,
+                index,
+                &admitted,
+            )
+        })
+    {
+        return false;
+    }
+    true
 }

@@ -1636,9 +1636,15 @@ fn given_strict_boundary_seam_when_tests_skip_equal_value_then_grip_names_missin
 /// used to read only the line's first call, name `11 (equality boundary)`
 /// missing, and send a weak-grip gap to the gate. The negatives keep the
 /// expansion bounded: a line without the boundary input still names it, a
-/// boundary call no assertion observes directly (`!ok(11)`, `let _ =
-/// ok(11)`) lends no input, and neither does a same-line call that resolves
-/// to a rival module's `ok`.
+/// discarded call (`let _ = ok(11)`) lends no input, and neither does a
+/// same-line call that resolves to a rival module's `ok`.
+///
+/// A negated call is read the way the probe path reads it (#13373): the
+/// negation observes the boundary only when it is proved value-preserving
+/// (the owner returns a primitive `bool`, `bool` is not shadowed, and `Not`
+/// is the builtin operator). `!ok(11)` therefore observes the boundary and
+/// check and the gate agree on it; an unproved negation, a masked result and
+/// a nested result still lend no input.
 #[test]
 fn given_two_owner_calls_on_one_test_line_when_second_hits_boundary_then_seam_reads_it()
 -> Result<(), String> {
@@ -1658,7 +1664,7 @@ fn given_two_owner_calls_on_one_test_line_when_second_hits_boundary_then_seam_re
         ),
         (
             "#[test]\nfn b() { assert_eq!(ok(12), true); assert_eq!(!ok(11), true); }\n",
-            true,
+            false,
         ),
         (
             "#[test]\nfn b() { assert_eq!(ok(12), true); let _ = ok(11); }\n",

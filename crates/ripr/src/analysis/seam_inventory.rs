@@ -8009,23 +8009,14 @@ pub fn classify(amount: i32, service: &mut Service) -> Result<Quote, Error> {
         list_entries(&dir)
     }
 
-    fn list_compact_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
+    /// Count the authoritative compact-family entries under the workspace.
+    /// A completed compact generation may be monolithic (one file in the
+    /// plain layer) or windowed (one manifest per key in the sharded layer),
+    /// so both layers are counted the way the reader counts them.
+    pub(crate) fn list_compact_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
         // A completed compact generation may be monolithic or windowed.
         // Count authoritative entries, not the number of staged shard files.
-        let mut entries = Vec::new();
-        for (dir, sharded) in RepoSeamFactCache::at_compact_classified(root).entry_dirs() {
-            for entry in list_entries(&dir)? {
-                if sharded {
-                    let manifest = entry.join("manifest.json");
-                    if manifest.is_file() {
-                        entries.push(manifest);
-                    }
-                } else {
-                    entries.push(entry);
-                }
-            }
-        }
-        Ok(entries)
+        RepoSeamFactCache::at_compact_classified(root).stored_entry_paths()
     }
 
     fn list_entries(dir: &Path) -> Result<Vec<PathBuf>, String> {

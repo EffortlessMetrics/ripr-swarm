@@ -1,0 +1,24 @@
+<!-- section: Fixed -->
+- `ripr check` and the repo-gap gate now agree on a predicate's equality
+  boundary when a test observes it through a helper, and when the seam's
+  own pairing authority has already established the pairing. The
+  history-preserving public import added a second, narrower reading of the
+  same fact, so a pairing the discriminate stage had established was
+  downgraded again to `same_test_pairing_missing` (#16016).
+- The repo-seam path no longer keeps a second, chain-blind reading of "is a
+  boundary oracle paired with the owner's boundary call?". Both of its
+  refusals now read one chain-aware authority, so a wrapper that forwards
+  the owner's result is read as paired instead of missing. The pairing
+  refusal is a cross-check on a seam whose boundary activation is fully
+  established: when the activation still misses a discriminator, that gap
+  stays a missing discriminator instead of being replaced by a vaguer
+  `same_test_pairing_missing` story (#16016).
+- A widened (repair) seam-limit run no longer fails its compact prefill with
+  "workspace cache inputs changed during compact prefill". The prefill
+  compared the published repair key against the base key, which differ only
+  in the encoded effective limit, and the compact family was therefore never
+  published (#16016).
+- A negated owner call now observes a predicate's equality boundary when the
+  negation is proved value-preserving, matching the probe path the public
+  import introduced (#13373). An unproved negation, a masked result and a
+  nested result still lend no input, and `check` and the gate agree (#14487).

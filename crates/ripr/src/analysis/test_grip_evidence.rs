@@ -1332,6 +1332,7 @@ fn evidence_for_seam_with_context<'a>(
         &credited,
         owner_fn,
         context.index,
+        context,
         pin_syntax,
         activate.state == StageState::Yes && missing_discriminators.is_empty(),
     );
@@ -1343,6 +1344,12 @@ fn evidence_for_seam_with_context<'a>(
         SeamKind::PredicateBoundary | SeamKind::ReturnValue
     ) && activate.state == StageState::Yes
         && discriminate.state == StageState::Yes
+        // The pairing refusal is a cross-check on a seam whose boundary
+        // activation is fully established. When the activation still misses a
+        // discriminator, that gap is already visible and is reported as a
+        // missing discriminator; a second, narrower pairing story would
+        // replace it with a vaguer one.
+        && missing_discriminators.is_empty()
         && boundary_oracle_pairing::missing(seam, owner_fn, &credited, context, pin_syntax)
     {
         discriminate = StageEvidence::new(
@@ -3287,6 +3294,7 @@ pub(crate) fn compact_evidence_for_seam(
         &credited,
         owner_fn,
         context.index,
+        context,
         pin_syntax,
         activate.state == StageState::Yes && missing_discriminators.is_empty(),
     );
@@ -3298,6 +3306,12 @@ pub(crate) fn compact_evidence_for_seam(
         SeamKind::PredicateBoundary | SeamKind::ReturnValue
     ) && activate.state == StageState::Yes
         && discriminate.state == StageState::Yes
+        // The pairing refusal is a cross-check on a seam whose boundary
+        // activation is fully established. When the activation still misses a
+        // discriminator, that gap is already visible and is reported as a
+        // missing discriminator; a second, narrower pairing story would
+        // replace it with a vaguer one.
+        && missing_discriminators.is_empty()
         && boundary_oracle_pairing::missing(seam, owner_fn, &credited, context, pin_syntax)
     {
         discriminate = StageEvidence::new(
@@ -5760,6 +5774,7 @@ fn discriminate_evidence(
     related: &[&TestSummary],
     owner_fn: Option<&FunctionSummary>,
     index: &RustIndex,
+    context: &CompactGripContext<'_>,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
     boundary_activated: bool,
 ) -> StageEvidence {
@@ -5866,14 +5881,11 @@ fn discriminate_evidence(
         && related
             .iter()
             .any(|test| test.body_calls().any(|call| call.name == owner.name))
-        && !boundary_oracle_paired(
-            seam,
-            owner,
-            related,
-            index,
-            pin_syntax,
-            boolean_pin.as_ref(),
-        )
+        // One pairing authority for the repo-seam path: the same chain-aware
+        // reading the compact path uses. The seam path's own per-test reading
+        // is one of that authority's inputs, so this refusal can only fire
+        // when no reading establishes the pairing.
+        && boundary_oracle_pairing::missing(seam, Some(owner), related, context, pin_syntax)
     {
         return StageEvidence::new(
             StageState::Weak,
@@ -5906,6 +5918,50 @@ fn discriminate_evidence(
         summary.push_str(&contradictions.join("; "));
     }
     StageEvidence::new(state, Confidence::Medium, summary)
+}
+
+/// The helper-argument pairing authority (#15664). A test-local asserting
+/// helper can receive the owner's result as a value; the helper's own
+/// comparison observes the value it was handed, so that pairing counts even
+/// when the owner's call is not a whole compared operand of the assertion.
+/// Every caller that decides whether a boundary oracle is paired shares this
+/// one authority, so a path cannot read as paired in one and missing in
+/// another.
+fn helper_argument_boundary_pairing(
+    probe: &crate::domain::Probe,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    activation: &crate::value_origins::LocatedActivationEvidence,
+    index: &RustIndex,
+    admitted: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+) -> bool {
+    test.assertions.iter().any(|oracle| {
+        // Test-local assertion transfer has already checked callback
+        // execution. Keep its credit when the call result is passed
+        // to the helper that supplied this test's exact assertion.
+        !(test.start_line..=test.end_line).contains(&oracle.line)
+            && super::classify::assertion_is_discriminating(oracle)
+            && admitted(test, oracle)
+            && rust_index::find_owner_function(index, &test.file, oracle.line).is_some_and(
+                |helper| {
+                    super::classify::test_helper_call_arguments(test, &helper.name, index)
+                        .into_iter()
+                        .any(|(call, arguments)| {
+                            compared_helper_arguments(helper, oracle, &arguments).any(|arg| {
+                                super::classify::helper_argument_is_boundary_call(
+                                    probe,
+                                    owner,
+                                    test,
+                                    arg,
+                                    &call,
+                                    activation,
+                                    index,
+                                )
+                            })
+                        })
+                },
+            )
+    })
 }
 
 /// Judge each test's oracle against its own activation rows. An exact check
@@ -5951,35 +6007,14 @@ fn boundary_oracle_paired(
             index,
         ) || (activation.unresolved_boundary.is_none()
             && activation.activation.missing_discriminators.is_empty()
-            && test.assertions.iter().any(|oracle| {
-                // Test-local assertion transfer has already checked callback
-                // execution. Keep its credit when the call result is passed
-                // to the helper that supplied this test's exact assertion.
-                !(test.start_line..=test.end_line).contains(&oracle.line)
-                    && super::classify::assertion_is_discriminating(oracle)
-                    && admitted(test, oracle)
-                    && rust_index::find_owner_function(index, &test.file, oracle.line).is_some_and(
-                        |helper| {
-                            super::classify::test_helper_call_arguments(test, &helper.name, index)
-                                .into_iter()
-                                .any(|(call, arguments)| {
-                                    compared_helper_arguments(helper, oracle, &arguments).any(
-                                        |arg| {
-                                            super::classify::helper_argument_is_boundary_call(
-                                                &probe,
-                                                owner,
-                                                test,
-                                                arg,
-                                                &call,
-                                                &activation.activation,
-                                                index,
-                                            )
-                                        },
-                                    )
-                                })
-                        },
-                    )
-            }))
+            && helper_argument_boundary_pairing(
+                &probe,
+                owner,
+                *test,
+                &activation.activation,
+                index,
+                &admitted,
+            ))
     })
 }
 

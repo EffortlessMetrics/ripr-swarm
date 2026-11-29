@@ -201,7 +201,12 @@ impl Session<'_, '_> {
         if hash.finish() != self.state.files_content_hash {
             return Err("workspace Rust sources changed during compact prefill".into());
         }
-        if self.state.cache_key() != *self.key {
+        // The published key may be the widened (repair) identity of the very
+        // same workspace, so compare the workspace inputs, not the derived
+        // limit identity. A limit that changed after the key was minted is
+        // still refused: the published entry would name the wrong limit.
+        let current = self.state.cache_key();
+        if !current.same_workspace_inputs(self.key) || !current.limit_identity_matches(self.key) {
             return Err("workspace cache inputs changed during compact prefill".into());
         }
         cancellation::checkpoint()?;

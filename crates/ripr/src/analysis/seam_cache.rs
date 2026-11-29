@@ -1997,6 +1997,36 @@ pub(crate) struct RepoSeamCacheKey {
     pub(crate) seam_limit_key: String,
 }
 
+impl RepoSeamCacheKey {
+    /// Whether two keys describe the same workspace inputs. The effective
+    /// seam limit is a run parameter, not a workspace input: a widened
+    /// (repair) run publishes under a distinct limit identity for the very
+    /// same workspace, so the limit identity is compared separately.
+    pub(crate) fn same_workspace_inputs(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.analyzer_version == other.analyzer_version
+            && self.workspace_root_hash == other.workspace_root_hash
+            && self.files_content_hash == other.files_content_hash
+            && self.cfg_features_hash == other.cfg_features_hash
+            && self.config_hash == other.config_hash
+            && self.test_intent_hash == other.test_intent_hash
+            && self.suppressions_hash == other.suppressions_hash
+            && self.workspace_manifests_hash == other.workspace_manifests_hash
+            && self.lockfile_hash == other.lockfile_hash
+            && self.toolchain_hash == other.toolchain_hash
+    }
+
+    /// Whether `published` is this key's own limit identity or the widened
+    /// repair identity derived from it. A different base limit means the
+    /// effective limit changed after the key was minted.
+    pub(crate) fn limit_identity_matches(&self, published: &Self) -> bool {
+        published.seam_limit_key == self.seam_limit_key
+            || published
+                .seam_limit_key
+                .starts_with(&format!("{}_repair_", self.seam_limit_key))
+    }
+}
+
 const CARGO_INPUT_IDENTITY_UNAVAILABLE: &str = "cargo_configuration_identity_unavailable";
 
 /// Canonical spelling of a file-fact cache identity (#13887). Callers reach
@@ -2871,27 +2901,6 @@ impl RepoModuleTreeScanCache {
     }
 }
 
-/// A published entry: a single-entry `*.json` file, or a per-key sharded
-/// directory holding `manifest.json`. Publication `.lock` files, temporary
-/// files and empty key directories left by a skipped or failed store are not
-/// entries, so they never earn a warm-rerun promise. This is a presence probe
-/// for the layer, not a hit check for the current workspace key.
-fn cache_entry_layer_has_any_entry(dir: &Path, sharded: bool) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        if sharded {
-            path.join("manifest.json").is_file()
-        } else {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-                && path.is_file()
-        }
-    })
-}
-
 /// Crate-private cache I/O surface. Holds the directory the cache lives
 /// in but not in-memory state; safe to construct cheaply per call.
 pub(crate) struct RepoSeamFactCache {
@@ -2988,11 +2997,46 @@ impl RepoSeamFactCache {
         [(self.dir.clone(), false), (self.sharded_dir.clone(), true)]
     }
 
+    /// The authoritative entries this cache holds. A published entry is a
+    /// single-entry `*.json` file, or a per-key sharded directory holding
+    /// `manifest.json`; publication `.lock` files, temporary files and empty
+    /// key directories left by a skipped or failed store are not entries, so
+    /// they never earn a warm-rerun promise. A completed publication may be
+    /// monolithic (one file in the plain layer) or windowed (one manifest per
+    /// key in the sharded layer), so both layers are counted the way the
+    /// reader counts them. One authority, so a caller cannot read a
+    /// publication as empty by looking at only one layer.
+    pub(crate) fn stored_entry_paths(&self) -> Result<Vec<PathBuf>, String> {
+        let mut entries = Vec::new();
+        for (dir, sharded) in self.entry_dirs() {
+            let Ok(read) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in read.flatten() {
+                let path = entry.path();
+                if sharded {
+                    let manifest = path.join("manifest.json");
+                    if manifest.is_file() {
+                        entries.push(manifest);
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                    && path.is_file()
+                {
+                    entries.push(path);
+                }
+            }
+        }
+        entries.sort();
+        Ok(entries)
+    }
+
     /// True when either cache layer directory contains at least one entry.
     pub(crate) fn has_stored_entries(&self) -> bool {
-        self.entry_dirs()
-            .iter()
-            .any(|(dir, sharded)| cache_entry_layer_has_any_entry(dir, *sharded))
+        self.stored_entry_paths()
+            .map(|entries| !entries.is_empty())
+            .unwrap_or(false)
     }
 
     pub(crate) fn rooted_at(dir: PathBuf, sharded_dir: PathBuf, base: PathBuf) -> Self {
