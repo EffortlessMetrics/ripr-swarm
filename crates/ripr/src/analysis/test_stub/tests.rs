@@ -1508,7 +1508,23 @@ impl {header} for Own {{
         // No import names `Display`: a glob or another file may supply a
         // user trait of that name.
         format!("mod custom;\nuse custom::*;\n{}", body("Display")),
+        // An import in a sibling module does not bind the name here.
+        format!(
+            "mod custom;\nuse custom::*;\nmod unrelated {{ use std::fmt::Display; }}\n{}",
+            body("Display")
+        ),
+        // A file-level import does not reach an impl inside a module.
+        format!(
+            "use std::fmt::Display;\nmod inner {{ use super::custom::*;\n{}\n#[cfg(test)]\nmod tests {{}} }}",
+            body("Display")
+        ),
         body("Display"),
+        // `fmt` supplied only by a glob may be a user module.
+        format!("mod custom;\nuse custom::*;\n{}", body("fmt::Display")),
+        format!(
+            "mod custom;\nuse custom::*;\nmod unrelated {{ use std::fmt; }}\n{}",
+            body("fmt::Display")
+        ),
         // `Display` is bound to `Debug`: formatting with `{subject}` would
         // call a trait the owner need not implement.
         format!("use std::fmt::Debug as Display;\n{}", body("Display")),
@@ -1552,6 +1568,12 @@ impl {header} for Own {{
         format!("extern crate std;\n{}", body("std::fmt::Display")),
         format!("use std::fmt::{{self, Display}};\n{}", body("Display")),
         format!("use ::std::fmt::Display;\n{}", body("Display")),
+        // The impl's own module imports the real trait.
+        format!(
+            "mod inner {{ use std::fmt::Display;\n{}\n#[cfg(test)]\nmod tests {{}} }}",
+            body("Display")
+        ),
+        format!("use std::fmt;\n{}", body("fmt::Display")),
         // A crate's own `mod core` does not touch a trait reached through
         // `std`.
         format!("mod core {{}}\nuse std::fmt;\n{}", body("fmt::Display")),

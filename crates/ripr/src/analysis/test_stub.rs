@@ -1059,6 +1059,7 @@ fn stub_body(
             owner_trait,
             signature.return_type.as_deref().unwrap_or_default(),
             source,
+            seam.byte_offset(),
         ),
     ) {
         // `std::format!` behind a block-scoped `extern crate std;` compiles
@@ -2225,6 +2226,7 @@ fn format_trait_spec(
     owner_trait: Option<&str>,
     return_type: &str,
     source: &str,
+    offset: usize,
 ) -> Option<&'static str> {
     if signature.name != "fmt" || signature.receiver != Some(OwnerReceiver::Ref) {
         return None;
@@ -2266,10 +2268,13 @@ fn format_trait_spec(
     if !std_roots_are_real_in(&root, &roots_reached(&root, trait_path, trait_name)) {
         return None;
     }
+    // Only the imports of the module that holds the impl can bind a name in
+    // its header; one in a sibling module does not.
+    let scope = impl_scope_uses(&root, offset)?;
     let names_std_trait = match trait_path.strip_prefix("fmt::") {
         // `fmt::Display` is the std trait only when `fmt` is the std module.
-        Some(_) => fmt_module_is_std_in(&root),
-        None if trait_name == trait_path => bare_name_is_std_fmt_trait(&root, trait_name),
+        Some(_) => fmt_module_is_std_in(&root) && scope_imports_std_fmt(&scope),
+        None if trait_name == trait_path => bare_name_is_std_fmt_trait(&root, &scope, trait_name),
         None => true,
     };
     names_std_trait.then_some(spec)
@@ -2354,10 +2359,12 @@ fn std_roots_are_real_in(root: &ast::SourceFile, roots: &[String]) -> bool {
 }
 
 /// Whether a bare `name` in an impl header can be the `std::fmt` trait: the
-/// file declares no `trait name`, any `fmt` it names is the std module, at
-/// least one import binds `name`, and every import that binds it is that
-/// same trait from `std::fmt`, `core::fmt`, `alloc::fmt` or `fmt`.
-fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, name: &str) -> bool {
+/// file declares no `trait name`, any `fmt` it names is the std module, and
+/// the impl's own module imports `name`, every such import being that same
+/// trait from `std::fmt`, `core::fmt`, `alloc::fmt` or a std `fmt`. With no
+/// such import the name is unresolved (a glob such as `use custom::*` or a
+/// parent module may supply a user trait), so it does not count.
+fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, scope: &[ast::UseTree], name: &str) -> bool {
     let declares = root
         .syntax()
         .descendants()
@@ -2366,38 +2373,84 @@ fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, name: &str) -> bool {
     if declares || !fmt_module_is_std_in(root) {
         return false;
     }
-    let imports: Vec<ast::UseTree> = root
+    let imports: Vec<String> = scope
+        .iter()
+        .map(use_binding)
+        .filter(|(_, bound)| bound == name)
+        .map(|(full, _)| full)
+        .collect();
+    // `use std::fmt::Debug as Display` binds `Display` to `Debug`: the spec
+    // is chosen from the bound name, so only an import of that same trait
+    // counts.
+    !imports.is_empty()
+        && imports.iter().all(|full| {
+            ["std::fmt::", "core::fmt::", "alloc::fmt::"]
+                .iter()
+                .any(|prefix| full.strip_prefix(prefix) == Some(name))
+                || (full.strip_prefix("fmt::") == Some(name) && scope_imports_std_fmt(scope))
+        })
+}
+
+/// Whether the impl's module imports `fmt`, and only as `std::fmt`,
+/// `core::fmt` or `alloc::fmt`. Without such an import `fmt` may come from a
+/// glob or a parent module, so it does not count.
+fn scope_imports_std_fmt(scope: &[ast::UseTree]) -> bool {
+    let imports: Vec<String> = scope
+        .iter()
+        .map(use_binding)
+        .filter(|(_, bound)| bound == "fmt")
+        .map(|(full, _)| full)
+        .collect();
+    !imports.is_empty()
+        && imports
+            .iter()
+            .all(|full| matches!(full.as_str(), "std::fmt" | "core::fmt" | "alloc::fmt"))
+}
+
+/// The leaf `use` trees declared directly in the module that holds the impl
+/// at `offset` (the file root for a top-level impl): the imports that can
+/// bind a name in that impl's header. `None` when no impl holds `offset`.
+fn impl_scope_uses(root: &ast::SourceFile, offset: usize) -> Option<Vec<ast::UseTree>> {
+    use ra_ap_syntax::ast::HasModuleItem;
+    let offset = ra_ap_syntax::TextSize::try_from(offset).ok()?;
+    let owner = root
         .syntax()
         .descendants()
-        .filter_map(ast::UseTree::cast)
-        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
-        .filter(|tree| {
-            let bound = match tree.rename().and_then(|rename| rename.name()) {
-                Some(alias) => alias.text().to_string(),
-                None => tree
-                    .path()
-                    .and_then(|path| path.segment())
-                    .map(|segment| segment.syntax().text().to_string())
-                    .unwrap_or_default(),
-            };
-            bound == name
-        })
-        .collect();
-    // No explicit import leaves the name unresolved: a glob (`use custom::*`)
-    // or another file can supply a user trait of that name, so a bare name
-    // counts only with positive evidence.
-    !imports.is_empty()
-        && imports.iter().all(|tree| {
-            let full = full_use_path(tree);
-            ["std::fmt::", "core::fmt::", "alloc::fmt::", "fmt::"]
-                .iter()
-                .any(|prefix| {
-                    // `use std::fmt::Debug as Display` binds `Display` to
-                    // `Debug`: the spec is chosen from the bound name, so
-                    // only an import of that same trait counts.
-                    full.strip_prefix(prefix).is_some_and(|rest| rest == name)
-                })
-        })
+        .filter_map(ast::Impl::cast)
+        .filter(|item| item.syntax().text_range().contains_inclusive(offset))
+        .min_by_key(|item| item.syntax().text_range().len())?;
+    let items: Vec<ast::Item> = match owner.syntax().ancestors().find_map(ast::Module::cast) {
+        Some(module) => module.item_list()?.items().collect(),
+        None => root.items().collect(),
+    };
+    Some(
+        items
+            .into_iter()
+            .filter_map(|item| match item {
+                ast::Item::Use(import) => import.use_tree(),
+                _ => None,
+            })
+            .flat_map(|tree| {
+                tree.syntax()
+                    .descendants()
+                    .filter_map(ast::UseTree::cast)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+            .collect(),
+    )
+}
+
+/// The full imported path (without a trailing `::self`) and the name a leaf
+/// `use` tree binds.
+fn use_binding(tree: &ast::UseTree) -> (String, String) {
+    let full = full_use_path(tree);
+    let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+    let bound = match tree.rename().and_then(|rename| rename.name()) {
+        Some(alias) => alias.text().to_string(),
+        None => full.rsplit("::").next().unwrap_or_default().to_string(),
+    };
+    (full, bound)
 }
 
 /// Whether a `fmt` path segment in this file can be the `std::fmt` module:
