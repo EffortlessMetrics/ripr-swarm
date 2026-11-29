@@ -475,6 +475,86 @@ fn detect_nested_typescript_package(root: &Path) -> bool {
     })
 }
 
+/// Which nested detection input a path below the root is.
+#[cfg(any(feature = "lang-typescript", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NestedDetectionInput {
+    /// A package's `tsconfig.json` or `jsconfig.json`.
+    ProjectMarker,
+    /// Detectable TypeScript source below a package's `src`/`tests`.
+    TypescriptSource,
+    /// A container package's `package.json`, or its JavaScript or TypeScript
+    /// source at the package root or below `src`/`test`/`tests`.
+    PackageLedPresence,
+}
+
+/// The path form of [`detect_nested_typescript_package`]: whether a file at
+/// these root-relative components is one of the inputs that function reads,
+/// so a file watcher reloads on exactly the paths that can change its answer
+/// (#15988). Names only; nothing is read, so a deleted file classifies like
+/// a created one. Root-level inputs are not this function's: it answers
+/// `None` for a path the root rules own.
+#[cfg(any(feature = "lang-typescript", test))]
+pub fn nested_typescript_detection_input<S: AsRef<str>>(
+    relative: &[S],
+) -> Option<NestedDetectionInput> {
+    let enters =
+        |name: &str| !name.starts_with('.') && !is_typescript_excluded_dir_everywhere(name);
+    let (child, below) = relative.split_first()?;
+    let child = child.as_ref();
+    if !enters(child) {
+        return None;
+    }
+    // `src`/`tests` are the root's own source markers: the root rules cover
+    // their source, so only their project marker counts here.
+    let source_dirs = typescript_source_dir_marker_name(child).is_none();
+    if let Some(input) = package_detection_input(below, source_dirs, false) {
+        return Some(input);
+    }
+    let (package, inside) = below.split_first()?;
+    if !TYPESCRIPT_WORKSPACE_CONTAINERS.contains(&child) || !enters(package.as_ref()) {
+        return None;
+    }
+    package_detection_input(inside, true, true)
+}
+
+/// The package-root tests of [`detect_nested_typescript_package`] over the
+/// components below one package root.
+#[cfg(any(feature = "lang-typescript", test))]
+fn package_detection_input<S: AsRef<str>>(
+    below: &[S],
+    source_dirs: bool,
+    javascript_led: bool,
+) -> Option<NestedDetectionInput> {
+    let enters = |name: &S| {
+        !name.as_ref().starts_with('.') && !is_typescript_excluded_dir_everywhere(name.as_ref())
+    };
+    let (file, directories) = below.split_last()?;
+    let file = file.as_ref();
+    let Some((marker, deeper)) = directories.split_first() else {
+        if typescript_project_marker_name(file).is_some() {
+            return Some(NestedDetectionInput::ProjectMarker);
+        }
+        return (javascript_led
+            && (javascript_led_manifest_name(file).is_some()
+                || is_detectable_package_source_name(file)))
+        .then_some(NestedDetectionInput::PackageLedPresence);
+    };
+    if !deeper.iter().all(enters) {
+        return None;
+    }
+    if source_dirs
+        && typescript_source_dir_marker_name(marker.as_ref()).is_some()
+        && is_detectable_typescript_source_name(file)
+    {
+        return Some(NestedDetectionInput::TypescriptSource);
+    }
+    (javascript_led
+        && javascript_led_source_dir_marker_name(marker.as_ref()).is_some()
+        && is_detectable_package_source_name(file))
+    .then_some(NestedDetectionInput::PackageLedPresence)
+}
+
 /// Immediate subdirectories of `dir` that a TypeScript walk would enter:
 /// not excluded, not hidden, not a symlink.
 #[cfg(any(feature = "lang-typescript", test))]

@@ -1108,6 +1108,17 @@ pub struct Finding {
     /// Neither is a candidate edit target.
     #[serde(default)]
     pub source_currentness: SourceCurrentness,
+    /// Old-file (base revision) line number of the source this finding is
+    /// about, for a finding on code the diff removed (#15335). The producer
+    /// sets it from the diff's removed line when it can name exactly one;
+    /// `None` for a candidate-side finding, and for a removed line whose old
+    /// position the producer could not single out. `probe.location` stays the
+    /// current-file position for every finding, because editor and SARIF
+    /// consumers need a line that exists in the candidate.
+    /// Omitted from serialized `Finding` when `None`; a missing field in an
+    /// older artifact deserializes as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_line: Option<usize>,
     /// Typed analysis scope of the run that produced this finding (#5531).
     /// Required in every construction (no `Default` is applied by struct
     /// literals), so a producer must state its scope; repo-mode producers
@@ -1385,7 +1396,10 @@ impl Finding {
     /// The one sentence every surface uses to say a finding is not a
     /// candidate edit target (#11905). `None` for a candidate-current finding.
     /// Human, hover and any later renderer take the wording from here so a
-    /// base-side finding reads the same on every surface.
+    /// base-side finding reads the same on every surface. When the producer
+    /// named the old-file line (`base_line`, #15335) the sentence ends with
+    /// it, because the location beside it is a current-file position that
+    /// every line of one removed run shares.
     pub fn source_currentness_disclosure(&self) -> Option<String> {
         if self.is_candidate_actionable() {
             return None;
@@ -1397,8 +1411,12 @@ impl Finding {
         } else {
             "source currentness not established, not a candidate edit target"
         };
+        let old_line = self
+            .base_line
+            .map(|line| format!(" (old line {line})"))
+            .unwrap_or_default();
         Some(format!(
-            "{} \u{2014} {reason}",
+            "{} \u{2014} {reason}{old_line}",
             self.source_currentness.as_str()
         ))
     }

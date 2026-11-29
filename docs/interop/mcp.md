@@ -688,7 +688,10 @@ listed, and says `missing: none listed` when neither exists. A gap with no
 related test says `test: none related`, and a document with neither the
 related-test array nor its count says `test: ?`. An absent value is `?`, an
 explicit `null` (`static_limitation`, a test's `miss`) is `none`, and an absent
-`next` step is left out rather than written. Identities (`canonical_id`,
+`next` step is left out rather than written. For a finding on removed code
+whose document carries `base_line`, the old-file line of that code, `source`
+reads `<currentness> (old line N)`; `location.line` stays the current-file
+position. Identities (`canonical_id`,
 `snapshot_id`, file paths) are escaped but never clipped, so they can be passed
 back to a tool. Other strings are clipped at 200 characters like the digest.
 The following stay in `structuredContent` only: observed values, evidence

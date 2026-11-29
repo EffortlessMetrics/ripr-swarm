@@ -431,3 +431,25 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — propagated_error_closing_early_path (33)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless propagated_error_closing_early_path --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — propagated_error_closing_early_path (34)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless propagated_error_closing_early_path --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

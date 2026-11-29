@@ -5699,7 +5699,11 @@ mod tests {
                     })?;
                 let eligible = projection_eligible(record, "agent_packet");
                 match pair {
-                    (Some("direct"), Some("strong_oracle_observes_owner_name")) => {
+                    (Some("direct"), Some("strong_oracle_observes_owner_name"))
+                    | (
+                        Some("direct"),
+                        Some("strong_oracle_observes_owner_method_on_bound_receiver"),
+                    ) => {
                         direct += 1;
                         if !eligible {
                             return Err(format!("direct fixture denied: {name}"));
@@ -5922,7 +5926,15 @@ mod tests {
         // #14083: `python_parent_collected_test_shadow` withholds owner credit
         // from an import a helper in the parent test directory shadows; its
         // strong assertion observes the helper, one more orthogonal card.
-        if (direct, no_strong, orthogonal, family_selection) != (34, 37, 51, 2) {
+        // #15287: `python_slice_comparison_no_witness` passes only inputs the
+        // old and the new `!=` comparison treat alike; its weak card names the
+        // pair of comparisons, one more direct-aligned card. The `"musx"`
+        // control is `exposed` and carries none.
+        // #16010: `python_self_container_record_unread_no_exposed_credit`
+        // downgrades a recorded value no test reads back; its weak card
+        // names the values `tick` records in `self._seen`; its strong oracle
+        // observes `tick` on a bound receiver, one more direct-aligned card.
+        if (direct, no_strong, orthogonal, family_selection) != (36, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));

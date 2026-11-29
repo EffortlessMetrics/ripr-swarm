@@ -29,6 +29,7 @@ mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
 mod value_contradiction;
+mod whole_body_match;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
@@ -48,9 +49,9 @@ use whole_value_field_pin::WholeValueFieldPin;
 
 pub(crate) use related_tests::CompactGripContext;
 use related_tests::{
-    CompactTest, assertion_target_tokens, call_text_contains_named_call, find_related_tests_ranked,
-    find_related_tests_with_context, relates_to_pool_test, required_discriminator_text,
-    sort_related_tests_for_seam, strip_comments_and_strings,
+    CompactTest, PoolDirectCalls, assertion_target_tokens, call_text_contains_named_call,
+    find_related_tests_ranked, find_related_tests_with_context, relates_to_pool_test,
+    required_discriminator_text, sort_related_tests_for_seam, strip_comments_and_strings,
     test_assertion_mentions_any_target_token,
 };
 
@@ -820,6 +821,7 @@ impl<'index> EvidencePass<'index> {
         };
         let token = cancellation::current_token();
         let overlay = crate::analysis::committed_source::current_overlay();
+        let direct_calls = PoolDirectCalls::default();
         ordinals
             .par_iter()
             .map(|ordinal| {
@@ -833,7 +835,13 @@ impl<'index> EvidencePass<'index> {
                 cancellation::with_optional_token(token.as_ref(), || {
                     crate::analysis::committed_source::with_overlay(overlay.clone(), || {
                         cancellation::checkpoint().is_err()
-                            || relates_to_pool_test(seam, context, pool, counts_relation)
+                            || relates_to_pool_test(
+                                seam,
+                                context,
+                                pool,
+                                counts_relation,
+                                &direct_calls,
+                            )
                     })
                 })
             })
@@ -2069,29 +2077,23 @@ fn arm_scrutinee_argument(seam: &RepoSeam, owner: &FunctionSummary) -> Option<(u
     if !is_plain_literal_pattern(target) {
         return None;
     }
-    let (scrutinee, arms) = whole_body_match_arms(owner)?;
+    let table = whole_body_match::owner_arm_table(owner);
+    let table = table.as_ref().as_ref()?;
     let (_, parameters) = arm_owner_signature(owner)?;
-    let parameter = parameters.iter().position(|name| *name == scrutinee)?;
-    for (pattern, line) in arms {
-        if line == seam.display_line() && pattern.trim() == target {
-            return Some((parameter, target.to_string()));
-        }
-        // An earlier arm naming the same literal (alone or in a `|`
-        // alternation) takes that input first, so the changed arm never runs.
-        if !pattern.split('|').all(is_plain_literal_pattern)
-            || pattern
-                .split('|')
-                .any(|alternative| same_literal_value(alternative, target))
-        {
-            return None;
-        }
-    }
-    None
+    let parameter = parameters
+        .iter()
+        .position(|name| *name == table.scrutinee())?;
+    table
+        .arm_runs_first(seam.display_line(), target)
+        .then(|| (parameter, target.to_string()))
 }
 
 /// Whether two plain literal patterns can match the same input: equal text,
 /// or two integers of equal value however written (`01`, `-0`, `0`). An
 /// integer too large to read counts as equal, so the caller refuses.
+/// The arm table answers this by index; this pairwise form is the reference
+/// its tests compare against.
+#[cfg(test)]
 fn same_literal_value(left: &str, right: &str) -> bool {
     let (left, right) = (left.trim(), right.trim());
     let integer = |text: &str| {
@@ -2484,7 +2486,16 @@ fn whole_body_match_arms(owner: &FunctionSummary) -> Option<(String, Vec<(String
     if !body[arms_close + 1..body_close].trim().is_empty() {
         return None;
     }
-    let line_of = |offset: usize| owner.start_line + body[..offset].matches('\n').count();
+    // Arm offsets only grow, so the line is counted from the previous arm
+    // instead of from the start of the body: recounting made a long match
+    // cost its length squared.
+    let mut line = owner.start_line;
+    let mut counted_to = 0usize;
+    let mut line_of = |offset: usize| {
+        line += body[counted_to..offset].matches('\n').count();
+        counted_to = offset;
+        line
+    };
     let mut arms = Vec::new();
     let mut at = arms_open + 1;
     loop {
@@ -4780,12 +4791,17 @@ fn boundary_constant_operand(
         return None;
     }
     let (left, right) = comparison_operands(seam.expression())?;
-    let name = super::value_resolution::constant_operand_name(&right)?;
     let parameters = function_parameters(owner_fn);
-    if boundary_operand_argument(owner_fn, &parameters, &right).is_some() {
+    let (tested, bound) = if boundary_operand_argument(owner_fn, &parameters, &left).is_some() {
+        (&left, &right)
+    } else {
+        (&right, &left)
+    };
+    let name = super::value_resolution::constant_operand_name(bound)?;
+    if boundary_operand_argument(owner_fn, &parameters, bound).is_some() {
         return None;
     }
-    let left_operand = boundary_operand_argument(owner_fn, &parameters, &left)?;
+    let argument = boundary_operand_argument(owner_fn, &parameters, tested)?;
     let lookup = index.files().get(&owner_fn.file).map_or(
         super::value_resolution::NamedConstant::Undeclared,
         |facts| super::value_resolution::named_constant(&facts.source, name),
@@ -4793,7 +4809,7 @@ fn boundary_constant_operand(
     Some(BoundaryConstantOperand {
         name: name.to_string(),
         lookup,
-        argument_index: left_operand.index,
+        argument_index: argument.index,
     })
 }
 
@@ -4832,33 +4848,13 @@ fn guarded_boundary_unheld(
         return Some(describe);
     };
     let position = |name: &str| parameters.iter().position(|parameter| parameter == name);
-    let reversed_value: String;
-    let (tested_at, value) = match position(&boundary.tested) {
-        Some(at) => (
-            at,
-            boundary
-                .local_value()
-                .or_else(|| constant.and_then(|constant| constant.lookup.value()))
-                .unwrap_or(&boundary.token),
-        ),
-        // A boundary constant on the left (`FREE_OVER_CENTS <= order_cents`)
-        // leaves the operand reader's sides swapped: the parameter is the
-        // token and the constant is the value, as `check` orients it.
-        None => {
-            let reversed = position(&boundary.token).and_then(|at| {
-                let name = super::value_resolution::constant_operand_name(&boundary.tested)?;
-                let value = super::value_resolution::named_constant(&source.source, name)
-                    .value()?
-                    .to_string();
-                Some((at, value))
-            });
-            let Some((at, value)) = reversed else {
-                return Some(describe);
-            };
-            reversed_value = value;
-            (at, reversed_value.as_str())
-        }
+    let Some(tested_at) = position(&boundary.tested) else {
+        return Some(describe);
     };
+    let value = boundary
+        .local_value()
+        .or_else(|| constant.and_then(|constant| constant.lookup.value()))
+        .unwrap_or(&boundary.token);
     // A rebound compared parameter, or an earlier branch or return, means a
     // call's boundary argument may never reach this comparison as passed.
     let compared = parameters.get(tested_at).map(String::as_str).unwrap_or("");
@@ -5317,7 +5313,8 @@ fn predicate_boundary_operand(
 /// limit < amount`), the value `check` evaluates per row (#4270). A local
 /// that depends on inputs, or that the evaluator cannot fold, is not one.
 fn left_is_boundary_value(owner_fn: &FunctionSummary, left: &str, predicate_line: usize) -> bool {
-    numeric_boundary_literal(left).is_some()
+    super::value_resolution::constant_operand_name(left).is_some()
+        || numeric_boundary_literal(left).is_some()
         || !scalar_values(left).is_empty()
         || matches!(
             super::classify::local_boundary(

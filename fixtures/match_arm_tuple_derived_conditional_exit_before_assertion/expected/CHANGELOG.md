@@ -170,3 +170,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_tuple_derived_conditional_exit_before_assertion (15)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_derived_conditional_exit_before_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — match_arm_tuple_derived_conditional_exit_before_assertion (16)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_derived_conditional_exit_before_assertion --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

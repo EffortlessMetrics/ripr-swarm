@@ -68,7 +68,7 @@ NOTE ./src/lib.rs:34
 Changed
   before: (true, false) => "request_identity_v1",
   expr:   (true, false) => "request_identity_v1",
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 34)
 
 Change type
   a match arm changed
