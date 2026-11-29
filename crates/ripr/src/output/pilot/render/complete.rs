@@ -1213,7 +1213,11 @@ fn render_pilot_terminal_unescaped(
     ));
     out.push_str("Machine-readable (JSON):\n");
     out.push_str(&format!(
-        "  {}\n\n",
+        "  {} (scope and counts)\n",
+        display_path(&context.artifacts.pilot_summary_json)
+    ));
+    out.push_str(&format!(
+        "  {} (ranked seam handoff)\n\n",
         display_path(&context.artifacts.agent_seam_packets_json)
     ));
     if let Some(command) = top

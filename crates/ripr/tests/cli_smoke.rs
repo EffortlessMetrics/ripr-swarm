@@ -24591,6 +24591,10 @@ fn pilot_scopes_rust_ranking_when_typescript_is_not_scanned() -> Result<(), Stri
         "terminal must retain the route detail next to the ranking:\n{mixed_stdout}"
     );
     assert!(
+        mixed_stdout.contains("pilot-summary.json (scope and counts)"),
+        "terminal must point scope readers at the canonical summary artifact:\n{mixed_stdout}"
+    );
+    assert!(
         mixed_md.contains("pilot did not scan typescript (1 file)"),
         "Markdown scope must name the unscanned TypeScript file:\n{mixed_md}"
     );

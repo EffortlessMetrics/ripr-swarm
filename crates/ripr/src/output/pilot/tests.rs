@@ -1615,7 +1615,8 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
         "Machine-readable (JSON):",
-        "target/ripr/pilot/agent-seam-packets.json",
+        "target/ripr/pilot/pilot-summary.json (scope and counts)",
+        "target/ripr/pilot/agent-seam-packets.json (ranked seam handoff)",
         "Next, by hand: add a test for `pricing::discounted_total` in the crate that owns src/pricing.rs, then compare against this run:",
         "ripr outcome --before <cwd>/target/ripr/pilot/repo-exposure.json",
     ] {
