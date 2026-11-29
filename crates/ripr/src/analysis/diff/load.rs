@@ -7,6 +7,7 @@ use crate::domain::LanguageId;
 mod base_advice;
 #[cfg(test)]
 mod contract_tests;
+mod section_heading;
 
 /// A loaded diff together with the base ref that produced it (#3940).
 ///
@@ -2647,7 +2648,8 @@ const PR_EVIDENCE_DIFF_DEADLINE: Duration = Duration::from_mins(5);
 /// `PR_DIFF` presentation was Git's three-line default). No
 /// `--submodule=short`: submodule rendering stays exactly as the
 /// PR-evidence path produced it, so ordinary repositories see
-/// byte-identical `PR_DIFF`. The packet artifact records evidence, so the
+/// byte-identical `PR_DIFF`, except that hunk headers end at the closing
+/// `@@` since #14230. The packet artifact records evidence, so the
 /// decode stays strict like the pre-#3930 helper: non-UTF-8 stdout is a
 /// named error, never silently recorded with replacement characters. The
 /// diff runs under `PR_EVIDENCE_DIFF_DEADLINE` (#4363), so a hung git ends
@@ -3300,7 +3302,11 @@ fn run_git_diff_bytes(
         return Err(format!("git diff failed: {stderr}{hint}").into());
     }
 
-    Ok(output.stdout)
+    // The text after a hunk header's closing `@@` follows the path's diff
+    // driver, which no flag above can pin (#14230).
+    let mut patch = output.stdout;
+    section_heading::strip_hunk_section_headings(&mut patch);
+    Ok(patch)
 }
 
 /// Name the cause and the repair when `<base>...HEAD` has no merge base.
