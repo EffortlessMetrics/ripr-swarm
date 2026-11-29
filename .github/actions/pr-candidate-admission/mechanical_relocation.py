@@ -699,6 +699,27 @@ def include_readers(repo: Path, owners: Iterable[str]) -> list[tuple[str, str, i
     return sorted(found)
 
 
+_STRING_LITERAL = re.compile(r'r?(#*)"([^"\\\n]*)"\1')
+
+
+def self_path_mentions(moves: Iterable["Move"]) -> list[tuple[str, str]]:
+    """`(owner, literal)` for each string literal in a moved body that ends
+    with the owner's own file name (`x.rs`, or `x/mod.rs` for a `mod.rs`
+    owner). A test that skips its own owner by path (`ends_with`, a
+    `file_name()` comparison) then misses the new test file and can flag
+    itself; one that reads its own production text still works. Advisory:
+    each one needs a look."""
+    found = []
+    for m in moves:
+        base = posixpath.basename(m.owner)
+        name = posixpath.join(posixpath.basename(posixpath.dirname(m.owner)), base) if base == "mod.rs" else base
+        for lit in _STRING_LITERAL.finditer(m.body):
+            text = lit.group(2)
+            if text == name or text.endswith("/" + name):
+                found.append((m.owner, lit.group(0)))
+    return found
+
+
 def included_sources(reader: str, text: str, package: str | None = None) -> list[tuple[str, int]]:
     """`(path, line)` for each literal `include_str!`/`include_bytes!` in
     `reader`: relative to the reader's directory, or with
@@ -1814,6 +1835,12 @@ def self_test() -> None:
     assert included_sources("crates/ripr/build.rs", reader_text, "crates/ripr")[1] == ("crates/ripr/src/output/foo.rs", 2)
     odd = 'let d = include_str![r#"../output/foo.rs"#];\nlet e = include_bytes!(r"foo.rs");\n'
     assert included_sources("crates/ripr/src/x/a.rs", odd) == [("crates/ripr/src/output/foo.rs", 1), ("crates/ripr/src/x/foo.rs", 2)]
+    # A moved test naming its own file: a self-exemption by path, or a self-read.
+    exempt = Move("crates/ripr/src/output/gap.rs", "tests", "crates/ripr/src/output/gap/tests.rs", None,
+                  'if name == "gap.rs" { continue; }\nlet s = include_str!("gap.rs");\nlet f = "fixtures/other.rs";\nlet g = "biggap.rs";\n', 4)
+    assert self_path_mentions([exempt]) == [(exempt.owner, '"gap.rs"'), (exempt.owner, '"gap.rs"')], self_path_mentions([exempt])
+    nested = Move("crates/ripr/src/a/mod.rs", "tests", "crates/ripr/src/a/tests.rs", None, 'p.ends_with(r"src/a/mod.rs");\nlet m = "mod.rs";\n', 2)
+    assert self_path_mentions([nested]) == [(nested.owner, 'r"src/a/mod.rs"')], self_path_mentions([nested])
     # `[[allow]]` blocks keyed by path follow their subject: the function that
     # contains a no-panic site, or the `exit(literal)` sites of the CLI-exit pins.
     panic_block = f'[[allow]]\nid = "p1"\npath = "{owner}"\nfamily = "unwrap"\n\n[allow.selector]\ncontainer = "reads"\n\n[[allow]]\nid = "p2"\npath = "{owner}"\n\n[allow.selector]\ncontainer = "shown"\n'
@@ -2150,6 +2177,8 @@ def main() -> int:
             if owner not in moved:
                 continue
             print(f"apply: check {reader}:{line}, which reads {owner} with include_str!/include_bytes!", file=sys.stderr)
+        for owner, literal in self_path_mentions(moves):
+            print(f"apply: check {owner}: a moved test names its own file ({literal}); a path exemption no longer covers the new test file", file=sys.stderr)
         return 0
     verdict = verify(git_changed(args.repo, args.base, args.head), git_reader(args.repo, args.base, args.head))
     print(json.dumps(verdict.record(), sort_keys=True))

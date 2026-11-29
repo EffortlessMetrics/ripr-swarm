@@ -492,7 +492,8 @@ tracked `proptest-regressions/<rel>.txt` seed file whose records are not all
 at the target's seed path yet (the copy lands first, in its own PR). Residual the verifier
 cannot see: another file that reads an owner's source with `include_str!` and
 asserts on its test text (`include-readers <owners>` lists them, and `apply`
-prints each one for review); a macro defined in another
+prints each one for review); a moved test that skips its own owner by path
+(`apply` prints each moved string literal naming the owner's file); a macro defined in another
 file (or a glob-imported dependency macro) that expands to `line!()` or
 `proptest!` (whose seeds then key on the moved file) or shadows a comma-neutral
 name (a `#[path]` inside inline modules resolves under every
