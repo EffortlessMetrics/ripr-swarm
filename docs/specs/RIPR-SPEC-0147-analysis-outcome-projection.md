@@ -209,6 +209,19 @@ and `partial_with_limitations` retain advisory exit `0`. Neither incomplete
 analysis generally nor zero findings owns this decision. Repo-only formats do
 not consume this diff outcome and keep their own status contract.
 
+### Amendment (#15274 repro 6): a removed line's twin beside an exposed replacement
+
+One base-side finding also counts as a test-unclosable limit: the
+`static_unknown` twin of a removed line (`source_currentness =
+base_deleted`) whose replacement, at the same owner, file and line, has a
+non-withheld, candidate-current, non-preview `exposed` finding in the same
+run. No test edit can reach the deleted text. The reach rule and the
+exact-pin rule above still apply to it. Its own contributing row, which the
+twin's probe cannot grade (`unknown`), may count only through the same-owner
+exact voucher. Every other finding's rows keep the ordinary rule. A twin
+without an `exposed` replacement at that line, a moved or renamed one, and
+any other class keep the refusal.
+
 ## PR boundary
 
 PR A of #2829 owns parser-to-pipeline, human, JSON, and status projection plus
