@@ -493,8 +493,9 @@ target's seed path (the copy lands first, in its own PR). Residual the verifier
 cannot see: another file that reads an owner's source with `include_str!` and
 asserts on its test text (`include-readers <owners>` lists them, and `apply`
 prints each one for review); a macro defined in another
-file (or a glob-imported dependency macro) that expands to `line!()` or shadows
-a comma-neutral name (a `#[path]` inside inline modules resolves under every
+file (or a glob-imported dependency macro) that expands to `line!()` or
+`proptest!` (whose seeds then key on the moved file) or shadows a comma-neutral
+name (a `#[path]` inside inline modules resolves under every
 prefix of their names, and one on an inline module itself fails
 `indirect-owners`); the required run still
 builds and runs every test. A

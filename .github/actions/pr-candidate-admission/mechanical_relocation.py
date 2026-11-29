@@ -671,7 +671,10 @@ def include_readers(repo: Path, owners: Iterable[str]) -> list[tuple[str, str, i
     for reader in listed.stdout.decode("utf-8").split("\0"):
         if not reader:
             continue
-        text = (repo / reader).read_text(encoding="utf-8", errors="replace")
+        path = repo / reader
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
         for target, line in included_sources(reader, text):
             if target in wanted and target != reader:
                 found.append((target, reader, line))
