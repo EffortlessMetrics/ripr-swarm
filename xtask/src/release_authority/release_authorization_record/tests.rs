@@ -660,6 +660,14 @@ fn release_authorization_record_rc_ruling_is_reread_not_parsed() -> Result<(), S
         Disposition::Denied,
         "policy_ruling",
     )?;
+    let mut renamed = case(Kind::PublicRc)?;
+    let at = ruling(&mut renamed)?;
+    renamed.world.comments[at].author_login = "SomeoneElse".to_string();
+    renamed.verdict(
+        "ruling by the policy id under another login",
+        Disposition::Denied,
+        "policy_ruling",
+    )?;
     let mut relocated = case(Kind::PublicRc)?;
     let at = ruling(&mut relocated)?;
     relocated.world.comments[at].issue = 1;
@@ -942,6 +950,19 @@ fn release_authorization_record_unavailable_reads_are_never_authorized() -> Resu
             if !receipt.reasons.iter().any(|reason| reason.contains(kind)) {
                 return Err(format!(
                     "{kind}: the receipt does not retain the observation"
+                ));
+            }
+            // The record itself was observed only when the failure came
+            // after its fetch; a repository lookup alone is not a live record.
+            let record_read = operation == Fail::Index;
+            let said_read = receipt.markdown().contains("one exact record was read");
+            if receipt.live != record_read
+                || receipt.value["live_authority"] != record_read
+                || said_read != record_read
+            {
+                return Err(format!(
+                    "{kind} at {check}: live_authority is {} and the summary says read={said_read}",
+                    receipt.value["live_authority"]
                 ));
             }
         }
