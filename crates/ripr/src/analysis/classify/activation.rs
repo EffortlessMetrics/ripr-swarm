@@ -7533,8 +7533,9 @@ enum Holding {
 
 /// What `value` (masked text) holds: [`Holding::Owner`] when `derived`
 /// says it reads the owner's result, [`Holding::Foreign`] when it is built
-/// only from literals, struct literals, `Some`/`Ok`/`Err`, `default()` and
-/// method calls on such values, else [`Holding::Unknown`].
+/// only from literals, struct literals, `Some`/`Ok`/`Err`, `default()`,
+/// macros and method calls on such values, else [`Holding::Unknown`]: a
+/// bare local, an index or a helper call is never shown foreign.
 fn value_holding(value: &str, derived: &dyn Fn(&str) -> bool) -> Holding {
     if value.trim().is_empty() {
         return Holding::Unknown;
@@ -7542,18 +7543,52 @@ fn value_holding(value: &str, derived: &dyn Fn(&str) -> bool) -> Holding {
     if derived(value) {
         return Holding::Owner;
     }
-    let built = value.match_indices('(').all(|(open, _)| {
-        let before = value[..open].trim_end();
-        let name_start = before
-            .char_indices()
-            .rev()
-            .find(|(_, ch)| !is_ident_char(*ch))
-            .map_or(0, |(index, ch)| index + ch.len_utf8());
-        let name = &before[name_start..];
-        name.is_empty()
-            || before[..name_start].trim_end().ends_with('.')
-            || matches!(name, "Some" | "Ok" | "Err" | "default")
-    });
+    // Every name must be part of a construction: a type, variant or path
+    // segment (`Point`, `Point::default`), a field label (`lift: 1`), a
+    // method or field after `.`, `Some`/`Ok`/`Err`/`default` calls, a macro
+    // (`vec!`), a number or `true`/`false`. A bare local (`points`, `r`,
+    // `pts[0]`) or any other call may hold the owner's value, so it is
+    // unknown.
+    let mut built = true;
+    let mut index = 0;
+    while index < value.len() {
+        let Some(ch) = value[index..].chars().next() else {
+            break;
+        };
+        if !(is_ident_char(ch) && !ch.is_ascii_digit()) {
+            if ch.is_ascii_digit() {
+                // A number and its suffix (`1u8`, `0x1f`) are one literal.
+                while value[index..].chars().next().is_some_and(is_ident_char) {
+                    index += value[index..].chars().next().map_or(1, char::len_utf8);
+                }
+                continue;
+            }
+            index += ch.len_utf8();
+            continue;
+        }
+        let start = index;
+        while value[index..].chars().next().is_some_and(is_ident_char) {
+            index += value[index..].chars().next().map_or(1, char::len_utf8);
+        }
+        let name = &value[start..index];
+        let before = value[..start].trim_end();
+        let after = value[index..].trim_start();
+        let constructs = name.starts_with(|first: char| first.is_uppercase())
+            || matches!(name, "true" | "false" | "mut")
+            || (before.ends_with('.') && !before.ends_with(".."))
+            || before.ends_with("::")
+            || after.starts_with('!')
+            || (after.starts_with(':') && !after.starts_with("::"))
+            || after.strip_prefix("::").is_some_and(|rest| {
+                rest.trim_start()
+                    .starts_with(|first: char| is_ident_char(first) && !first.is_lowercase())
+            })
+            || (after.starts_with('(') && matches!(name, "Some" | "Ok" | "Err" | "default"));
+        if !constructs {
+            built = false;
+            break;
+        }
+    }
     if built {
         Holding::Foreign
     } else {
