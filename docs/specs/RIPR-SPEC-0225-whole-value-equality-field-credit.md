@@ -456,9 +456,11 @@ rejected alternative. Any can be reversed later without touching the rest.
     binders and whole-value writes (`activation::holding_after`). It is
     `owner` (built from the owner's result or a name derived from it),
     `foreign` (only literals, struct literals, `Some`/`Ok`/`Err`,
-    `default()` and method calls on those) or `unknown` (a helper's result,
-    a closure or nested `fn` parameter, another `&mut` loan, a write in a
-    block that may not run). The owner-result field read credits only
+    `default()`, macros and field reads on those) or `unknown` (a bare
+    local, an index, a helper's result, any other lowercase call such as an
+    associated function `Point::new(3)` or a method `p.shift()` that may
+    delegate to the owner, a closure or nested `fn` parameter, another
+    `&mut` loan, a write in a block that may not run). The owner-result field read credits only
     `owner`; the return-value token for a changed literal field is dropped
     only for a read on a local shown `foreign`
     (`activation::field_read_known_foreign`), so a read through a helper, an

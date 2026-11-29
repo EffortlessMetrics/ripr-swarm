@@ -7534,8 +7534,9 @@ enum Holding {
 /// What `value` (masked text) holds: [`Holding::Owner`] when `derived`
 /// says it reads the owner's result, [`Holding::Foreign`] when it is built
 /// only from literals, struct literals, `Some`/`Ok`/`Err`, `default()`,
-/// macros and method calls on such values, else [`Holding::Unknown`]: a
-/// bare local, an index or a helper call is never shown foreign.
+/// macros and field reads on such values, else [`Holding::Unknown`]: a bare
+/// local, an index, a helper, an associated function such as `Point::new`
+/// or a method call is never shown foreign.
 fn value_holding(value: &str, derived: &dyn Fn(&str) -> bool) -> Holding {
     if value.trim().is_empty() {
         return Holding::Unknown;
@@ -7545,10 +7546,10 @@ fn value_holding(value: &str, derived: &dyn Fn(&str) -> bool) -> Holding {
     }
     // Every name must be part of a construction: a type, variant or path
     // segment (`Point`, `Point::default`), a field label (`lift: 1`), a
-    // method or field after `.`, `Some`/`Ok`/`Err`/`default` calls, a macro
-    // (`vec!`), a number or `true`/`false`. A bare local (`points`, `r`,
-    // `pts[0]`) or any other call may hold the owner's value, so it is
-    // unknown.
+    // field after `.`, `Some`/`Ok`/`Err`/`default` calls, a macro (`vec!`), a
+    // number or `true`/`false`. A bare local (`points`, `r`, `pts[0]`) or any
+    // other lowercase call (`make()`, `Point::new(3)`, `p.shift()`) may hold
+    // the owner's value, so it is unknown.
     let mut built = true;
     let mut index = 0;
     while index < value.len() {
@@ -7573,17 +7574,24 @@ fn value_holding(value: &str, derived: &dyn Fn(&str) -> bool) -> Holding {
         let name = &value[start..index];
         let before = value[..start].trim_end();
         let after = value[index..].trim_start();
-        let constructs = name.starts_with(|first: char| first.is_uppercase())
-            || matches!(name, "true" | "false" | "mut")
-            || (before.ends_with('.') && !before.ends_with(".."))
-            || before.ends_with("::")
-            || after.starts_with('!')
-            || (after.starts_with(':') && !after.starts_with("::"))
-            || after.strip_prefix("::").is_some_and(|rest| {
-                rest.trim_start()
-                    .starts_with(|first: char| is_ident_char(first) && !first.is_lowercase())
-            })
-            || (after.starts_with('(') && matches!(name, "Some" | "Ok" | "Err" | "default"));
+        // A lowercase call, after `::`, after `.` or bare, may run the owner
+        // (`Point::new(3)` delegating to it, `built.shift()`), so only the
+        // wrappers and `default` construct.
+        let lowercase_call = after.starts_with('(')
+            && !name.starts_with(|first: char| first.is_uppercase())
+            && !matches!(name, "default");
+        let constructs = !lowercase_call
+            && (name.starts_with(|first: char| first.is_uppercase())
+                || matches!(name, "true" | "false" | "mut")
+                || (before.ends_with('.') && !before.ends_with(".."))
+                || before.ends_with("::")
+                || after.starts_with('!')
+                || (after.starts_with(':') && !after.starts_with("::"))
+                || after.strip_prefix("::").is_some_and(|rest| {
+                    rest.trim_start()
+                        .starts_with(|first: char| is_ident_char(first) && !first.is_lowercase())
+                })
+                || (after.starts_with('(') && matches!(name, "Some" | "Ok" | "Err" | "default")));
         if !constructs {
             built = false;
             break;
@@ -12589,6 +12597,10 @@ mod tests {
             "let r = make();\n let p = r;\n assert_eq!(p.lift, 1);",
             "let p = pts[0];\n assert_eq!(p.lift, 1);",
             "let p = shift(3);\n let q = &p;\n let p = q;\n assert_eq!(p.lift, 1);",
+            // An associated function or method may delegate to the owner.
+            "let a = shift(1);\n let p = Point::new(3);\n assert_eq!(a.x + p.lift, 2);",
+            "let p = Point::shifted();\n assert_eq!(p.lift, 1);",
+            "let p = Point::default().shift();\n assert_eq!(p.lift, 1);",
             // A method of the field's name and a message are not reads.
             "let q = Point::default();\n assert_eq!(q.lift(), 1);",
             "let q = Point::default();\n assert_eq!(shift(3).x, 3, \"{}\", q.lift);",
