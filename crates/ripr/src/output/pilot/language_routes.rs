@@ -41,8 +41,9 @@ pub(crate) const RUST_EXCLUDED_GUIDANCE: &str =
 pub(crate) enum PilotLanguageRoutesState {
     /// No TypeScript, JavaScript, Python or Perl files were found.
     NotDetected,
-    /// Rust seams exist, so the pilot ranking stands. Other languages are
-    /// listed in `pilot-summary.json` only; the human output is unchanged.
+    /// Rust seams exist, so the pilot ranking stands. Other languages remain
+    /// supplementary to that ranking, but every surface still names them so a
+    /// Rust-only scan cannot read as whole-repository coverage (#16344).
     Supplementary,
     /// Pilot's Rust seam scan produced no seams. An empty ranking says
     /// nothing about these languages, so the human output names each route.
@@ -263,8 +264,10 @@ impl PilotLanguageRoutes {
             .then_some(self.unanalyzed.as_slice())
     }
 
-    /// The routes the human output must show: only when pilot found no Rust
-    /// seams, so Rust users' output is unchanged.
+    /// The routes that determine the empty-ranking recommendation: only when
+    /// pilot found no Rust seams. Supplementary routes still render as scope
+    /// disclosure beside a Rust ranking, but they do not own that ranking's
+    /// next command (#16344).
     pub(crate) fn required(&self) -> Option<&[PilotLanguageRoute]> {
         (self.state == PilotLanguageRoutesState::Required).then_some(self.routes.as_slice())
     }

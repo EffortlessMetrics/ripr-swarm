@@ -3407,23 +3407,45 @@ fn pilot_names_unanalyzed_languages_instead_of_an_empty_complete_ranking() -> Re
     assert!(parsed["next"]["outcome_command"].is_null(), "{json}");
     assert!(parsed["next"]["repair_command"].is_null(), "{json}");
 
-    // Rust seams present: the ranking stands and the Go files stay a JSON
-    // note, so Rust users' output is unchanged.
+    // Rust seams present: the ranking still stands and the Go files stay in
+    // JSON, while the scope disclosure prevents the Rust-only scan from
+    // reading as whole-repository coverage.
     let with_rust =
         PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], false, &[])
             .with_unanalyzed(vec![("Go", 2)], true);
     assert_eq!(with_rust.state, PilotLanguageRoutesState::NotDetected);
     assert!(with_rust.unanalyzed_only().is_none());
-    let json = render_pilot_summary_json(
-        &[],
-        PilotSummaryContext {
-            language_routes: Some(&with_rust),
-            seam_limit: None,
-            repo_exposure_byte_bound: None,
-            inventory_evidence_limitations: &[],
-            ..pilot_context(&artifacts)
-        },
+    let rust_entries = [classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        vec![missing()],
+        vec![related_test()],
+    )];
+    let change = PilotCurrentChange::from_diff_text(Path::new("."), None, "");
+    let rust_context = PilotSummaryContext {
+        language_routes: Some(&with_rust),
+        current_change: Some(&change),
+        seam_limit: None,
+        repo_exposure_byte_bound: None,
+        inventory_evidence_limitations: &[],
+        ..pilot_context(&artifacts)
+    };
+    let terminal = render_pilot_terminal(&rust_entries, rust_context);
+    assert!(
+        terminal.contains("whole repository's Rust files; pilot did not scan Go (2 files)"),
+        "{terminal}"
     );
+    assert!(
+        terminal.contains("gap to fix in the Rust files pilot scanned"),
+        "{terminal}"
+    );
+    let md = render_pilot_summary_md(&rust_entries, rust_context);
+    assert!(
+        md.contains("whole repository's Rust files; pilot did not scan Go (2 files)"),
+        "{md}"
+    );
+    let json = render_pilot_summary_json(&[], rust_context);
     let parsed: serde_json::Value = serde_json::from_str(&json)
         .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
     assert_eq!(
@@ -3715,7 +3737,7 @@ fn explicitly_disabled_typescript_invents_no_rebuild_step() -> Result<(), String
 }
 
 #[test]
-fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), String> {
+fn pilot_renderers_show_language_routes_with_or_without_rust_seams() -> Result<(), String> {
     use crate::domain::LanguageId;
 
     let artifacts = pilot_artifacts();
@@ -3725,32 +3747,63 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
     ]);
     let root = Path::new(".");
 
-    // Rust seams exist: terminal and Markdown are byte-identical to a run
-    // without language routes, and JSON lists the routes as supplementary.
-    let entries = [classified_with(
-        SeamGripClass::WeaklyGripped,
-        "src/pricing.rs",
-        88,
-        vec![missing()],
-        vec![related_test()],
-    )];
+    // Rust seams exist: the ranking still leads, but terminal and Markdown
+    // scope it to the Rust scan and name the languages pilot did not scan;
+    // JSON lists the same routes as supplementary.
+    let entries = [
+        classified_with(
+            SeamGripClass::WeaklyGripped,
+            "src/pricing.rs",
+            88,
+            vec![missing()],
+            vec![related_test()],
+        ),
+        classified_in_owner(SeamGripClass::Ungripped, "src/stock.rs", "stock::level", 12),
+    ];
     let supplementary =
         PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], false, &files);
+    let change = PilotCurrentChange::from_diff_text(Path::new("."), None, "");
     let with_routes = PilotSummaryContext {
         language_routes: Some(&supplementary),
+        current_change: Some(&change),
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         ..pilot_context(&artifacts)
     };
-    assert_eq!(
-        render_pilot_terminal(&entries, with_routes),
-        render_pilot_terminal(&entries, pilot_context(&artifacts))
+    let terminal = render_pilot_terminal(&entries, with_routes);
+    assert!(
+        terminal.contains("2 gaps to fix in the Rust files pilot scanned"),
+        "{terminal}"
     );
-    assert_eq!(
-        render_pilot_summary_md(&entries, with_routes),
-        render_pilot_summary_md(&entries, pilot_context(&artifacts))
+    assert!(
+        !terminal.contains("gaps to fix in the whole repo"),
+        "{terminal}"
     );
+    assert!(
+        terminal.contains(
+            "scope: whole repository's Rust files; pilot did not scan typescript (1 file), perl (1 file)"
+        ),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("Not scanned by pilot (it scans Rust):\n  typescript: 1 file"),
+        "{terminal}"
+    );
+    assert!(terminal.contains("  perl: 1 file"), "{terminal}");
+    let md = render_pilot_summary_md(&entries, with_routes);
+    assert!(
+        md.contains(
+            "- Scope: whole repository's Rust files; pilot did not scan typescript (1 file), perl (1 file)"
+        ),
+        "{md}"
+    );
+    assert!(
+        md.contains("## Languages Outside The Rust Seam Scan"),
+        "{md}"
+    );
+    assert!(md.contains("- `typescript`: 1 file"), "{md}");
+    assert!(md.contains("- `perl`: 1 file"), "{md}");
     let json = render_pilot_summary_json(&entries, with_routes);
     assert!(json.contains("\"state\": \"supplementary\""), "{json}");
     assert!(json.contains("\"language\": \"typescript\""), "{json}");
@@ -5853,6 +5906,27 @@ fn pilot_not_scanned_block_omits_python_pilot_analyzed() {
         ..pilot_context_with_python(&artifacts, &py)
     };
     let terminal = render_pilot_terminal(&[], context);
+    assert!(terminal.contains("Not scanned by pilot"), "{terminal}");
+    assert!(terminal.contains("perl:"), "{terminal}");
+    assert!(!terminal.contains("  python:"), "{terminal}");
+
+    // The same filter applies when a Rust ranking exists: supplementary
+    // disclosure names the genuinely unscanned language without contradicting
+    // the Python preview that pilot did analyze.
+    let supplementary =
+        PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Python], false, &mixed);
+    let entries = [classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        vec![missing()],
+        vec![related_test()],
+    )];
+    let context = PilotSummaryContext {
+        language_routes: Some(&supplementary),
+        ..pilot_context_with_python(&artifacts, &py)
+    };
+    let terminal = render_pilot_terminal(&entries, context);
     assert!(terminal.contains("Not scanned by pilot"), "{terminal}");
     assert!(terminal.contains("perl:"), "{terminal}");
     assert!(!terminal.contains("  python:"), "{terminal}");

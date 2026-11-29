@@ -671,8 +671,9 @@ fn render_pilot_summary_md_with_target(
     if let Some(excluded) = rust_excluded(context) {
         push_rust_exclusion_md(&mut out, excluded);
     }
-    if let Some(routes) = required_routes(context) {
-        push_language_routes_md(&mut out, routes);
+    let unscanned = unscanned_routes(context);
+    if !unscanned.is_empty() {
+        push_language_routes_md(&mut out, &unscanned);
     }
 
     out.push_str("## Outputs\n\n");
@@ -989,10 +990,22 @@ fn render_pilot_terminal_unescaped(
             format!("{actionable}")
         };
         let noun = if actionable == 1 { "gap" } else { "gaps" };
+        // #16344: when other source is outside pilot's scan, the count is a
+        // Rust-scan count, not a whole-repository verdict.
+        let scan_is_partial = pilot_scan_is_partial(context);
+        let scan_scope = if scan_is_partial {
+            "the Rust files pilot scanned"
+        } else {
+            "the whole repo"
+        };
         if actionable > 1 {
             out.push_str(&format!(
-                "  {totals} {noun} to fix in the whole repo (`ripr check` counts only your change); showing the top 1 (the ranked list is in {brief}; --max-seams N lists more there)\n",
+                "  {totals} {noun} to fix in {scan_scope} (`ripr check` counts only your change); showing the top 1 (the ranked list is in {brief}; --max-seams N lists more there)\n",
                 brief = display_path(&context.artifacts.pilot_summary_md)
+            ));
+        } else if scan_is_partial {
+            out.push_str(&format!(
+                "  {totals} {noun} to fix in {scan_scope}; showing it\n"
             ));
         } else {
             out.push_str(&format!("  {totals} {noun} to fix; showing it\n"));
@@ -1188,7 +1201,7 @@ fn render_pilot_terminal_unescaped(
         push_rust_exclusion_terminal(&mut out, excluded);
     }
     let routes = required_routes(context);
-    let unscanned = unanalyzed_routes(context);
+    let unscanned = unscanned_routes(context);
     if !unscanned.is_empty() {
         push_language_routes_terminal(&mut out, &unscanned);
     }
@@ -1384,10 +1397,14 @@ fn dirty_target_precondition(file: &str) -> String {
 /// else the whole repository (with the reason when the change could not be
 /// loaded). `None` when change data was not collected. `ranked` names the
 /// seam owners the scope line claims were ranked; it must match what the
-/// recommendation below actually is (#9857).
+/// recommendation below actually is (#9857). When other source is outside
+/// pilot's scan, the repository-wide wording is narrowed to the Rust files
+/// and the unscanned languages are named in the same line (#16344).
 fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Option<String> {
     let change = context.current_change?;
-    Some(if change.is_changed() {
+    let scan_note = pilot_scan_note(context);
+    let rust_scoped = scan_note.is_some();
+    let mut scope = if change.is_changed() {
         match change.base() {
             Some(base) if code => {
                 format!("change-first ({ranked} on lines changed since `{base}` rank first)")
@@ -1398,10 +1415,21 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
             None => format!("change-first ({ranked} on changed lines rank first)"),
         }
     } else if let Some(reason) = change.unavailable_reason() {
-        format!("whole repository (current change unavailable: {reason})")
+        if rust_scoped {
+            format!("whole repository's Rust files (current change unavailable: {reason})")
+        } else {
+            format!("whole repository (current change unavailable: {reason})")
+        }
+    } else if rust_scoped {
+        "whole repository's Rust files".to_string()
     } else {
         "whole repository".to_string()
-    })
+    };
+    if let Some(note) = scan_note {
+        scope.push_str("; ");
+        scope.push_str(&note);
+    }
+    Some(scope)
 }
 
 /// The seam owners the scope line names. Pilot's Rust seam ranking owns the
@@ -1937,8 +1965,10 @@ fn unanalyzed_label(unanalyzed: &[(&'static str, usize)]) -> String {
         .join(", ")
 }
 
-/// Routes the human output must show: present only when pilot's Rust seam
-/// scan produced no seams, so output for Rust seams stays unchanged.
+/// Routes whose presence decides the empty-ranking recommendation and its
+/// follow-up commands: present only when pilot's Rust seam scan produced no
+/// seams. Supplementary routes still render as scope disclosure when a Rust
+/// ranking exists (#16344), but they do not replace that ranking's next step.
 fn required_routes<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [PilotLanguageRoute]> {
     context
         .language_routes
@@ -1958,27 +1988,66 @@ fn python_preview_is_unscanned(
     first_use: &PilotPythonFirstUse,
 ) -> bool {
     first_use.status == PilotPythonFirstUseStatus::NoPythonFindings
-        && unanalyzed_routes(context)
+        && unscanned_routes(context)
             .iter()
             .any(|route| route.language == LanguageId::Python)
 }
 
-/// Required routes minus languages pilot actually analyzed: a Python run that
-/// produced findings already prints its own "Python preview" block, so
-/// listing Python under "Not scanned" would contradict it.
-fn unanalyzed_routes(context: PilotSummaryContext<'_>) -> Vec<PilotLanguageRoute> {
+/// Routes for languages pilot did not scan, minus languages pilot actually
+/// analyzed: a Python run that produced findings already prints its own
+/// "Python preview" block, so listing Python under "Not scanned" would
+/// contradict it. Unlike [`required_routes`], this includes supplementary
+/// routes next to a Rust ranking; otherwise mixed repositories would read a
+/// Rust-only result as whole-repository coverage (#16344).
+fn unscanned_routes(context: PilotSummaryContext<'_>) -> Vec<PilotLanguageRoute> {
     let python_analyzed = context.python_first_use.is_some_and(|first_use| {
         matches!(
             first_use.status,
             PilotPythonFirstUseStatus::Ready | PilotPythonFirstUseStatus::NoRepairCards
         )
     });
-    required_routes(context)
+    context
+        .language_routes
+        .map(|routes| routes.routes.as_slice())
         .unwrap_or_default()
         .iter()
         .filter(|route| !(python_analyzed && route.language == LanguageId::Python))
         .cloned()
         .collect()
+}
+
+/// Languages outside pilot's scan in `name (count)` form, including both
+/// routed preview languages and source languages no adapter reads.
+fn unscanned_language_labels(context: PilotSummaryContext<'_>) -> Vec<String> {
+    let mut labels: Vec<String> = unscanned_routes(context)
+        .iter()
+        .map(|route| {
+            format!(
+                "{} ({})",
+                route.language.as_str(),
+                file_count_label(route.file_count)
+            )
+        })
+        .collect();
+    if let Some(routes) = context.language_routes {
+        labels.extend(
+            routes
+                .unanalyzed
+                .iter()
+                .map(|(language, count)| format!("{language} ({})", file_count_label(*count))),
+        );
+    }
+    labels
+}
+
+/// Why a repository-wide pilot count is not whole-repository coverage.
+fn pilot_scan_note(context: PilotSummaryContext<'_>) -> Option<String> {
+    let labels = unscanned_language_labels(context);
+    (!labels.is_empty()).then(|| format!("pilot did not scan {}", labels.join(", ")))
+}
+
+fn pilot_scan_is_partial(context: PilotSummaryContext<'_>) -> bool {
+    pilot_scan_note(context).is_some()
 }
 
 /// Enabled supported-language check route the top recommendation should name

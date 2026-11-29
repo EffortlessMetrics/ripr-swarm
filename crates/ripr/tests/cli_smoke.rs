@@ -24521,7 +24521,7 @@ fn pilot_default_packet_lands_under_the_root_not_the_working_directory() -> Resu
 }
 
 #[test]
-fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), String> {
+fn pilot_scopes_rust_ranking_when_typescript_is_not_scanned() -> Result<(), String> {
     let root = pilot_language_fixture_repo(
         "pilot-lang-rs",
         &[
@@ -24531,12 +24531,12 @@ fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), 
             ),
             (
                 "src/lib.rs",
-                "pub fn over_threshold(amount: i32, threshold: i32) -> bool {\n    amount > threshold\n}\n",
+                "pub fn over_threshold(amount: i32, threshold: i32) -> bool {\n    amount > threshold\n}\n\npub fn stock_level(count: i32, minimum: i32) -> bool {\n    count > minimum\n}\n",
             ),
         ],
         (
             "src/lib.rs",
-            "pub fn over_threshold(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n",
+            "pub fn over_threshold(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n\npub fn stock_level(count: i32, minimum: i32) -> bool {\n    count > minimum\n}\n",
         ),
     )?;
     let out_dir = unique_temp_workspace("pilot-lang-rs-out");
@@ -24559,6 +24559,10 @@ fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), 
         !rust_stdout.contains("Not scanned by pilot (it scans Rust)"),
         "{rust_stdout}"
     );
+    assert!(
+        !rust_md.contains("## Languages Outside The Rust Seam Scan"),
+        "{rust_md}"
+    );
 
     std::fs::create_dir_all(root.join("web")).map_err(|err| format!("create web: {err}"))?;
     std::fs::write(
@@ -24570,14 +24574,31 @@ fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), 
     run_git(&root, &["commit", "-m", "add typescript"])?;
     let (mixed_stdout, mixed_md, mixed_summary, _) = run_pilot_language_fixture(&root, &out_dir)?;
 
-    assert_eq!(
-        mixed_stdout, rust_stdout,
-        "mixed repo changed the Rust terminal output"
+    assert!(
+        mixed_stdout.contains("gaps to fix in the Rust files pilot scanned"),
+        "mixed repo must scope the Rust ranking headline:\n{mixed_stdout}"
     );
-    assert_eq!(
-        mixed_md, rust_md,
-        "mixed repo changed the Rust markdown output"
+    assert!(
+        !mixed_stdout.contains("gaps to fix in the whole repo"),
+        "mixed repo must not claim whole-repo coverage:\n{mixed_stdout}"
     );
+    assert!(
+        mixed_stdout.contains("pilot did not scan typescript (1 file)"),
+        "terminal scope must name the unscanned TypeScript file:\n{mixed_stdout}"
+    );
+    assert!(
+        mixed_stdout.contains("Not scanned by pilot (it scans Rust):\n  typescript: 1 file"),
+        "terminal must retain the route detail next to the ranking:\n{mixed_stdout}"
+    );
+    assert!(
+        mixed_md.contains("pilot did not scan typescript (1 file)"),
+        "Markdown scope must name the unscanned TypeScript file:\n{mixed_md}"
+    );
+    assert!(
+        mixed_md.contains("## Languages Outside The Rust Seam Scan"),
+        "Markdown must retain the route detail next to the ranking:\n{mixed_md}"
+    );
+    assert!(mixed_md.contains("- `typescript`: 1 file"), "{mixed_md}");
     assert_eq!(mixed_summary["language_routes"]["state"], "supplementary");
     let routes = mixed_summary["language_routes"]["routes"]
         .as_array()
@@ -24585,6 +24606,23 @@ fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), 
     assert_eq!(routes.len(), 1, "{mixed_summary}");
     assert_eq!(routes[0]["language"], "typescript");
     assert_eq!(routes[0]["file_count"], 1);
+
+    let json_output = run_ripr(&[
+        "pilot",
+        "--root",
+        &root.display().to_string(),
+        "--out",
+        &out_dir.display().to_string(),
+        "--format",
+        "json",
+    ]);
+    assert_success(&json_output);
+    let json_stdout: serde_json::Value = serde_json::from_slice(&json_output.stdout)
+        .map_err(|err| format!("parse pilot json stdout: {err}"))?;
+    assert_eq!(
+        json_stdout["language_routes"], mixed_summary["language_routes"],
+        "JSON stdout and the saved summary must expose the same language scope"
+    );
     assert_eq!(
         mixed_summary["top_actionable_seams"], rust_summary["top_actionable_seams"],
         "mixed repo must keep the Rust ranking"
