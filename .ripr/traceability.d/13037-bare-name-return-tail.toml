@@ -17,6 +17,7 @@ tests = [
   "crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_deferred_local_tail_is_not_credited_by_a_same_named_test_binding",
   "crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_commented_bare_tail_is_read_as_the_bare_name",
   "crates/ripr/tests/base_owner_cfg_gates.rs::the_bare_name_tail_sink_reads_the_same_gates",
+  "crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_bare_tail_whose_owner_lost_an_early_return_is_not_credited",
 ]
 fixtures = [
   "fixtures/rust_bare_name_return_tail_reached",

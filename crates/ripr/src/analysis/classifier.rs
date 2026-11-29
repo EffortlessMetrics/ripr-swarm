@@ -342,9 +342,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     // `cfg` twin instead, only for a probe that edge would read. The #13037
     // bare-name tail sink reads only the new-side owner too, so it asks the
     // same question.
+    context.bare_name_tail =
+        owner_fn.is_some_and(|owner| super::classify::returns_bare_name_tail(probe, owner));
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
-        (super::classify::changes_constant_owner_tail(probe, owner)
-            || super::classify::returns_bare_name_tail(probe, owner))
+        (super::classify::changes_constant_owner_tail(probe, owner) || context.bare_name_tail)
             && find_file_facts(index, &owner.file).is_none_or(|facts| {
                 crate::analysis::diff::owner_may_be_swapped(
                     facts.source.as_ref(),

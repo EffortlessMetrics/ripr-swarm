@@ -107,6 +107,11 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
+    /// #13037: the probe's return sink comes from the bare-name tail rule
+    /// ([`super::returns_bare_name_tail`]). That rule reads only the new-side
+    /// owner, so propagation credit also needs the tail line to be the
+    /// owner's only change ([`Self::owner_sole_change`]).
+    pub bare_name_tail: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -150,6 +155,7 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
+            bare_name_tail: false,
         }
     }
 

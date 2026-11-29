@@ -383,8 +383,13 @@ classifier therefore asks the shared owner's gate decision
 (`owner_may_be_swapped`, #15104) for every probe whose sink this reader
 produces (`returns_bare_name_tail`), as it does for the constant tail: when a
 `cfg` gate on the owner, its items, file or module chain, or a same-path
-twin may answer the name, propagation stays unknown (`cfg_gated_owner`). A
-prefix `-`/`!` deleted from the name stays with the #14815 unary-tail reader.
+twin may answer the name, propagation stays unknown (`cfg_gated_owner`).
+For the same reason the direct return completes only when the tail line is
+the owner's only change (`owner_sole_change`): an old owner that held more,
+such as an early return the diff deletes beside the tail, may have returned
+the pinned value too, so propagation stays unknown
+(`bare_name_tail_unpaired`). A prefix `-`/`!` deleted from the name stays
+with the #14815 unary-tail reader.
 A trailing comment on the tail (`amount /* unchanged */`) is not part of the
 probe's expression, so the sink and the token refusal below read the same
 bare name.
@@ -475,6 +480,7 @@ pin both sides in the evidence-promotion honesty corpus.
 - `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_deferred_local_tail_is_not_credited_by_a_same_named_test_binding`
 - `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_commented_bare_tail_is_read_as_the_bare_name`
 - `crates/ripr/tests/base_owner_cfg_gates.rs::the_bare_name_tail_sink_reads_the_same_gates`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_bare_tail_whose_owner_lost_an_early_return_is_not_credited`
 
 ## Implementation Mapping
 
@@ -497,7 +503,8 @@ pin both sides in the evidence-promotion honesty corpus.
 - `crates/ripr/src/analysis/classify/flow.rs`: `bare_name_returned_tail`, the
   return sink of a bare returned name, and `owner_binding_visible_at`, its
   lexical binding check, and `returns_bare_name_tail`, the probes for which
-  `crates/ripr/src/analysis/classifier.rs` asks `owner_may_be_swapped`;
+  `crates/ripr/src/analysis/classifier.rs` asks `owner_may_be_swapped`, and
+  `bare_name_tail_unpaired` in `crates/ripr/src/analysis/classifier/evidence.rs`;
   `crates/ripr/src/analysis/classify/reveal.rs`:
   `bare_owner_name_tail`, which keeps that name from confirming by token (#13037).
 

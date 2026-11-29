@@ -377,3 +377,27 @@ fn a_commented_bare_tail_is_read_as_the_bare_name() -> Result<(), String> {
     assert_ne!(found.class, ExposureClass::Exposed, "{found:?}");
     Ok(())
 }
+
+#[test]
+fn a_bare_tail_whose_owner_lost_an_early_return_is_not_credited() -> Result<(), String> {
+    // #16162 qualification: the old owner returned 5 for 5 through an early
+    // return the diff deletes beside the tail, so a pin of `f(5) == 5`
+    // agrees on both sides. The bare-name sink reads only the new owner, so
+    // it credits propagation only when the tail line is the owner's only
+    // change.
+    let source = "pub fn f(a: i32) -> i32 {\n    a\n}";
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,4 +1,3 @@\n pub fn f(a: i32) -> i32 {\n-    if a == 5 { return 5; }\n-    a + 1\n+    a\n }\n";
+    let body = "assert_eq!(f(5), 5);";
+    let found = TempRepo::with_patch(source, &test_fn(body), patch)?.return_finding(2, "a")?;
+    assert_ne!(found.class, ExposureClass::Exposed, "{found:?}");
+    assert!(
+        found.ripr.propagate.summary.contains("bare_name_tail_unpaired"),
+        "{:?}",
+        found.ripr.propagate
+    );
+    // Control: the same tail as the owner's only change keeps its credit.
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    a + 1\n+    a\n";
+    let found = TempRepo::with_patch(source, &test_fn(body), patch)?.return_finding(2, "a")?;
+    assert_eq!(found.class, ExposureClass::Exposed, "{found:?}");
+    Ok(())
+}
