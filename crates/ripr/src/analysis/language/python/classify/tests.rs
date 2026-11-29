@@ -6997,10 +6997,11 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
     let source = "def expired(age, max_age=None):\n    if max_age is not None and age >= max_age:\n        raise ValueError(\"expired\")\n    return age\n";
     let file = Path::new("src/session.py");
     let owners = extract_owners(file, source);
-    let first_row = |limit_test: &str, line: usize, new: &str, old: &str| {
+    const HELPER_PLAIN: &str = "policy = make_policy(max_age=10)\n    assert expired(5) == 5";
+    let first_row_with = |plain_test: &str, limit_test: &str, line: usize, new: &str, old: &str| {
         let mut tests = extract_tests(
             Path::new("tests/test_a_plain.py"),
-            "from src.session import expired\n\ndef test_plain():\n    assert expired(5) == 5\n",
+            &format!("from src.session import expired\n\ndef test_plain():\n    {plain_test}\n"),
         );
         tests.extend(extract_tests(
             Path::new("tests/test_b_limit.py"),
@@ -7020,6 +7021,9 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
                     suggested,
                 )
             })
+    };
+    let first_row = |limit_test: &str, line: usize, new: &str, old: &str| {
+        first_row_with("assert expired(5) == 5", limit_test, line, new, old)
     };
     let predicate_new = "    if max_age is not None and age >= max_age:";
     let predicate_old = "    if max_age is not None and age > max_age:";
@@ -7058,6 +7062,31 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
         3,
         "        raise ValueError(\"expired\")",
         "        raise ValueError(\"stale\")",
+    )?;
+    assert_eq!(first.as_deref(), Some("test_plain"));
+    // The keyword on an unrelated call in the earlier file does not lead the
+    // test that passes it to the owner.
+    let (_, first, suggested) =
+        first_row_with(HELPER_PLAIN, keyword, 2, predicate_new, predicate_old)?;
+    assert_eq!(
+        (first.as_deref(), suggested.as_deref()),
+        (Some("test_limit"), Some("test_limit"))
+    );
+    // Alone, a forwarding call that passes the keyword still leads.
+    let (_, first, _) = first_row_with(
+        "assert expired(5) == 5",
+        HELPER_PLAIN,
+        2,
+        predicate_new,
+        predicate_old,
+    )?;
+    assert_eq!(first.as_deref(), Some("test_limit"));
+    // An attribute spelled like the parameter is not the parameter.
+    let (_, first, _) = first_row(
+        keyword,
+        2,
+        "    if age >= policy.max_age:",
+        "    if age > policy.max_age:",
     )?;
     assert_eq!(first.as_deref(), Some("test_plain"));
     Ok(())
