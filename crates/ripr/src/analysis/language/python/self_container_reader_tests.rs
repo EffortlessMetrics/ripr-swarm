@@ -334,8 +334,8 @@ fn public_attribute_record_no_test_reads_is_weakly_exposed() -> Result<(), Strin
 
 /// Reads of a public container from outside the file or the related test
 /// keep the oracle verdict: another test reading the attribute or calling a
-/// reader, another production module importing this one, a method handing
-/// `self` on, and a conftest fixture.
+/// reader, another production module importing this one, a helper module
+/// beside the tests, a method handing `self` on, and a conftest fixture.
 #[test]
 fn public_attribute_hidden_reads_keep_the_oracle_verdict() -> Result<(), String> {
     let other_test = format!(
@@ -349,7 +349,21 @@ fn public_attribute_hidden_reads_keep_the_oracle_verdict() -> Result<(), String>
     let importer =
         "from src.clock import Clock\n\n\ndef history(clock: Clock):\n    return clock.seen\n";
     let conftest = "import pytest\n\n\n@pytest.fixture\ndef clock():\n    return None\n";
-    let cases: [HiddenReadCase<'_>; 5] = [
+    let helper = "from src.clock import Clock\nCLOCK = Clock(1)\n\n\ndef recorded():\n    return list(CLOCK.seen)\n";
+    let uses_helper = format!(
+        "{}    assert recorded() == []\n",
+        tests_then("").replace(
+            "from src.clock import Clock\n",
+            "from src.clock import Clock\nfrom tests.helpers import recorded\n",
+        )
+    );
+    let cases: [HiddenReadCase<'_>; 6] = [
+        (
+            "test-helper-module",
+            public_clock(),
+            uses_helper,
+            vec![("tests/helpers.py", helper)],
+        ),
         ("other-test-reads", public_clock(), other_test, Vec::new()),
         (
             "other-test-calls-reader",
@@ -453,13 +467,49 @@ fn module_container_record_no_test_reads_is_weakly_exposed() -> Result<(), Strin
 }
 
 /// Module-container shapes with a reader the gate cannot rule out keep the
-/// oracle verdict.
+/// oracle verdict, including a helper module beside the tests and another
+/// production module reaching the container through `import src` or
+/// `sys.modules`.
 #[test]
 fn module_container_hidden_reads_keep_the_oracle_verdict() -> Result<(), String> {
     let other_test = format!("{MODULE_TESTS}\n\ndef test_dump():\n    assert dump() == []\n");
     let importer = "from src.clock import LOG\n\n\ndef summary():\n    return list(LOG)\n";
     let conftest = "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef log():\n    yield\n";
-    let cases: [HiddenReadCase<'_>; 9] = [
+    let helper = "from src.clock import LOG\n\n\ndef recorded():\n    return list(LOG)\n";
+    let uses_helper = "from src.clock import tick\nfrom tests.helpers import recorded\n\n\ndef test_tick():\n    assert tick(1, 2) == 3\n    assert recorded() == [3]\n";
+    let uses_extra = "from src.clock import tick\nfrom src.extra import recorded\n\n\ndef test_tick():\n    assert tick(1, 2) == 3\n    assert recorded() == [3]\n";
+    let package_import = "import src\n\n\ndef recorded():\n    return list(src.clock.LOG)\n";
+    let by_string =
+        "import sys\n\n\ndef recorded():\n    return list(sys.modules[\"src.clock\"].LOG)\n";
+    let helper_test = "from tests.helpers import recorded\n\n\ndef test_recorded():\n    assert recorded() == []\n";
+    let cases: [HiddenReadCase<'_>; 13] = [
+        (
+            "test-helper-module",
+            MODULE_PY.to_string(),
+            uses_helper.to_string(),
+            vec![("tests/helpers.py", helper)],
+        ),
+        (
+            "package-import",
+            MODULE_PY.to_string(),
+            uses_extra.to_string(),
+            vec![("src/extra.py", package_import)],
+        ),
+        (
+            "sys-modules",
+            MODULE_PY.to_string(),
+            uses_extra.to_string(),
+            vec![("src/extra.py", by_string)],
+        ),
+        (
+            "unrelated-test-helper",
+            MODULE_PY.to_string(),
+            MODULE_TESTS.to_string(),
+            vec![
+                ("tests/helpers.py", helper),
+                ("tests/test_other.py", helper_test),
+            ],
+        ),
         (
             "other-test-calls-reader",
             MODULE_PY.to_string(),

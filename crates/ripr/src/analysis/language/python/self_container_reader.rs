@@ -38,10 +38,13 @@
 //! public `self.name` or any module-level name can be read by an importer,
 //! so it also needs: no method of the class hands `self` on, the file is
 //! not a package `__init__`, no module-level code names the owner or a
-//! reader, no other production file imports the module, no conftest that
-//! declares a fixture or hook sits above any test, and no test, related or
-//! not, names the container or a reader or imports the module, the
-//! container, a reader or `*`.
+//! reader, no other production file imports the module (a plain import of
+//! a parent package counts), no conftest that declares a fixture or hook
+//! sits above any test, no related test uses a name it imports from any
+//! module but the owner's, `pytest` or `unittest` (a helper module, or code
+//! reaching the module through `sys.modules`), and no test, related or not,
+//! names the container or a reader or imports the module, the container, a
+//! reader, `*` or anything from a test directory.
 //!
 //! A test that calls any reader keeps the existing verdict, even a reader
 //! that projects only the container's size. The gate does not judge whether
@@ -283,18 +286,28 @@ pub(super) fn python_self_container_reader_gap(
     if readers.contains(owner.name.as_str()) || readers.iter().any(|reader| is_dunder(reader)) {
         return None;
     }
-    if recorded.wide()
-        && !wide_container_is_unobserved(
-            &recorded,
-            owner,
-            owners,
-            &lines,
-            &function_at,
-            &readers,
-            all_tests,
-        )
-    {
-        return None;
+    if recorded.wide() {
+        // `@register`, `atexit.register(dump)` or `__all__ = ["dump"]` at
+        // module level runs or exports them outside every test.
+        let module_code_names_them = lines.iter().enumerate().any(|(index, text)| {
+            function_at(index).is_none()
+                && (mentions_identifier(text, &owner.name)
+                    || readers
+                        .iter()
+                        .any(|reader| mentions_identifier(text, reader)))
+        });
+        if module_code_names_them
+            || !wide_container_is_unobserved(
+                name,
+                owner,
+                owners,
+                &readers,
+                related_candidates,
+                all_tests,
+            )
+        {
+            return None;
+        }
     }
     let mut eligible = related_candidates
         .iter()
@@ -405,22 +418,20 @@ fn module_name_mutation(line: &str) -> Option<&str> {
     .then_some(name)
 }
 
-/// Facts outside the owner's file and outside the related tests that a
-/// public or module container needs before its readers count as listed:
-/// nothing at import time calls the owner or a reader, no other production
-/// file imports the module, no conftest declares a fixture or hook above a
-/// test, and no test anywhere names the container or a reader or imports the
-/// module itself, a reader or `*`.
-fn wide_container_is_unobserved<'o>(
-    recorded: &Recorded<'_>,
+/// Facts outside the owner's file that a public or module container needs
+/// before its readers count as listed (see the module doc): the file is not
+/// a package `__init__`, no other production file imports the module, no
+/// related test uses a name from another module, no conftest declares a
+/// fixture or hook above a test, and no test names the container or a
+/// reader or imports the module, a reader, `*` or a test-directory module.
+fn wide_container_is_unobserved(
+    name: &str,
     owner: &PythonOwner,
     owners: &[PythonOwner],
-    lines: &[&str],
-    function_at: &dyn Fn(usize) -> Option<&'o PythonOwner>,
     readers: &std::collections::BTreeSet<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
 ) -> bool {
-    let name = recorded.name();
     let Some(stem) = owner.file.file_stem().and_then(|stem| stem.to_str()) else {
         return false;
     };
@@ -428,25 +439,17 @@ fn wide_container_is_unobserved<'o>(
     if stem == "__init__" {
         return false;
     }
-    let named = |text: &str| {
-        mentions_identifier(text, &owner.name)
-            || readers
-                .iter()
-                .any(|reader| mentions_identifier(text, reader))
-    };
-    // `@register`, `atexit.register(dump)` or `__all__ = ["dump"]` at module
-    // level runs or exports them outside every test.
-    if lines
-        .iter()
-        .enumerate()
-        .any(|(index, text)| function_at(index).is_none() && named(text))
-    {
-        return false;
-    }
+    let owner_forms = module_forms(&owner.file);
+    // A plain `import src` binds the package, and `src.lib.LOG` reaches the
+    // module through it.
     let names_module = |import: &PythonImport| {
         import.imported == "*"
             || last_segment(&import.imported) == stem
             || last_segment(&import.source_module) == stem
+            || (import.source_module.is_empty()
+                && owner_forms
+                    .iter()
+                    .any(|form| form.starts_with(&format!("{}.", import.imported))))
     };
     if owners
         .iter()
@@ -455,7 +458,41 @@ fn wide_container_is_unobserved<'o>(
     {
         return false;
     }
-    // A conftest fixture or hook may read the container around any test.
+    let test_roots: std::collections::BTreeSet<&str> = all_tests
+        .iter()
+        .filter_map(|test| test.file.components().next())
+        .filter_map(|root| root.as_os_str().to_str())
+        .collect();
+    let module_of = |import: &PythonImport| {
+        if import.source_module.is_empty() {
+            import.imported.clone()
+        } else {
+            import.source_module.clone()
+        }
+    };
+    // A name a related test uses from a module other than the owner's, and
+    // not from a test framework, may read the container: a helper module
+    // beside the tests, or production code reaching the module by a spelling
+    // no import names (`sys.modules["src.lib"]`).
+    let foreign_use = |test: &PythonTest| {
+        test.imports.iter().any(|import| {
+            let module = module_of(import);
+            let first = module.split('.').next().unwrap_or(&module);
+            !owner_forms.contains(&module)
+                && !matches!(first, "pytest" | "unittest")
+                && mentions_identifier(&test.body_text, &import.alias)
+        })
+    };
+    if related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .any(|candidate| foreign_use(candidate.test))
+    {
+        return false;
+    }
+    // A conftest fixture or hook may read the container around any test; a
+    // module under a test directory (`tests.helpers`) may read it for any
+    // test that imports from it.
     !all_tests.iter().any(|test| {
         test.constant_rebinding.implicit_reach
             || mentions_identifier(&test.body_text, name)
@@ -463,12 +500,31 @@ fn wide_container_is_unobserved<'o>(
                 .iter()
                 .any(|reader| mentions_identifier(&test.body_text, reader))
             || test.imports.iter().any(|import| {
+                let module = module_of(import);
                 import.imported == "*"
                     || last_segment(&import.imported) == stem
                     || last_segment(&import.imported) == name
                     || readers.contains(last_segment(&import.imported))
+                    || test_roots.contains(module.split('.').next().unwrap_or(&module))
             })
     })
+}
+
+/// Dotted names under which a file can be imported: every suffix of its
+/// path, without `.py` and without a trailing `__init__` (`src/pkg/lib.py`:
+/// `src.pkg.lib`, `pkg.lib`, `lib`).
+fn module_forms(file: &std::path::Path) -> Vec<String> {
+    let mut parts: Vec<String> = file
+        .with_extension("")
+        .components()
+        .filter_map(|part| part.as_os_str().to_str().map(str::to_string))
+        .collect();
+    if parts.last().is_some_and(|last| last == "__init__") {
+        let _ = parts.pop();
+    }
+    (0..parts.len())
+        .map(|start| parts[start..].join("."))
+        .collect()
 }
 
 fn last_segment(path: &str) -> &str {

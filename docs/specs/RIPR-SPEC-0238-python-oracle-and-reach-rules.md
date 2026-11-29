@@ -381,10 +381,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    as an attribute receiver; the owner's file is a package `__init__`;
    module-level code of the file names the owner or a reader (a decorator
    registration or an import-time call); another production file imports
-   the module, a name from it, or `*`; a conftest that declares a fixture or
-   hook sits above any test; or any test, related or not, names the
-   container or a reader, or imports the module itself, the container, a
-   reader or `*`. A reader in a file RIPR did not read is not seen.
+   the module, a name from it, `*`, or a parent package with a plain
+   `import src`; a conftest that declares a fixture or hook sits above any
+   test; a related test uses a name it imports from any module other than
+   the owner's, `pytest` or `unittest` (a helper module may read the
+   container, as may code that reaches it through `sys.modules`); or any
+   test, related or not, names the container or a reader, or imports the
+   module itself, the container, a reader, `*` or anything from a module
+   under a test directory. A reader in a file RIPR did not read is not
+   seen, nor an unrelated test reaching the container through a production
+   function that looks the module up by string.
 3. **A fluent helper chain is a custom helper.** A call statement whose
    callee chain contains a call whose last segment starts with `assert_`
    or equals `assert_that` (`assert_that(x).is_equal_to(y)`) assigns
