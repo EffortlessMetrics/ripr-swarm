@@ -7124,28 +7124,100 @@ fn is_ident_char(ch: char) -> bool {
 /// block or closure body too: that fails closed to a gap. So does a read in
 /// an `assert_eq!`/`assert_ne!` operand whose other operand is the whole
 /// result (`assert_eq!(c, Config::new(c.retries))`).
-pub(super) fn reads_owner_result_field(
+fn reads_owner_result_field(body: &str, assertion: &str, read: &str, owner: &str) -> bool {
+    owner_result_field_read(body, assertion, read, owner, None)
+}
+
+/// Whether every read of `read` (`.field`) among the compared operands of
+/// `assertion` is on a local that the test body shows holds a value it
+/// built without `owner` (#16551): a struct literal or default bound by a
+/// `let`, a loop or pattern binder of such a value shadowing the owner's
+/// binding, a reassignment or `mem::replace` with one, or a fresh write of
+/// the field itself ([`Holding::Foreign`]). A read on a call chain, an
+/// index, or a local whose value ripr cannot follow (a helper's result, a
+/// closure parameter, a tuple pattern) is not shown foreign, so it keeps
+/// whatever credit the read already had.
+pub(super) fn field_read_known_foreign(
     body: &str,
     assertion: &str,
     read: &str,
     owner: &str,
 ) -> bool {
-    owner_result_field_read(body, assertion, read, owner, None)
+    let owner_call = format!("{owner}(");
+    let masked = crate::analysis::extract::mask_comments_and_strings(assertion);
+    let compared_end = compared_operands_end(assertion).unwrap_or(masked.len());
+    let mut reads = masked
+        .match_indices(read)
+        .filter(|(start, matched)| {
+            let after = &masked[start + matched.len()..];
+            *start < compared_end
+                && !after.starts_with(is_ident_char)
+                && !after.trim_start().starts_with(['(', ':'])
+        })
+        .peekable();
+    if reads.peek().is_none() {
+        return false;
+    }
+    reads.all(|(start, _)| {
+        let before = &masked[..start];
+        let receiver_start = before
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !is_ident_char(*ch))
+            .map_or(0, |(index, ch)| index + ch.len_utf8());
+        let receiver = &before[receiver_start..];
+        !receiver.is_empty()
+            && !receiver.starts_with(|ch: char| ch.is_ascii_digit())
+            && !before[..receiver_start].trim_end().ends_with(['.', ':'])
+            && receiver_holding(body, assertion, receiver, &read[1..], &owner_call)
+                == Holding::Foreign
+    })
 }
 
-/// Whether `assertion` reads `read` (`.field`) as a field access on any
-/// value: a whole-word `.field` not followed by `(` or `::` (a method call)
-/// outside strings and comments.
-pub(super) fn assertion_reads_field(assertion: &str, read: &str) -> bool {
-    let masked = crate::analysis::extract::mask_comments_and_strings(assertion);
-    masked.match_indices(read).any(|(start, matched)| {
-        let after = &masked[start + matched.len()..];
-        if after.starts_with(is_ident_char) {
-            return false;
-        }
-        let after = after.trim_start();
-        !after.starts_with('(') && !after.starts_with("::")
-    })
+/// What `receiver` holds where the one occurrence of `assertion` in `body`
+/// reads `field` on it: its nearest visible `let` sets the value (a fresh
+/// write of `field` after it makes the field foreign), and
+/// [`holding_after`] follows it to the assertion. No such `let` is
+/// [`Holding::Unknown`].
+fn receiver_holding(
+    body: &str,
+    assertion: &str,
+    receiver: &str,
+    field: &str,
+    owner_call: &str,
+) -> Holding {
+    let mut found = body.match_indices(assertion).map(|(index, _)| index);
+    let (Some(position), None) = (found.next(), found.next()) else {
+        return Holding::Unknown;
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(body);
+    let Some(prefix) = masked.get(..position) else {
+        return Holding::Unknown;
+    };
+    let tainted = receiver_derived_bindings(prefix, receiver, owner_call);
+    let fresh = |value: &str| {
+        !mentions_ident(value, receiver)
+            && !tainted.iter().any(|name| mentions_ident(value, name))
+            && !value.contains(owner_call)
+    };
+    let derived = |value: &str| !fresh(value);
+    let Some((start, initializer)) = receiver_lets(prefix, receiver)
+        .into_iter()
+        .rev()
+        .find(|(start, _)| visible_at(prefix, *start))
+    else {
+        return Holding::Unknown;
+    };
+    if field_assigned(prefix, start, receiver, field, &fresh) {
+        return Holding::Foreign;
+    }
+    holding_after(
+        prefix,
+        start,
+        receiver,
+        value_holding(initializer, &derived),
+        &fresh,
+    )
 }
 
 /// [`reads_owner_result_field`] held to what can fail the assertion, for a
@@ -7429,7 +7501,8 @@ fn field_overwritten_before(
                 Some((_, value)) => {
                     return value.is_some_and(fresh)
                         || field_assigned(prefix, start, receiver, field, &fresh)
-                        || receiver_rebound_after(prefix, start, receiver, &fresh);
+                        || holding_after(prefix, start, receiver, Holding::Owner, &fresh)
+                            != Holding::Owner;
                 }
                 None if base == Some(receiver) => continue,
                 None => return false,
@@ -7437,44 +7510,92 @@ fn field_overwritten_before(
         }
         if initializer.contains(owner_call) {
             return field_assigned(prefix, start, receiver, field, &fresh)
-                || receiver_rebound_after(prefix, start, receiver, &fresh);
+                || holding_after(prefix, start, receiver, Holding::Owner, &fresh)
+                    != Holding::Owner;
         }
         return false;
     }
     false
 }
 
-/// Whether, after the `let receiver` statement at `from`, something other
-/// than a `let receiver` replaces the value `receiver` names where `prefix`
-/// ends (#16551). `prefix` is masked. Each whole-word mention of `receiver`
-/// that is not a `receiver.` access is read as:
+/// What a receiver name holds at some point of a test body (#16551).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holding {
+    /// A value built from the owner's result, or the result itself.
+    Owner,
+    /// A value the test built without the owner: a literal, a struct
+    /// literal or `Default::default()` that reads no owner-derived name.
+    Foreign,
+    /// Anything ripr cannot follow (a helper call, a closure parameter, a
+    /// `&mut` loan, a write in a block that may not run).
+    Unknown,
+}
+
+/// What `value` (masked text) holds: [`Holding::Owner`] when `derived`
+/// says it reads the owner's result, [`Holding::Foreign`] when it is built
+/// only from literals, struct literals, `Some`/`Ok`/`Err`, `default()` and
+/// method calls on such values, else [`Holding::Unknown`].
+fn value_holding(value: &str, derived: &dyn Fn(&str) -> bool) -> Holding {
+    if value.trim().is_empty() {
+        return Holding::Unknown;
+    }
+    if derived(value) {
+        return Holding::Owner;
+    }
+    let built = value.match_indices('(').all(|(open, _)| {
+        let before = value[..open].trim_end();
+        let name_start = before
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !is_ident_char(*ch))
+            .map_or(0, |(index, ch)| index + ch.len_utf8());
+        let name = &before[name_start..];
+        name.is_empty()
+            || before[..name_start].trim_end().ends_with('.')
+            || matches!(name, "Some" | "Ok" | "Err" | "default")
+    });
+    if built {
+        Holding::Foreign
+    } else {
+        Holding::Unknown
+    }
+}
+
+/// What `receiver` holds at the end of `prefix` (masked), given it held
+/// `initial` after the `let receiver` statement at `from`. Each later
+/// whole-word mention that is not a `receiver.` access is read in order and
+/// the last one in effect wins:
 ///
-/// - a binder: a `let` pattern (`let (receiver, _)`) or a match-arm pattern
-///   (`Some(receiver) =>`) shadows it while it stays in scope (`visible_at`);
-///   a `for receiver in`, `if let` or `while let` pattern or a nested `fn`
-///   parameter only inside the body it opens, and a closure parameter
-///   (`|receiver| ..`) only until the closure's statement ends, so a loop or
-///   closure that closed before the read leaves the owner's value;
-/// - a whole-value write: `receiver = value` (or a compound assignment) with
-///   a fresh value, or a `&mut receiver` loan, replaces it wherever it runs,
-///   even in a closed block;
+/// - a binder: a `let` pattern (`let (receiver, _) = ..`) or a match-arm
+///   pattern (`Some(receiver) =>`) while in scope (`visible_at`); a `for
+///   receiver in ..`, `if let` or `while let` pattern only inside the body it
+///   opens; each holds what its source expression holds. A nested `fn`
+///   parameter inside its body and a closure parameter until the closure's
+///   statement ends hold [`Holding::Unknown`];
+/// - a whole-value write `receiver = value` (or a compound assignment) holds
+///   what `value` holds when it runs in scope, else [`Holding::Unknown`];
+///   `mem::replace(&mut receiver, value)` likewise, and any other `&mut`
+///   loan [`Holding::Unknown`];
 /// - anything else (`&receiver`, `assert_eq!(receiver, ..)`) only reads it.
 ///
-/// A `let receiver` itself is left to the caller's walk over the lets.
-fn receiver_rebound_after(
+/// A later `let receiver` is left to the caller's walk over the lets.
+fn holding_after(
     prefix: &str,
     from: usize,
     receiver: &str,
+    initial: Holding,
     fresh: &dyn Fn(&str) -> bool,
-) -> bool {
+) -> Holding {
+    let derived = |value: &str| !fresh(value);
     let Some(statement) = prefix.get(from..) else {
-        return false;
+        return Holding::Unknown;
     };
     let after_let = from + statement_semicolon(statement);
     let Some(rest) = prefix.get(after_let..) else {
-        return false;
+        return Holding::Unknown;
     };
-    rest.match_indices(receiver).any(|(at, matched)| {
+    let mut holding = initial;
+    for (at, matched) in rest.match_indices(receiver) {
         let before = &rest[..at];
         let after = &rest[at + matched.len()..];
         if before
@@ -7483,21 +7604,36 @@ fn receiver_rebound_after(
             .is_some_and(|ch| is_ident_char(ch) || ch == '.' || ch == ':')
             || after.starts_with(is_ident_char)
         {
-            return false;
+            continue;
         }
         let after = after.trim_start();
         if after.starts_with('.') && !after.starts_with("..") {
-            return false;
+            continue;
         }
+        let in_scope = visible_at(rest, at);
         if let Some(value) = whole_value_assignment(after) {
-            return fresh(value.split(';').next().unwrap_or_default());
+            let value = &value[..statement_semicolon(value)];
+            holding = if in_scope {
+                value_holding(value, &derived)
+            } else {
+                Holding::Unknown
+            };
+            continue;
         }
         let before = before.trim_end();
-        if before
-            .strip_suffix("mut")
-            .is_some_and(|loan| loan.trim_end().ends_with('&'))
+        if let Some(loan) = before.strip_suffix("mut")
+            && loan.trim_end().ends_with('&')
         {
-            return true;
+            let replaced = loan.trim_end().trim_end_matches('&').trim_end();
+            let value = after
+                .strip_prefix(',')
+                .filter(|_| replaced.ends_with("replace("))
+                .map(|value| &value[..argument_end(value)]);
+            holding = match value {
+                Some(value) if in_scope => value_holding(value, &derived),
+                _ => Holding::Unknown,
+            };
+            continue;
         }
         let head_start = before.rfind([';', '{', '}']).map_or(0, |index| index + 1);
         let head = before[head_start..].trim_start();
@@ -7508,25 +7644,114 @@ fn receiver_rebound_after(
                 && !head.contains('=')
                 && !head.contains(" in ")
         };
+        let tail = &rest[at..];
         let after_head = head
             .find("if let ")
             .or_else(|| head.find("while let "))
             .map(|index| &head[index..]);
-        if pattern_head("for") || after_head.is_some_and(|tail| !tail.contains('=')) {
-            return body_still_open(&rest[at..]);
+        if pattern_head("for") || after_head.is_some_and(|head| !head.contains('=')) {
+            if body_still_open(tail) {
+                let source = if pattern_head("for") {
+                    tail.split_once(" in ").map(|(_, source)| source)
+                } else {
+                    head_level_value(tail)
+                };
+                holding = source.map_or(Holding::Unknown, |source| {
+                    value_holding(&source[..body_open(source)], &derived)
+                });
+            }
+            continue;
         }
-        let arm_pattern = rest[at..]
-            .split([';', '{', '}'])
-            .next()
-            .is_some_and(|tail| tail.contains("=>"));
         if pattern_head("fn") {
-            return body_still_open(&rest[at..]);
+            if body_still_open(tail) {
+                holding = Holding::Unknown;
+            }
+            continue;
         }
         if head.replace("||", "").matches('|').count() % 2 == 1 {
-            return closure_still_open(&rest[at..]);
+            if closure_still_open(tail) {
+                holding = Holding::Unknown;
+            }
+            continue;
         }
-        (pattern_head("let") || arm_pattern) && visible_at(rest, at)
-    })
+        if !in_scope {
+            continue;
+        }
+        if pattern_head("let") {
+            holding = head_level_value(tail).map_or(Holding::Unknown, |value| {
+                value_holding(&value[..statement_semicolon(value)], &derived)
+            });
+            continue;
+        }
+        let arm_pattern = tail
+            .split([';', '{', '}'])
+            .next()
+            .is_some_and(|pattern| pattern.contains("=>"));
+        if arm_pattern {
+            holding = before
+                .rfind("match ")
+                .map(|index| &before[index + "match ".len()..])
+                .map_or(Holding::Unknown, |scrutinee| {
+                    value_holding(&scrutinee[..body_open(scrutinee)], &derived)
+                });
+        }
+    }
+    holding
+}
+
+/// The text after the pattern's `=` (not `==` or `=>`) in `text`, a
+/// `let`/`if let`/`while let` pattern followed by its value.
+fn head_level_value(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 => {
+                let value = &text[index + 1..];
+                let previous = text[..index].chars().next_back();
+                if !value.starts_with(['=', '>'])
+                    && !previous.is_some_and(|ch| matches!(ch, '=' | '!' | '<' | '>'))
+                {
+                    return Some(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Where the block a `for`/`if let`/`while let` source or a `match`
+/// scrutinee opens starts: the first `{` outside parentheses and brackets
+/// (a struct literal there must be parenthesized), or the text's end.
+fn body_open(text: &str) -> usize {
+    let mut depth = 0usize;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            '{' if depth == 0 => return index,
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// Where the call argument starting `text` ends: the first `,` or the
+/// closing `)` outside nested delimiters, or the text's end.
+fn argument_end(text: &str) -> usize {
+    let mut depth = 0usize;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return index,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => return index,
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 /// Whether the closure whose parameter starts `text` may still be running
@@ -12227,23 +12452,51 @@ mod tests {
     }
 
     #[test]
-    fn a_field_read_is_told_from_a_method_call_and_a_message() {
-        assert!(assertion_reads_field("assert_eq!(q.lift, 1);", ".lift"));
-        assert!(assertion_reads_field("assert_eq!(f().lift , 1);", ".lift"));
-        assert!(!assertion_reads_field("assert_eq!(q.lift(), 1);", ".lift"));
-        assert!(!assertion_reads_field(
-            "assert_eq!(q.lift::<u8>(), 1);",
-            ".lift"
-        ));
-        assert!(!assertion_reads_field("assert_eq!(q.lifted, 1);", ".lift"));
-        assert!(!assertion_reads_field(
-            "assert_eq!(q, 1, \"q.lift\");",
-            ".lift"
-        ));
-        assert!(!assertion_reads_field(
-            "assert_eq!(q, Point { lift: 1 });",
-            ".lift"
-        ));
+    fn a_field_read_is_foreign_only_on_a_value_the_test_built() {
+        // #16551: the last line is the assertion.
+        let foreign = |body: &str| {
+            let assertion = body.rsplit('\n').next().unwrap_or_default().trim();
+            field_read_known_foreign(body, assertion, ".lift", "shift")
+        };
+        let built = [
+            "let q = Point { x: 0, lift: 1 };\n let _s = shift(3);\n assert_eq!(q.lift, 1);",
+            "let q = Point::default();\n assert_eq!(q.lift, 0);",
+            "let p = shift(3);\n for p in [Point { x: 0, lift: 1 }] {\n assert_eq!(p.lift, 1);",
+            "let p = shift(3);\n let (p, _) = (Point { x: 0, lift: 1 }, 0);\n assert_eq!(p.lift, 1);",
+            "let mut p = shift(3);\n p = Point { x: 0, lift: 1 };\n assert_eq!(p.lift, 1);",
+            "let mut p = shift(3);\n let _ = std::mem::replace(&mut p, Point { x: 0, lift: 1 });\n assert_eq!(p.lift, 1);",
+            "let mut p = shift(3);\n p.lift = 1;\n assert_eq!(p.lift, 1);",
+            "let p = shift(3);\n if let Some(p) = Some(Point::default()) {\n assert_eq!(p.lift, 0);",
+            "let p = shift(3);\n let p = Point { x: 0, lift: 1 };\n assert_eq!(p.lift, 1);",
+        ];
+        for body in built {
+            assert!(foreign(body), "{body}");
+        }
+        let followed_or_unknown = [
+            // The owner's own result, through any binding ripr follows.
+            "assert_eq!(shift(3).lift, 1);",
+            "let p = shift(3);\n assert_eq!(p.lift, 1);",
+            "let p = shift(3);\n let q = p;\n assert_eq!(q.lift, 1);",
+            "let p = shift(3);\n let q = &p;\n assert_eq!(q.lift, 1);",
+            "for p in [shift(1), shift(2)] {\n assert_eq!(p.lift, 1);",
+            "if let Some(p) = wrap(shift(3)) {\n assert_eq!(p.lift, 1);",
+            "let mut p = Point::default();\n p = shift(3);\n assert_eq!(p.lift, 1);",
+            "let mut p = shift(3);\n let r = &mut p;\n assert_eq!(r.lift, 1);",
+            "match wrap(shift(3)) {\n Some(p) =>\n assert_eq!(p.lift, 1);",
+            "let p = shift(3);\n let e = Point { x: 3, lift: 1 };\n assert_eq!(e.lift, p.lift);",
+            // Values ripr cannot follow keep their credit.
+            "let p = make();\n assert_eq!(p.lift, 1);",
+            "let (p, n) = (shift(3), 1);\n assert_eq!(p.lift, n);",
+            "let check = |p: Point| {\n assert_eq!(p.lift, 1);",
+            "let v = vec![shift(3)];\n assert_eq!(v[0].lift, 1);",
+            "let mut p = Point::default();\n if c { p = shift(3); }\n assert_eq!(p.lift, 1);",
+            // A method of the field's name and a message are not reads.
+            "let q = Point::default();\n assert_eq!(q.lift(), 1);",
+            "let q = Point::default();\n assert_eq!(shift(3).x, 3, \"{}\", q.lift);",
+        ];
+        for body in followed_or_unknown {
+            assert!(!foreign(body), "{body}");
+        }
     }
 
     #[test]

@@ -2604,9 +2604,9 @@ fn analyze_related_assertions(
     .filter(|name| extract_identifier_tokens(name).is_empty())
     .collect();
     // #16551: a changed field of a returned literal long enough to be a
-    // token. Its name confirms the change only in a read on the owner's own
-    // result; `q.lift` on a value the test built, or on a loop variable that
-    // shadows the owner's binding, shares the name and nothing else.
+    // token. `q.lift` on a value the test built, or on a loop variable that
+    // shadows the owner's binding with one, shares the name and nothing
+    // else.
     let named_literal_fields: Vec<String> = match probe.family {
         ProbeFamily::ReturnValue => changed_literal_fields(probe)
             .map(|fields| fields.into_iter().map(|(name, _)| name).collect())
@@ -3222,7 +3222,9 @@ fn analyze_related_assertions(
                 has_token_match = narrowed_token_match;
             }
             // #16551: drop the changed field names this assertion reads only
-            // off something other than the owner's result, and ask again.
+            // off a value the test body shows it built without the owner,
+            // and ask again. A read whose value ripr cannot follow keeps its
+            // credit.
             let foreign_field_reads: Vec<&String> = if has_token_match {
                 match_context
                     .owner_callee
@@ -3230,14 +3232,12 @@ fn analyze_related_assertions(
                         named_literal_fields
                             .iter()
                             .filter(|field| {
-                                let read = format!(".{field}");
-                                super::activation::assertion_reads_field(&assertion.text, &read)
-                                    && !super::activation::reads_owner_result_field(
-                                        &test.body,
-                                        &assertion.text,
-                                        &read,
-                                        owner,
-                                    )
+                                super::activation::field_read_known_foreign(
+                                    &test.body,
+                                    &assertion.text,
+                                    &format!(".{field}"),
+                                    owner,
+                                )
                             })
                             .collect()
                     })
