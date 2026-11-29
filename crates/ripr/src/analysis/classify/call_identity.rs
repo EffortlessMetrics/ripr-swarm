@@ -3623,6 +3623,131 @@ pub(in crate::analysis) fn test_call_settles_on_owner(
         })
 }
 
+/// Whether `name`, read as the first segment of a path in a scope of
+/// `scopes`, is a crate that holds no indexed function (#16078): `std`,
+/// `core`, `alloc` or one of `dependencies`, with nothing in scope that may
+/// rebind it. With `follow_use`, a `use` that binds `name` is read through
+/// to its own first segment, one hop only. An explicit import shadows a
+/// glob of its scope, and a module's `use super::*;` is answered by the
+/// enclosing scope; any other glob may bind the name and fails open.
+fn names_other_crate(
+    name: &str,
+    scopes: &NameScopes,
+    dependencies: &crate::analysis::facts::member_crates::ForeignDependencies,
+    follow_use: bool,
+) -> bool {
+    for (depth, scope) in scopes.scopes.iter().enumerate() {
+        if scope.block_binds(name)
+            || scope.defines.contains(name)
+            || scope.child_modules.contains(name)
+            || scope.local_bindings.contains_key(name)
+        {
+            return false;
+        }
+        let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
+        if !imports.is_empty() {
+            return follow_use
+                && imports.iter().all(|import| match import {
+                    UseBinding::Path(path) => path.first().is_some_and(|first| {
+                        path.len() > 1 && names_other_crate(first, scopes, dependencies, false)
+                    }),
+                    UseBinding::Renamed(_) | UseBinding::Opaque => false,
+                });
+        }
+        // `use super::*;` brings in what the enclosing module binds, which
+        // the next scope answers; any other glob may bind the name unseen.
+        // The outermost scope is the file itself: its enclosing module sits
+        // in another file, which no scope here answers.
+        if !scope
+            .globs
+            .iter()
+            .all(|glob| matches!(glob.as_deref(), Some([only]) if only == "super"))
+            || (!scope.globs.is_empty() && (scope.fn_body || depth + 1 == scopes.scopes.len()))
+        {
+            return false;
+        }
+    }
+    (matches!(name, "std" | "core" | "alloc") && !dependencies.declared.contains(name))
+        || dependencies.foreign.contains(name)
+}
+
+/// #16078: whether every call site of the free owner's name in `test` names
+/// a crate that holds no indexed function: `std`, `core`, `alloc`, or a
+/// registry or git dependency of the test's package
+/// ([`MemberCrates::foreign_dependency_names`]). A qualified site names it
+/// through its first segment (`pricing::discount(..)`), directly or through
+/// the one `use` that binds that segment (`use std::thread;` for
+/// `thread::sleep(..)`); a bare site through the `use` that binds the name
+/// (`use pricing::discount;`). Such a test runs another function, whatever
+/// the owner is called.
+///
+/// Fail open, keeping the name-only reading: an unreadable qualifier or
+/// scope, a segment a local item, a nested block or a glob may bind, a
+/// renamed or unreadable import, a bare call no import binds, a mention of
+/// the name that is not a read call site (a function reference, a method
+/// call), and a test with no call site all answer `false`. A spelling inside `stringify!` is
+/// not a site.
+///
+/// [`MemberCrates::foreign_dependency_names`]: crate::analysis::facts::MemberCrates::foreign_dependency_names
+pub(super) fn test_calls_only_name_other_crates(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    let body: &str = &test.body;
+    let quoted = stringify_ranges(body);
+    let read: Vec<(Option<Vec<String>>, usize)> = call_site_offsets(body, &owner.name, false)
+        .into_iter()
+        .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))
+        .map(|(qualifier, _, at)| (qualifier, at))
+        .collect();
+    if read.is_empty() {
+        return false;
+    }
+    // A mention of the name that is not one of the read call sites (a
+    // function reference `let f = wscore::discount;`, a method call, a
+    // nested `use`) may be how the test runs the owner. The sites then do
+    // not speak for the whole test, and it keeps the name-only reading.
+    let masked = mask_comments_and_strings(body);
+    let unread_mention = masked.match_indices(owner.name.as_str()).any(|(at, _)| {
+        !ident_char_before(&masked, at)
+            && !ident_char_at(&masked, at + owner.name.len())
+            && !quoted.iter().any(|range| range.contains(&at))
+            && !read.iter().any(|(_, site)| *site == at)
+    });
+    if unread_mention {
+        return false;
+    }
+    let sites: Vec<Option<Vec<String>>> =
+        read.into_iter().map(|(qualifier, _)| qualifier).collect();
+    let scopes = index.proptest_name_scopes(test).or_else(|| {
+        index
+            .source_syntax
+            .get(index, &test.file)
+            .and_then(|syntax| syntax.name_scopes(test))
+    });
+    let Some(scopes) = scopes else {
+        return false;
+    };
+    let dependencies = index.member_crates.foreign_dependency_names(&test.file);
+    sites.iter().all(|site| match site.as_deref() {
+        None => false,
+        Some([]) => {
+            // A bare call is what a `use` of the name binds; with no such
+            // import the call keeps the name-only reading.
+            scopes
+                .scopes
+                .iter()
+                .any(|scope| scope.imports_of(&owner.name).next().is_some())
+                && names_other_crate(&owner.name, &scopes, &dependencies, true)
+        }
+        Some([first, ..]) => names_other_crate(first, &scopes, &dependencies, true),
+    })
+}
+
 /// Whether a bare call of the owner's name may supply a boundary input.
 /// With same-named rivals the call must settle on the owner; without rivals
 /// only a settled-away (`Other`) reading declines, while an unsettled
