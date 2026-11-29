@@ -7555,7 +7555,7 @@ fn value_holding(value: &str, derived: &dyn Fn(&str) -> bool) -> Holding {
         let Some(ch) = value[index..].chars().next() else {
             break;
         };
-        if !(is_ident_char(ch) && !ch.is_ascii_digit()) {
+        if !is_ident_char(ch) || ch.is_ascii_digit() {
             if ch.is_ascii_digit() {
                 // A number and its suffix (`1u8`, `0x1f`) are one literal.
                 while value[index..].chars().next().is_some_and(is_ident_char) {
@@ -12584,6 +12584,11 @@ mod tests {
             "let check = |p: Point| {\n assert_eq!(p.lift, 1);",
             "let v = vec![shift(3)];\n assert_eq!(v[0].lift, 1);",
             "let mut p = Point::default();\n if c { p = shift(3); }\n assert_eq!(p.lift, 1);",
+            // A bare local, an index or a helper may hold the owner's value.
+            "let p = shift(3);\n let points = make_points();\n for p in points {\n assert_eq!(p.lift, 1);",
+            "let r = make();\n let p = r;\n assert_eq!(p.lift, 1);",
+            "let p = pts[0];\n assert_eq!(p.lift, 1);",
+            "let p = shift(3);\n let q = &p;\n let p = q;\n assert_eq!(p.lift, 1);",
             // A method of the field's name and a message are not reads.
             "let q = Point::default();\n assert_eq!(q.lift(), 1);",
             "let q = Point::default();\n assert_eq!(shift(3).x, 3, \"{}\", q.lift);",
