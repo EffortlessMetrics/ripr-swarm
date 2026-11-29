@@ -12,7 +12,6 @@ use crate::output::agent_seam_packets::{
     allowed_edit_surface_for_gap_route, gap_record_packet_do_not_do,
     suggested_assertion_for_classified_seam, targeted_test_brief_outline_for_classified_seam,
 };
-use crate::output::evidence_record::repair_start_command_for;
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
 use crate::output::placeholder_assertion::fill_in_note_line;
@@ -209,14 +208,62 @@ pub(super) fn diagnostic_hover_response(diagnostic: &Diagnostic) -> Hover {
     }
 }
 
+#[cfg(test)]
 pub(super) fn finding_hover_response(finding: &Finding, diagnostic: &Diagnostic) -> Hover {
+    finding_hover_response_among(finding, diagnostic, &[])
+}
+
+/// Hover for a finding whose diagnostic shares the cursor position with
+/// other finding diagnostics (#15335). Every line of one removed run is
+/// projected onto the same current-file position, so the hover of the first
+/// finding would otherwise hide the rest: the other removed code is listed
+/// under it with its old-file line.
+pub(super) fn finding_hover_response_among(
+    finding: &Finding,
+    diagnostic: &Diagnostic,
+    others: &[&Finding],
+) -> Hover {
+    let mut value = finding_hover_markdown(diagnostic, finding);
+    if let Some(note) = other_removed_code_note(others) {
+        value.push_str("\n\n");
+        value.push_str(&note);
+    }
     Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
-            value: finding_hover_markdown(diagnostic, finding),
+            value,
         }),
         range: Some(hover_range(diagnostic.range)),
     }
+}
+
+/// The removed findings among `others` that name an old-file line, as a
+/// bounded list. `None` when there are none, so an ordinary hover is unchanged.
+fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
+    let removed: Vec<(usize, &Finding)> = others
+        .iter()
+        .filter(|finding| finding.source_currentness.is_base_side())
+        .filter_map(|finding| finding.base_line.map(|line| (line, *finding)))
+        .collect();
+    if removed.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["## Other removed code at this position".to_string()];
+    for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
+        lines.push(format!(
+            "- old line {line}: `{}` (`{}`, finding `{}`)",
+            finding.probe.expression,
+            finding.class.as_str(),
+            finding.id
+        ));
+    }
+    if removed.len() > MAX_LINE_HOVER_FINDINGS {
+        lines.push(format!(
+            "- {} more removed finding(s) at this position are not shown.",
+            removed.len() - MAX_LINE_HOVER_FINDINGS
+        ));
+    }
+    Some(lines.join("\n"))
 }
 
 /// Bound on findings rendered in one line hover; the rest are counted.
@@ -877,6 +924,9 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     if let Some(before) = &witness.before {
         lines.push(format!("- before: `{before}`"));
     }
+    if let Some(condition) = &witness.before_condition {
+        lines.push(format!("- old condition: `{condition}`"));
+    }
     if let Some(after) = &witness.after {
         lines.push(format!("- after: `{after}`"));
     }
@@ -1413,16 +1463,30 @@ fn push_editor_commands(
     // Only a seam `agent repair` would accept (the fail-closed repair-packet
     // flip, RIPR-SPEC-0087 §8, plus a test-surface target) names the repair
     // start; any other seam's hover stays as it was (#3906).
-    if let Some(repair) = repair_start_command_for(entry, &root) {
+    if let Some(repair) = super::actions::seam_repair_start_command(entry, snapshot, &root) {
         // #13636: the start refuses a dirty production premise; name the
         // commit step first, as the inert "Start repair" action does.
-        if let Some(commit) = super::actions::seam_start_commit_step(&snapshot.root, &root) {
-            lines.push(format!(
-                "- commit first (the repair start refuses to begin while source files are uncommitted): `{commit}`"
-            ));
-            lines.push(format!("- then repair: `{repair}`"));
-        } else {
-            lines.push(format!("- repair (start here): `{repair}`"));
+        match super::actions::seam_start_step(&snapshot.root, &root) {
+            super::actions::SeamStartStep::Commit(commit) => {
+                lines.push(format!(
+                    "- commit first (the repair start refuses to begin while source files are uncommitted): `{commit}`"
+                ));
+                lines.push(format!("- then repair: `{repair}`"));
+            }
+            // #16518: no path commit records the dirty files as they are.
+            super::actions::SeamStartStep::UnsafeCommit(unsafe_commit) => lines.push(format!(
+                "- repair: no start offered while no commit ripr can print records your files as they are: {}; inspect them with `{}`",
+                unsafe_commit.reasons, unsafe_commit.inspect
+            )),
+            // #16381: a dirty file whose name breaks a line can be named in
+            // no printed commit, and the start refuses until it is committed.
+            super::actions::SeamStartStep::Withheld => lines.push(
+                "- repair: no start offered while a dirty file whose name holds a line break is uncommitted"
+                    .to_string(),
+            ),
+            super::actions::SeamStartStep::Runnable => {
+                lines.push(format!("- repair (start here): `{repair}`"));
+            }
         }
     }
     lines.push(format!(
@@ -1814,6 +1878,7 @@ mod seam_hover_tests {
         let evidence = TestGripEvidence {
             seam_id: seam.id().clone(),
             related_tests: vec![std::sync::Arc::new(RelatedTestGrip {
+                assertion_targets_non_function: None,
                 test_name: "below_threshold_has_no_discount".to_string(),
                 file: PathBuf::from("tests/pricing.rs"),
                 line: 12,
@@ -1832,6 +1897,7 @@ mod seam_hover_tests {
                 relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
             })],
             reach: stage(StageState::Yes, "Related tests reach discounted_total"),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes, "Observed amount = 50, amount = 10000"),
             propagate: stage(StageState::Yes, "Seam flows to return_value"),
             observe: stage(StageState::Yes, "Exact value assertion exists"),
@@ -1936,6 +2002,7 @@ mod seam_hover_tests {
             missing_discriminators: Vec::new(),
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            unresolved_reach_limit: None,
         };
         let entry = ClassifiedSeam {
             seam,
@@ -2064,6 +2131,7 @@ mod seam_hover_tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,
@@ -2563,7 +2631,7 @@ mod seam_hover_tests {
             "- name: `discounted_total_boundary_discriminator`",
             "- candidate value: `discount_threshold (equality boundary)`",
             "- assertion shape: assert_eq!(discounted_total",
-            "  (replace each /* ... */ comment with a real value from your test before using it)",
+            "  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)",
         ] {
             if !md.contains(needle) {
                 return Err(format!("missing {needle:?} in:\n{md}"));
@@ -3028,6 +3096,33 @@ mod top_limitation_parity_tests {
                 "CLI next step must equal the MCP recovery for {family:?}/{kind:?}\n{cli}"
             );
         }
+        Ok(())
+    }
+
+    /// #15335: hover names the old-file line of a finding on removed code,
+    /// because the diagnostic sits at a current-file position that every
+    /// line of one removed run shares.
+    #[test]
+    fn hover_names_the_old_line_of_a_finding_on_removed_code() -> Result<(), String> {
+        let mut finding = test_finding()?;
+        finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        let without = hover_text(&finding);
+        assert!(
+            without.contains(
+                "**Source:** base_deleted \u{2014} base-side evidence, not a candidate edit target\n"
+            ),
+            "{without}"
+        );
+        assert!(!without.contains("old line"), "{without}");
+
+        finding.base_line = Some(15);
+        let with = hover_text(&finding);
+        assert!(
+            with.contains(
+                "**Source:** base_deleted \u{2014} base-side evidence, not a candidate edit target (old line 15)\n"
+            ),
+            "{with}"
+        );
         Ok(())
     }
 

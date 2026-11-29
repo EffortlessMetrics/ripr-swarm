@@ -4,8 +4,10 @@ use std::time::Duration;
 use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
+mod base_advice;
 #[cfg(test)]
 mod contract_tests;
+mod section_heading;
 
 /// A loaded diff together with the base ref that produced it (#3940).
 ///
@@ -52,6 +54,9 @@ pub struct LoadedDiff {
 /// file-header line that is not UTF-8 therefore fails closed, naming the
 /// regeneration command.
 fn decode_diff_text(source: &str, bytes: Vec<u8>) -> Result<String, String> {
+    if let Some(decoded) = decode_utf16_diff_text(source, &bytes) {
+        return decoded;
+    }
     let error = match String::from_utf8(bytes) {
         Ok(text) => return Ok(text),
         Err(error) => error,
@@ -79,6 +84,41 @@ fn decode_diff_text(source: &str, bytes: Vec<u8>) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Decode a diff that opens with a UTF-16 byte-order mark; `None` when it does
+/// not. Windows PowerShell 5.1 writes `git diff > change.diff` as UTF-16LE with
+/// a BOM, and read as UTF-8 that file holds no diff line at all, so the
+/// redirect most Windows users type first was refused as "not a valid unified
+/// diff" (#15907).
+///
+/// The BOM declares the encoding, so the decode is exact or it fails: an odd
+/// byte count or an unpaired surrogate is refused rather than replaced, which
+/// keeps the path-identity rule above (no lossy decode may merge two names).
+fn decode_utf16_diff_text(source: &str, bytes: &[u8]) -> Option<Result<String, String>> {
+    let (payload, little_endian) = match bytes {
+        [0xFF, 0xFE, payload @ ..] => (payload, true),
+        [0xFE, 0xFF, payload @ ..] => (payload, false),
+        _ => return None,
+    };
+    let (pairs, trailing) = payload.as_chunks::<2>();
+    let units = pairs.iter().map(|pair| {
+        if little_endian {
+            u16::from_le_bytes(*pair)
+        } else {
+            u16::from_be_bytes(*pair)
+        }
+    });
+    let decoded = char::decode_utf16(units).collect::<Result<String, _>>();
+    Some(match decoded {
+        Ok(text) if trailing.is_empty() => Ok(text),
+        _ => Err(format!(
+            "failed to read {source}: the input starts with a UTF-16 byte-order mark but is \
+             not complete UTF-16 text (a truncated final unit or an unpaired surrogate), so \
+             it cannot be decoded exactly; write the diff as UTF-8 with \
+             `git diff --output=<file> ...`"
+        )),
+    })
 }
 
 /// Git file-header lines that carry a path. None can be a hunk line, which
@@ -142,7 +182,7 @@ pub(crate) fn load_diff_with_effective_base_core(
             // #4480: stdin is bounded by the shared CLI input cap, so a
             // producer that never closes the pipe cannot grow memory forever.
             let buffer = crate::bounded_input::read_reader(std::io::stdin().lock())
-                .map_err(|err| format!("failed to read diff from stdin: {err}"))?;
+                .map_err(|err| format!("failed to read diff from stdin: {err}; check that the command feeding stdin writes a complete unified diff under the input limit, then rerun"))?;
             return Ok(LoadedDiff {
                 text: decode_diff_text("diff from stdin", buffer)?,
                 effective_base: None,
@@ -1077,12 +1117,13 @@ pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
 
 /// The refusal for a bare repository: it is a repository, but it has no
 /// checked-out source for the analysis to read, so the next action is a
-/// work tree, not "run inside a repository" (#14104).
+/// work tree, not "run inside a repository" (#14104). The work-tree route
+/// has one owner: bound to the repository, and aware of an empty repository.
 pub(crate) fn bare_repository_message(root: &Path) -> String {
     format!(
         "This root is a bare Git repository with no work tree (the analysis did not run). \
-         Check out a work tree from it (`git worktree add <path>` or `git clone`), then pass \
-         `--root <path>` to that work tree. Root: `{}`",
+         {}, then pass `--root <path>` to that work tree. Root: `{}`",
+        crate::work_tree_route::bare_root_work_tree_route_or_plain(root),
         root.display(),
     )
 }
@@ -1462,6 +1503,33 @@ pub(crate) fn default_base_unresolved_message(
     resolve_default_base(root, git_timeout).err()
 }
 
+/// Check only fetched history and preserve the loader's repair for Git's
+/// quiet exit 1. Other failures do not establish unrelated histories.
+pub(crate) fn doctor_base_history(
+    root: &Path,
+    base: &str,
+    timeout: Option<Duration>,
+) -> Result<(), CoreError> {
+    let output = crate::git::local_merge_base(root, base, timeout)?;
+    if output.status.success() && !output.stdout.trim_ascii().is_empty() {
+        return Ok(());
+    }
+    if output.status.code() == Some(1)
+        && output.stdout.trim_ascii().is_empty()
+        && output.stderr.trim_ascii().is_empty()
+    {
+        let (diagnosis, _) = no_merge_base_diagnosis(root, base, "HEAD", timeout);
+        return Err(CoreError::message(format!(
+            "Default base `{base}` has no merge base with HEAD. {diagnosis}"
+        )));
+    }
+    let reason =
+        git_reason_line(&output.stderr).unwrap_or_else(|| "Git did not return a merge base".into());
+    Err(CoreError::message(format!(
+        "Could not verify history between `{base}` and HEAD: {reason}"
+    )))
+}
+
 /// A quiet failed HEAD lookup is not enough to establish an unborn branch:
 /// loose-ref damage and inaccessible ref targets can also return silent exit 1.
 /// Git's recursive symbolic lookup distinguishes those without assuming a ref
@@ -1696,14 +1764,25 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
 /// origin --auto` creates it once the default branch's tracking ref exists,
 /// hence the `git fetch origin` before it. False when there is no `origin` or
 /// Git cannot answer, so the advice is only given where it can apply.
-fn origin_lacks_head_pointer(root: &Path, git_timeout: Option<Duration>) -> bool {
+pub(crate) fn origin_lacks_head_pointer(root: &Path, git_timeout: Option<Duration>) -> bool {
     let succeeds = |args: &[&str]| {
         crate::git::run_git_output_with_deadline(root, args, git_timeout)
             .ok()
             .map(|output| output.status.success())
     };
     succeeds(&["remote", "get-url", "origin"]) == Some(true)
-        && succeeds(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) == Some(false)
+        && (succeeds(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) == Some(false)
+            || crate::git::run_git_output_with_deadline(
+                root,
+                &[
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    "refs/remotes/origin/HEAD",
+                ],
+                git_timeout,
+            )
+            .is_ok_and(|output| output.status.code() == Some(1)))
 }
 
 /// Widens a single-branch clone so a fetch brings every branch of `origin`.
@@ -1836,6 +1915,27 @@ pub fn base_is_checked_out_head_with_parent(
     base: &str,
     git_timeout: Option<Duration>,
 ) -> bool {
+    base_names_checked_out_head(root, base, git_timeout, true)
+}
+
+/// The same rule as [`base_is_checked_out_head_with_parent`] without the
+/// `HEAD~1` requirement: whether the empty range is the checked-out base
+/// branch compared with itself, so the human Start-here line can say "you are
+/// on the comparison base" for a root commit too (#15326).
+pub(crate) fn base_is_checked_out_head(
+    root: &Path,
+    base: &str,
+    git_timeout: Option<Duration>,
+) -> bool {
+    base_names_checked_out_head(root, base, git_timeout, false)
+}
+
+fn base_names_checked_out_head(
+    root: &Path,
+    base: &str,
+    git_timeout: Option<Duration>,
+    require_parent: bool,
+) -> bool {
     let git = |args: &[&str]| {
         crate::git::run_git_output_with_deadline(
             root,
@@ -1863,7 +1963,7 @@ pub fn base_is_checked_out_head_with_parent(
     // Both spellings below require the base to name HEAD's own commit: an
     // empty range by construction, not a branch that is merely behind.
     let same_commit = commit(base).is_some_and(|base_commit| commit("HEAD") == Some(base_commit));
-    if !same_commit || commit("HEAD~1").is_none() {
+    if !same_commit || (require_parent && commit("HEAD~1").is_none()) {
         return false;
     }
     if base == branch {
@@ -2024,7 +2124,7 @@ fn another_base_candidate_with_limits(
                 "core.quotePath=true",
                 "diff",
                 "--relative",
-                "--ignore-submodules=none",
+                crate::git::SUBMODULE_POINTERS_ONLY,
                 "--numstat",
                 &format!("{name}...HEAD"),
                 "--",
@@ -2290,6 +2390,11 @@ fn missing_ref_repair(
          then re-run"
             .to_string();
     }
+    // #15484: a commit id or a version tag is never brought in by a branch
+    // fetch, so it gets its own fetch before the shallow and branch arms.
+    if let Some(advice) = base_advice::non_branch_ref_repair(root, missing_ref, flag, git_timeout) {
+        return advice;
+    }
     if is_shallow_repository(root, git_timeout) {
         // An ancestor offset of a present commit (`HEAD~5`) needs depth
         // only. A branch, or an offset of one that is absent
@@ -2484,13 +2589,19 @@ fn remote_tracking_advice(
         .collect();
     match found.as_slice() {
         [] => None,
-        [only] => Some(format!(
-            "the fetched branch is `{only}`, not a local `{missing_ref}`: pass `{flag} {only}`"
-        )),
+        [only] => {
+            // #15484: quote the short `origin/topic` when it resolves to
+            // exactly this ref; a shadowing tag or branch keeps the full ref.
+            let only = base_advice::tracking_ref_spelling(root, only, git_timeout);
+            Some(format!(
+                "The fetched branch is `{only}`, not a local `{missing_ref}`: pass `{flag} {only}`"
+            ))
+        }
         _ => Some(format!(
-            "the fetched branch exists as {}, not a local `{missing_ref}`: pass `{flag}` with one of those refs",
+            "The fetched branch exists as {}, not a local `{missing_ref}`: pass `{flag}` with one of those refs",
             found
                 .iter()
+                .map(|tracking| base_advice::tracking_ref_spelling(root, tracking, git_timeout))
                 .map(|tracking| format!("`{tracking}`"))
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -2537,7 +2648,8 @@ const PR_EVIDENCE_DIFF_DEADLINE: Duration = Duration::from_mins(5);
 /// `PR_DIFF` presentation was Git's three-line default). No
 /// `--submodule=short`: submodule rendering stays exactly as the
 /// PR-evidence path produced it, so ordinary repositories see
-/// byte-identical `PR_DIFF`. The packet artifact records evidence, so the
+/// byte-identical `PR_DIFF`, except that hunk headers end at the closing
+/// `@@` since #14230. The packet artifact records evidence, so the
 /// decode stays strict like the pre-#3930 helper: non-UTF-8 stdout is a
 /// named error, never silently recorded with replacement characters. The
 /// diff runs under `PR_EVIDENCE_DIFF_DEADLINE` (#4363), so a hung git ends
@@ -2563,6 +2675,24 @@ fn load_pr_evidence_diff_range_within(
         None,
     )?;
     String::from_utf8(bytes).map_err(|err| format!("packet diff is not valid UTF-8: {err}"))
+}
+
+/// The `ci-packet` capture of `target/ripr/reports/pr.diff` (#9365): the
+/// shared pinned assembly with the PR-evidence presentation (`--binary`,
+/// three context lines), so the packet no longer restates the argv and gets
+/// every ambient pin this file owns (#15954 rename limit, algorithm, indent
+/// heuristic, big-file threshold, full index). The bytes are recorded and
+/// hashed as they are, so no UTF-8 decode, and there is no deadline, as
+/// before.
+pub(crate) fn load_ci_packet_diff_bytes(root: &Path, range: &str) -> Result<Vec<u8>, String> {
+    Ok(run_git_diff_bytes(
+        root,
+        range,
+        &["--binary"],
+        "3",
+        None,
+        None,
+    )?)
 }
 
 /// Return `true` when the working tree at `root` has uncommitted changes to
@@ -2638,7 +2768,7 @@ fn uncommitted_changes_probe(
             "--porcelain",
             "-z",
             "--untracked-files=no",
-            "--ignore-submodules=none",
+            crate::git::SUBMODULE_POINTERS_ONLY,
             "--",
             ".",
         ],
@@ -2821,7 +2951,7 @@ fn working_tree_probe_within(root: &Path, deadline: Option<Duration>) -> Working
         &[
             "status",
             "--porcelain",
-            "--ignore-submodules=none",
+            crate::git::SUBMODULE_POINTERS_ONLY,
             "--",
             ".",
         ],
@@ -2908,6 +3038,30 @@ enum GitOperation {
     RebaseApply,
     Merge,
     CherryPick,
+}
+
+/// Doctor's advisory for an interrupted Git operation, or `None` when none is
+/// in progress (or Git did not answer). It shares the marker probe with the
+/// check-time warning so the two surfaces cannot disagree, and states the next
+/// step once: finish or abort the operation, then rerun.
+pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
+    let operation = git_operation_in_progress(root, git_timeout)?;
+    let (name, finish, abort) = match operation {
+        GitOperation::RebaseMerge | GitOperation::RebaseApply => {
+            ("rebase", "git rebase --continue", "git rebase --abort")
+        }
+        GitOperation::Merge => ("merge", "git merge --continue", "git merge --abort"),
+        GitOperation::CherryPick => (
+            "cherry-pick",
+            "git cherry-pick --continue",
+            "git cherry-pick --abort",
+        ),
+    };
+    Some(format!(
+        "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
+         their regions as changes and exits 2 (analysis incomplete); \
+         finish it (`{finish}`) or abort it (`{abort}`), then rerun `ripr check`"
+    ))
 }
 
 fn git_operation_warning(operation: GitOperation) -> String {
@@ -3007,7 +3161,7 @@ fn run_git_diff_bytes(
     // would be parsed as a diff option, so refuse it at the sink.
     if range.starts_with('-') {
         return Err(
-            format!("refusing to diff `{range}`: a revision range cannot start with `-`").into(),
+            format!("refusing to diff `{range}`: a revision range cannot start with `-`; pass a revision or range such as `origin/main..HEAD`").into(),
         );
     }
     // `diff.orderFile=/dev/null` neutralizes ambient file ordering (#5325):
@@ -3024,6 +3178,13 @@ fn run_git_diff_bytes(
     // as a copy section that carries only its difference from another file.
     // It is a config pin, not a flag, so a caller extra such as
     // `--no-renames` still decides for its own invocation.
+    // The next three pins restore git's own defaults so the analyzed patch
+    // and its identities do not depend on the machine (#15954):
+    // `diff.indentHeuristic` (off, a sliding insertion is reported one line
+    // later),
+    // `diff.renameLimit` (below the rename count, each rename becomes a
+    // deletion plus a whole new file) and `core.bigFileThreshold` (below a
+    // source file's size, the file arrives as `Binary files differ`).
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=true",
@@ -3031,6 +3192,12 @@ fn run_git_diff_bytes(
         "diff.orderFile=/dev/null",
         "-c",
         "diff.renames=true",
+        "-c",
+        "diff.indentHeuristic=true",
+        "-c",
+        "diff.renameLimit=1000",
+        "-c",
+        "core.bigFileThreshold=512m",
         "diff",
     ];
     args.extend_from_slice(extra_args);
@@ -3051,12 +3218,24 @@ fn run_git_diff_bytes(
     // Ambient submodule ignore settings can hide a changed gitlink before
     // the parser's skipped-content disclosure sees it (#8209). Keep those
     // sections visible without analyzing the child repository's contents.
+    // `--full-index` writes whole blob ids on the `index` line (#15954).
+    // The abbreviated form follows `core.abbrev` and, unset, an automatic
+    // length that grows with the object count, so a shallow CI clone and a
+    // full local clone produced different patch bytes for one range.
+    // `--diff-algorithm=myers` restores git's default hunk algorithm
+    // (#15954): histogram or patience give different hunks, so different
+    // changed lines, for an ambiguous edit. It is a flag, not a
+    // `diff.algorithm` config pin, because a path's diff driver
+    // (`*.rs diff=rust` with `diff.rust.algorithm` set) outranks the config
+    // key and only the flag outranks the driver.
     let unified_arg = format!("--unified={unified}");
     args.extend_from_slice(&[
         "--no-ext-diff",
+        "--full-index",
+        "--diff-algorithm=myers",
         "--no-textconv",
         "--no-color",
-        "--ignore-submodules=none",
+        crate::git::SUBMODULE_POINTERS_ONLY,
         "--src-prefix=a/",
         "--dst-prefix=b/",
         unified_arg.as_str(),
@@ -3123,7 +3302,11 @@ fn run_git_diff_bytes(
         return Err(format!("git diff failed: {stderr}{hint}").into());
     }
 
-    Ok(output.stdout)
+    // The text after a hunk header's closing `@@` follows the path's diff
+    // driver, which no flag above can pin (#14230).
+    let mut patch = output.stdout;
+    section_heading::strip_hunk_section_headings(&mut patch);
+    Ok(patch)
 }
 
 /// Name the cause and the repair when `<base>...HEAD` has no merge base.
@@ -3152,9 +3335,7 @@ pub(crate) fn no_merge_base_diagnosis(
 ) -> (String, bool) {
     if is_shallow_repository(root, git_timeout) {
         let text = format!(
-            "This is a shallow clone, so `{base}` and `{head}` share no fetched history \
-             (the analysis did not run). Fetch the full history with `git fetch --unshallow` \
-             (in GitHub Actions, set `fetch-depth: 0` on actions/checkout), then re-run."
+            "This is a shallow clone, so `{base}` and `{head}` {SHALLOW_NO_MERGE_BASE_REPAIR}"
         );
         (text, true)
     } else {
@@ -3164,6 +3345,25 @@ pub(crate) fn no_merge_base_diagnosis(
         );
         (text, false)
     }
+}
+
+/// The fixed tail of the shallow-clone verdict of [`no_merge_base_diagnosis`].
+/// Every producer of that verdict ends its error with the diagnosis, so the
+/// tail is the verdict's own terminal marker.
+const SHALLOW_NO_MERGE_BASE_REPAIR: &str = "share no fetched history (the analysis did not run). \
+     Fetch the full history with `git fetch --unshallow` (in GitHub Actions, set `fetch-depth: 0` \
+     on actions/checkout), then re-run.";
+
+/// Whether an error's innermost text carries the shallow-clone verdict of
+/// [`no_merge_base_diagnosis`] (#15321). This reads the verdict the owner
+/// already reached when the failure was produced rather than re-probing the
+/// repository later. It is still a text contract, not a typed kind: it holds
+/// because every producer ends its error with the diagnosis. The match is
+/// anchored to the end, so a root path or ref name embedded earlier in the
+/// text (for example in the unclassified `git -C <root> diff` hint, which
+/// ends differently) cannot trigger it.
+pub(crate) fn names_shallow_no_merge_base(error_text: &str) -> bool {
+    error_text.ends_with(SHALLOW_NO_MERGE_BASE_REPAIR)
 }
 
 /// Whether `root` is a shallow clone. `false` when Git cannot answer, so a
@@ -3388,6 +3588,74 @@ mod tests {
         Ok(())
     }
 
+    /// The bytes Windows PowerShell 5.1 writes for `git diff > change.diff`:
+    /// a byte-order mark, UTF-16 units, and CRLF line ends.
+    fn utf16_diff_bytes(text: &str, bom: [u8; 2], unit_bytes: fn(u16) -> [u8; 2]) -> Vec<u8> {
+        let mut bytes = bom.to_vec();
+        for unit in text.replace('\n', "\r\n").encode_utf16() {
+            bytes.extend(unit_bytes(unit));
+        }
+        bytes
+    }
+
+    const UTF16_CASE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-fn a() -> bool { 1 > 0 }\n+fn a() -> bool { \"caf\u{e9} \u{1d11e}\"; 1 >= 0 }\n";
+
+    #[test]
+    fn utf16_diff_with_a_byte_order_mark_decodes_to_its_exact_text() -> std::io::Result<()> {
+        // #15907. The astral character proves surrogate pairs decode, not
+        // only the ASCII half of each unit. The mark itself is dropped.
+        let expected = UTF16_CASE_DIFF.replace('\n', "\r\n");
+        for (bom, unit_bytes) in [
+            ([0xFF, 0xFE], u16::to_le_bytes as fn(u16) -> [u8; 2]),
+            ([0xFE, 0xFF], u16::to_be_bytes),
+        ] {
+            let bytes = utf16_diff_bytes(UTF16_CASE_DIFF, bom, unit_bytes);
+            // Fixture check: these bytes are not the UTF-8 spelling.
+            assert_ne!(bytes, expected.as_bytes());
+            let text = decode_diff_text("diff from stdin", bytes).map_err(std::io::Error::other)?;
+            assert_eq!(text, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn utf16_diff_that_cannot_decode_exactly_fails_closed() -> std::io::Result<()> {
+        let whole = utf16_diff_bytes(UTF16_CASE_DIFF, [0xFF, 0xFE], u16::to_le_bytes);
+        let truncated = whole[..whole.len() - 1].to_vec();
+        // A lone high surrogate in a path: a lossy decode would merge it
+        // with every other undecodable name.
+        let mut unpaired = vec![0xFF, 0xFE];
+        for unit in "--- a/src/p_".encode_utf16().chain([0xD800]) {
+            unpaired.extend(unit.to_le_bytes());
+        }
+        for bytes in [truncated, unpaired] {
+            let Err(message) = decode_diff_text("diff file change.diff", bytes) else {
+                return Err(std::io::Error::other("inexact UTF-16 must fail closed"));
+            };
+            assert!(
+                message.starts_with("failed to read diff file change.diff: "),
+                "{message}"
+            );
+            assert!(message.contains("git diff --output=<file>"), "{message}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_diff_is_not_read_as_utf16() -> std::io::Result<()> {
+        // Negative control: a UTF-8 BOM and a first byte that is half of a
+        // UTF-16 mark both stay on the byte-preserving UTF-8 route.
+        let mut with_utf8_bom = b"\xef\xbb\xbf".to_vec();
+        with_utf8_bom.extend(UTF16_CASE_DIFF.as_bytes());
+        let text = decode_diff_text("diff from stdin", with_utf8_bom.clone())
+            .map_err(std::io::Error::other)?;
+        assert_eq!(text.as_bytes(), with_utf8_bom);
+        let lone_ff = b"\xff--- not a mark\n".to_vec();
+        let text = decode_diff_text("diff from stdin", lone_ff).map_err(std::io::Error::other)?;
+        assert_eq!(text, "\u{fffd}--- not a mark\n");
+        Ok(())
+    }
+
     #[test]
     fn missing_diff_file_keeps_the_os_read_error() -> std::io::Result<()> {
         // #4376(c) negative control: a path that is not a directory keeps the
@@ -3424,7 +3692,9 @@ mod tests {
     // module's local fixture helpers provide.
 
     #[test]
-    #[cfg(unix)]
+    // APFS and HFS+ refuse a file name that is not valid UTF-8 (EILSEQ,
+    // #16104), so the stimulus cannot exist on an Apple host.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     fn given_quote_path_disabled_repo_when_diff_loaded_then_non_ascii_paths_keep_identity()
     -> std::io::Result<()> {
         use std::ffi::OsStr;
@@ -3507,7 +3777,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    // APFS and HFS+ refuse a file name that is not valid UTF-8 (EILSEQ,
+    // #16104), so the stimulus cannot exist on an Apple host.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     fn given_quote_path_disabled_repo_when_diff_loaded_then_raw_byte_and_mimic_names_stay_distinct()
     -> std::io::Result<()> {
         use std::ffi::OsStr;
@@ -5606,7 +5878,8 @@ mod tests {
     fn missing_ref_repair_names_the_remote_tracking_form_it_can_resolve() -> std::io::Result<()> {
         // #8652: a fetch creates `origin/topic`, never a local `topic`.
         // When that remote-tracking ref already resolves, the repair must
-        // name the followable `--base refs/remotes/origin/topic`, not
+        // name the followable `--base origin/topic` (#15484: the short
+        // spelling, since it resolves to exactly that ref), not
         // re-prescribe the fetch that already happened.
         let dir = unique_fixture_root("missing-ref-remote-tracking")?;
         ignore_remove_dir_all(&dir);
@@ -5619,13 +5892,13 @@ mod tests {
 
         let repair = missing_ref_repair(&dir, "topic", "--base", None);
         assert!(
-            repair.contains("--base refs/remotes/origin/topic"),
+            repair.starts_with("The fetched branch is `origin/topic`")
+                && repair.contains("--base origin/topic`"),
             "the repair must name the resolvable remote-tracking ref, got: {repair}"
         );
         let head_repair = missing_ref_repair(&dir, "topic", "--head", None);
         assert!(
-            head_repair.contains("--head refs/remotes/origin/topic")
-                && !head_repair.contains("--base"),
+            head_repair.contains("--head origin/topic`") && !head_repair.contains("--base"),
             "the head repair must name its own flag, got: {head_repair}"
         );
 
@@ -5674,16 +5947,16 @@ mod tests {
 
         let repair = missing_ref_repair(&dir, "topic", "--base", None);
         assert!(
-            repair.contains("--base refs/remotes/upstream/topic"),
+            repair.contains("--base upstream/topic`"),
             "the repair must name the one existing tracking ref, got: {repair}"
         );
 
         run_git_checked(&dir, &["update-ref", "refs/remotes/origin/topic", "HEAD"])?;
         let repair = missing_ref_repair(&dir, "topic", "--base", None);
         assert!(
-            repair.contains("refs/remotes/origin/topic")
-                && repair.contains("refs/remotes/upstream/topic")
-                && !repair.contains("pass `--base refs/remotes/origin/topic`"),
+            repair.contains("`origin/topic`")
+                && repair.contains("`upstream/topic`")
+                && !repair.contains("pass `--base origin/topic`"),
             "several tracking refs must all be named, none picked, got: {repair}"
         );
 
@@ -5707,7 +5980,7 @@ mod tests {
 
         let repair = missing_ref_repair(&dir, "feature/topic", "--base", None);
         assert!(
-            repair.contains("--base refs/remotes/origin/feature/topic"),
+            repair.contains("--base origin/feature/topic`"),
             "a slashed branch must probe remote-tracking forms, got: {repair}"
         );
 

@@ -1565,13 +1565,18 @@ fn write_compat_fixture(root: &Path) -> Result<(), String> {
 }
 
 fn run_compat_git(root: &Path, args: &[&str]) -> Result<(), String> {
+    compat_git_stdout(root, args).map(|_| ())
+}
+
+/// Stdout of a successful fixture `git` run (#16518 reads index blobs).
+fn compat_git_stdout(root: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)
         .output()
         .map_err(|err| format!("run git {args:?} failed: {err}"))?;
     if output.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     Err(format!(
         "git {args:?} failed: {}",
@@ -2192,6 +2197,26 @@ fn same_fixture_file_uri(left: &str, right: &str) -> bool {
     }
 }
 
+/// #16323: an encoded and a literal drive colon name the same file, and a
+/// different directory or file does not.
+#[test]
+fn fixture_uri_match_accepts_an_encoding_alias_and_refuses_another_file() {
+    // The drive is spliced in so the source holds no local path.
+    let drive = 'd';
+    let requested = format!("file:///{drive}%3A/fixture/src/lib.rs");
+    let published = format!("file:///{drive}:/fixture/src/lib.rs");
+    assert_ne!(requested, published);
+    assert!(same_fixture_file_uri(&published, &requested));
+    assert!(!same_fixture_file_uri(
+        &format!("file:///{drive}:/another/src/lib.rs"),
+        &requested
+    ));
+    assert!(!same_fixture_file_uri(
+        &format!("file:///{drive}:/fixture/src/main.rs"),
+        &requested
+    ));
+}
+
 /// Reads publishes until one whose full decoded path is `expected` satisfies
 /// `accept` (given its diagnostic count), failing at `ANALYSIS_TIMEOUT`.
 fn await_publish_for(
@@ -2254,6 +2279,14 @@ fn await_publish_and_response(
 
 #[path = "lsp_lifecycle/publication_response_order.rs"]
 mod publication_response_order;
+
+#[cfg(all(
+    feature = "lang-rust",
+    feature = "lang-python",
+    feature = "lang-typescript"
+))]
+#[path = "lsp_lifecycle/incremental_differential.rs"]
+mod incremental_differential;
 
 /// #14099: a file that is not open has no document-sync path. Deleting it
 /// outside the editor reaches the server only as a watched-file event, and
@@ -3319,6 +3352,17 @@ fn refreshed_seam_session(
     }
     let (uri, diagnostic) = seam_diagnostic
         .ok_or("fixture setup: the boundary change must publish a seam diagnostic")?;
+    // These tests exercise a reached seam whose existing tests miss the
+    // boundary, independently of instant mode's changed-line finding.
+    if diagnostic
+        .pointer("/data/evidence/reach")
+        .and_then(serde_json::Value::as_str)
+        != Some("yes")
+    {
+        return Err(format!(
+            "fixture setup: the seam must be reached: {diagnostic}"
+        ));
+    }
     // Precondition: this is the production payload, not an injected summary.
     for injected in ["fix_instruction", "witness", "finding_id"] {
         if diagnostic.pointer(&format!("/data/{injected}")).is_some() {
@@ -3484,4 +3528,423 @@ fn real_seam_diagnostic_names_the_commit_step_on_an_uncommitted_change() -> Resu
         return Err(format!("the committed start must be enabled: {start}"));
     }
     shutdown_exit_and_wait(&mut session)
+}
+
+/// #16518: a path commit records each worktree copy, so when the uncommitted
+/// production file is also staged apart from its worktree copy (`MM`), the
+/// editor offers neither the commit nor the start. The inert "Start repair"
+/// names the shared reasons and the read-only staged diff, the hover prints no
+/// commit, and producing them leaves the staged blob untouched. The positive
+/// control is `real_seam_diagnostic_names_the_commit_step_on_an_uncommitted_change`.
+#[test]
+fn real_seam_start_prints_no_commit_over_a_file_staged_apart() -> Result<(), String> {
+    let (_base, root) = boundary_change_fixture("repair-start-staged-apart", false)?;
+    let worktree = fs::read_to_string(root.join("src/lib.rs"))
+        .map_err(|err| format!("read src/lib.rs: {err}"))?;
+    fs::write(
+        root.join("src/lib.rs"),
+        format!("{worktree}\npub fn staged_only() {{}}\n"),
+    )
+    .map_err(|err| format!("write staged copy: {err}"))?;
+    run_compat_git(&root, &["add", "src/lib.rs"])?;
+    fs::write(root.join("src/lib.rs"), &worktree)
+        .map_err(|err| format!("restore worktree copy: {err}"))?;
+    let git_stdout = |args: &[&str]| -> Result<String, String> {
+        compat_git_stdout(&root, args).map(|text| text.trim().to_string())
+    };
+    let status = git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+    if !status.starts_with("MM ") {
+        return Err(format!(
+            "precondition, src/lib.rs is staged apart: {status:?}"
+        ));
+    }
+    let staged_blob = git_stdout(&["rev-parse", ":src/lib.rs"])?;
+
+    let (mut session, uri, diagnostic) = refreshed_seam_session(&root, "HEAD")?;
+    let actions = session.request(
+        "textDocument/codeAction",
+        serde_json::json!({
+            "textDocument": {"uri": uri},
+            "range": diagnostic["range"].clone(),
+            "context": {"diagnostics": [diagnostic.clone()]},
+        }),
+    )?;
+    let actions = expect_result(&actions, "textDocument/codeAction")?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let start = actions
+        .iter()
+        .find(|action| action["title"] == "Start repair: copy repair command")
+        .ok_or_else(|| format!("the inert start must be listed: {actions:?}"))?;
+    let reason = start
+        .pointer("/disabled/reason")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("the start must be inert: {start}"))?;
+    if start.get("command").is_some()
+        || start.pointer("/data/disabled_reason")
+            != Some(&serde_json::json!("uncommitted_production_change"))
+        || reason.contains("--literal-pathspecs commit")
+        || !reason.contains("`src/lib.rs` has staged changes that differ from its working copy")
+        || !reason.contains("--literal-pathspecs diff --cached -- src/lib.rs")
+    {
+        return Err(format!(
+            "the inert start must name the reason and the staged diff, not a commit: {start}"
+        ));
+    }
+    let printed = serde_json::to_string(&actions).map_err(|err| err.to_string())?;
+    if printed.contains("--literal-pathspecs commit") {
+        return Err(format!("no action may carry the commit: {printed}"));
+    }
+
+    let hover = session.request(
+        "textDocument/hover",
+        serde_json::json!({
+            "textDocument": {"uri": uri}, "position": diagnostic["range"]["start"]
+        }),
+    )?;
+    let contents = expect_result(&hover, "textDocument/hover")?
+        .pointer("/contents/value")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if contents.contains("--literal-pathspecs commit")
+        || contents.contains("repair (start here)")
+        || !contents.contains("no commit ripr can print records your files as they are")
+        || !contents.contains("--literal-pathspecs diff --cached -- src/lib.rs")
+    {
+        return Err(format!(
+            "the hover must withhold the commit and name the staged diff:\n{contents}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)?;
+    let after = git_stdout(&["rev-parse", ":src/lib.rs"])?;
+    if after != staged_blob {
+        return Err(format!(
+            "the editor must leave the staged blob untouched: {staged_blob} -> {after}"
+        ));
+    }
+    Ok(())
+}
+
+/// #16518 review: the editor memoizes the dirty premise for one second per
+/// root. A hover that cached a safe commit (the file only unstaged) must not
+/// print that commit again once the same file is staged apart inside the
+/// window, because running it would replace the staged blob. The positive
+/// control is the immediate repeat hover with the index unchanged, which still
+/// names the commit. The hovers run back to back with no sleep, so the second
+/// and third hovers land inside the memo window.
+#[test]
+fn a_warm_premise_memo_never_reprints_a_commit_after_the_file_is_staged_apart() -> Result<(), String>
+{
+    let (_base, root) = boundary_change_fixture("repair-start-warm-memo", false)?;
+    let (mut session, uri, diagnostic) = refreshed_seam_session(&root, "HEAD")?;
+    let hover = |session: &mut LspSession| -> Result<String, String> {
+        let hover = session.request(
+            "textDocument/hover",
+            serde_json::json!({
+                "textDocument": {"uri": uri}, "position": diagnostic["range"]["start"]
+            }),
+        )?;
+        Ok(expect_result(&hover, "textDocument/hover")?
+            .pointer("/contents/value")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    };
+    let commit = "--literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
+    let first = hover(&mut session)?;
+    let repeat = hover(&mut session)?;
+    if !first.contains(commit) || !repeat.contains(commit) {
+        return Err(format!(
+            "control: an only-unstaged file keeps the commit on both hovers:\n{first}\n---\n{repeat}"
+        ));
+    }
+
+    let worktree = fs::read_to_string(root.join("src/lib.rs"))
+        .map_err(|err| format!("read src/lib.rs: {err}"))?;
+    fs::write(
+        root.join("src/lib.rs"),
+        format!("{worktree}\npub fn staged_only() {{}}\n"),
+    )
+    .map_err(|err| format!("write staged copy: {err}"))?;
+    run_compat_git(&root, &["add", "src/lib.rs"])?;
+    fs::write(root.join("src/lib.rs"), &worktree)
+        .map_err(|err| format!("restore worktree copy: {err}"))?;
+    let staged_blob = compat_git_stdout(&root, &["rev-parse", ":src/lib.rs"])?;
+    let after = hover(&mut session)?;
+    if after.contains("--literal-pathspecs commit")
+        || after.contains("repair (start here)")
+        || after.contains("then repair:")
+        || !after.contains("--literal-pathspecs diff --cached -- src/lib.rs")
+    {
+        return Err(format!(
+            "a warm memo must not reprint the commit over the staged copy:\n{after}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)?;
+    if compat_git_stdout(&root, &["rev-parse", ":src/lib.rs"])? != staged_blob {
+        return Err("the editor must leave the staged blob untouched".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-rust")]
+#[path = "common/repair_start_fixture.rs"]
+mod repair_start_fixture;
+
+/// The inspection card can retain a proposed target on an unreached seam.
+/// Starting a repair from the editor requires the stronger producer fact.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn no_test_path_start_uses_the_saved_workspace_finding_over_stdio() -> Result<(), String> {
+    use repair_start_fixture::{CALLED_BASE, CALLED_NEW, LOYALTY_BASE, LOYALTY_NEW, LOYALTY_TEST};
+    use serde_json::{Value, json};
+
+    const CANONICAL_GAP: &str =
+        "gap:rust:src/lib.rs:loyalty_price:predicate_boundary:predicate:member_years==5";
+
+    for (base, changed, line, mode, cap, startable) in [
+        (LOYALTY_BASE, LOYALTY_NEW, 6, "deep", "0", true),
+        (CALLED_BASE, CALLED_NEW, 10, "deep", "0", false),
+        (LOYALTY_BASE, LOYALTY_NEW, 6, "instant", "0", false),
+        (LOYALTY_BASE, LOYALTY_NEW, 6, "deep", "2", false),
+    ] {
+        let fixture = unique_compat_fixture_root("repair-start")?;
+        let root = &fixture.path;
+        fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;
+        for (file, source) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (".gitignore", "/target/\n"),
+            ("src/lib.rs", base),
+            ("tests/t.rs", LOYALTY_TEST),
+        ] {
+            fs::write(root.join(file), source).map_err(|e| e.to_string())?;
+        }
+        run_compat_git(root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+        run_compat_git(root, &["add", "."])?;
+        run_compat_git(
+            root,
+            &[
+                "-c",
+                "user.name=RIPR fixture",
+                "-c",
+                "user.email=fixture@ripr.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        )?;
+        run_compat_git(root, &["checkout", "-qb", "feature"])?;
+        fs::write(root.join("src/lib.rs"), changed).map_err(|e| e.to_string())?;
+        run_compat_git(root, &["add", "."])?;
+        run_compat_git(
+            root,
+            &[
+                "-c",
+                "user.name=RIPR fixture",
+                "-c",
+                "user.email=fixture@ripr.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "change",
+            ],
+        )?;
+
+        let uri = editor_file_uri(&root.join("src/lib.rs"))?;
+        let mut session = LspSession::spawn_with_env(&[("RIPR_REPO_EXPOSURE_SEAM_LIMIT", cap)])?;
+        let initialize = session.request("initialize", json!({
+            "rootUri": editor_file_uri(root)?,
+            "initializationOptions": {"baseRef":"main", "checkMode":mode, "diagnosticProfile":"full"},
+            "capabilities": {
+                "textDocument":{"codeAction":{"disabledSupport":true,
+                    "codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix"]}}}},
+                "experimental":{"riprEditor":{"version":"0.10.0","commands":[
+                    "ripr.copyContext","ripr.copyAgentRepairCommand"], "guardedTestEdit":false}}
+            }
+        }))?;
+        expect_result(&initialize, "initialize")?;
+        session.notify("initialized", Some(json!({})))?;
+        let refresh = fire(
+            &mut session,
+            "workspace/executeCommand",
+            json!({
+                "command":"ripr.refresh", "arguments":[]
+            }),
+        )?;
+        let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+        let mut diagnostic = None;
+        let mut refreshed = false;
+        while !refreshed || diagnostic.is_none() {
+            let message = session.await_message(deadline, "repair-start seam diagnostics")?;
+            if message["id"].as_u64() == Some(refresh) {
+                expect_result(&message, "ripr.refresh")?;
+                refreshed = true;
+            }
+            // The workspace publication can spell the same file differently
+            // from the client (a literal drive colon where the client sent
+            // `%3A`), so match the decoded path, not the raw text (#16323).
+            if message["method"] == "textDocument/publishDiagnostics"
+                && message
+                    .pointer("/params/uri")
+                    .and_then(Value::as_str)
+                    .is_some_and(|published| same_fixture_file_uri(published, &uri))
+                && let Some(entries) = message
+                    .pointer("/params/diagnostics")
+                    .and_then(Value::as_array)
+                && let Some(seam) = entries.iter().find(|entry| {
+                    entry["code"] == "ripr-seam-ungripped"
+                        && entry.pointer("/range/start/line").and_then(Value::as_u64)
+                            == Some(line - 1)
+                        && entry["data"]["seam_kind"] == "predicate_boundary"
+                })
+            {
+                diagnostic = Some(seam.clone());
+            }
+        }
+        let diagnostic = diagnostic.ok_or("missing current seam")?;
+        assert_eq!(diagnostic["data"]["evidence"]["reach"], "no");
+        let seam = diagnostic["data"]["seam_id"]
+            .as_str()
+            .ok_or("missing seam id")?;
+        let reply = session.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument":{"uri":uri}, "range":diagnostic["range"],
+                "context":{"diagnostics":[diagnostic]}
+            }),
+        )?;
+        let actions = expect_result(&reply, "textDocument/codeAction")?
+            .as_array()
+            .ok_or("missing code action array")?;
+        let start = actions.iter().find(|action| {
+            action["command"]["command"] == "ripr.copyAgentRepairCommand"
+                && action["disabled"].is_null()
+        });
+        assert_eq!(
+            start.is_some(),
+            startable,
+            "{mode} seam at line {line}, cap {cap}: unexpected Start repair"
+        );
+        let start_command = if let Some(start) = start {
+            let command = start
+                .pointer("/command/arguments/0/command")
+                .and_then(Value::as_str)
+                .ok_or("missing start command")?;
+            assert!(command.starts_with("ripr agent repair --root "));
+            assert!(command.ends_with(&format!(" --seam-id {seam} --phase before")));
+            assert_eq!(
+                start["data"]["evidence_identity"],
+                diagnostic["data"]["evidence_identity"]
+            );
+            Some(command)
+        } else {
+            None
+        };
+
+        // Request the server's read-only packet for the same current spot.
+        // The command string is data, and none of the offered commands run.
+        let reply = session.request(
+            "workspace/executeCommand",
+            json!({"command":"ripr.collectEvidenceContext","arguments":[{
+                "seam_id": seam,
+                "evidence_identity": diagnostic["data"]["evidence_identity"]
+            }]}),
+        )?;
+        let context = expect_result(&reply, "ripr.collectEvidenceContext")?;
+        assert_eq!(context["seam_id"], seam);
+        assert_eq!(context["base"], "main");
+        assert_eq!(context["mode"], mode);
+        assert_eq!(context["range"]["start"], line);
+        assert_eq!(context["evidence_path"]["reach"], "missing");
+        assert_eq!(context["suggested_test"]["file"], "tests/loyalty_price.rs");
+        assert_eq!(context.get("repair_command"), Some(&json!(start_command)));
+        let inspection = context["agent_packet_command"]
+            .as_str()
+            .ok_or("missing inspection command")?;
+        assert!(inspection.contains(&format!("--seam-id {seam}")));
+
+        let card_action = actions.iter().find(|action| {
+            action["command"]["command"] == "ripr.copyContext"
+                && action
+                    .pointer("/command/arguments/0/label")
+                    .and_then(Value::as_str)
+                    == Some("repair_card")
+        });
+        if cap == "0" {
+            let card_action = card_action.ok_or("missing direct-copy RepairCard")?;
+            assert_eq!(
+                card_action["data"]["evidence_identity"],
+                diagnostic["data"]["evidence_identity"]
+            );
+            let card: Value = serde_json::from_str(
+                card_action
+                    .pointer("/command/arguments/0/packet")
+                    .and_then(Value::as_str)
+                    .ok_or("missing card payload")?,
+            )
+            .map_err(|e| e.to_string())?;
+            assert_eq!(card["subject"]["seam_id"], seam);
+            assert_eq!(card["subject"]["canonical_gap_id"], CANONICAL_GAP);
+            assert_eq!(card["snapshot"]["currentness"], "current");
+            assert_eq!(card["selected_target"]["file"], "tests/loyalty_price.rs");
+            if startable {
+                assert_eq!(card["canonical_next_action"]["action_class"], "run_command");
+                assert_eq!(
+                    card["canonical_next_action"]["command"]["role"],
+                    "inspection"
+                );
+            } else {
+                assert_eq!(card["instruction"]["state"], "static_limitation");
+                assert!(card["next_action"].is_null(), "{card}");
+            }
+        } else {
+            assert!(card_action.is_none(), "capped inventory cannot bind a card");
+            let status = execute_compat_command(&mut session, "ripr.collectWorkspaceStatus")?;
+            assert_eq!(status["run_status"], "limited");
+            let components = status
+                .pointer("/analysis_status/components")
+                .and_then(Value::as_array)
+                .ok_or("missing component outcomes")?;
+            assert!(
+                components.iter().any(|outcome| {
+                    outcome["component"] == "seam_inventory"
+                        && outcome["state"] == "limited"
+                        && outcome["kind"] == "seam_inventory_truncated"
+                }),
+                "{components:?}"
+            );
+        }
+        let hover = session.request(
+            "textDocument/hover",
+            json!({
+                "textDocument":{"uri":uri}, "position":diagnostic["range"]["start"]
+            }),
+        )?;
+        let contents = expect_result(&hover, "textDocument/hover")?
+            .pointer("/contents/value")
+            .and_then(Value::as_str)
+            .ok_or("missing seam hover")?;
+        assert!(
+            contents.contains("## Handoff, verify, and receipt commands"),
+            "{contents}"
+        );
+        assert_eq!(
+            contents.contains("repair (start here)"),
+            startable,
+            "{contents}"
+        );
+        shutdown_exit_and_wait(&mut session)?;
+        assert!(!root.join("tests/loyalty_price.rs").exists());
+        assert!(!root.join("target/ripr/repair-attempts").exists());
+    }
+    Ok(())
 }

@@ -98,6 +98,14 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// stands for its single immutable initializer (#12056).
     pub(in crate::analysis) assertion_pins_other_function:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #15476: whether the spelled function path, called in this assertion, is
+    /// a free function whose result is a pure function of its primitive
+    /// arguments (`TransitiveReachIndex::assertion_calls_closed_constant`).
+    /// An unconditional assertion that compares only such calls on literal
+    /// arguments computes a constant, so reveal drops it the way it drops a
+    /// literal-only assertion (#14968).
+    pub(in crate::analysis) closed_constant_call:
+        &'a dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
     /// Names the changed owner's signature binds. A test can never hold
     /// the owner's parameter, so for a value probe a shared parameter name
     /// confirms observation only in an assertion that calls the owner
@@ -196,6 +204,17 @@ fn reveal_evidence(
     probe: &Probe,
     related_tests: &[(&TestSummary, RelationReason)],
 ) -> (StageEvidence, StageEvidence, Vec<RelatedTest>) {
+    reveal_evidence_closed_constant(probe, related_tests, &|_, _, _| false)
+}
+
+/// [`reveal_evidence`] with the #15476 closed-constant callee answer under
+/// the test's control.
+#[cfg(test)]
+fn reveal_evidence_closed_constant(
+    probe: &Probe,
+    related_tests: &[(&TestSummary, RelationReason)],
+    closed_constant_call: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
+) -> (StageEvidence, StageEvidence, Vec<RelatedTest>) {
     let (observe, discriminate, related, _) = reveal_evidence_with_expression(
         probe,
         &probe.expression,
@@ -216,6 +235,7 @@ fn reveal_evidence(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            closed_constant_call,
             owner_parameters: &[],
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
@@ -268,6 +288,7 @@ fn reveal_evidence_with_exit(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
@@ -340,6 +361,7 @@ fn reveal_evidence_proximity_reach_pinning(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner,
             assertion_pins_other_function,
+            closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
@@ -2030,7 +2052,11 @@ fn bare_call_end(code: &str, call_at: usize, call_len: usize) -> Option<usize> {
 
 /// [`bare_call_end`]'s end offset, with whether `.unwrap()`, `.expect(..)`
 /// or `?` consumed the call's result before the `;`.
-fn call_statement_tail(code: &str, call_at: usize, call_len: usize) -> Option<(usize, bool)> {
+pub(in crate::analysis) fn call_statement_tail(
+    code: &str,
+    call_at: usize,
+    call_len: usize,
+) -> Option<(usize, bool)> {
     let args_at = call_at + call_len;
     let mut depth = 0usize;
     let mut close = None;
@@ -2259,7 +2285,7 @@ pub(in crate::analysis) fn unconditional_owner_insert_field(
 /// Whether the call at `at` in a test body (masked, starting at its `fn`)
 /// is a top-level statement of that body: not inside a nested block, branch,
 /// loop or closure, any of which may never run it. Fails closed.
-fn runs_unconditionally(masked: &str, at: usize) -> bool {
+pub(in crate::analysis) fn runs_unconditionally(masked: &str, at: usize) -> bool {
     let before = &masked[..at];
     let depth = before.matches('{').count() as isize - before.matches('}').count() as isize;
     let statement_start = before.rfind([';', '{', '}']).map_or(0, |index| index + 1);
@@ -2482,6 +2508,17 @@ fn analyze_related_assertions(
     } else {
         Vec::new()
     };
+    // #13037: a returned tail that is one owner parameter or local (`amount`)
+    // is spelled only by that name, so a test that names it names its own
+    // binding (`let amount = discounted(100, true)`), whichever branch the
+    // call took. Such a name confirms nothing even in an owner-bound
+    // assertion; the branch-reading pins (#14950) still can. A numeric
+    // literal tail (`105`) keeps its token credit: it names the value, not a
+    // binding.
+    let bare_owner_name_tail = matches!(probe.family, ProbeFamily::ReturnValue)
+        && owner_scoped_tokens.iter().any(|token| {
+            token == probe.expression.trim() && !token.starts_with(|ch: char| ch.is_ascii_digit())
+        });
     // #12110: the error variant an `error_path` change replaced, when the
     // paired old text names a different one.
     let removed_variant = matches!(probe.family, ProbeFamily::ErrorPath)
@@ -2562,6 +2599,21 @@ fn analyze_related_assertions(
             .map(|fields| fields.into_iter().map(|(name, _)| name).collect())
             .unwrap_or_default(),
     };
+    // #15274: a changed field of the owner's returned record whose name is
+    // too short to be a token (`y: 0` to `y: 1`) gives an assertion no
+    // name to share, so `assert_eq!(shift(3).y, 1)` could never confirm the
+    // change. Such a field confirms only through a `.y` read on the owner's
+    // own result (`reads_owner_result_field`), never by the bare name.
+    let short_record_fields: Vec<String> = match probe.family {
+        ProbeFamily::FieldConstruction => record_field.map(str::to_string).into_iter().collect(),
+        ProbeFamily::ReturnValue => changed_literal_fields(probe)
+            .map(|fields| fields.into_iter().map(|(name, _)| name).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .filter(|name| extract_identifier_tokens(name).is_empty())
+    .collect();
     let override_owner = probe
         .owner
         .as_ref()
@@ -2714,19 +2766,44 @@ fn analyze_related_assertions(
         // for an assertion or observer that reads the owner's result, so it
         // neither hands that fallback to an unrelated sibling nor lowers a
         // reading of the owner the test has without it.
+        // #15476: an unconditional assertion that compares only calls of
+        // closed pure functions on literal arguments (`assert_eq!(label(0),
+        // "zero")`) computes a constant, so it reads nothing either. A
+        // predicate probe needs no token confirmation, so without this drop
+        // such an assertion credited observe and discriminate for any owner
+        // its test merely calls. The callee must keep its identity in this
+        // test: no same-name import, cross-package namesake or local shadow.
+        let closed_callee = |assertion: &OracleFact, path: &str| {
+            let name = path.rsplit("::").next().unwrap_or(path);
+            !same_name_import_defeats(test, name)
+                && !cross_package_name_defeats(test, name)
+                && (path != name || !test_body_shadows_owner(test, name))
+                && (return_admission.closed_constant_call)(test, assertion, path)
+        };
+        // Only a test tied to the owner by a call, helper chain or other
+        // reach relation drops a constant this way. A name-only or
+        // proximity-only test keeps its listed row as before, so a finding
+        // whose tests never reach the owner keeps saying so.
+        let constant_only_assertion = |assertion: &OracleFact| {
+            super::literal_assertion::is_unconditional_literal_only_assertion(test, assertion)
+                || credits_oracle
+                    && !name_only(*reason)
+                    && !is_proximity_only(*reason)
+                    && super::literal_assertion::is_unconditional_closed_call_assertion(
+                        test,
+                        assertion,
+                        &|path| closed_callee(assertion, path),
+                    )
+        };
         let literal_only = test
             .assertions
             .iter()
-            .filter(|assertion| {
-                super::literal_assertion::is_unconditional_literal_only_assertion(test, assertion)
-            })
+            .filter(|assertion| constant_only_assertion(assertion))
             .count();
         let assertions: Vec<_> = test
             .assertions
             .iter()
-            .filter(|assertion| {
-                !super::literal_assertion::is_unconditional_literal_only_assertion(test, assertion)
-            })
+            .filter(|assertion| !constant_only_assertion(assertion))
             .filter(|assertion| (return_admission.assertion_admitted)(test, assertion))
             .chain(claims_candidates.iter())
             .collect();
@@ -2938,7 +3015,8 @@ fn analyze_related_assertions(
                     || is_inline_expect_snapshot(assertion));
             let wrapper_pinned = matches!(probe.family, ProbeFamily::ReturnValue)
                 && (return_admission.wrapper_return_pin)(test, assertion);
-            let owner_bound = !match_context.owner_scoped_tokens.is_empty()
+            let owner_bound = !bare_owner_name_tail
+                && !match_context.owner_scoped_tokens.is_empty()
                 && oracle_binds_sink_identity(
                     &assertion.text,
                     &test.body,
@@ -3036,8 +3114,15 @@ fn analyze_related_assertions(
             // Like the out-parameter and recording-double reads, it needs a
             // direct owner call that no import, cross-package namesake or
             // body-level shadow can redirect.
-            let assigned_field_read = matches!(probe.family, ProbeFamily::FieldConstruction)
-                && credits_oracle
+            // #15274 repro 6: a changed write that makes a call
+            // (`self.bal += n.max(0);`) is a `call_deletion` probe; deleting
+            // that statement leaves the field as it was, which the same read
+            // rule tells apart (it refuses an expected value that restates
+            // the seeded field).
+            let assigned_field_read = matches!(
+                probe.family,
+                ProbeFamily::FieldConstruction | ProbeFamily::CallDeletion
+            ) && credits_oracle
                 && *reason == RelationReason::DirectOwnerCall
                 && !import_defeats_owner
                 && !cross_package_defeats_owner
@@ -3090,6 +3175,27 @@ fn analyze_related_assertions(
                 || (is_effect_family(&probe.family)
                     && implicit_observer.is_some()
                     && effect_observer_confirms(assertion));
+            // #15274: the short field's read on the owner's result, under the
+            // same direct-call defeats as the assigned-field read above. A
+            // builder override of that field is narrowed away below.
+            has_token_match |= !short_record_fields.is_empty()
+                && matched
+                && credits_oracle
+                && *reason == RelationReason::DirectOwnerCall
+                && !import_defeats_owner
+                && !cross_package_defeats_owner
+                && !match_context.owner_shadowed
+                && !test_is_should_panic(test)
+                && match_context.owner_callee.is_some_and(|owner| {
+                    short_record_fields.iter().any(|field| {
+                        super::activation::reads_owner_result_field_value(
+                            &test.body,
+                            &assertion.text,
+                            &format!(".{field}"),
+                            owner,
+                        )
+                    })
+                });
             // RIPR-SPEC-0040 builder override (#6613): drop the field tokens
             // the test overwrote before this assertion reads them, and ask
             // again whether anything else confirms.
@@ -3189,8 +3295,21 @@ fn analyze_related_assertions(
                     }
                     (None, None) => false,
                 };
-            let self_computed =
-                self_computed || empty_after_skipped_push || seeded_after_skipped_push;
+            // #13037 conservative heuristic: an equality of a place with a
+            // copy of itself (`assert_eq!(b.0, b.0.clone())`) passes for any
+            // value whose equality is reflexive and whose copy preserves it,
+            // and ripr does not establish when that fails (a NaN float, a
+            // hand-written `PartialEq` or `Clone`, #16227). So, like a
+            // self-computed expected value, it is not credited: capped at
+            // weak, never confirming. The one exception is the #6692
+            // clone-field pin, which establishes the derived `PartialEq` and
+            // the hand-written `clone` it tests.
+            let compared_with_own_copy =
+                matched && !owner_pinned && compares_value_with_its_own_copy(&assertion.text);
+            let self_computed = self_computed
+                || empty_after_skipped_push
+                || seeded_after_skipped_push
+                || compared_with_own_copy;
             // #6692: the owner pin is credited only through an assertion
             // that matched, from a test that may supply the oracle, with the
             // pin surviving the reveal-side defeats. The missing-field
@@ -3926,6 +4045,89 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 
 #[cfg(kani)]
 mod kani_proofs;
+
+/// True when an equality assertion compares one stable value read with a copy
+/// of itself (#13037): both operands are the same place (a binding with
+/// optional field or tuple-index projections, `b.0`, `cfg.limits.max`), each
+/// with at most a leading borrow and trailing `.clone()`, `.to_owned()` or
+/// `.to_vec()` calls. Such an assertion passes for any value with reflexive,
+/// copy-preserving equality; ripr does not credit it as a discriminator, a
+/// conservative reading that underclaims a NaN float or a hand-written
+/// `PartialEq`/`Clone` (#16227). Anything else is not read as a self-comparison: an operand with
+/// a call (`counter.next()` runs twice and can observe a state change), a
+/// literal (`render("a b")` and `render("ab")` differ), an index, a macro or an
+/// operator. An exact self-comparison (`assert_eq!(x, x)`) is already a weak
+/// relation at extraction (RIPR-SPEC-0231 step 3); this reads the copy forms
+/// relative to a probe, so the #6692 clone-field pin can still admit them.
+pub(crate) fn compares_value_with_its_own_copy(assertion: &str) -> bool {
+    fn place(operand: &str) -> Option<String> {
+        // #16154 review: spacing is not part of a place (`b.0.clone ()`,
+        // `b . 0`), but two words in a row are (`&mut x`), so those refuse.
+        let tokens: Vec<&str> = operand.split_whitespace().collect();
+        let word_edge = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+        if tokens
+            .windows(2)
+            .any(|pair| word_edge(pair[0].chars().last()) && word_edge(pair[1].chars().next()))
+        {
+            return None;
+        }
+        let joined = tokens.concat();
+        let mut text = joined.as_str();
+        loop {
+            let before = text.len();
+            text = text.strip_prefix('&').unwrap_or(text).trim_start();
+            for suffix in [".clone()", ".to_owned()", ".to_vec()"] {
+                text = text.strip_suffix(suffix).unwrap_or(text).trim_end();
+            }
+            if text.len() == before {
+                break;
+            }
+        }
+        let identifier = |segment: &str| {
+            segment
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+                && segment.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        };
+        let segments: Vec<&str> = text.split('.').map(str::trim).collect();
+        let (root, projections) = segments.split_first()?;
+        (identifier(root)
+            && projections.iter().all(|segment| {
+                identifier(segment)
+                    || (!segment.is_empty() && segment.chars().all(|ch| ch.is_ascii_digit()))
+            }))
+        .then(|| segments.join("."))
+    }
+    equality_operands(&with_parenthesized_equality_macro(assertion)).is_some_and(|[left, right]| {
+        place(&left).is_some_and(|left| place(&right).is_some_and(|right| left == right))
+    })
+}
+
+/// #16154 review: `assert_eq![a, b]` and `assert_eq!{a, b}` are the same
+/// macro call as `assert_eq!(a, b)`, but the operand reader only reads the
+/// parenthesized form. Rewrites the delimiters of a whole-statement
+/// `assert_eq!`/`debug_assert_eq!` call; any other text is returned unchanged,
+/// which keeps the self-comparison reading as conservative as before.
+fn with_parenthesized_equality_macro(assertion: &str) -> String {
+    let trimmed = assertion.trim();
+    let body = trimmed.strip_suffix(';').unwrap_or(trimmed).trim_end();
+    for name in ["debug_assert_eq!", "assert_eq!"] {
+        let Some(rest) = body.strip_prefix(name) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        for (open, close) in [('[', ']'), ('{', '}')] {
+            if let Some(inner) = rest
+                .strip_prefix(open)
+                .and_then(|rest| rest.strip_suffix(close))
+            {
+                return format!("{name}({inner})");
+            }
+        }
+    }
+    assertion.to_string()
+}
 
 /// A self-computed assertion's probe-relative strength is at most `weak`.
 fn self_computed_cap(strength: OracleStrength, self_computed: bool) -> OracleStrength {
@@ -7034,6 +7236,7 @@ mod tests {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
@@ -8704,6 +8907,7 @@ mod tests {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -8807,6 +9011,7 @@ mod tests {
                     sibling_exclusion_admitted: &|_, _| true,
                     proximity_may_reach_owner: &|_| false,
                     assertion_pins_other_function: &|_, _| false,
+                    closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     expected_reaches_owner: &|_, _| false,
                     expected_operand_value: &|_, _| None,
@@ -8997,6 +9202,7 @@ mod tests {
                     sibling_exclusion_admitted: &|_, _| true,
                     proximity_may_reach_owner: &|_| false,
                     assertion_pins_other_function: &|_, _| false,
+                    closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     expected_reaches_owner: &|_, _| false,
                     expected_operand_value: &|_, _| None,
@@ -9114,6 +9320,7 @@ mod tests {
                     sibling_exclusion_admitted: &|_, _| true,
                     proximity_may_reach_owner: &|_| false,
                     assertion_pins_other_function: &|_, _| false,
+                    closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     expected_reaches_owner: &|_, _| false,
                     expected_operand_value: &|_, _| None,
@@ -9547,6 +9754,7 @@ mod tests {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -9646,6 +9854,7 @@ mod tests {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -10973,6 +11182,7 @@ return Err(\"typed pin\".into());
 
     fn probe(family: ProbeFamily, expression: &str) -> Probe {
         Probe {
+            before_condition: None,
             id: ProbeId("probe:test".to_string()),
             location: SourceLocation::new("src/lib.rs", 1, 1),
             owner: None,
@@ -11070,6 +11280,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -11581,6 +11792,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -11659,6 +11871,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -11708,6 +11921,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -11776,6 +11990,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -11846,6 +12061,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -12096,6 +12312,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -12148,6 +12365,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -12631,6 +12849,7 @@ return Err(\"typed pin\".into());
                         // The observer sibling may reach the owner (#9167).
                         proximity_may_reach_owner: &|_| true,
                         assertion_pins_other_function: &|_, _| false,
+                        closed_constant_call: &|_, _, _| false,
                         owner_parameters: &[],
                         expected_reaches_owner: &|_, _| false,
                         effect_state_carried: &|_, _| true,
@@ -12719,6 +12938,7 @@ return Err(\"typed pin\".into());
                     sibling_exclusion_admitted: &|_, _| true,
                     proximity_may_reach_owner: &|_| true,
                     assertion_pins_other_function: &|_, _| false,
+                    closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     expected_reaches_owner: &|_, _| false,
                     effect_state_carried: &|_, _| true,
@@ -12810,6 +13030,7 @@ return Err(\"typed pin\".into());
                     sibling_exclusion_admitted: &|_, _| true,
                     proximity_may_reach_owner: &|_| false,
                     assertion_pins_other_function: &|_, _| false,
+                    closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     expected_reaches_owner: &|_, _| false,
                     expected_operand_value: &|_, _| None,
@@ -13153,6 +13374,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|test| test.name == "from_str_fortnight",
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -13266,6 +13488,7 @@ return Err(\"typed pin\".into());
                     sibling_exclusion_admitted: &|_, _| true,
                     proximity_may_reach_owner: &|test| test.name == "a_large_refund_hits_the_limit",
                     assertion_pins_other_function: &|_, _| false,
+                    closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     expected_reaches_owner: &|_, _| false,
                     expected_operand_value: &|_, _| None,
@@ -13322,6 +13545,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -13525,7 +13749,9 @@ return Err(\"typed pin\".into());
     // --- Predicate must NOT be affected; ErrorPath now requires token/variant confirmation ---
 
     /// Predicate probes do not require token confirmation and must not be
-    /// affected by the observation_unverified logic.
+    /// affected by the observation_unverified logic. The exemption covers
+    /// assertions that read a runtime value (`value` here); a constant of
+    /// another pure function is dropped before matching (#15476, next test).
     #[test]
     fn predicate_probe_family_match_only_keeps_discriminate_yes() {
         let probe = probe(ProbeFamily::Predicate, "x > 0");
@@ -13547,6 +13773,75 @@ return Err(\"typed pin\".into());
             "Predicate probe must not emit observation_unverified: got `{}`",
             discriminate.summary
         );
+    }
+
+    /// #15476: the token-confirmation exemption above does not let a
+    /// constant credit a predicate. An unconditional assertion that compares
+    /// only a closed pure function's call on literal arguments
+    /// (`assert_eq!(label(0), "zero")`) is dropped like `assert!(true)`, so a
+    /// test that merely calls the owner observes nothing. The same assertion
+    /// keeps its credit when the callee is not vouched closed.
+    #[test]
+    fn predicate_probe_credits_no_constant_of_another_pure_function() {
+        let probe = probe(ProbeFamily::Predicate, "total > 200");
+        let test = test_with_body_assertions(
+            "smoke",
+            "fn smoke() {\n    let _ = discount(50);\n    assert_eq!(label(0), \"zero\");\n}",
+            vec![OracleFact {
+                line: 3,
+                ..oracle(
+                    "assert_eq!(label(0), \"zero\");",
+                    OracleKind::ExactValue,
+                    OracleStrength::Strong,
+                )
+            }],
+        );
+        let related = [(&test, RelationReason::DirectOwnerCall)];
+        let (observe, discriminate, rows) =
+            reveal_evidence_closed_constant(&probe, &related, &|_, _, path| path == "label");
+        assert_eq!(observe.state, StageState::No, "{}", observe.summary);
+        assert_eq!(
+            discriminate.state,
+            StageState::No,
+            "{}",
+            discriminate.summary
+        );
+        assert_eq!(
+            rows.first().and_then(|row| row.miss),
+            Some(RelatedTestMiss::AssertionNotObserving)
+        );
+        let (observe, discriminate, _) =
+            reveal_evidence_closed_constant(&probe, &related, &|_, _, _| false);
+        assert_eq!(observe.state, StageState::Yes);
+        assert_eq!(discriminate.state, StageState::Yes);
+    }
+
+    /// #15476: only a test tied to the owner by a reach relation drops a
+    /// closed constant. The same test related only by file or module
+    /// proximity, or only by name, keeps its earlier reading even when the
+    /// callee is vouched closed.
+    #[test]
+    fn closed_constant_drop_needs_a_reach_relation() {
+        let probe = probe(ProbeFamily::Predicate, "total > 200");
+        let test = test_with_body_assertions(
+            "smoke",
+            "fn smoke() {\n    let _ = discount(50);\n    assert_eq!(label(0), \"zero\");\n}",
+            vec![OracleFact {
+                line: 3,
+                ..oracle(
+                    "assert_eq!(label(0), \"zero\");",
+                    OracleKind::ExactValue,
+                    OracleStrength::Strong,
+                )
+            }],
+        );
+        for reason in [RelationReason::SameTestFile, RelationReason::SameModule] {
+            let (observe, _, _) =
+                reveal_evidence_closed_constant(&probe, &[(&test, reason)], &|_, _, path| {
+                    path == "label"
+                });
+            assert_eq!(observe.state, StageState::Yes, "{reason:?}");
+        }
     }
 
     // --- RIPR-SPEC-0107: ErrorPath now requires variant/token confirmation ---
@@ -13829,6 +14124,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
@@ -14384,6 +14680,7 @@ return Err(\"typed pin\".into());
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                closed_constant_call: &|_, _, _| false,
                 owner_parameters,
                 expected_reaches_owner: reaches,
                 expected_operand_value: operand_value,
@@ -14498,6 +14795,46 @@ return Err(\"typed pin\".into());
         );
     }
 
+    #[test]
+    fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
+        let assertion = "assert_eq!(matches!(Some(100), Some(_)), true);";
+        let discarded = test_with_body_assertions(
+            "discarded_tax",
+            &format!("let _ = tax(100); {assertion}"),
+            vec![exact(assertion)],
+        );
+        let (discriminate, _) = tax_reveal("amount * 8 / 100", &discarded, &[], &|_, _| false);
+        assert_eq!(
+            discriminate.state,
+            StageState::Weak,
+            "{}",
+            discriminate.summary
+        );
+        assert!(discriminate.summary.contains("observation_unverified"));
+
+        // A named underscore binding can carry a real owner result. A
+        // discarded call's type annotation cannot shadow that result either.
+        for (body, assertion) in [
+            (
+                "let _amount = tax(1250); assert_eq!(_amount, 100);",
+                "assert_eq!(_amount, 100);",
+            ),
+            (
+                "let amount = tax(1250); let _: amount = tax(2500); assert_eq!(amount, 100);",
+                "assert_eq!(amount, 100);",
+            ),
+        ] {
+            let bound = test_with_body_assertions("bound_tax", body, vec![exact(assertion)]);
+            let (discriminate, _) = tax_reveal("amount * 8 / 100", &bound, &[], &|_, _| false);
+            assert_eq!(
+                discriminate.state,
+                StageState::Yes,
+                "{}",
+                discriminate.summary
+            );
+        }
+    }
+
     /// RIPR-SPEC-0035 / #5830: the expected side `subtotal + tax(subtotal)`
     /// calls the owner and the actual side `invoice(..)` reaches it, so both
     /// sides move together and the equality pins nothing about `tax`.
@@ -14527,6 +14864,102 @@ return Err(\"typed pin\".into());
         let (discriminate, strength) =
             tax_reveal("subtotal * 8 / 1000", &test, &params, &|_, _| false);
         assert_eq!(strength, OracleStrength::Strong);
+        assert_eq!(
+            discriminate.state,
+            StageState::Yes,
+            "{}",
+            discriminate.summary
+        );
+    }
+
+    /// #13037: `assert_eq!(RATE, RATE.clone())` names the changed constant,
+    /// so before this rule its token confirmed observation at full strength,
+    /// yet it compares a value with a copy of itself, which passes for any
+    /// value with reflexive equality. Neither side calls the owner, so the #5830 self-computed
+    /// reading does not apply. The row is capped at weak and observation
+    /// stays unconfirmed. The control compares the same constant with an
+    /// independent literal and keeps its credit.
+    #[test]
+    fn comparison_with_own_copy_is_weak_and_unconfirmed() {
+        let params = vec!["subtotal".to_string()];
+        for text in [
+            "assert_eq!(RATE, RATE.clone());",
+            "assert_eq!(&RATE.to_owned(), &RATE);",
+        ] {
+            let test = test_with_assertions("rate_is_itself", vec![exact(text)]);
+            let (discriminate, strength) =
+                tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
+            assert_eq!(strength, OracleStrength::Weak, "{text}");
+            assert_eq!(
+                discriminate.state,
+                StageState::Weak,
+                "{text}: {}",
+                discriminate.summary
+            );
+        }
+        let test = test_with_assertions("rate_is_pinned", vec![exact("assert_eq!(RATE, 8);")]);
+        let (discriminate, strength) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
+        assert_eq!(strength, OracleStrength::Strong);
+        assert_eq!(
+            discriminate.state,
+            StageState::Yes,
+            "{}",
+            discriminate.summary
+        );
+        assert!(compares_value_with_its_own_copy(
+            "assert_eq!(b.0, b.0.clone());"
+        ));
+        assert!(compares_value_with_its_own_copy(
+            "assert!(&v.to_vec() == &v);"
+        ));
+        assert!(!compares_value_with_its_own_copy(
+            "assert_eq!(b.0, c.0.clone());"
+        ));
+        assert!(!compares_value_with_its_own_copy(
+            "assert_eq!(b.0.len(), 1);"
+        ));
+        // Review of #16154: only a stable place read is a self-comparison.
+        // A call runs twice and may observe state; literals keep their
+        // spaces; an index or operator is not a place.
+        assert!(compares_value_with_its_own_copy(
+            "assert_eq!(cfg . limits.max, &cfg.limits.max.to_owned());"
+        ));
+        for distinct in [
+            "assert_eq!(counter.next(), counter.next().clone());",
+            "assert_eq!(render(\"a b\"), render(\"ab\").clone());",
+            "assert_eq!(render(\"ab\"), render(\"ab\").clone());",
+            "assert_eq!(v[0], v[0].clone());",
+            "assert_eq!(a + b, (a + b).clone());",
+            "assert_eq!(b.0.len(), b.0.clone().len());",
+            "assert_eq!(&mut x, &mut x.clone());",
+            "assert_eq![b.0, c.0.clone()];",
+        ] {
+            assert!(!compares_value_with_its_own_copy(distinct), "{distinct}");
+        }
+        // Devin review of #16154: other macro delimiters and spaced copy
+        // calls are the same self-comparison.
+        for same in [
+            "assert_eq![b.0, b.0.clone()];",
+            "assert_eq!{b.0, b.0.clone()};",
+            "debug_assert_eq![b.0, b.0.clone()]",
+            "assert_eq!(b.0, b.0.clone ());",
+            "assert_eq!(b.0, b.0 .clone());",
+        ] {
+            assert!(compares_value_with_its_own_copy(same), "{same}");
+        }
+        // A self-comparison beside an independent pin in the same test does
+        // not cost that pin its credit: the discriminator stage reads the
+        // strongest row. (The helper's `strength` is the first row's.)
+        let test = test_with_assertions(
+            "rate_is_itself_and_pinned",
+            vec![
+                exact("assert_eq!(RATE, RATE.clone());"),
+                exact("assert_eq!(RATE, 8);"),
+            ],
+        );
+        let (discriminate, first_row) =
+            tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
+        assert_eq!(first_row, OracleStrength::Weak);
         assert_eq!(
             discriminate.state,
             StageState::Yes,

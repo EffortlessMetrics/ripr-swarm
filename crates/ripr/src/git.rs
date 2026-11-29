@@ -47,6 +47,16 @@ pub(crate) use crate::core_error::GIT_TIMEOUT_REPAIR_GUIDANCE;
 pub(crate) const GIT_NOT_FOUND_ON_PATH_MESSAGE: &str =
     "git was not found on PATH; install git, or pass a saved diff with `--diff PATH` / `--diff -`";
 
+/// The saved-diff route inside [`GIT_NOT_FOUND_ON_PATH_MESSAGE`].
+const SAVED_DIFF_ROUTE: &str = ", or pass a saved diff with `--diff PATH` / `--diff -`";
+
+/// `error` with the saved-diff route removed, for commands that take no
+/// `--diff` (`pr-evidence`, `review-comments`, `gate check`): naming a flag
+/// the command rejects sends the reader to a second failure (#15257).
+pub(crate) fn without_saved_diff_route(error: &str) -> String {
+    error.replace(SAVED_DIFF_ROUTE, "")
+}
+
 /// True when `error` is the named missing-git spawn failure (#4735).
 pub(crate) fn is_git_not_found_on_path(error: &str) -> bool {
     error == GIT_NOT_FOUND_ON_PATH_MESSAGE
@@ -139,6 +149,21 @@ pub(crate) fn run_git_output_with_deadline(
     // non-zero exit instead, changing the error text). For valid roots the
     // two forms are equivalent.
     collect_output_with_deadline(command, timeout, &describe)
+}
+
+/// Probe only locally available history, including in promisor clones. Older
+/// Git versions that ignore GIT_NO_LAZY_FETCH still cannot open a transport.
+pub(crate) fn local_merge_base(
+    root: &Path,
+    base: &str,
+    timeout: Option<Duration>,
+) -> Result<Output, CoreError> {
+    let (mut command, timeout) =
+        git_command_within(root, &["merge-base", "--", base, "HEAD"], timeout);
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    collect_output_with_deadline(command, timeout, "git merge-base")
 }
 
 /// Longest working directory, in UTF-16 units and without the trailing
@@ -316,6 +341,18 @@ fn windows_overlong_working_directory(is_windows: bool, dir: &Path) -> Option<us
 /// worktree `diff`); a clone cannot ship `.git/config`, but an extracted
 /// archive or a planted nested repository can.
 pub(crate) const UNTRUSTED_REPOSITORY_CONFIG: [&str; 2] = ["-c", "core.fsmonitor=false"];
+
+/// Submodule inclusion for every diff and status call (#8209, #15101).
+///
+/// An explicit option overrides ambient `diff.ignoreSubmodules` and
+/// `submodule.<name>.ignore`, so a changed or moved gitlink stays visible to
+/// the skipped-pointer disclosure. `dirty` (not `none`) keeps Git from
+/// examining a populated submodule's working tree: that check runs a
+/// `git status` child inside the submodule, which reads the submodule's own
+/// configuration (filter drivers and other helpers) that the pins below are
+/// never computed from. Uncommitted edits inside a submodule are therefore
+/// not reported; a moved submodule commit still is.
+pub(crate) const SUBMODULE_POINTERS_ONLY: &str = "--ignore-submodules=dirty";
 
 /// Git's null device spelling for `-c` overrides (`NUL` on Windows, `/dev/null` elsewhere).
 fn git_null_device_path() -> &'static str {
@@ -631,8 +668,46 @@ fn git_command_with_filter_pins(
             command.arg(REFUSED_FILTER_CONFIG_FLAG);
         }
     }
-    command.args(args);
+    command.args(with_submodule_pointers_only(args));
     command
+}
+
+/// Git subcommands that examine a populated submodule's working tree unless
+/// told otherwise (#15101).
+const SUBMODULE_EXAMINING_SUBCOMMANDS: [&str; 4] = ["status", "diff", "diff-index", "diff-files"];
+
+/// `args` with [`SUBMODULE_POINTERS_ONLY`] after the subcommand when it is one
+/// that would examine a submodule's working tree and the caller chose no
+/// `--ignore-submodules` value before `--` (#15101). A call that forgets the
+/// option must not start a `git status` child inside a submodule.
+fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if *arg == "-c" || *arg == "-C" {
+            index += 2;
+        } else if arg.starts_with('-') {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    let examines = args
+        .get(index)
+        .is_some_and(|subcommand| SUBMODULE_EXAMINING_SUBCOMMANDS.contains(subcommand));
+    let options = args.get(index..).unwrap_or_default();
+    let chosen = options
+        .iter()
+        .take_while(|arg| **arg != "--")
+        .any(|arg| arg.starts_with("--ignore-submodules"));
+    match args.split_at_checked(index + 1) {
+        Some((head, tail)) if examines && !chosen => head
+            .iter()
+            .copied()
+            .chain(std::iter::once(SUBMODULE_POINTERS_ONLY))
+            .chain(tail.iter().copied())
+            .collect(),
+        _ => args.to_vec(),
+    }
 }
 
 /// The work-tree top level Git discovers from `dir` itself, canonicalized.
@@ -658,6 +733,32 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
         .filter(|output| output.status.success())?;
     let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// Whether Git ignores `path` (relative to the work tree `top`), as
+/// `git check-ignore` answers for an untracked directory such as a build
+/// output tree. `Some(true)` only on Git's positive answer (exit 0) and
+/// `Some(false)` only on its negative one (exit 1); every other outcome
+/// (no Git, a refusal, a deadline) is `None`. Inherited repository selectors
+/// are removed, as in [`discovered_work_tree_toplevel`].
+pub(crate) fn work_tree_path_ignored(top: &Path, path: &Path, timeout: Duration) -> Option<bool> {
+    let path = path.to_str()?;
+    let args = ["check-ignore", "-q", "--", path];
+    let (mut command, timeout) = git_command_within(top, &args, Some(timeout));
+    let timeout = timeout.unwrap_or(Duration::ZERO);
+    command
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE");
+    let describe = format!("git ignore probe in {}", top.display());
+    let output =
+        collect_output_with_deadline_and_limit(command, timeout, 4 * 1024, &describe).ok()?;
+    match output.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 /// What Git established about a directory that contains a `.git` entry.
@@ -748,7 +849,8 @@ pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
             if git_marker_above(dir).is_some() {
                 return Err(format!(
                     "git is unavailable and {} lies inside a Git work tree, \
-                     so tracked files under it cannot be ruled out",
+                     so tracked files under it cannot be ruled out; install git or add it to \
+                     PATH so the check can run",
                     dir.display()
                 ));
             }
@@ -976,6 +1078,16 @@ pub(crate) fn run_git_output_with_deadline_and_limit(
     )
 }
 
+/// Configuration every isolated fixture invocation carries so a returned
+/// `git` leaves nothing running in the fixture. Since Git 2.47 a `commit`
+/// detaches `git maintenance run --auto`, which holds
+/// `.git/objects/maintenance.lock` after the commit has returned; a test that
+/// walks the tree right after setup can list the lock and lose it before the
+/// read (#9142). The `tests/common` mirror carries the same list.
+#[cfg(test)]
+const FIXTURE_GIT_NO_BACKGROUND_CONFIG: &[(&str, &str)] =
+    &[("maintenance.auto", "false"), ("gc.auto", "0")];
+
 #[cfg(test)]
 pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
     root: &Path,
@@ -996,7 +1108,20 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         .env("GIT_CONFIG_SYSTEM", null_config)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE");
+        .env_remove("GIT_INDEX_FILE")
+        // An inherited `-c` pair outranks the counted pairs below, so it
+        // could turn background maintenance back on. Arguments of this
+        // command still carry their own `-c` pairs.
+        .env_remove("GIT_CONFIG_PARAMETERS");
+    for (index, (key, value)) in FIXTURE_GIT_NO_BACKGROUND_CONFIG.iter().enumerate() {
+        command
+            .env(format!("GIT_CONFIG_KEY_{index}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+    }
+    command.env(
+        "GIT_CONFIG_COUNT",
+        FIXTURE_GIT_NO_BACKGROUND_CONFIG.len().to_string(),
+    );
     collect_output_with_deadline_and_limit(command, timeout, max_output_bytes, &describe)
 }
 
@@ -1810,11 +1935,40 @@ pub(crate) fn poll_child(
     }
 }
 
+trait PollChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    fn terminate_tree(&mut self) -> Result<(), String>;
+}
+
+impl PollChild for OwnedProcess {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        OwnedProcess::try_wait(self)
+    }
+
+    fn terminate_tree(&mut self) -> Result<(), String> {
+        OwnedProcess::terminate_tree(self)
+    }
+}
+
 fn poll_child_with_limit(
     child: &mut OwnedProcess,
     timeout: Option<Duration>,
     describe: &str,
     stdout_limit: Option<(&AtomicBool, usize)>,
+) -> Result<ChildWait, CoreError> {
+    poll_child_loop(child, timeout, describe, stdout_limit, |delay| {
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+    })
+}
+
+fn poll_child_loop(
+    child: &mut impl PollChild,
+    timeout: Option<Duration>,
+    describe: &str,
+    stdout_limit: Option<(&AtomicBool, usize)>,
+    mut sleep: impl FnMut(Duration),
 ) -> Result<ChildWait, CoreError> {
     let deadline = timeout.map(|limit| Instant::now() + limit);
     let mut backoff = crate::process_owner::PollBackoff::new();
@@ -1854,7 +2008,8 @@ fn poll_child_with_limit(
                         ))),
                     };
                 }
-                backoff.sleep(deadline);
+                let delay = backoff.clamped_delay(deadline, Instant::now());
+                sleep(delay);
             }
             Err(err) => {
                 return Ok(terminate_then_classify(
@@ -2934,15 +3089,97 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         }
     }
 
+    #[cfg(any(unix, windows))]
+    fn successful_exit_status() -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(0)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(0)
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    struct ScriptedRunningThenExitedChild {
+        running_polls: usize,
+        exit_status: std::process::ExitStatus,
+        terminate_calls: usize,
+    }
+
+    #[cfg(any(unix, windows))]
+    impl ScriptedRunningThenExitedChild {
+        fn running_for(running_polls: usize) -> Self {
+            Self {
+                running_polls,
+                exit_status: successful_exit_status(),
+                terminate_calls: 0,
+            }
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    impl PollChild for ScriptedRunningThenExitedChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+            if self.running_polls == 0 {
+                return Ok(Some(self.exit_status));
+            }
+            self.running_polls -= 1;
+            Ok(None)
+        }
+
+        fn terminate_tree(&mut self) -> Result<(), String> {
+            self.terminate_calls += 1;
+            Ok(())
+        }
+    }
+
+    /// #16574: probe the poll loop without process spawn or scheduler time in
+    /// the measurement. The scripted child stays running for four polls and
+    /// then exits; the recorded sleep requests must be the exponential 1, 2,
+    /// 4, 8 ms schedule. Restoring the pre-#5348 fixed 50 ms wait records
+    /// 50 ms for the first request and fails this test without any wall-clock
+    /// bound.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn poll_child_requests_exponential_backoff_for_a_scripted_fast_exit() -> Result<(), String> {
+        let mut child = ScriptedRunningThenExitedChild::running_for(4);
+        let mut requested_delays = Vec::new();
+        let wait = poll_child_loop(
+            &mut child,
+            Some(Duration::from_mins(2)),
+            "scripted-fast-child",
+            None,
+            |delay| requested_delays.push(delay),
+        )
+        .map_err(|error| error.to_string())?;
+        if !matches!(wait, ChildWait::Exited(status) if status.success()) {
+            return Err("scripted fast child did not exit successfully".to_string());
+        }
+        assert_eq!(
+            requested_delays.as_slice(),
+            &[
+                Duration::from_millis(1),
+                Duration::from_millis(2),
+                Duration::from_millis(4),
+                Duration::from_millis(8),
+            ]
+        );
+        assert_eq!(child.terminate_calls, 0);
+        Ok(())
+    }
+
     /// #5348: a child that exits in a few milliseconds must not cost a full
     /// 50 ms poll interval. Up to 20 trials, stopping at the first under the
     /// bound, absorb load spikes. The child sleeps 10 ms so the first
     /// `try_wait` sees it running unless the test thread stalls for longer;
     /// an `exit 0` child could be reaped before that first poll and pass
-    /// without exercising the backoff. Negative experiment: with the
-    /// pre-#5348 fixed 50 ms sleep restored in `poll_child`, each such trial
-    /// takes >= 50 ms (observed: fastest of 20 was 50.5 ms). Unix only: a Windows `cmd`
-    /// start can itself take tens of milliseconds.
+    /// without exercising the backoff. The timer starts after spawn so process
+    /// creation time is outside the measured poll loop (#16574). Unix only: a
+    /// Windows `cmd` start can itself take tens of milliseconds.
     #[cfg(unix)]
     #[test]
     fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> {
@@ -2960,9 +3197,9 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            let started = Instant::now();
             let mut child =
                 OwnedProcess::spawn(command).map_err(|err| format!("spawn fast child: {err}"))?;
+            let started = Instant::now();
             let wait = poll_child(&mut child, Some(Duration::from_mins(2)), "fast-child");
             let elapsed = started.elapsed();
             if !matches!(wait, ChildWait::Exited(status) if status.success()) {

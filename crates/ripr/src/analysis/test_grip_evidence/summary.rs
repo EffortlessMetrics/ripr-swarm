@@ -88,6 +88,7 @@ mod tests {
             seam_id: seam.id().clone(),
             related_tests: related.into_iter().map(Arc::new).collect(),
             reach: stage("reach"),
+            unresolved_reach_limit: None,
             activate: stage("activate"),
             propagate: stage("propagate"),
             observe: stage("observe"),
@@ -109,6 +110,7 @@ mod tests {
         target: Option<TestTargetEvidence>,
     ) -> RelatedTestGrip {
         RelatedTestGrip {
+            assertion_targets_non_function: None,
             test_name: name.to_string(),
             file: PathBuf::from(file),
             line,

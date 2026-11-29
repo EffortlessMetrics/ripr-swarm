@@ -24,6 +24,8 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod removal_action;
+
 /// A changed Python predicate that holds several relational comparisons, as
 /// the boundary analysis names it in the Missing check (`The changed predicate
 /// `rate < 0 or rate >= 1` holds 2 relational comparisons; ...`). #13790 only
@@ -209,6 +211,10 @@ impl HumanTriageState {
     }
 }
 
+/// The plain `State:` words for a top gap whose reach the evidence does not
+/// establish (#15336).
+const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
+
 pub(crate) fn select_human_triage<'a>(
     output: &'a CheckOutput,
     config: &RiprConfig,
@@ -292,6 +298,26 @@ pub(crate) fn select_human_triage<'a>(
     }
 }
 
+/// #15313: the one all-clear decision behind `State: no test gap found`. The
+/// Summary asks the same question through this function, so the two lines
+/// cannot disagree (a preview-language run whose findings all read noticed
+/// keeps its advisory State, and its Summary keeps `N found`).
+pub(super) fn reads_all_clear(
+    triage: &HumanTriage<'_>,
+    output: &CheckOutput,
+    drill_in: Option<&FindingDrillIn>,
+    provenance: CheckDiffProvenance,
+) -> bool {
+    reads_all_clear_for_case(
+        check_case_or_fallback(triage, output, drill_in, provenance),
+        output,
+    )
+}
+
+fn reads_all_clear_for_case(check_case: NextActionCheckCase, output: &CheckOutput) -> bool {
+    check_case == NextActionCheckCase::NoDiffFinding && every_finding_reads_noticed(output)
+}
+
 /// True when the run is the all-clear a reader can act on: the shared
 /// verification owner (`CheckOutput::verification`, the same decision the
 /// agent format's `verify=complete` line prints) accepts it, and every
@@ -373,12 +399,26 @@ pub(crate) fn render_human_triage(
     // The canonical decision (#6304) selects the line family, so the decision
     // has one authority.
     let check_case = check_case_or_fallback(triage, output, drill_in, provenance);
-    let all_noticed =
-        check_case == NextActionCheckCase::NoDiffFinding && every_finding_reads_noticed(output);
+    let all_noticed = reads_all_clear_for_case(check_case, output);
     out.push_str(&format!(
         "  State: {}\n",
         if all_noticed {
             "no test gap found"
+        } else if triage.selected.is_none()
+            && triage.state == HumanTriageState::NoActionableGap
+            && removal_action::is_removal_only(&triage.omitted)
+        {
+            // #15335: name why nothing is selected for a removal-only run.
+            removal_action::REMOVAL_ONLY_STATE
+        } else if triage.state == HumanTriageState::TopGap
+            && triage.selected.is_some_and(|finding| {
+                super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
+            })
+        {
+            // #15336: the selected finding's reach is not established, so it
+            // is a possible gap. The `top_gap` state id and the canonical
+            // next action are unchanged; only the words are.
+            UNCONFIRMED_REACH_TOP_GAP_LABEL
         } else {
             triage.state.plain_label()
         }
@@ -406,6 +446,10 @@ pub(crate) fn render_human_triage(
             // currentness distinction — `unresolved_subject` is the
             // explicit unknown, not base-side evidence.
             out.push_str(&no_selection_safe_action_line(&triage.omitted));
+            // #15617: a removal-only run also lists what was removed.
+            if let Some(rows) = removal_action::removal_only_rows(&output.root, &triage.omitted) {
+                out.push_str(&rows);
+            }
         }
         NextActionCheckCase::SuppressedByPolicy => {
             // #13819: a run whose findings an owner opt-out withheld names
@@ -479,8 +523,16 @@ pub(crate) fn render_human_triage(
                     Some(finding)
                         if let Some(blocker) = typescript_dynamic_blocker_for(finding) =>
                     {
+                        let blocker = super::sections::name_finding_language(finding, blocker);
+                        let advice = if blocker.contains("expects `undefined`") {
+                            "check by hand that the test covers this change"
+                        } else if blocker.contains("contains variables") {
+                            "pin the member values as literals, or check by hand that the test covers this change"
+                        } else {
+                            "replace that expected value with a literal, or check by hand that the test covers this change"
+                        };
                         out.push_str(&format!(
-                            "  Safe next action: {blocker}; replace that expected value with a literal, or check by hand that the test covers this change, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                            "  Safe next action: {blocker}; {advice}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
                         ));
                     }
                     // #7384: TypeScript named limitations deliberately leave
@@ -497,6 +549,7 @@ pub(crate) fn render_human_triage(
                         ) && typescript_named_limitation_why(finding).is_some() =>
                     {
                         if let Some(why) = typescript_named_limitation_why(finding) {
+                            let why = super::sections::name_finding_language(finding, why);
                             // #8630: named limitations refuse projection before
                             // packet validation. Internal missing fields are
                             // diagnostics, not inputs the operator can fill.
@@ -550,7 +603,10 @@ pub(crate) fn render_human_triage(
                     ));
                 }
             } else if let Some(base) = output.base.as_deref()
-                && head_is_on_branch(&output.root, base)
+                && (head_is_on_branch(&output.root, base)
+                    // #15326: a clone's `origin/<branch>` base at HEAD's own
+                    // commit, under the shared #7644 identity rule.
+                    || crate::analysis::base_is_checked_out_head(&output.root, base, None))
             {
                 // #13036: when HEAD has a parent, the usual intent is "check the
                 // last commit", so print that command instead of leaving it to
@@ -882,7 +938,10 @@ pub(crate) fn render_human_triage(
             let mut row = String::new();
             row.push_str(&format!(
                 "    - {}:{} ({}{}); kind: {}; reason: {}\n",
-                crate::analysis::finding_location_text(&output.root, &finding.probe.location.file),
+                crate::output::path::human_location_text(
+                    &output.root,
+                    &finding.probe.location.file
+                ),
                 finding.probe.location.line,
                 finding.class.plain_label_with_stage(),
                 currentness,
@@ -1109,7 +1168,7 @@ fn grouped_hidden_row(
     let label = if kinds.len() == 1 { "kind" } else { "kinds" };
     Some(format!(
         "    - {}:{} ({}{}); {} changed behaviors{}; {}: {}; reason: {}\n",
-        crate::analysis::finding_location_text(root, &first.probe.location.file),
+        crate::output::path::human_location_text(root, &first.probe.location.file),
         lines,
         first.class.plain_label_with_stage(),
         currentness,
@@ -1377,7 +1436,8 @@ fn repair_already_noticed(navigation: &crate::app::FindingNavigation) -> bool {
 /// True when the repair advisory on screen (if any) says there is no repair
 /// start for this finding. Refusals that name a route or a recovery
 /// (`SeveralBindingSeams`, `SeveralSpotsOnChangedLine`, `Ineligible`, `SeamLimit`, `ClassificationFailed`,
-/// `GapRouteUnavailable`, `SeamRouteUnavailable`, `ConfigUnreadable`, and `NoBindingSeam` with seams
+/// `LookupBudgetSpent`,
+/// `GapRouteUnavailable`, `SeamRouteUnavailable`, `PathCommitUnsafe`, `ConfigUnreadable`, and `NoBindingSeam` with seams
 /// in the file, which points at `ripr pilot`) must not sit beside "ripr has no
 /// repair route".
 fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
@@ -1389,8 +1449,10 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::Ineligible { .. }
                 | RepairRouteRefusal::SeamLimit
                 | RepairRouteRefusal::ClassificationFailed
+                | RepairRouteRefusal::LookupBudgetSpent
                 | RepairRouteRefusal::GapRouteUnavailable { .. }
                 | RepairRouteRefusal::SeamRouteUnavailable { .. }
+                | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
         )
     ) && !matches!(
@@ -1892,6 +1954,9 @@ fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
 
 /// The safe-next-action line for a run where nothing was candidate-actionable.
 fn no_selection_safe_action_line(omitted: &[&Finding]) -> String {
+    if let Some(line) = removal_action::removal_only_safe_action_line(omitted) {
+        return line;
+    }
     match no_selection_mix(omitted) {
         NoSelectionMix::AllBaseSide => {
             "  Safe next action: all findings are base-side evidence, not candidate edit targets; rerun with --format human-full to inspect the full evidence before treating this run as actionable\n".to_string()
@@ -2112,7 +2177,10 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
     let specific = specific
         .strip_prefix("is not agent-packet eligible: ")
         .unwrap_or(specific);
-    let reason = one_line(&super::evidence_lines::plain_internal_wording(specific));
+    let reason = super::sections::name_finding_language(
+        finding,
+        one_line(&super::evidence_lines::plain_internal_wording(specific)),
+    );
     format!(
         "  Safe next action: this {language} preview finding's repair packet is not ready ({reason}); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
     )
@@ -2476,9 +2544,10 @@ fn has_ranked_repair_route(finding: &Finding) -> bool {
         // static-limited finding never prints a repair route
         // (`printed_repair_route`), so its advisory next step must not lift
         // it to the routed tier over a gap whose route does print.
-        // #14919: an unreferenced owner is a gap but prints no repair route
-        // either (the app's repair gate still refuses it), so it ranks by
-        // class among the gaps, behind every gap whose route prints.
+        // #14919: an unreferenced owner ranks by class among the gaps,
+        // behind every gap whose route prints. Since #15926 its route can
+        // print too (when its seam passes the repair-packet flip); the rank
+        // stays conservative so Start here does not move.
         return !is_static_limited(finding)
             && !finding.is_unreferenced_no_static_path()
             && has_repair_route(finding);
@@ -2648,37 +2717,29 @@ pub(super) fn limit_leaves_weak_assertion_open(finding: &Finding) -> bool {
         && weak_assertion_row(finding).is_some()
 }
 
-/// The first contributing related-test row whose oracle is too weak to tell
-/// the old value from the new (`weak` or `smoke`). Selected on the row's oracle
-/// strength, never on `miss`, which is display-only. A row related to the
-/// finding by file or module proximity alone (`same_test_file`, `same_module`,
-/// `weak_token_substring`) is not bound to the changed owner, so an unrelated
-/// weak test beside a reach-limited finding does not make it open (#12058); a
-/// row with no recorded relation keeps the earlier behavior.
-///
-/// "Bound" here is deliberately narrower than
-/// [`crate::domain::RelationReason::establishes_reach`]. A finding behind
-/// `rust_transitive_reach_unresolved` is one whose reach the producer could not
-/// establish, while `establishes_reach` is true only for relations that capture
-/// a path to the owner (direct call, helper call, re-export chain, and
-/// `assertion_target_affinity` for a non-function owner). Keying on it would
-/// make `open=` fire for almost no reach-limited finding, defeating #11825. So
-/// only the three file/module proximity relations are excluded;
-/// `owner_named_test`, `import_path_affinity`, `fixture_owner_affinity`,
-/// `seam_callee_call` and `assertion_target_affinity` still count as bound to
-/// the owner here. This is a reasoned choice, not measured against a corpus.
+/// The first contributing related-test row with a weak or smoke oracle.
+/// Behind a Rust transitive-reach limit, require a relation that ties the
+/// row to the changed function. A file, a name or a call to the seam's
+/// callee alone cannot support the open advisory (#12058).
 ///
 /// Among the bound weak rows, the first of the best shared
 /// [`crate::domain::RelatedTest::observation_tier`] is named (#14483), so a
 /// listed-first row with no call path never names the test to open while a
-/// weak row that reaches the change is listed. Whether a row exists is
-/// unchanged.
+/// weak row that reaches the change is listed.
 pub(super) fn weak_assertion_row(finding: &Finding) -> Option<&crate::domain::RelatedTest> {
+    let requires_owner_binding =
+        finding.static_limit_kind == Some(StaticLimitKind::RustTransitiveReachUnresolved);
     let bound_weak = finding.related_tests.iter().filter(|test| {
-        test.is_contributing()
-            && !test
+        let bound = if requires_owner_binding {
+            test.relation_reason
+                .is_some_and(|reason| reason.establishes_reach(true))
+        } else {
+            !test
                 .relation_reason
                 .is_some_and(crate::domain::RelationReason::is_proximity_only)
+        };
+        test.is_contributing()
+            && bound
             && matches!(
                 test.oracle_strength,
                 crate::domain::OracleStrength::Weak | crate::domain::OracleStrength::Smoke
@@ -2788,13 +2849,14 @@ mod tests {
     };
     use std::path::PathBuf;
 
-    fn test_finding(id: &str) -> Finding {
+    pub(super) fn test_finding(id: &str) -> Finding {
         Finding {
             analysis_scope: crate::domain::AnalysisScope::Diff,
             confidence_basis: Vec::new(),
             id: id.to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId(id.to_string()),
                 location: SourceLocation::new("src/lib.rs", 1, 1),
                 owner: None,
@@ -2838,6 +2900,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -3154,6 +3217,7 @@ mod tests {
             },
             RepairRouteRefusal::SeamLimit,
             RepairRouteRefusal::ClassificationFailed,
+            RepairRouteRefusal::LookupBudgetSpent,
             RepairRouteRefusal::NoBindingSeam { seams_in_file: 3 },
             // #15157: a tie on the changed line is a choice ripr will not
             // make, not a missing route.
@@ -3573,8 +3637,9 @@ mod tests {
         backslash_root.root = PathBuf::from(["C:", "tmp", "probe win space"].join(r"\"));
         let raw = backslash_root.root.display().to_string();
         // Independent slash-stable contract: forward-slash join of the
-        // same components, not `display_path` output.
-        let expected = ["C:", "tmp", "probe win space"].join("/");
+        // same components, not `display_path` output. On Unix the backslash
+        // is a file-name byte, spelled `%5C` (#15908).
+        let expected = ["C:", "tmp", "probe win space"].join(if cfg!(unix) { "%5C" } else { "/" });
         if raw == expected {
             return Err(format!(
                 "fixture lost its discriminator: raw display {raw:?} already matches {expected:?}"
@@ -3610,15 +3675,15 @@ mod tests {
 
         // Verbatim Windows prefix: never `\\?\` in JSON identity (#5996). On
         // Windows it folds to the plain drive spelling, as every printed path
-        // does (#9660); on Unix `\` is a filename byte, so the text only
-        // slash-unifies.
+        // does (#9660); on Unix `\` is a filename byte, spelled `%5C`
+        // (#15908).
         let mut verbatim = test_output(Vec::new());
         verbatim.root = PathBuf::from(["\\\\?", "C:", "tmp", "probe"].join(r"\"));
         let verbatim_raw = verbatim.root.display().to_string();
         let verbatim_expected = if cfg!(windows) {
             ["C:", "tmp", "probe"].join("/")
         } else {
-            ["//?", "C:", "tmp", "probe"].join("/")
+            ["%5C%5C?", "C:", "tmp", "probe"].join("%5C")
         };
         if verbatim_raw == verbatim_expected {
             return Err(format!(
@@ -4200,6 +4265,93 @@ mod tests {
         let (state, action) = start_here_lines(&output);
         assert_eq!(state, ALL_CLEAR_STATE);
         assert_eq!(action, ALL_CLEAR_ACTION);
+        Ok(())
+    }
+
+    /// #15313: the plain Summary never says `found` over a `State:` that says
+    /// `no test gap found`, and names the candidate-line count when two checks
+    /// share one edited line so "2 changed behaviors" matches the one-line edit.
+    #[test]
+    fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), String> {
+        // The real bounded render, with the same navigation and provenance as
+        // `start_here_lines`, so Summary and State come from one decision path.
+        let summary_of = |output: &CheckOutput| {
+            crate::output::human::render_bounded_with_config_and_navigation(
+                output,
+                &RiprConfig::default(),
+                None,
+                CheckDiffProvenance::CommittedHistory,
+            )
+            .lines()
+            .find(|line| line.starts_with("Summary: "))
+            .unwrap_or_default()
+            .to_string()
+        };
+        // All clear: two probes on one candidate line, every finding exposed.
+        let mut clear = test_output(vec![
+            finding_at("finding:a", "src/lib.rs", ExposureClass::Exposed),
+            finding_at("finding:b", "src/lib.rs", ExposureClass::Exposed),
+        ]);
+        let mut outcome = complete_outcome(2)?;
+        outcome.counts.candidate_line_count = 1;
+        clear.analysis_outcome = Some(outcome);
+        clear.summary = Summary {
+            probes: 2,
+            findings: 2,
+            exposed: 2,
+            ..Summary::default()
+        };
+        let (state, _) = start_here_lines(&clear);
+        assert_eq!(state, ALL_CLEAR_STATE);
+        let line = summary_of(&clear);
+        assert!(
+            line.starts_with("Summary: 2 changed behaviors checked on 1 candidate line: "),
+            "shared line must be named; got: {line}"
+        );
+        assert!(
+            line.contains("No test gap: 2 listed, 0 suppressed by your settings")
+                && !line.contains("found"),
+            "all-clear Summary must not say found; got: {line}"
+        );
+        // Preview language: every finding reads noticed, but State keeps its
+        // advisory wording, so the Summary must keep `found` too (review of
+        // #15593: the first cut said "No test gap" here).
+        let mut preview = clear.clone();
+        for finding in &mut preview.findings {
+            finding.language_status = Some(LanguageStatus::Preview);
+        }
+        let (state, _) = start_here_lines(&preview);
+        assert_ne!(state, ALL_CLEAR_STATE);
+        let line = summary_of(&preview);
+        assert!(
+            line.contains("2 found, 0 suppressed by your settings")
+                && !line.contains("No test gap"),
+            "preview Summary must not claim the all-clear State withholds; got: {line}"
+        );
+        // Gap: the same shape with one finding not noticed keeps `found` and
+        // State does not claim the all-clear.
+        let mut gap = test_output(vec![
+            finding_at("finding:a", "src/lib.rs", ExposureClass::WeaklyExposed),
+            finding_at("finding:b", "src/lib.rs", ExposureClass::Exposed),
+        ]);
+        let mut outcome = complete_outcome(2)?;
+        outcome.counts.candidate_line_count = 2;
+        gap.analysis_outcome = Some(outcome);
+        gap.summary = Summary {
+            probes: 2,
+            findings: 2,
+            exposed: 1,
+            weakly_exposed: 1,
+            ..Summary::default()
+        };
+        let (state, _) = start_here_lines(&gap);
+        assert_ne!(state, ALL_CLEAR_STATE);
+        let line = summary_of(&gap);
+        assert!(
+            line.starts_with("Summary: 2 changed behaviors checked: ")
+                && line.contains("2 found, 0 suppressed by your settings"),
+            "gap Summary keeps `found` and omits the line note; got: {line}"
+        );
         Ok(())
     }
 

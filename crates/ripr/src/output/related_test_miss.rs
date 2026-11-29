@@ -12,6 +12,9 @@ use crate::domain::{
 const SCRIPT_OBSERVATION_UNCONFIRMED: &str =
     "the preview adapter could not confirm that this assertion observes the changed behavior";
 
+/// Why a weak row whose assertion compares a value with its own copy misses.
+const SELF_COMPARISON_NOT_ESTABLISHED: &str = "compares a value with its own copy; static analysis did not establish that this discriminates the changed behavior";
+
 /// Strength-only row pick kept for non-script callers and legacy tests.
 ///
 /// TypeScript/JavaScript preview surfaces must use
@@ -89,13 +92,32 @@ pub(crate) fn related_test_miss_reason(test: &RelatedTest, family: &ProbeFamily)
             "assertion not credited: ripr could not establish that this assertion counts here"
                 .to_string()
         }
-        RelatedTestMiss::AssertionInert => {
-            "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
-                .to_string()
-        }
+        // #15337: the Rust producer names the construct the assertion sits
+        // in when every refusal of the row agrees on it.
+        RelatedTestMiss::AssertionInert => match &test.miss_support {
+            Some(support) => format!(
+                "assertion inert: this test's assertion is inside {}",
+                one_line(&support.value)
+            ),
+            None => "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+                .to_string(),
+        },
         RelatedTestMiss::AssertionAdmissionUnproven => {
             "assertion admission unproven: ripr could not establish that this assertion counts here"
                 .to_string()
+        }
+        // #13037 review: an equality between a value and its own copy is
+        // capped by the analyzer because ripr did not establish that it
+        // discriminates, not because the assertion was shown to be too
+        // weak. A NaN payload can make it fail (#16227), so say only what
+        // static analysis did not establish. Wording only: the grade stands.
+        RelatedTestMiss::WeakAssertion
+            if test
+                .oracle
+                .as_deref()
+                .is_some_and(crate::analysis::compares_value_with_its_own_copy) =>
+        {
+            SELF_COMPARISON_NOT_ESTABLISHED.to_string()
         }
         RelatedTestMiss::WeakAssertion => {
             "assertion too weak to tell the old behavior from the new".to_string()
@@ -376,6 +398,7 @@ mod tests {
 
         fn stage(state: StageState) -> StageEvidence {
             StageEvidence {
+                static_limit_kind: None,
                 state,
                 confidence: Confidence::Low,
                 summary: String::new(),
@@ -389,6 +412,7 @@ mod tests {
                 id: "probe:src/a.ts:typescript_preview:deadbeef".to_string(),
                 canonical_gap: None,
                 probe: Probe {
+                    before_condition: None,
                     id: ProbeId("probe:src/a.ts:typescript_preview:deadbeef".to_string()),
                     family,
                     delta: DeltaKind::Control,
@@ -423,6 +447,7 @@ mod tests {
                 flow_sinks: Vec::new(),
                 owner_kind: None,
                 source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+                base_line: None,
                 static_limit_kind: None,
                 changed_sink: None,
                 observed_sink: None,
@@ -506,6 +531,7 @@ mod tests {
 
         fn stage(state: StageState) -> StageEvidence {
             StageEvidence {
+                static_limit_kind: None,
                 state,
                 confidence: Confidence::Low,
                 summary: String::new(),
@@ -527,6 +553,7 @@ mod tests {
             id: "probe:src/discount.ts:typescript_preview:2396aec1".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId(
                     "probe:src/discount.ts:typescript_preview:2396aec1".to_string(),
                 ),
@@ -577,6 +604,7 @@ mod tests {
             flow_sinks: Vec::new(),
             owner_kind: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
             static_limit_kind: None,
             changed_sink: None,
             observed_sink: None,
@@ -821,6 +849,55 @@ mod tests {
 
     fn reason(test: &RelatedTest, family: &ProbeFamily) -> Option<String> {
         related_test_miss_reason(test, family)
+    }
+
+    // #13037 review: a weak row whose assertion compares a value with its
+    // own copy says what static analysis did not establish, not that the
+    // assertion is too weak; another weak row keeps the generic sentence.
+    #[test]
+    fn self_comparison_weak_row_says_not_established() {
+        let mut copy = test_with(Some(RelatedTestMiss::WeakAssertion), None);
+        copy.oracle = Some("assert_eq!(b.0, b.0.clone());".to_string());
+        let text = reason(&copy, &ProbeFamily::CallDeletion).unwrap_or_default();
+        assert_eq!(text, SELF_COMPARISON_NOT_ESTABLISHED);
+        assert!(!text.contains("too weak"), "{text}");
+
+        let mut is_ok = test_with(Some(RelatedTestMiss::WeakAssertion), None);
+        is_ok.oracle = Some("assert!(add(&mut v, 1).is_ok());".to_string());
+        assert_eq!(
+            reason(&is_ok, &ProbeFamily::CallDeletion).as_deref(),
+            Some("assertion too weak to tell the old behavior from the new")
+        );
+    }
+
+    #[test]
+    fn an_inert_row_names_its_construct_only_from_its_own_support() {
+        let family = ProbeFamily::ReturnValue;
+        assert_eq!(
+            reason(
+                &row_named(
+                    "loops",
+                    RelatedTestMiss::AssertionInert,
+                    Some(support("a `for` loop, which may run zero times")),
+                ),
+                &family,
+            )
+            .as_deref(),
+            Some(
+                "assertion inert: this test's assertion is inside a `for` loop, which may run zero times"
+            )
+        );
+        // Without row-owned support the generic sentence stays.
+        assert_eq!(
+            reason(
+                &row_named("loops", RelatedTestMiss::AssertionInert, None),
+                &family
+            )
+            .as_deref(),
+            Some(
+                "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+            )
+        );
     }
 
     #[test]

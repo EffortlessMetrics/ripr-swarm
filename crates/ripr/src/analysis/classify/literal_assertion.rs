@@ -19,11 +19,12 @@
 
 use crate::analysis::classifier::oracle_binds_sink_identity;
 use crate::analysis::extract::{
-    assertion_compares_only_literals, assertion_oracle_text, mask_comments_and_strings,
+    assertion_compared_operands, assertion_compares_only_literals, assertion_oracle_text,
+    mask_comments_and_strings,
 };
 use crate::analysis::facts::{OracleFact, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
-use ra_ap_syntax::{AstNode, ast};
+use ra_ap_syntax::{AstNode, ast, ast::HasArgList, ast::HasGenericArgs};
 
 /// Whether `assertion` compares only literals and is itself a top-level
 /// statement (or the tail expression) of `test`'s body, located at the
@@ -34,9 +35,141 @@ pub(super) fn is_unconditional_literal_only_assertion(
     test: &TestSummary,
     assertion: &OracleFact,
 ) -> bool {
-    if !assertion_compares_only_literals(&assertion.text) {
+    assertion_compares_only_literals(&assertion.text) && is_unconditional_statement(test, assertion)
+}
+
+/// #15476: whether `assertion` is an unconditional top-level statement of
+/// `test` whose compared operands compute a constant: literals, `!`, `-`,
+/// parentheses and binary operators over them, and at least one call of a
+/// function `closed_callee` vouches for, given literal-only (or again closed)
+/// arguments (`assert_eq!(label(0), "zero")`).
+///
+/// `closed_callee(path)` answers for the spelled path of each called
+/// function (`label`, `crate::label`).
+/// It must hold only for a function whose result is a pure function of its
+/// primitive arguments: then the operand's value is the same constant on
+/// every run, so the assertion reads no runtime value of the changed code,
+/// exactly like a literal-only assertion (#14968). Any other expression (a
+/// binding, a field, a method call, a reference, a macro, a turbofish or a
+/// type-qualified path) leaves the assertion as it was.
+pub(super) fn is_unconditional_closed_call_assertion(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    closed_callee: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some(operands) = assertion_compared_operands(&assertion.text) else {
+        return false;
+    };
+    let mut calls = 0usize;
+    !operands.is_empty()
+        && operands.iter().all(|operand| {
+            parse_operand(operand)
+                .is_some_and(|expr| closed_operand(&expr, closed_callee, &mut calls, 0))
+        })
+        && calls > 0
+        && is_unconditional_statement(test, assertion)
+}
+
+/// Nesting deeper than this is not read.
+const CLOSED_OPERAND_DEPTH: usize = 16;
+
+fn closed_operand(
+    expr: &ast::Expr,
+    closed_callee: &dyn Fn(&str) -> bool,
+    calls: &mut usize,
+    depth: usize,
+) -> bool {
+    if depth > CLOSED_OPERAND_DEPTH {
         return false;
     }
+    let operand = |expr: Option<ast::Expr>, calls: &mut usize| {
+        expr.is_some_and(|expr| closed_operand(&expr, closed_callee, calls, depth + 1))
+    };
+    match expr {
+        ast::Expr::Literal(_) => true,
+        ast::Expr::ParenExpr(paren) => operand(paren.expr(), calls),
+        ast::Expr::PrefixExpr(prefix) => {
+            matches!(
+                prefix.op_kind(),
+                Some(ast::UnaryOp::Not | ast::UnaryOp::Neg)
+            ) && operand(prefix.expr(), calls)
+        }
+        ast::Expr::BinExpr(binary) => {
+            !matches!(
+                binary.op_kind(),
+                None | Some(ast::BinaryOp::Assignment { .. })
+            ) && operand(binary.lhs(), calls)
+                && operand(binary.rhs(), calls)
+        }
+        ast::Expr::CallExpr(call) => {
+            let Some(name) = call.expr().and_then(|callee| closed_callee_name(&callee)) else {
+                return false;
+            };
+            let Some(arguments) = call.arg_list() else {
+                return false;
+            };
+            if !closed_callee(&name) {
+                return false;
+            }
+            *calls += 1;
+            arguments
+                .args()
+                .all(|argument| operand(Some(argument), calls))
+        }
+        _ => false,
+    }
+}
+
+/// The spelled path of a plain function call: `label`, `crate::label`,
+/// `demo::label`, `super::label`. A segment with generic arguments, a
+/// type-like (uppercase) qualifier, `<T as Trait>` or a raw identifier is
+/// refused, since it may name an associated or foreign function.
+fn closed_callee_name(callee: &ast::Expr) -> Option<String> {
+    let ast::Expr::PathExpr(path) = callee else {
+        return None;
+    };
+    let path = path.path()?;
+    let mut segment_path = Some(path.clone());
+    while let Some(current) = segment_path {
+        let segment = current.segment()?;
+        if segment.generic_arg_list().is_some()
+            || segment.type_anchor().is_some()
+            || segment.parenthesized_arg_list().is_some()
+        {
+            return None;
+        }
+        let word = match segment.name_ref() {
+            Some(name) => name.text().to_string(),
+            None => segment.syntax().text().to_string(),
+        };
+        if word.starts_with("r#") || word.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+            return None;
+        }
+        segment_path = current.qualifier();
+    }
+    let spelled: String = path
+        .syntax()
+        .text()
+        .to_string()
+        .split_whitespace()
+        .collect();
+    (!spelled.is_empty() && path.segment()?.name_ref().is_some()).then_some(spelled)
+}
+
+fn parse_operand(operand: &str) -> Option<ast::Expr> {
+    let wrapped = format!("fn ripr_closed_operand() {{ let _ = {operand}\n; }}");
+    let parse = parse_clean_source_file(&wrapped)?;
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?
+        .initializer()
+}
+
+/// Whether `assertion` is itself a top-level statement (or the tail
+/// expression) of `test`'s body, located at the assertion's own line.
+fn is_unconditional_statement(test: &TestSummary, assertion: &OracleFact) -> bool {
     let body = test.body.as_str();
     let Some(parse) = parse_clean_source_file(body) else {
         return false;
@@ -126,65 +259,4 @@ pub(super) fn reads_owner_result(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::{OracleKind, OracleStrength};
-
-    fn fact(text: &str) -> OracleFact {
-        OracleFact {
-            line: 1,
-            text: text.to_string(),
-            kind: OracleKind::Unknown,
-            strength: OracleStrength::None,
-            observed_tokens: Vec::new(),
-            ok_value_observed: None,
-        }
-    }
-
-    #[test]
-    fn owner_result_readers_call_the_owner_or_read_its_binding() {
-        let unbound = "fn t() {}";
-        for text in [
-            "g(2).unwrap_err()",
-            "g(3).unwrap()",
-            "let _e = g (2).expect_err(\"x\");",
-            "assert!(g(2).is_err())",
-            "g(2).expect_err(&format!(\"x\"))",
-        ] {
-            assert!(
-                reads_owner_result(unbound, &fact(text), Some("g")),
-                "{text}"
-            );
-        }
-        let bound = "fn t() { let r = g(2); assert!(true); assert!(r.is_err()); }";
-        assert!(reads_owner_result(
-            bound,
-            &fact("assert!(r.is_err())"),
-            Some("g")
-        ));
-        for (text, owner) in [
-            ("other().unwrap()", Some("g")),
-            ("gg(2).unwrap()", Some("g")),
-            ("assert_eq!(other(), 4);", Some("g")),
-            ("g.unwrap()", Some("g")),
-            ("g(2).unwrap()", None),
-            ("\"g(2)\".len()", Some("g")),
-            ("assert!(!o.is_empty())", Some("add")),
-            ("assert_eq!(other(), 4, \"{:?}\", g(9))", Some("g")),
-            ("assert!(o.is_empty(), \"{}\", g(9).is_ok())", Some("g")),
-        ] {
-            assert!(!reads_owner_result(unbound, &fact(text), owner), "{text}");
-        }
-        let unrelated = "fn t() { let _ = g(2); let o = other(); let s = \"let q = g(2);\"; }";
-        for text in [
-            "assert_eq!(other(), 4);",
-            "assert!(o > 0)",
-            "assert!(q.is_err())",
-        ] {
-            assert!(
-                !reads_owner_result(unrelated, &fact(text), Some("g")),
-                "{text}"
-            );
-        }
-    }
-}
+mod tests;

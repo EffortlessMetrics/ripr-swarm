@@ -3,6 +3,7 @@ use super::action_contract::{
     action_data, disabled_reason_emittable, parse_validated_action_data,
 };
 use super::client_features::ClientFeatureProfile;
+use super::component_outcome::{AnalysisComponent, ComponentState};
 use super::fix_instruction_authority;
 use super::gap_artifacts::{
     ValidatedGapArtifact, bind_portable_command, editor_command_is_safe, workspace_path_is_safe,
@@ -85,6 +86,18 @@ pub(super) fn code_action_response(
             diagnostic,
             snapshot,
         ));
+        // #13636: with no spot inventory (deferred by a quick save, or not
+        // built in this configuration) the finding has no seam-bound start.
+        // A disabled-capable client sees the start inert with the blocker
+        // and next step named; other clients keep the legacy omission. A
+        // gap record in the same request carries its own repair-packet
+        // actions, so no inert finding start is added beside them.
+        if client_features.code_action_disabled
+            && !params.context.diagnostics.iter().any(is_gap_diagnostic)
+            && let Some(action) = finding_start_blocked_action(diagnostic, snapshot)
+        {
+            actions.push(action);
+        }
     }
     actions.push(CodeActionOrCommand::CodeAction(CodeAction {
         title: REFRESH_ANALYSIS_TITLE.to_string(),
@@ -533,22 +546,56 @@ fn cross_language_disabled_action(
     Some(action)
 }
 
-/// The commit step a seam repair start needs before it can begin (#13636):
-/// `Some(git ... commit ...)` when the shared before-phase preflight
-/// (`app::repair_attempt::seam_start_dirty_premise`) names dirty production
-/// files under `snapshot_root`, spelled with the `root_display` the start
-/// command binds. `None` on a clean premise. An unreadable premise is also
-/// `None`: the start keeps its legacy form and its own before phase stays the
-/// final authority that refuses.
-pub(super) fn seam_start_commit_step(snapshot_root: &Path, root_display: &str) -> Option<String> {
-    let files = seam_start_dirty_files(snapshot_root).ok()?;
-    crate::app::commit_prerequisite_command(root_display, &files)
+/// What the editor may show for a seam repair start (#13636, #16381).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SeamStartStep {
+    /// The start runs as printed, or the premise could not be read and the
+    /// start's own before phase stays the final authority.
+    Runnable,
+    /// The start refuses until this commit runs.
+    Commit(String),
+    /// The start refuses until a dirty file whose name breaks a line is
+    /// committed, and no printed commit can name it: offer no start.
+    Withheld,
+    /// The start refuses until its dirty files are committed, but no path
+    /// commit ripr can print records them as the user has them (#16518):
+    /// offer neither the commit nor the start, and name the reasons and the
+    /// read-only inspect command `ripr check` prints for the same files.
+    UnsafeCommit(crate::app::PathCommitUnsafe),
 }
 
-fn seam_start_dirty_files(snapshot_root: &Path) -> Result<Vec<String>, String> {
+/// The [`SeamStartStep`] at `snapshot_root`: the shared before-phase
+/// preflight (`app::repair_attempt::seam_start_dirty_premise`) names dirty
+/// production files under `snapshot_root`, and the commit is spelled with the
+/// `root_display` the start command binds. An unreadable premise is
+/// `Runnable`: the start keeps its legacy form and its own before phase stays
+/// the final authority that refuses. The line-break refusal is matched by
+/// containment, so context a caller adds to the error keeps it `Withheld`.
+pub(super) fn seam_start_step(snapshot_root: &Path, root_display: &str) -> SeamStartStep {
+    match seam_start_dirty_files(snapshot_root) {
+        Ok((_, hazards)) if !hazards.is_empty() => {
+            SeamStartStep::UnsafeCommit(crate::app::path_commit_unsafe(root_display, &hazards))
+        }
+        Ok((files, _)) => crate::app::commit_prerequisite_command(root_display, &files)
+            .map_or(SeamStartStep::Runnable, SeamStartStep::Commit),
+        Err(error) if error.contains(crate::app::repair_attempt::LINE_BREAK_PREMISE) => {
+            SeamStartStep::Withheld
+        }
+        Err(_) => SeamStartStep::Runnable,
+    }
+}
+
+/// The dirty premise files and, for those, why a path commit would not
+/// record them (#16518, `edit_cage::path_commit_hazards`).
+type PremiseObservation = (
+    Vec<String>,
+    Vec<(String, crate::edit_cage::PathCommitHazard)>,
+);
+
+fn seam_start_dirty_files(snapshot_root: &Path) -> Result<PremiseObservation, String> {
     #[cfg(test)]
     if let Some(files) = test_premise::overridden() {
-        return Ok(files);
+        return Ok((files, Vec::new()));
     }
     recent_premise::get_or_probe(snapshot_root)
 }
@@ -565,23 +612,44 @@ mod recent_premise {
 
     const TTL: Duration = Duration::from_secs(1);
 
-    type Entry = (PathBuf, Instant, Vec<String>);
+    type Entry = (PathBuf, Instant, super::PremiseObservation);
 
     static RECENT: Mutex<Option<Entry>> = Mutex::new(None);
 
-    pub(super) fn get_or_probe(root: &Path) -> Result<Vec<String>, String> {
+    pub(super) fn get_or_probe(root: &Path) -> Result<super::PremiseObservation, String> {
         if let Ok(guard) = RECENT.lock()
-            && let Some((cached_root, at, files)) = guard.as_ref()
+            && let Some((cached_root, at, observed)) = guard.as_ref()
             && cached_root == root
             && at.elapsed() < TTL
+            && reusable(observed)
         {
-            return Ok(files.clone());
+            return Ok(observed.clone());
         }
-        let files = crate::app::repair_attempt::seam_start_dirty_premise(root)?;
+        // No held target is excluded: the editor reports none separately,
+        // and a dirty inline target refuses the start too (#16408).
+        let files = crate::app::repair_attempt::seam_start_dirty_premise(root, None)?;
+        // #16518: the hazards are read only when a commit would be printed.
+        let hazards = if files.is_empty() {
+            Vec::new()
+        } else {
+            crate::edit_cage::path_commit_hazards(root, &files)
+        };
+        let observed = (files, hazards);
         if let Ok(mut guard) = RECENT.lock() {
-            *guard = Some((root.to_path_buf(), Instant::now(), files.clone()));
+            *guard = Some((root.to_path_buf(), Instant::now(), observed.clone()));
         }
-        Ok(files)
+        Ok(observed)
+    }
+
+    /// Whether a memoized observation may be shown again without a fresh
+    /// probe (#16518 review). An observation that would print a path commit
+    /// (dirty files, no hazards) is never reused: the same file can be
+    /// staged apart inside the window, and the cached commit would then
+    /// replace that staged work. A clean or already-withheld observation
+    /// prints no commit, so reusing it cannot lose staged content.
+    pub(super) fn reusable(observed: &super::PremiseObservation) -> bool {
+        let (files, hazards) = observed;
+        files.is_empty() || !hazards.is_empty()
     }
 
     /// Drops the memo so the next request probes git again (tests that
@@ -633,11 +701,62 @@ pub(super) mod test_premise {
     }
 }
 
+/// The inert "Start repair" action for a gap-class finding that has no
+/// seam-bound start because the snapshot carries no spot inventory (#13636).
+/// The cited finding must be a candidate-current actionable Rust gap with no
+/// static limit: an exposed or base-side finding has no start to explain, and
+/// a preview, non-Rust or static-limited finding gets no spot start in any
+/// configuration. The reason names the real blocker:
+/// - `seam_inventory_not_enabled` when even a full refresh builds no spots
+///   under the snapshot's configuration (the default actionable profile, or
+///   spot diagnostics off), naming the setting;
+/// - `seam_evidence_deferred` when an interactive refresh deferred the
+///   inventory a full refresh would build, naming that refresh.
+///
+/// `None` for a full snapshot whose configuration builds spots: the seam
+/// diagnostics carry their own start.
+fn finding_start_blocked_action(
+    diagnostic: &Diagnostic,
+    snapshot: Option<&AnalysisSnapshot>,
+) -> Option<CodeActionOrCommand> {
+    let snapshot = snapshot?;
+    let reason = if !snapshot.seam_inventory_on_full_refresh {
+        ActionDisabledReason::SeamInventoryNotEnabled
+    } else if snapshot.seams_deferred {
+        ActionDisabledReason::SeamEvidenceDeferred
+    } else {
+        return None;
+    };
+    let finding_id = diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| data.get("finding_id"))
+        .and_then(Value::as_str)?;
+    snapshot.findings.iter().find(|finding| {
+        finding.id == finding_id
+            && super::diagnostics::finding_is_withheld_gap(finding)
+            && finding.language_status != Some(crate::domain::LanguageStatus::Preview)
+            && finding
+                .language
+                .is_none_or(|language| language == crate::domain::LanguageId::Rust)
+            && finding.static_limit_kind.is_none()
+    })?;
+    disabled_action(
+        AGENT_REPAIR_COMMAND_TITLE,
+        "quickfix.ripr.inspect",
+        "copy_agent_repair_command",
+        COPY_AGENT_REPAIR_COMMAND,
+        diagnostic,
+        Some(snapshot),
+        reason,
+    )
+}
+
 /// The inert "Start repair" action for a seam whose start the dirty-premise
 /// preflight refuses (#13636): same title, kind and command identity as the
 /// enabled start, no command, and a human reason naming the commit step.
 fn uncommitted_start_disabled_action(
-    commit: &str,
+    reason: &str,
     diagnostic: &Diagnostic,
     snapshot: &AnalysisSnapshot,
 ) -> Option<CodeActionOrCommand> {
@@ -653,9 +772,21 @@ fn uncommitted_start_disabled_action(
     if let CodeActionOrCommand::CodeAction(code_action) = &mut action
         && let Some(disabled) = code_action.disabled.as_mut()
     {
-        disabled.reason = uncommitted_start_reason(commit);
+        disabled.reason = reason.to_string();
     }
     Some(action)
+}
+
+/// Human text for the inert start when no path commit can be printed
+/// (#16518): the start still refuses its uncommitted files, and the shared
+/// reasons and read-only inspect command replace the commit.
+pub(super) fn unsafe_commit_start_reason(unsafe_commit: &crate::app::PathCommitUnsafe) -> String {
+    format!(
+        "{} ripr prints no commit: {}. Inspect them with: {}",
+        ActionDisabledReason::UncommittedProductionChange.human_reason(),
+        unsafe_commit.reasons,
+        unsafe_commit.inspect
+    )
 }
 
 /// Human text for the inert start (#13636), in the `ripr check` route's words.
@@ -817,6 +948,36 @@ fn gap_identities_overlap(left: &Value, right: &Value) -> bool {
     false
 }
 
+/// A saved-workspace finding may withhold a start the classified seam could
+/// otherwise format. This ceiling leaves the packet and card readable and
+/// lets code actions, hover, and the standard context packet agree.
+pub(super) fn seam_repair_start_command(
+    entry: &ClassifiedSeam,
+    snapshot: &AnalysisSnapshot,
+    root: &str,
+) -> Option<String> {
+    // Retained diagnostics still support inspection after truncation, but
+    // a partial inventory cannot promise a Start. An absent card witness
+    // without a recorded inventory limit keeps the ordinary seam route.
+    if snapshot.component_outcomes.iter().any(|outcome| {
+        outcome.component == AnalysisComponent::SeamInventory
+            && outcome.state == ComponentState::Limited
+    }) {
+        return None;
+    }
+    if let Some(candidate_seams) = snapshot.repair_card_candidate_seams.as_deref()
+        && crate::app::repair_card_handoff::bound_no_path_start_refusal(
+            &snapshot.findings,
+            entry,
+            candidate_seams,
+        )
+        .is_some()
+    {
+        return None;
+    }
+    repair_start_command_for(entry, root)
+}
+
 fn push_seam_actions(
     actions: &mut CodeActionResponse,
     params: &CodeActionParams,
@@ -899,7 +1060,7 @@ fn push_seam_actions(
     // payload's `root` field stays the portable role (`COMMAND_ROOT`).
     let root = loop_commands::bound_root(&context.snapshot.root.to_string_lossy());
     if !instruction_blocks_repair
-        && let Some(command) = repair_start_command_for(context.seam, &root)
+        && let Some(command) = seam_repair_start_command(context.seam, context.snapshot, &root)
     {
         // #13636: `ripr agent repair` refuses a dirty production premise
         // ("commit first ... Nothing was started"). Ask its own preflight so
@@ -908,14 +1069,30 @@ fn push_seam_actions(
         // the snapshot, so committing re-enables the start without a
         // refresh. A client without disabled support keeps the legacy
         // omission.
-        if let Some(commit) = seam_start_commit_step(&context.snapshot.root, &root) {
+        let step = seam_start_step(&context.snapshot.root, &root);
+        if let SeamStartStep::Commit(commit) = &step {
             if client_features.code_action_disabled
-                && let Some(action) =
-                    uncommitted_start_disabled_action(&commit, context.diagnostic, context.snapshot)
+                && let Some(action) = uncommitted_start_disabled_action(
+                    &uncommitted_start_reason(commit),
+                    context.diagnostic,
+                    context.snapshot,
+                )
             {
                 actions.push(action);
             }
-        } else {
+        } else if let SeamStartStep::UnsafeCommit(unsafe_commit) = &step {
+            // #16518: no commit records these files as they are, so the
+            // inert start names the reasons and the inspect command instead.
+            if client_features.code_action_disabled
+                && let Some(action) = uncommitted_start_disabled_action(
+                    &unsafe_commit_start_reason(unsafe_commit),
+                    context.diagnostic,
+                    context.snapshot,
+                )
+            {
+                actions.push(action);
+            }
+        } else if step == SeamStartStep::Runnable {
             actions.push(copy_agent_loop_command_action(
                 AGENT_REPAIR_COMMAND_TITLE,
                 COPY_AGENT_REPAIR_COMMAND,
@@ -2844,6 +3021,23 @@ fn absolute_related_test_path(snapshot: &AnalysisSnapshot, related: &RelatedTest
 mod tests {
     use super::*;
     use crate::agent::command_specs::{agent_receipt_command_spec, agent_verify_command_spec};
+
+    #[test]
+    fn a_memoized_observation_that_prints_a_commit_is_never_reused() {
+        // #16518 review: a cached commit can turn unsafe when the same file
+        // is staged apart inside the memo window, so only commit-free
+        // observations are reused.
+        let file = || vec!["src/lib.rs".to_string()];
+        let hazard = || {
+            vec![(
+                "src/lib.rs".to_string(),
+                crate::edit_cage::PathCommitHazard::StagedDiffers,
+            )]
+        };
+        assert!(recent_premise::reusable(&(Vec::new(), Vec::new())));
+        assert!(recent_premise::reusable(&(file(), hazard())));
+        assert!(!recent_premise::reusable(&(file(), Vec::new())));
+    }
     use crate::app::Mode;
     use crate::domain::{LanguageId, LanguageStatus};
     use crate::lsp::gap_artifacts::GapArtifactIdentity;
@@ -3605,6 +3799,7 @@ mod tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,

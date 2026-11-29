@@ -3493,6 +3493,7 @@ mod tests {
             id: probe_id.clone(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId(probe_id),
                 location: SourceLocation::new(file, line, 1),
                 owner: None,
@@ -3532,6 +3533,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 

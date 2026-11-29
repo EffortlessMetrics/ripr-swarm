@@ -17,7 +17,7 @@ impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 36] = [
+    pub const ALL: [StaticLimitKind; 39] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -30,6 +30,7 @@ impl StaticLimitKind {
         StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
         StaticLimitKind::RustTransitiveReachUnresolved,
         StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+        StaticLimitKind::RustTraitDispatchUnresolved,
         StaticLimitKind::RustMacroReachUnresolved,
         StaticLimitKind::RustMacroWrappedTestCallUnresolved,
         StaticLimitKind::RustMacroWrappedAssertionUnresolved,
@@ -54,6 +55,8 @@ impl StaticLimitKind {
         StaticLimitKind::TypescriptWorkspaceReadLimited,
         StaticLimitKind::RustFutureNeverPolled,
         StaticLimitKind::ActivationBoundaryInputUnresolved,
+        StaticLimitKind::RustGatedDoctestUnread,
+        StaticLimitKind::RustUnownedLiteralReaderUnresolved,
     ];
 
     /// What to do so ripr can settle this limitation. One imperative
@@ -61,8 +64,8 @@ impl StaticLimitKind {
     pub fn next_step(&self) -> &'static str {
         match self {
             StaticLimitKind::DynamicDispatch => {
-                "Add a test that calls the changed owner on the concrete type, not through a \
-                 trait object or `dyn` value, and assert on its result."
+                "Add a test that calls the changed owner directly by its own name, not through a \
+                 call whose target is chosen at runtime, and assert on its result."
             }
             StaticLimitKind::Metaprogramming => {
                 "Call the changed owner directly from a test instead of through the macro or \
@@ -111,6 +114,11 @@ impl StaticLimitKind {
                 "Call the changed owner directly from a test if tests can name it; if it is a \
                  private helper reached only through the public API, ripr cannot trace that \
                  edge, so it stays unresolved even when the public-API assertion is exact."
+            }
+            StaticLimitKind::RustTraitDispatchUnresolved => {
+                "Call the changed owner directly from a test if tests can name it; if it is a \
+                 trait method tests run only through formatting or comparison syntax, ripr cannot \
+                 trace that dispatch, so the limitation can remain even when the assertion is exact."
             }
             StaticLimitKind::RustMacroReachUnresolved => {
                 "Call the changed owner directly from a plain `#[test]` body if tests can name \
@@ -216,6 +224,16 @@ impl StaticLimitKind {
                  boundary and asserts on its exact result; ripr cannot map the computed operand \
                  to test inputs, so it does not name those inputs for you."
             }
+            StaticLimitKind::RustGatedDoctestUnread => {
+                "Check the doc examples and tests that run under the owner's cfg (for example a \
+                 nightly-only example) for an assertion on the changed behavior; ripr does not \
+                 read examples behind that gate. Add a test only if none asserts on it."
+            }
+            StaticLimitKind::RustUnownedLiteralReaderUnresolved => {
+                "Check whether a test compares the changed text, for example a golden file or \
+                 rendered help output; ripr does not follow a string literal outside every \
+                 function to the code that reads it. Add a test only if none compares it."
+            }
         }
     }
 }
@@ -258,8 +276,8 @@ impl StopReason {
                  its result there."
             }
             StopReason::DynamicDispatchUnresolved => {
-                "Call the changed owner on the concrete type in a test, not through a trait \
-                 object, and assert on its result."
+                "Call the changed owner directly by its own name in a test, not through a \
+                 dynamically dispatched call, and assert on its result."
             }
             StopReason::ProcMacroOpaque => {
                 "Call the changed owner directly from a test, outside the macro, and assert on \
@@ -325,221 +343,4 @@ impl StopReason {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A next step starts with an imperative verb the reader can act on.
-    fn is_actionable(step: &str) -> bool {
-        const VERBS: [&str; 17] = [
-            "Add", "Call", "Import", "Test", "Assert", "Define", "Move", "Check", "Replace", "Use",
-            "Pin", "Split", "Make", "Run", "Await", "Rename", "Pass",
-        ];
-        step.ends_with('.')
-            && step.len() <= 300
-            && VERBS.iter().any(|verb| {
-                step.strip_prefix(verb)
-                    .is_some_and(|rest| rest.starts_with(' '))
-            })
-    }
-
-    #[test]
-    fn static_limit_kinds_all_is_a_gap_free_ordinal_sequence() {
-        // The exhaustive match forces an arm for a new variant; `ALL` must
-        // list each variant once, in order.
-        fn ordinal(kind: StaticLimitKind) -> usize {
-            match kind {
-                StaticLimitKind::DynamicDispatch => 0,
-                StaticLimitKind::Metaprogramming => 1,
-                StaticLimitKind::MissingImportGraph => 2,
-                StaticLimitKind::DecoratorIndirection => 3,
-                StaticLimitKind::MockedModule => 4,
-                StaticLimitKind::OpaqueCustomAssertionHelper => 5,
-                StaticLimitKind::PropertyBasedTest => 6,
-                StaticLimitKind::UnresolvedPytestFixture => 7,
-                StaticLimitKind::UnsupportedSyntax => 8,
-                StaticLimitKind::CrossLanguageOracleVisibilityUnresolved => 9,
-                StaticLimitKind::RustTransitiveReachUnresolved => 10,
-                StaticLimitKind::RustIntegrationPublicApiPathUnresolved => 11,
-                StaticLimitKind::RustMacroReachUnresolved => 12,
-                StaticLimitKind::RustMacroWrappedTestCallUnresolved => 13,
-                StaticLimitKind::RustMacroWrappedAssertionUnresolved => 14,
-                StaticLimitKind::RustValuePropagationUnresolved => 15,
-                StaticLimitKind::RustFieldMatchSelectorUnresolved => 16,
-                StaticLimitKind::RustSubprocessBinaryReachUnresolved => 17,
-                StaticLimitKind::WrapperErrorBindingUnresolved => 18,
-                StaticLimitKind::PythonTransitiveReachUnresolved => 19,
-                StaticLimitKind::RustAssertionContextUnresolved => 20,
-                StaticLimitKind::RustLogCaptureUnresolved => 21,
-                StaticLimitKind::RustPanicOutcomeUnresolved => 22,
-                StaticLimitKind::RustDebugAssertionProfileUnresolved => 23,
-                StaticLimitKind::RustCallFactBudget => 24,
-                StaticLimitKind::RustFrameworkOracleUnresolved => 25,
-                StaticLimitKind::RustPinnedShapeUnresolved => 26,
-                StaticLimitKind::RustImplicitCallUnresolved => 27,
-                StaticLimitKind::RustIndirectOwnerCallUnresolved => 28,
-                StaticLimitKind::RustCallerLoopSelectorUnresolved => 29,
-                StaticLimitKind::ProofHarnessNotEvaluated => 30,
-                StaticLimitKind::RustInherentReceiverUnestablished => 31,
-                StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 32,
-                StaticLimitKind::TypescriptWorkspaceReadLimited => 33,
-                StaticLimitKind::RustFutureNeverPolled => 34,
-                StaticLimitKind::ActivationBoundaryInputUnresolved => 35,
-            }
-        }
-        const COUNT: usize = 36;
-        assert_eq!(StaticLimitKind::ALL.len(), COUNT);
-        let ordinals: Vec<usize> = StaticLimitKind::ALL.iter().copied().map(ordinal).collect();
-        assert_eq!(
-            ordinals,
-            (0..StaticLimitKind::ALL.len()).collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn stop_reasons_all_is_a_gap_free_ordinal_sequence() {
-        fn ordinal(reason: &StopReason) -> usize {
-            match reason {
-                StopReason::MaxDepthReached => 0,
-                StopReason::ExternalCrateBoundary => 1,
-                StopReason::DynamicDispatchUnresolved => 2,
-                StopReason::ProcMacroOpaque => 3,
-                StopReason::FixtureOpaque => 4,
-                StopReason::FeatureUnknown => 5,
-                StopReason::AsyncBoundaryOpaque => 6,
-                StopReason::NoChangedRustLine => 7,
-                StopReason::InfectionEvidenceUnknown => 8,
-                StopReason::PropagationEvidenceUnknown => 9,
-                StopReason::StaticProbeUnknown => 10,
-                StopReason::TransitiveReachUnresolved => 11,
-                StopReason::MacroReachUnresolved => 12,
-                StopReason::GapEvidenceUnresolved => 13,
-                StopReason::HelperIdentityUnresolved => 14,
-                StopReason::CompileTimeInvariant => 15,
-                StopReason::UnsafeObligation => 16,
-            }
-        }
-        const COUNT: usize = 17;
-        let all = StopReason::all();
-        assert_eq!(all.len(), COUNT);
-        let ordinals: Vec<usize> = all.iter().map(ordinal).collect();
-        assert_eq!(ordinals, (0..all.len()).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn every_static_limit_names_an_actionable_next_step() {
-        for kind in StaticLimitKind::ALL {
-            let step = kind.next_step();
-            assert!(is_actionable(step), "{}: {step}", kind.as_str());
-            assert!(!step.contains("  "), "{}: {step}", kind.as_str());
-            assert_ne!(step, kind.describe(), "{}", kind.as_str());
-        }
-    }
-
-    #[test]
-    fn every_stop_reason_names_an_actionable_next_step() {
-        for reason in StopReason::all() {
-            let step = reason.next_step();
-            assert!(is_actionable(step), "{}: {step}", reason.as_str());
-            assert!(!step.contains("  "), "{}: {step}", reason.as_str());
-        }
-    }
-
-    #[test]
-    fn no_changed_rust_line_step_does_not_ask_the_user_to_move_the_line() {
-        let step = StopReason::NoChangedRustLine.next_step();
-        assert!(!step.contains("Make sure"), "{step}");
-        assert!(!step.contains("sits inside"), "{step}");
-        assert!(
-            step.contains("cannot trace")
-                && step.contains("Check the tests")
-                && step.contains("report the shape in an issue"),
-            "{step}"
-        );
-    }
-
-    #[test]
-    fn unresolved_pytest_fixture_advice_does_not_prescribe_defining_the_fixture() {
-        let step = StaticLimitKind::UnresolvedPytestFixture.next_step();
-        assert!(!step.contains("Define the fixture"), "{step}");
-        assert!(
-            step.contains("inline")
-                && step.contains("whole body")
-                && step.contains("another shape stays unread"),
-            "{step}"
-        );
-    }
-
-    #[test]
-    fn next_steps_are_distinct_per_kind() {
-        let mut seen = std::collections::BTreeSet::new();
-        for kind in StaticLimitKind::ALL {
-            assert!(
-                seen.insert(kind.next_step()),
-                "{} repeats another kind's next step",
-                kind.as_str()
-            );
-        }
-    }
-
-    #[test]
-    fn next_steps_are_distinct_per_stop_reason() {
-        let mut seen = std::collections::BTreeSet::new();
-        for reason in StopReason::all() {
-            assert!(
-                seen.insert(reason.next_step()),
-                "{} repeats another stop reason's next step",
-                reason.as_str()
-            );
-        }
-    }
-
-    /// An unresolved reach edge may sit behind a private helper no test can
-    /// name, so these steps must say when a test shape cannot close the edge
-    /// instead of promising that one will.
-    #[test]
-    fn unresolved_edge_next_steps_are_conditional_and_name_the_limit() {
-        let kinds = [
-            StaticLimitKind::RustTransitiveReachUnresolved,
-            StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
-            StaticLimitKind::RustMacroReachUnresolved,
-        ];
-        let stops = [
-            StopReason::MaxDepthReached,
-            StopReason::TransitiveReachUnresolved,
-            StopReason::MacroReachUnresolved,
-        ];
-        let steps = kinds
-            .iter()
-            .map(StaticLimitKind::next_step)
-            .chain(stops.iter().map(StopReason::next_step));
-        for step in steps {
-            assert!(step.contains("if tests can name it"), "{step}");
-            assert!(
-                step.contains("even with an exact") || step.contains("even when"),
-                "{step}"
-            );
-            assert!(!step.contains("so the path is visible"), "{step}");
-        }
-    }
-
-    #[test]
-    fn helper_identity_next_step_binds_by_full_path() {
-        let step = StopReason::HelperIdentityUnresolved.next_step();
-        assert!(step.contains("full path"), "{step}");
-    }
-
-    #[test]
-    fn next_steps_make_no_runtime_or_coverage_claim() {
-        let banned = ["will pass", "is covered", "guarantee"];
-        let stops = StopReason::all();
-        let steps = StaticLimitKind::ALL
-            .iter()
-            .map(StaticLimitKind::next_step)
-            .chain(stops.iter().map(StopReason::next_step));
-        for step in steps {
-            for word in banned {
-                assert!(!step.contains(word), "{step}");
-            }
-        }
-    }
-}
+mod tests;

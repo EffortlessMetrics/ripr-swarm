@@ -2,7 +2,9 @@
 //!
 //! This module is FAIL-CLOSED with a bounded `extends` chain:
 //!
-//! - Only `compilerOptions.baseUrl` and `compilerOptions.paths` are read.
+//! - Only `compilerOptions.baseUrl` and `compilerOptions.paths` are read,
+//!   plus `module` / `moduleResolution` to decide whether a directory
+//!   target may load its `index` file (#15914).
 //! - The ROOT map reads only `<workspace-root>/tsconfig.json` and
 //!   `<workspace-root>/jsconfig.json`. An importer whose nearest
 //!   `tsconfig.json`/`jsconfig.json` (bounded upward walk) is not the root
@@ -10,10 +12,15 @@
 //!   through a relative `extends` chain, or cannot be read/parsed)
 //!   resolves through THAT config's own map ([`TsAliasMap::nested_for`],
 //!   `baseUrl` anchored at the config's directory), never the root map
-//!   (#12754). It fails closed (unresolved) when that config has no
-//!   `baseUrl` (#12760), uses an unsupported `extends`/`references` form,
-//!   or when `tsconfig.json` and `jsconfig.json` in one directory both own
-//!   paths. Root fallback is unchanged when no nearer config owns `paths`.
+//!   (#12754). It fails closed (unresolved) when that config uses an
+//!   unsupported `extends`/`references` form, or when `tsconfig.json` and
+//!   `jsconfig.json` in one directory both own paths. Root fallback is
+//!   unchanged when no nearer config owns `paths`.
+//! - Without an effective `baseUrl`, `paths` templates resolve against the
+//!   directory of the config that DECLARES `paths`, as `tsc` does since 4.1
+//!   (#12760). `tsc` rejects a non-relative template there (TS5090), so a
+//!   template that does not start with `./` or `../` keeps its key as an
+//!   unresolved blocker instead of being guessed against some other anchor.
 //! - `extends` chains are followed up to 8 hops when every target is a
 //!   relative (`./`, `../`) regular file inside the workspace root; an
 //!   inherited `baseUrl` stays anchored at the config that declares it, as
@@ -21,15 +28,23 @@
 //!   `references`, package-name `extends`, bases outside the root or behind
 //!   a symlinked file or directory, cycles, and missing targets fail closed,
 //!   except that an unfollowable base is ignored when the extending config
-//!   declares a non-null `baseUrl` and `paths` itself (a cycle never is).
+//!   declares a non-null `baseUrl` and `paths` itself (a cycle never is). A
+//!   config that declares `paths` without `baseUrl` is not self-sufficient:
+//!   the base it cannot read could supply the `baseUrl` that anchors them.
 //! - Resolution succeeds ONLY when a specifier matches a SINGLE existing
 //!   workspace file (.ts/.tsx/.js/.jsx/.mts/.cts/.mjs/.cjs).
 //!   Zero or >1 matches → `None`.
 //! - Exact keys win; otherwise the longest matching prefix before `*` wins.
 //! - Tied longest prefixes and unsupported winning templates → `None`.
-//! - Multi-entry value arrays (more than one candidate template) → `None`.
+//! - A value array is a fallback list, tried in order as `tsc` does: the
+//!   first template whose candidate is exactly one workspace file wins. A
+//!   later template is reached only when every earlier candidate is PROVABLY
+//!   absent (no file with that stem under any extension and no directory of
+//!   that name, so nothing `tsc` could resolve there). An earlier candidate
+//!   that is ambiguous, unsupported, unsafe, or present in a form this map
+//!   does not model → `None`, never a later entry. An empty array → `None`.
 //! - Multi-`*` glob patterns → `None`.
-//! - Any parse error or missing field → `None`.
+//! - Any parse error, or a chain with neither `baseUrl` nor `paths` → `None`.
 //! - Candidates or `baseUrl` containing `..` segments, rooted components,
 //!   or drive/UNC prefixes → `None` BEFORE any filesystem probe; an
 //!   absolute `baseUrl` additionally surfaces the named limitation
@@ -69,6 +84,10 @@ struct RawCompilerOptions {
     base_url: Option<Option<String>>,
     #[serde(default, deserialize_with = "explicit_null")]
     paths: Option<Option<HashMap<String, Vec<String>>>>,
+    /// Read only to decide whether a directory `paths` target may load its
+    /// `index` file. A JSON value, so an unusual one never fails the parse.
+    module: Option<serde_json::Value>,
+    module_resolution: Option<serde_json::Value>,
 }
 
 /// Keeps a present JSON `null` distinct from an absent key.
@@ -84,9 +103,10 @@ where
 
 /// Compiled alias map derived from `tsconfig.json` / `jsconfig.json`.
 ///
-/// Retains literal and single-`*` keys even when their templates are unsupported.
-/// Selection precedes file lookup: an unsupported winning key must block a
-/// broader match rather than lend its import to a different source file.
+/// Retains every literal and single-`*` key, whatever its templates.
+/// Selection precedes file lookup: a winning key whose templates cannot be
+/// resolved must block a broader match rather than lend its import to a
+/// different source file.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct TsAliasMap {
     /// Workspace root so that `resolve` can check file existence.
@@ -99,17 +119,40 @@ pub(crate) struct TsAliasMap {
     /// slash into a wrong in-root path. Callers surface this as the named
     /// limitation `typescript_base_url_absolute_unsupported`.
     base_url_absolute: bool,
-    /// Literal entries: key → supported template, or `None` to block resolution.
-    literal_entries: HashMap<String, Option<String>>,
-    /// Glob entries: (prefix, suffix) → supported template or blocker.
+    /// Literal entries: key → its templates in declaration order (`tsc`'s
+    /// fallback list). An empty list blocks resolution.
+    literal_entries: HashMap<String, Vec<String>>,
+    /// Glob entries: (prefix, suffix) → templates in declaration order.
     ///
-    /// The template may itself contain a `*`; the captured group from the
+    /// A template may itself contain a `*`; the captured group from the
     /// specifier replaces that `*` in the template.
     glob_entries: Vec<GlobEntry>,
+    /// `true` when no `baseUrl` is in effect: `tsc` then rejects a template
+    /// that is not `./`- or `../`-relative (TS5090), so reaching one ends
+    /// the fallback walk unresolved (#12760).
+    templates_must_be_relative: bool,
     /// `true` when the entries above came from a loaded tsconfig/jsconfig.
     /// A map built only to carry `packages` has no tsconfig, so its
     /// unresolved advice stays the flag-off / load-gap advice.
     tsconfig_loaded: bool,
+    /// Whether the config's module resolution performs directory lookup, so
+    /// a `paths` target naming a directory loads its `index` file.
+    directory_index: bool,
+    /// `true` when this map cannot tell whether an extensionless
+    /// substitution is extension-searched. See
+    /// [`extensionless_search_unknown`].
+    extensionless_search_unknown: bool,
+    /// Fingerprint of the directory listings a fallback walk reads to rule
+    /// an earlier target out ([`Self::fallback_probe_fingerprint`]). Part of
+    /// the cache digest: a file the workspace index never lists, such as a
+    /// generated module or a declaration file, can appear at an earlier
+    /// target and move the answer without any indexed file changing. The
+    /// persisted store never holds a re-exporting file, so this guards the
+    /// facts a long-lived process keeps in memory between runs.
+    fallback_probe: u64,
+    /// Those listings were too large to fingerprint, so cached facts could
+    /// outlive them. Every fallback list then stays unresolved.
+    fallback_withheld: bool,
     /// In-workspace package names (#4554), consulted after `paths`.
     ///
     /// Shared, not owned: every cache miss hands the map to the parse worker,
@@ -131,6 +174,12 @@ pub(crate) struct TsAliasMap {
     /// workspace, so a per-package config edit invalidates cached facts that a
     /// root-only digest could not see (#12754).
     nested_configs: u64,
+    /// The config files whose alias settings this map states exactly: the
+    /// selected config and the bases its `extends` chain followed, minus any
+    /// base whose own `paths` a later config replaced. Lexically normalized.
+    /// A sibling such as `tsconfig.spec.json` or the unselected
+    /// `jsconfig.json` is never here (#12760).
+    modeled_configs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,8 +188,9 @@ struct GlobEntry {
     prefix: String,
     /// Part of the pattern key after the `*` (may be empty).
     suffix: String,
-    /// The single supported template; `None` retains an unsupported key.
-    template: Option<String>,
+    /// The fallback list in declaration order; an empty list retains the
+    /// key as a blocker.
+    templates: Vec<String>,
 }
 
 /// Typed fail-closed cause for a specifier the alias map did not resolve.
@@ -190,8 +240,8 @@ impl TsAliasUnresolveCause {
                 "add a compilerOptions.paths key matching this specifier for credit",
             ),
             Self::CandidateUnresolved => (
-                "the matched pattern's candidate did not resolve to exactly one in-root workspace file (zero or multiple files, an unsupported template, or an out-of-root candidate rejected before probing)",
-                "point the matched template at exactly one existing workspace file for credit",
+                "the matched pattern's candidate did not resolve to exactly one in-root workspace file (zero or multiple files, an unsupported template, a target without a leading `./` in a config that sets no baseUrl, or an out-of-root candidate rejected before probing)",
+                "point the matched template at exactly one existing workspace file for credit (start it with `./` when the config sets no compilerOptions.baseUrl)",
             ),
         }
     }
@@ -222,8 +272,9 @@ pub(crate) enum TsAliasMapLoadGap {
     /// The config uses `extends`/`references`, which single-hop resolution
     /// deliberately does not follow. `config` names the loaded file.
     ExtendsUnsupported { config: &'static str },
-    /// The config parsed but has no `compilerOptions.baseUrl` to anchor
-    /// candidates. `config` names the loaded file.
+    /// The config parsed but its chain sets neither `compilerOptions.paths`
+    /// nor `compilerOptions.baseUrl`, so there is no alias to resolve.
+    /// `config` names the loaded file.
     IncompleteConfig { config: &'static str },
     /// The config exists but could not be read (size cap or IO error); the
     /// size-limit case is separately disclosed by the capped-read lane.
@@ -243,7 +294,7 @@ impl TsAliasMapLoadGap {
         match self {
             Self::ConfigMissing => (
                 "no tsconfig.json or jsconfig.json exists at the workspace root, and the importing file's nearest package config does not supply a usable `paths` map; the root map reads only those two workspace-root configs".to_string(),
-                "add compilerOptions.baseUrl and compilerOptions.paths to the importing package's tsconfig.json (or jsconfig.json), or to the workspace root, for credit; a package config is followed only with a `baseUrl` (its own or inherited) and relative `extends` bases inside the workspace"
+                "add compilerOptions.paths to the importing package's tsconfig.json (or jsconfig.json), or to the workspace root, for credit; without compilerOptions.baseUrl each target must start with `./`, and a package config is followed only through relative `extends` bases inside the workspace"
                     .to_string(),
             ),
             Self::ConfigUnparseable { config, detail } => (
@@ -262,10 +313,10 @@ impl TsAliasMapLoadGap {
             ),
             Self::IncompleteConfig { config } => (
                 format!(
-                    "the {config} at the workspace root parsed but has no compilerOptions.baseUrl to anchor alias candidates"
+                    "the {config} at the workspace root parsed but sets no compilerOptions.paths (its own or inherited) to resolve this specifier"
                 ),
                 format!(
-                    "add compilerOptions.baseUrl (and compilerOptions.paths) to {config} for credit"
+                    "add a compilerOptions.paths entry for this specifier to {config} for credit; without compilerOptions.baseUrl its target must start with `./`"
                 ),
             ),
             Self::ReadFailed { config } => (
@@ -307,9 +358,14 @@ impl TsAliasMap {
         self.base_url.hash(&mut first);
         self.base_url_absolute.hash(&mut first);
         self.tsconfig_loaded.hash(&mut first);
+        self.templates_must_be_relative.hash(&mut first);
+        self.directory_index.hash(&mut first);
+        self.extensionless_search_unknown.hash(&mut first);
+        self.fallback_probe.hash(&mut first);
+        self.fallback_withheld.hash(&mut first);
         self.config_dir.hash(&mut first);
         self.nested_configs.hash(&mut first);
-        let mut literals: Vec<(&String, &Option<String>)> = self.literal_entries.iter().collect();
+        let mut literals: Vec<(&String, &Vec<String>)> = self.literal_entries.iter().collect();
         literals.sort();
         for (key, value) in literals {
             key.hash(&mut first);
@@ -330,13 +386,18 @@ impl TsAliasMap {
         for glob in &self.glob_entries {
             format!("{glob:?}").hash(&mut second);
         }
-        let mut literals: Vec<(&String, &Option<String>)> = self.literal_entries.iter().collect();
+        let mut literals: Vec<(&String, &Vec<String>)> = self.literal_entries.iter().collect();
         literals.sort();
         for (key, value) in literals {
             key.hash(&mut second);
             value.hash(&mut second);
         }
         self.tsconfig_loaded.hash(&mut second);
+        self.templates_must_be_relative.hash(&mut second);
+        self.directory_index.hash(&mut second);
+        self.extensionless_search_unknown.hash(&mut second);
+        self.fallback_probe.hash(&mut second);
+        self.fallback_withheld.hash(&mut second);
         self.base_url_absolute.hash(&mut second);
         self.base_url.hash(&mut second);
         self.root.hash(&mut second);
@@ -383,8 +444,7 @@ impl TsAliasMap {
     /// when the directory does not hold exactly one `paths`-declaring
     /// conventional config (both `tsconfig.json` and `jsconfig.json` declaring
     /// is an unmodeled selection), or the config is unreadable, unparseable,
-    /// uses an unsupported `extends`/`references` form, lacks `baseUrl`
-    /// (`paths` without `baseUrl` is owned by #12760), or has an unsafe
+    /// uses an unsupported `extends`/`references` form, or has an unsafe
     /// `baseUrl`. Workspace package names remain shared with the root map.
     pub(crate) fn nested_for(&self, config_dir: &Path) -> Result<Self, ()> {
         let declaring: Vec<PathBuf> = ["tsconfig.json", "jsconfig.json"]
@@ -412,6 +472,18 @@ impl TsAliasMap {
         self.packages.package_dir_for(specifier)
     }
 
+    pub(crate) fn build_source_in(&self, package: &Path) -> Option<&str> {
+        self.packages.build_source_in(package)
+    }
+
+    pub(crate) fn own_build_entry(
+        &self,
+        importer: &Path,
+        module: &str,
+    ) -> Option<&super::workspace_packages::BuildEntry> {
+        self.packages.own_build_entry(&self.root, importer, module)
+    }
+
     /// The workspace root this map resolves within.
     pub(crate) fn root(&self) -> &Path {
         &self.root
@@ -420,6 +492,16 @@ impl TsAliasMap {
     /// `true` when the map's `paths` entries came from a loaded config.
     pub(crate) fn has_tsconfig(&self) -> bool {
         self.tsconfig_loaded
+    }
+
+    /// Whether this map states the alias settings of the config file at
+    /// `path` exactly: the selected config, or a base its `extends` chain
+    /// followed whose `paths` are the effective ones. Loading
+    /// `tsconfig.json` says nothing about a sibling `tsconfig.spec.json` or
+    /// the unselected `jsconfig.json` (#12760).
+    pub(crate) fn models_config(&self, path: &Path) -> bool {
+        self.tsconfig_loaded
+            && normalize_lexically(path).is_some_and(|path| self.modeled_configs.contains(&path))
     }
 
     /// `true` when this map has no entries (opt-out / parse-failure path).
@@ -458,18 +540,20 @@ impl TsAliasMap {
     /// 1. `specifier` is non-relative (not `.` / `..` and does not start
     ///    with `./` or `../`).
     /// 2. An exact key or a unique longest-prefix single-`*` key matches.
-    /// 3. The matched value array has exactly one entry.
-    /// 4. The value template has at most one `*`.
-    /// 5. After substituting the captured `*`, the candidate path resolves to
+    /// 3. Walking the matched value array in order, every template before
+    ///    the winning one names a location where provably nothing exists.
+    /// 4. The winning template has at most one `*`.
+    /// 5. After substituting the captured `*`, its candidate path resolves to
     ///    EXACTLY ONE existing workspace file (.ts/.tsx/.js/.jsx/.mts/.cts/
-    ///    .mjs/.cjs).
+    ///    .mjs/.cjs). A target naming a directory adds that directory's
+    ///    `index` file under the rules on `unique_file_for`.
     ///
     /// A specifier no `paths` key matches falls back to an in-workspace
     /// package name (`workspace_packages.rs`, #4554), as the compiler falls
     /// back to module resolution. A specifier a key does match never falls
     /// back: the compiler uses that key's substitutions, so when this map
-    /// cannot pick one (several entries, a tie, two files) the import stays
-    /// unresolved rather than crediting the package's own entry.
+    /// cannot pick one (an unprovable fallback, a tie, two files) the import
+    /// stays unresolved rather than crediting the package's own entry.
     pub(crate) fn resolve(&self, specifier: &str) -> Option<PathBuf> {
         if super::paths::is_relative_specifier(specifier) {
             return None; // relative paths are handled by the normal resolver
@@ -498,9 +582,8 @@ impl TsAliasMap {
         }
 
         // 1. Try literal match first.
-        if let Some(template) = self.literal_entries.get(specifier) {
-            let candidate_str = strip_ts_ext(template.as_deref()?);
-            return self.unique_file_for(&candidate_str);
+        if let Some(templates) = self.literal_entries.get(specifier) {
+            return self.first_existing(templates, None);
         }
 
         // 2. Select by TypeScript's longest-prefix rule, not HashMap order or
@@ -527,47 +610,160 @@ impl TsAliasMap {
             return None;
         }
         let (entry, captured) = best?;
-        let expanded = entry.template.as_deref()?.replace('*', &captured);
-        self.unique_file_for(&strip_ts_ext(&expanded))
+        self.first_existing(&entry.templates, Some(&captured))
     }
 
-    /// Given a base candidate string (extension-stripped, slash-separated),
-    /// try each TS extension and collect the unique matching file.
+    /// Walk a `paths` fallback list as `tsc` does: the first substitution
+    /// that resolves wins. The next template is tried only after this one's
+    /// candidate is provably absent; anything less certain ends the walk
+    /// unresolved, because `tsc` may have stopped there on a file this map
+    /// does not model.
+    fn first_existing(&self, templates: &[String], captured: Option<&str>) -> Option<PathBuf> {
+        if templates.len() > 1 && self.fallback_withheld {
+            return None;
+        }
+        let mut remaining = templates.iter();
+        while let Some(template) = remaining.next() {
+            if template.chars().filter(|&c| c == '*').count() > 1
+                || (self.templates_must_be_relative && !is_dot_relative(template))
+            {
+                return None;
+            }
+            // `tsc` normalizes `\` to `/` after substitution, so a captured
+            // `a\b` names `a/b` on every host.
+            let expanded = match captured {
+                Some(captured) => template.replace('*', captured).replace('\\', "/"),
+                None => template.clone(),
+            };
+            let candidate_base = strip_ts_ext(&expanded);
+            let target_extension = &expanded[candidate_base.len()..];
+            let later_target = remaining.len() > 0;
+            if let Some(found) = self.unique_file_for(&candidate_base, target_extension) {
+                // An ES-module importer under `node16`/`nodenext` does not
+                // extension-search an extensionless substitution: `tsc`
+                // moves on to the next target, while a CommonJS importer
+                // stops here. The importer's format is not modeled.
+                if later_target && target_extension.is_empty() && self.extensionless_search_unknown
+                {
+                    return None;
+                }
+                return Some(found);
+            }
+            // The absence proof is only needed when a fallback exists.
+            if !later_target || !self.provably_absent(&candidate_base) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The root-relative path of `candidate_base` under this map's anchor,
+    /// or `None` when it could leave the workspace root.
+    fn anchored(&self, candidate_base: &str) -> Option<PathBuf> {
+        if self.base_url_absolute
+            || !is_safe_relative(Path::new(candidate_base))
+            || !is_safe_relative(Path::new(&self.base_url))
+        {
+            return None;
+        }
+        Some(
+            Path::new(&self.config_dir)
+                .join(self.base_url.trim_matches('/'))
+                .join(candidate_base)
+                .components()
+                .filter(|part| !matches!(part, std::path::Component::CurDir))
+                .collect(),
+        )
+    }
+
+    /// `true` only when nothing `tsc` could resolve sits at `candidate_base`:
+    /// its directory holds no entry named `<stem>` or `<stem>.<anything>`,
+    /// where `<stem>` is the candidate's last segment up to its first `.`,
+    /// compared without regard to case. That rules out the routed source
+    /// files, a declaration file (`owner.d.ts`, `style.d.css.ts`), any other
+    /// extension `tsc` can be configured to load, a directory it would
+    /// search for an index or a `package.json`, and a differently-cased
+    /// file a case-insensitive host would open. An unsafe candidate, a
+    /// directory that cannot be listed, or one found only under another
+    /// letter case proves nothing. The directory is located through
+    /// listings, so the answer is the same on every host.
+    fn provably_absent(&self, candidate_base: &str) -> bool {
+        let Some(candidate) = self.anchored(candidate_base) else {
+            return false;
+        };
+        let (Some(parent), Some(stem)) = (candidate.parent(), candidate.file_name()) else {
+            return false;
+        };
+        let stem = stem.to_string_lossy().to_lowercase();
+        let stem = stem.split('.').next().unwrap_or_default();
+        match list_exact(&self.root, parent) {
+            // No such directory in any letter case: nothing can be in it.
+            Listed::Absent => true,
+            Listed::Unknown => false,
+            Listed::Names(names) => !names.lowered.keys().any(|name| {
+                name.strip_prefix(stem)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            }),
+        }
+    }
+
+    /// The unique file a substituted `paths` target names.
     ///
-    /// Returns `None` if zero files or more than one file match.
+    /// `candidate_base` is the target without its source extension
+    /// (slash-separated) and `target_extension` is that extension, empty for
+    /// an extensionless target. An extensionless target tries every routed
+    /// extension and, under a module resolution that performs directory
+    /// lookup, the directory's `index` file. A target written with an
+    /// extension names a file, never `x/index`, and tries only the
+    /// extensions the compiler substitutes for it: `x.mjs` may load `x.mts`,
+    /// never `x.ts`.
+    ///
+    /// Returns `None` if zero files or more than one file match: `x.ts`
+    /// beside `x/index.ts` is a resolver-order question this does not model.
+    /// Names are read from the directory listing, so the answer does not
+    /// depend on the host's case sensitivity (#16385): a candidate listed
+    /// only in another letter case is a file a case-insensitive host would
+    /// open, and it keeps the target unresolved rather than being skipped.
     ///
     /// Candidates containing `..` segments, rooted components, or prefixes
     /// (drive letters / UNC) are rejected BEFORE any filesystem probe: they
-    /// would make `is_file()` read outside the workspace root, and a
-    /// component-wise `strip_prefix` credit could still escape the root.
-    fn unique_file_for(&self, candidate_base: &str) -> Option<PathBuf> {
-        if self.base_url_absolute || !is_safe_relative(Path::new(candidate_base)) {
+    /// would read outside the workspace root.
+    fn unique_file_for(&self, candidate_base: &str, target_extension: &str) -> Option<PathBuf> {
+        const ALL: [&str; 8] = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+        let extensions: &[&str] = match target_extension {
+            "" => &ALL,
+            ".js" => &ALL[..4],
+            ".jsx" => &[".tsx", ".jsx"],
+            ".mjs" => &[".mts", ".mjs"],
+            ".cjs" => &[".cts", ".cjs"],
+            ".ts" => &[".ts"],
+            ".tsx" => &[".tsx"],
+            ".mts" => &[".mts"],
+            ".cts" => &[".cts"],
+            _ => return None,
+        };
+        let candidate = self.anchored(candidate_base)?;
+        let parent = candidate.parent()?;
+        let stem = candidate.file_name()?.to_str()?;
+        let Listed::Names(names) = list_exact(&self.root, parent) else {
             return None;
-        }
-        // The workspace root itself is trusted; only the configured baseUrl
-        // segment must stay relative and free of `..` components.
-        if !is_safe_relative(Path::new(&self.base_url)) {
-            return None;
-        }
-        let base_dir = self
-            .root
-            .join(&self.config_dir)
-            .join(self.base_url.trim_matches('/'));
-        let extensions = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+        };
         let mut found: Vec<PathBuf> = Vec::new();
-        for ext in &extensions {
-            let candidate = base_dir.join(format!("{candidate_base}{ext}"));
-            if candidate.is_file() {
-                // Normalize to forward-slash workspace-relative path.
-                if let Ok(rel) = candidate.strip_prefix(&self.root) {
-                    // A `.` baseUrl under a package dir leaves `./` inside the
-                    // relative path; drop it so the module spelling is canonical.
-                    found.push(
-                        rel.components()
-                            .filter(|part| !matches!(part, std::path::Component::CurDir))
-                            .collect::<PathBuf>(),
-                    );
-                }
+        self.listed_files(parent, &names, stem, extensions, &mut found)?;
+        // A target naming a directory (`"@acme/*": ["packages/*/src"]`) loads
+        // that directory's `index` file. A `package.json` there would send
+        // the compiler to its entry fields instead, which this does not read,
+        // so such a directory contributes no candidate. Directory lookup adds
+        // `.ts`/`.tsx`/`.js`/`.jsx` only; the compiler does not try
+        // `index.mts` or `index.cjs` for a directory.
+        if target_extension.is_empty()
+            && self.directory_index
+            && names.spells(stem)?
+            && self.root.join(&candidate).is_dir()
+        {
+            let inner = names_in(&self.root.join(&candidate))?;
+            if !inner.lowered.contains_key("package.json") {
+                self.listed_files(&candidate, &inner, "index", &ALL[..4], &mut found)?;
             }
         }
         if found.len() == 1 {
@@ -576,7 +772,110 @@ impl TsAliasMap {
             None // zero or ambiguous — fail-closed
         }
     }
+
+    /// Push each `<stem><extension>` file that `names` (the listing of the
+    /// root-relative `dir`) spells exactly. `None` when one is listed only
+    /// in another letter case.
+    fn listed_files(
+        &self,
+        dir: &Path,
+        names: &DirNames,
+        stem: &str,
+        extensions: &[&str],
+        found: &mut Vec<PathBuf>,
+    ) -> Option<()> {
+        for extension in extensions {
+            let name = format!("{stem}{extension}");
+            if names.spells(&name)? && self.root.join(dir).join(&name).is_file() {
+                found.push(dir.join(name));
+            }
+        }
+        Some(())
+    }
+
+    /// Fingerprint of every directory listing a fallback walk can read
+    /// before it credits a later target: for each target that has a later
+    /// one, the directory tree under the part before its `*`, or, with no
+    /// `*`, its own directory and the directory it may name. `None` when
+    /// those hold more than [`MAX_FALLBACK_PROBE_ENTRIES`] entries. Symlinked
+    /// directories are listed by name and not followed.
+    fn fallback_probe_fingerprint(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut probed: std::collections::BTreeSet<(PathBuf, bool)> =
+            std::collections::BTreeSet::new();
+        let lists = self
+            .literal_entries
+            .values()
+            .chain(self.glob_entries.iter().map(|entry| &entry.templates));
+        for templates in lists {
+            for template in templates.iter().rev().skip(1) {
+                match template.split_once('*') {
+                    Some((before, _)) => {
+                        let dir = before.rsplit_once('/').map_or("", |(dir, _)| dir);
+                        if let Some(dir) = self.anchored(dir) {
+                            probed.insert((dir, true));
+                        }
+                    }
+                    None => {
+                        let Some(candidate) = self.anchored(&strip_ts_ext(template)) else {
+                            continue;
+                        };
+                        if let Some(parent) = candidate.parent() {
+                            probed.insert((parent.to_path_buf(), false));
+                        }
+                        probed.insert((candidate, false));
+                    }
+                }
+            }
+        }
+        if probed.is_empty() {
+            return Some(0);
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut budget = MAX_FALLBACK_PROBE_ENTRIES;
+        for (dir, recursive) in probed {
+            dir.hash(&mut hasher);
+            let spelling = on_disk_spelling(&self.root, &dir);
+            spelling.hash(&mut hasher);
+            if spelling != DiskSpelling::Exact {
+                continue;
+            }
+            let mut pending = vec![dir];
+            while let Some(current) = pending.pop() {
+                let Ok(entries) = std::fs::read_dir(self.root.join(&current)) else {
+                    "unlisted".hash(&mut hasher);
+                    continue;
+                };
+                let mut listed: Vec<(std::ffi::OsString, bool)> = Vec::new();
+                for entry in entries {
+                    budget = budget.checked_sub(1)?;
+                    match entry {
+                        Ok(entry) => listed.push((
+                            entry.file_name(),
+                            entry.file_type().is_ok_and(|kind| kind.is_dir()),
+                        )),
+                        Err(_unreadable) => "unlisted".hash(&mut hasher),
+                    }
+                }
+                listed.sort();
+                current.hash(&mut hasher);
+                listed.hash(&mut hasher);
+                if recursive {
+                    pending.extend(
+                        listed
+                            .into_iter()
+                            .filter(|(_, is_dir)| *is_dir)
+                            .map(|(name, _)| current.join(name)),
+                    );
+                }
+            }
+        }
+        Some(hasher.finish())
+    }
 }
+
+/// Directory entries one map's fallback fingerprint may read.
+const MAX_FALLBACK_PROBE_ENTRIES: usize = 50_000;
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -586,8 +885,7 @@ impl TsAliasMap {
 /// Returns `None` (fail-closed) on any of:
 /// - Neither file exists.
 /// - JSON parse error.
-/// - `compilerOptions` absent.
-/// - `baseUrl` absent.
+/// - The chain sets neither `baseUrl` nor `paths`.
 /// - `references` present, or an `extends` form outside the supported
 ///   relative in-root chain (package name, symlinked or out-of-root base,
 ///   cycle, missing target unless the config is self-sufficient, or deeper
@@ -679,18 +977,89 @@ enum TsAliasMapBlocker {
 ///
 /// `baseUrl` keeps its provenance: `tsc` resolves it against the directory
 /// of the config that DECLARES it, not the extending one, so an inherited
-/// cross-directory `baseUrl` is rebased exactly (#11204).
+/// cross-directory `baseUrl` is rebased exactly (#11204). `paths` keeps the
+/// same provenance, because without a `baseUrl` its templates resolve against
+/// the config that declares them (#12760).
 struct MergedCompilerOptions {
     /// `(declaring config directory, raw baseUrl)`.
     base_url: Option<(PathBuf, String)>,
-    paths: Option<HashMap<String, Vec<String>>>,
+    paths: Option<DeclaredPaths>,
+    /// See [`TsAliasMap::modeled_configs`].
+    modeled_configs: Vec<PathBuf>,
+    /// Whether the effective module resolution loads a directory's `index`
+    /// file. See [`directory_index_lookup`].
+    directory_index: bool,
+    /// See [`extensionless_search_unknown`].
+    extensionless_search_unknown: bool,
+}
+
+/// A `paths` object and the config file that declares it.
+struct DeclaredPaths {
+    config: PathBuf,
+    entries: HashMap<String, Vec<String>>,
+}
+
+/// Whether the effective module resolution performs directory lookup, so a
+/// `paths` target naming a directory loads its `index` file.
+///
+/// True for `moduleResolution` `node`, `node10` or `bundler`, and, with no
+/// `moduleResolution`, for a `module` that is absent, `commonjs` or
+/// `preserve`. False otherwise: `node16`/`nodenext` skip directory lookup for
+/// an ES-module importer, `classic` never performs it, and another `module`
+/// value selects one of those two when `moduleResolution` is absent. False
+/// too when an unfollowed `extends` base could have set `moduleResolution`.
+fn directory_index_lookup(chain: &ChainOptions) -> bool {
+    if chain.module_resolution_unknown {
+        return false;
+    }
+    match (chain.module_resolution.as_deref(), chain.module.as_deref()) {
+        (Some(resolution), _) => matches!(resolution, "node" | "node10" | "bundler"),
+        (None, None) => true,
+        (None, Some(module)) => matches!(module, "commonjs" | "preserve"),
+    }
+}
+
+/// Whether the importing file's module format, which this map does not read,
+/// decides if an extensionless `paths` substitution is extension-searched.
+///
+/// False only for a resolution known to search for every importer:
+/// `moduleResolution` `node`, `node10`, `bundler` or `classic`, or, with no
+/// `moduleResolution`, a `module` outside the `node*` family. `node16` and
+/// `nodenext` search for a CommonJS importer and not for an ES-module one. An
+/// unrecognized value, or an unfollowed `extends` base that could have set
+/// `moduleResolution`, is unknown too.
+fn extensionless_search_unknown(chain: &ChainOptions) -> bool {
+    if chain.module_resolution_unknown {
+        return true;
+    }
+    match (chain.module_resolution.as_deref(), chain.module.as_deref()) {
+        (Some(resolution), _) => !matches!(resolution, "node" | "node10" | "bundler" | "classic"),
+        (None, None) => false,
+        (None, Some(module)) => module.starts_with("node"),
+    }
+}
+
+/// A `module` / `moduleResolution` value as the compiler compares it:
+/// case-insensitively. A non-string value becomes an empty name, which no
+/// directory-lookup rule accepts.
+fn option_name(value: serde_json::Value) -> String {
+    value.as_str().unwrap_or_default().to_ascii_lowercase()
 }
 
 /// One chain level's merge state: `None` = not set by this chain,
 /// `Some(None)` = cleared by an explicit `null`, `Some(Some(_))` = set.
 struct ChainOptions {
     base_url: Option<Option<(PathBuf, String)>>,
-    paths: Option<Option<HashMap<String, Vec<String>>>>,
+    paths: Option<Option<DeclaredPaths>>,
+    /// Every config merged so far, with the config that declares the
+    /// `paths` in effect for it (`None` when it has none).
+    followed: Vec<(PathBuf, Option<PathBuf>)>,
+    /// Lowercased `module` / `moduleResolution`, nearest declaration.
+    module: Option<String>,
+    module_resolution: Option<String>,
+    /// An `extends` base this chain did not follow could have set
+    /// `moduleResolution`, and no config above it declares one.
+    module_resolution_unknown: bool,
 }
 
 /// Maximum `extends` hops followed from the workspace-root config.
@@ -731,9 +1100,31 @@ fn merge_compiler_options(
     depth: usize,
 ) -> Result<MergedCompilerOptions, TsAliasMapBlocker> {
     let chain = merge_chain(root, config_path, text, visited, depth)?;
+    let directory_index = directory_index_lookup(&chain);
+    let extensionless_search_unknown = extensionless_search_unknown(&chain);
+    let paths = chain.paths.flatten();
+    // A followed config is modeled only when the `paths` in effect for it
+    // are the ones this map states. A base whose own `paths` a later config
+    // replaced is not, and neither is a config between them that inherits
+    // the replaced `paths` without declaring any.
+    let modeled_configs = chain
+        .followed
+        .into_iter()
+        .filter(|(_, effective)| {
+            effective.as_ref().is_none_or(|effective| {
+                paths
+                    .as_ref()
+                    .is_some_and(|declared| declared.config == *effective)
+            })
+        })
+        .filter_map(|(config, _)| normalize_lexically(&config))
+        .collect();
     Ok(MergedCompilerOptions {
+        directory_index,
+        extensionless_search_unknown,
         base_url: chain.base_url.flatten(),
-        paths: chain.paths.flatten(),
+        paths,
+        modeled_configs,
     })
 }
 
@@ -775,6 +1166,10 @@ fn merge_chain_level(
     let mut merged = ChainOptions {
         base_url: None,
         paths: None,
+        followed: Vec::new(),
+        module: None,
+        module_resolution: None,
+        module_resolution_unknown: false,
     };
     // Only a non-null own `baseUrl` AND own `paths` make inheritance
     // irrelevant; a `null` clears instead of setting.
@@ -802,7 +1197,10 @@ fn merge_chain_level(
                 Err(TsAliasMapBlocker::ExtendsCycle) => {
                     return Err(TsAliasMapBlocker::ExtendsCycle);
                 }
-                Err(_blocker) if self_sufficient => continue,
+                Err(_blocker) if self_sufficient => {
+                    merged.module_resolution_unknown = true;
+                    continue;
+                }
                 Err(blocker) => return Err(blocker),
             };
             // Later array entries override earlier ones (a `null` included);
@@ -813,16 +1211,55 @@ fn merge_chain_level(
             if base.paths.is_some() {
                 merged.paths = base.paths;
             }
+            merged.followed.extend(base.followed);
+            if base.module.is_some() {
+                merged.module = base.module;
+            }
+            if base.module_resolution.is_some() || base.module_resolution_unknown {
+                merged.module_resolution = base.module_resolution;
+                merged.module_resolution_unknown = base.module_resolution_unknown;
+            }
         }
     }
     if let Some(options) = raw.compiler_options {
         if let Some(base_url) = options.base_url {
             merged.base_url = Some(base_url.map(|raw| (config_dir.to_path_buf(), raw)));
         }
-        if options.paths.is_some() {
-            merged.paths = options.paths;
+        if let Some(paths) = options.paths {
+            merged.paths = Some(paths.map(|entries| {
+                DeclaredPaths {
+                    config: config_path.to_path_buf(),
+                    // `tsc` normalizes `\` to `/` in a substitution before it
+                    // joins or tests it, so `.\src\*` is `./src/*`.
+                    entries: entries
+                        .into_iter()
+                        .map(|(key, templates)| {
+                            let templates = templates
+                                .into_iter()
+                                .map(|template| template.replace('\\', "/"))
+                                .collect();
+                            (key, templates)
+                        })
+                        .collect(),
+                }
+            }));
+        }
+        if let Some(module) = options.module {
+            merged.module = Some(option_name(module));
+        }
+        if let Some(resolution) = options.module_resolution {
+            merged.module_resolution = Some(option_name(resolution));
+            merged.module_resolution_unknown = false;
         }
     }
+    let effective_paths_config = merged
+        .paths
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(|declared| declared.config.clone());
+    merged
+        .followed
+        .push((config_path.to_path_buf(), effective_paths_config));
     Ok(merged)
 }
 
@@ -907,9 +1344,25 @@ fn parse_alias_map(
     text: &str,
 ) -> Result<TsAliasMap, TsAliasMapBlocker> {
     let merged = merge_compiler_options(root, config_path, text, &mut Vec::new(), 0)?;
-    let (declaring_dir, raw_base_url) =
-        merged.base_url.ok_or(TsAliasMapBlocker::IncompleteConfig)?;
-    let paths = merged.paths.unwrap_or_default();
+    // With no effective `baseUrl`, `tsc` resolves each template against the
+    // directory of the config that declares `paths`, and rejects a template
+    // that is not relative (TS5090). Such a template keeps its key below as a
+    // blocker rather than being resolved against an anchor `tsc` never uses.
+    let templates_must_be_relative = merged.base_url.is_none();
+    let paths_dir = merged
+        .paths
+        .as_ref()
+        .and_then(|declared| declared.config.parent().map(Path::to_path_buf));
+    let (declaring_dir, raw_base_url) = merged
+        .base_url
+        .or_else(|| paths_dir.map(|dir| (dir, ".".to_string())))
+        .ok_or(TsAliasMapBlocker::IncompleteConfig)?;
+    let paths = merged
+        .paths
+        .map(|declared| declared.entries)
+        .unwrap_or_default();
+    let directory_index = merged.directory_index;
+    let extensionless_search_unknown = merged.extensionless_search_unknown;
 
     // `baseUrl` resolves against its DECLARING config (#11204). An absolute
     // baseUrl (POSIX `/…`, drive-letter, or UNC), or one whose anchor
@@ -942,50 +1395,65 @@ fn parse_alias_map(
         None => (config_dir_relative(root, config_path), raw_base_url),
     };
 
-    let mut literal_entries: HashMap<String, Option<String>> = HashMap::new();
+    let mut literal_entries: HashMap<String, Vec<String>> = HashMap::new();
     let mut glob_entries: Vec<GlobEntry> = Vec::new();
 
     for (key, values) in &paths {
-        // Retain unsupported keys as blockers. Dropping a more-specific key
+        // Every key is retained with its templates in declaration order.
+        // Dropping a more-specific key whose templates turn out unusable
         // would let a broader alias claim an import that it does not own.
-        let template = match values.as_slice() {
-            [template] if template.chars().filter(|&c| c == '*').count() <= 1 => {
-                Some(template.clone())
-            }
-            _ => None,
-        };
-
         // Determine if key is literal or single-`*` glob.
         let star_count = key.chars().filter(|&c| c == '*').count();
         if star_count == 0 {
             // Literal key.
-            literal_entries.insert(key.clone(), template.clone());
+            literal_entries.insert(key.clone(), values.clone());
         } else if star_count == 1 {
             // Single-`*` glob: split into prefix/suffix.
             if let Some(star_pos) = key.find('*') {
                 glob_entries.push(GlobEntry {
                     prefix: key[..star_pos].to_string(),
                     suffix: key[star_pos + 1..].to_string(),
-                    template: template.clone(),
+                    templates: values.clone(),
                 });
             }
         }
         // Multi-`*` keys → silently skipped (fail-closed).
     }
 
-    Ok(TsAliasMap {
+    // `paths` arrives in hash order, and the cache digest renders these in
+    // sequence: sort them so one config yields one digest. Selection is by
+    // longest prefix and never by position.
+    glob_entries.sort_by(|a, b| (&a.prefix, &a.suffix).cmp(&(&b.prefix, &b.suffix)));
+
+    let mut map = TsAliasMap {
         root: root.to_path_buf(),
         base_url,
         base_url_absolute,
         literal_entries,
         glob_entries,
+        templates_must_be_relative,
         tsconfig_loaded: true,
+        directory_index,
+        extensionless_search_unknown,
+        fallback_probe: 0,
+        fallback_withheld: false,
         packages: Default::default(),
         digest: Default::default(),
         config_dir,
         parent_digest: None,
         nested_configs: 0,
-    })
+        modeled_configs: merged.modeled_configs,
+    };
+    match map.fallback_probe_fingerprint() {
+        Some(fingerprint) => map.fallback_probe = fingerprint,
+        None => map.fallback_withheld = true,
+    }
+    Ok(map)
+}
+
+/// `tsc`'s `pathIsRelative`: `.`, `..`, or a `./` / `../` prefix.
+fn is_dot_relative(template: &str) -> bool {
+    matches!(template, "." | "..") || template.starts_with("./") || template.starts_with("../")
 }
 
 /// Workspace-relative, `/`-separated directory of `config_path`; empty for a
@@ -1227,6 +1695,100 @@ pub(super) fn strip_jsonc(text: &str) -> Result<String, &'static str> {
     Ok(out)
 }
 
+/// How a root-relative path is spelled on disk, read from directory
+/// listings so the answer does not depend on the host's case sensitivity.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum DiskSpelling {
+    /// Every component is listed in exactly this spelling.
+    Exact,
+    /// Some component is listed only in another letter case.
+    CaseVariant,
+    /// Some component is listed in no letter case.
+    Absent,
+    /// A directory on the way could not be listed.
+    Unknown,
+}
+
+/// One directory's entry names.
+#[derive(Debug, Default)]
+pub(crate) struct DirNames {
+    exact: std::collections::HashSet<String>,
+    /// Lowercased name → how many entries fold to it.
+    lowered: HashMap<String, usize>,
+}
+
+impl DirNames {
+    /// Whether `name` is listed in exactly this spelling. `None` when an
+    /// entry differing only in letter case is listed, with or without it.
+    fn spells(&self, name: &str) -> Option<bool> {
+        let exact = self.exact.contains(name);
+        let folded = self.lowered.get(&name.to_lowercase()).copied().unwrap_or(0);
+        (folded == usize::from(exact)).then_some(exact)
+    }
+}
+
+/// What a directory holds, located by listings rather than by asking the
+/// host to open a spelling it may fold.
+enum Listed {
+    /// The directory exists in exactly this spelling; its entry names.
+    Names(std::sync::Arc<DirNames>),
+    /// No directory stands there in any letter case.
+    Absent,
+    /// It exists only in another letter case, is not a directory, or could
+    /// not be read.
+    Unknown,
+}
+
+/// Every entry name in the absolute directory `dir`, or `None` when any part
+/// of the listing fails. Inside an analysis run the listing is read once and
+/// shared (`run_cached_directory_listing`); outside one, and on a worker
+/// thread, every call reads the disk, so no listing outlives the run that
+/// read it.
+fn names_in(dir: &Path) -> Option<std::sync::Arc<DirNames>> {
+    super::related_tests::run_cached_directory_listing(dir, || {
+        let mut names = DirNames::default();
+        for entry in std::fs::read_dir(dir).ok()? {
+            let name = entry.ok()?.file_name().to_string_lossy().into_owned();
+            *names.lowered.entry(name.to_lowercase()).or_default() += 1;
+            names.exact.insert(name);
+        }
+        Some(std::sync::Arc::new(names))
+    })
+}
+
+fn on_disk_spelling(root: &Path, relative: &Path) -> DiskSpelling {
+    use std::path::Component;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let name = match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => name,
+            _ => return DiskSpelling::Unknown,
+        };
+        let Some(names) = names_in(&current) else {
+            return DiskSpelling::Unknown;
+        };
+        let name = name.to_string_lossy();
+        if !names.exact.contains(name.as_ref()) {
+            return if names.lowered.contains_key(&name.to_lowercase()) {
+                DiskSpelling::CaseVariant
+            } else {
+                DiskSpelling::Absent
+            };
+        }
+        current.push(name.as_ref());
+    }
+    DiskSpelling::Exact
+}
+
+fn list_exact(root: &Path, dir: &Path) -> Listed {
+    match on_disk_spelling(root, dir) {
+        DiskSpelling::Exact => names_in(&root.join(dir)).map_or(Listed::Unknown, Listed::Names),
+        DiskSpelling::Absent => Listed::Absent,
+        DiskSpelling::CaseVariant | DiskSpelling::Unknown => Listed::Unknown,
+    }
+}
+
 /// `true` only when every component of `p` is a normal name or `.` — no
 /// `..`, no rooted component, no drive letter / UNC prefix. Joining such a
 /// path onto the trusted workspace root cannot escape it.
@@ -1276,7 +1838,22 @@ pub(crate) fn nested_configs_fingerprint(root: &Path, files: &[PathBuf]) -> Opti
             match merge_compiler_options(root, &path, &text, &mut Vec::new(), 0) {
                 Ok(merged) => {
                     merged.base_url.hash(&mut hasher);
-                    let mut paths: Vec<_> = merged.paths.unwrap_or_default().into_iter().collect();
+                    merged.directory_index.hash(&mut hasher);
+                    merged.extensionless_search_unknown.hash(&mut hasher);
+                    // A nested map's fallback listings move its answers
+                    // without touching any config text.
+                    if let Ok(map) = parse_alias_map(root, &path, &text) {
+                        map.fallback_probe.hash(&mut hasher);
+                        map.fallback_withheld.hash(&mut hasher);
+                    }
+                    // The declaring config anchors the templates when no
+                    // `baseUrl` is in effect (#12760).
+                    let (declared_in, entries) = match merged.paths {
+                        Some(declared) => (Some(declared.config), declared.entries),
+                        None => (None, HashMap::new()),
+                    };
+                    declared_in.hash(&mut hasher);
+                    let mut paths: Vec<_> = entries.into_iter().collect();
                     paths.sort();
                     paths.hash(&mut hasher);
                 }
@@ -1843,13 +2420,17 @@ mod tests {
             map.as_ref().and_then(|map| map.resolve("@/x")).is_none(),
             "a null paths must not keep the inherited aliases"
         );
-        // `baseUrl: null` clears the inherited anchor: incomplete config.
+        // `baseUrl: null` clears the inherited anchor. The inherited `src/*`
+        // is then a non-relative template with no `baseUrl`, which `tsc`
+        // rejects (#12760): the key is kept and nothing resolves through it.
         write(
             &root,
             "tsconfig.json",
             r#"{"extends":"./tsconfig.base.json","compilerOptions":{"baseUrl":null}}"#,
         );
-        assert!(load_alias_map(&root).is_none());
+        let map = load_alias_map(&root);
+        assert!(map.as_ref().is_some_and(|map| map.paths_key_matches("@/x")));
+        assert!(map.as_ref().and_then(|map| map.resolve("@/x")).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1930,14 +2511,281 @@ mod tests {
     }
 
     #[test]
-    fn returns_none_when_base_url_absent() {
-        let root = temp_dir("no-base-url");
+    fn returns_none_when_neither_base_url_nor_paths_is_set() {
+        let root = temp_dir("no-base-url-no-paths");
         write(
             &root,
             "tsconfig.json",
-            r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+            r#"{"compilerOptions":{"strict":true}}"#,
         );
         assert!(load_alias_map(&root).is_none());
+        // `"paths": null` clears, so nothing is declared either.
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":null}}"#,
+        );
+        assert!(load_alias_map(&root).is_none());
+    }
+
+    fn resolved(map: &TsAliasMap, specifier: &str) -> Option<String> {
+        map.resolve(specifier)
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+    }
+
+    #[test]
+    fn relative_paths_resolve_without_base_url() -> Result<(), String> {
+        // #12760: the create-next-app default. `tsc` anchors the template at
+        // the directory of the config that declares `paths`.
+        for config in ["tsconfig.json", "jsconfig.json"] {
+            let root = temp_dir(&format!("no-base-url-{config}"));
+            write(
+                &root,
+                config,
+                r#"{"compilerOptions":{"paths":{"@/*":["./src/*"],"@owner":["./src/owner.ts"],"@win/*":[".\\src\\*"]}}}"#,
+            );
+            write(&root, "src/owner.ts", "export const owner = 1;\n");
+            // A same-named file at a different anchor must not be chosen.
+            write(&root, "owner.ts", "export const decoy = 1;\n");
+            let map = load_alias_map(&root).ok_or("a no-baseUrl config must load")?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                Some("src/owner.ts"),
+                "{config}"
+            );
+            assert_eq!(
+                resolved(&map, "@owner").as_deref(),
+                Some("src/owner.ts"),
+                "{config}"
+            );
+            // `tsc` reads a backslash-separated target as the same path.
+            assert_eq!(
+                resolved(&map, "@win/owner").as_deref(),
+                Some("src/owner.ts"),
+                "{config}"
+            );
+            assert_eq!(resolved(&map, "@/missing"), None, "{config}");
+            assert!(map.models_config(&root.join(config)));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn non_relative_template_without_base_url_blocks_its_key() -> Result<(), String> {
+        // `tsc` rejects `src/*` here (TS5090). The key still wins selection,
+        // so neither the broader alias nor a workspace package may take it.
+        let root = temp_dir("no-base-url-non-relative");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/lib/*":["src/*"],"@/*":["./fallback/*"],"plain":["src/owner.ts"]}}}"#,
+        );
+        write(&root, "src/owner.ts", "export const owner = 1;\n");
+        write(&root, "fallback/lib/owner.ts", "export const decoy = 1;\n");
+        write(&root, "fallback/other.ts", "export const other = 1;\n");
+        let map = load_alias_map(&root).ok_or("the config must still load")?;
+        assert_eq!(resolved(&map, "@/lib/owner"), None);
+        assert_eq!(resolved(&map, "plain"), None);
+        assert!(map.paths_key_matches("@/lib/owner"));
+        assert_eq!(
+            map.unresolve_cause_for("@/lib/owner"),
+            TsAliasUnresolveCause::CandidateUnresolved
+        );
+        // The relative sibling key is unaffected.
+        assert_eq!(
+            resolved(&map, "@/other").as_deref(),
+            Some("fallback/other.ts")
+        );
+        // The same template is valid once a `baseUrl` anchors it.
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/lib/*":["src/*"]}}}"#,
+        );
+        let map = load_alias_map(&root).ok_or("the baseUrl config must load")?;
+        assert_eq!(
+            resolved(&map, "@/lib/owner").as_deref(),
+            Some("src/owner.ts")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_paths_without_base_url_anchor_at_the_declaring_config() -> Result<(), String> {
+        // Same-directory base, then a base in `config/`: the template is
+        // relative to the file that declares `paths`, not the extending one.
+        let root = temp_dir("no-base-url-inherited");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"./tsconfig.base.json"}"#,
+        );
+        write(
+            &root,
+            "tsconfig.base.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+        );
+        write(&root, "src/owner.ts", "export const owner = 1;\n");
+        write(&root, "config/src/owner.ts", "export const decoy = 1;\n");
+        let map = load_alias_map(&root).ok_or("same-directory inherited paths must load")?;
+        assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+        assert!(map.models_config(&root.join("tsconfig.json")));
+        assert!(map.models_config(&root.join("tsconfig.base.json")));
+
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"./config/tsconfig.base.json"}"#,
+        );
+        write(
+            &root,
+            "config/tsconfig.base.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+        );
+        let map = load_alias_map(&root).ok_or("cross-directory inherited paths must load")?;
+        assert_eq!(
+            resolved(&map, "@/owner").as_deref(),
+            Some("config/src/owner.ts")
+        );
+        // The same-directory base is no longer part of the chain.
+        assert!(!map.models_config(&root.join("tsconfig.base.json")));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn base_url_from_either_side_of_the_chain_still_anchors_paths() -> Result<(), String> {
+        let root = temp_dir("no-base-url-mixed-chain");
+        write(&root, "src/owner.ts", "export const owner = 1;\n");
+        write(&root, "config/src/owner.ts", "export const decoy = 1;\n");
+        // Inherited `baseUrl` (declared in `config/`), own non-relative paths.
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"./config/base.json","compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+        );
+        write(
+            &root,
+            "config/base.json",
+            r#"{"compilerOptions":{"baseUrl":"."}}"#,
+        );
+        let map = load_alias_map(&root).ok_or("inherited baseUrl must load")?;
+        assert_eq!(
+            resolved(&map, "@/owner").as_deref(),
+            Some("config/src/owner.ts")
+        );
+        // Own `baseUrl`, inherited paths: the extending config's anchor wins.
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"./config/base.json","compilerOptions":{"baseUrl":"."}}"#,
+        );
+        write(
+            &root,
+            "config/base.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+        );
+        let map = load_alias_map(&root).ok_or("own baseUrl must load")?;
+        assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+        // An explicit `null` clears the inherited `baseUrl`; the inherited
+        // non-relative template then has no anchor `tsc` accepts.
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"./config/base.json","compilerOptions":{"baseUrl":null}}"#,
+        );
+        write(
+            &root,
+            "config/base.json",
+            r#"{"compilerOptions":{"baseUrl":"..","paths":{"@/*":["src/*"]}}}"#,
+        );
+        let map = load_alias_map(&root).ok_or("cleared baseUrl must still load")?;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn unfollowable_base_is_not_ignored_for_paths_without_base_url() {
+        // The package base could supply the `baseUrl` that anchors these
+        // templates, so own `paths` alone is not self-sufficient.
+        let root = temp_dir("no-base-url-package-base");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"@scope/tsconfig","compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+        );
+        write(&root, "src/owner.ts", "export const owner = 1;\n");
+        assert!(load_alias_map(&root).is_none());
+    }
+
+    #[test]
+    fn a_map_models_only_the_configs_it_was_compiled_from() -> Result<(), String> {
+        let root = temp_dir("modeled-configs");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"./tsconfig.base.json","compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+        );
+        write(
+            &root,
+            "tsconfig.base.json",
+            r#"{"extends":"./tsconfig.options.json","compilerOptions":{"paths":{"old/*":["./old/*"]}}}"#,
+        );
+        write(
+            &root,
+            "tsconfig.options.json",
+            r#"{"compilerOptions":{"strict":true}}"#,
+        );
+        for sibling in ["tsconfig.spec.json", "jsconfig.json"] {
+            write(
+                &root,
+                sibling,
+                r#"{"compilerOptions":{"paths":{"spec/*":["./spec/*"]}}}"#,
+            );
+        }
+        let map = load_alias_map(&root).ok_or("the chain must load")?;
+        assert!(map.models_config(&root.join("tsconfig.json")));
+        assert!(map.models_config(&root.join("./tsconfig.options.json")));
+        assert!(
+            !map.models_config(&root.join("tsconfig.base.json")),
+            "a base whose paths were replaced is not stated by the map"
+        );
+        assert!(!map.models_config(&root.join("tsconfig.spec.json")));
+        assert!(!map.models_config(&root.join("jsconfig.json")));
+        let packages_only = TsAliasMap::workspace_packages_only(&root, Default::default());
+        assert!(!packages_only.models_config(&root.join("tsconfig.json")));
+        // A config between the selected one and the replaced base inherits
+        // the replaced `paths` without declaring any: not modeled either.
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"./tsconfig.mid.json","compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+        );
+        write(
+            &root,
+            "tsconfig.mid.json",
+            r#"{"extends":"./tsconfig.base.json","include":["test"]}"#,
+        );
+        let map = load_alias_map(&root).ok_or("the longer chain must load")?;
+        assert!(map.models_config(&root.join("tsconfig.json")));
+        assert!(map.models_config(&root.join("tsconfig.options.json")));
+        assert!(!map.models_config(&root.join("tsconfig.mid.json")));
+        assert!(!map.models_config(&root.join("tsconfig.base.json")));
+        // Once the selected config inherits those `paths` instead, the
+        // whole chain states the same aliases.
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"extends":"./tsconfig.mid.json"}"#,
+        );
+        let map = load_alias_map(&root).ok_or("the inheriting chain must load")?;
+        assert!(map.models_config(&root.join("tsconfig.mid.json")));
+        assert!(map.models_config(&root.join("tsconfig.base.json")));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 
     #[test]
@@ -1958,19 +2806,483 @@ mod tests {
         Ok(())
     }
 
+    /// A root config whose only alias is `@/*` with `value` as its target
+    /// list, anchored by `baseUrl: "."`.
+    fn fallback_map(root: &Path, value: &str) -> Result<TsAliasMap, String> {
+        write(
+            root,
+            "tsconfig.json",
+            &format!(r#"{{"compilerOptions":{{"baseUrl":".","paths":{{"@/*":{value}}}}}}}"#),
+        );
+        load_alias_map(root).ok_or_else(|| "the fallback config must load".to_string())
+    }
+
+    /// The monorepo idiom `"@acme/*": ["packages/*/src"]` names a directory;
+    /// the compiler loads its `index` file. Pinned for a pattern key and an
+    /// exact key, with a sibling package as the wrong answer.
     #[test]
-    fn multi_entry_value_fails_closed() -> Result<(), String> {
-        let root = temp_dir("multi-entry");
+    fn directory_target_resolves_to_its_index_file() -> Result<(), String> {
+        let root = temp_dir("directory-index");
         write(
             &root,
             "tsconfig.json",
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*","lib/*"]}}}"#,
+            r#"{"compilerOptions":{"baseUrl":".","paths":{
+                "@acme/*":["packages/*/src"],
+                "core":["packages/core/src"]
+            }}}"#,
         );
-        write(&root, "src/owner.ts", "export function owner() {}");
-        // Even if one path would resolve, multi-entry value → None
+        write(&root, "packages/core/src/index.ts", "export {}");
+        write(&root, "packages/ui/src/index.tsx", "export {}");
+        write(&root, "packages/empty/src/other.ts", "export {}");
+
         let map = load_alias_map(&root).ok_or("should parse")?;
-        // The key is retained as a blocker, so resolution returns None
-        assert!(map.resolve("@/owner").is_none());
+        let resolved = |specifier: &str| {
+            map.resolve(specifier)
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+        };
+        assert_eq!(
+            resolved("@acme/core").as_deref(),
+            Some("packages/core/src/index.ts")
+        );
+        assert_eq!(
+            resolved("@acme/ui").as_deref(),
+            Some("packages/ui/src/index.tsx")
+        );
+        assert_eq!(
+            resolved("core").as_deref(),
+            Some("packages/core/src/index.ts")
+        );
+        // A directory with no index file resolves nothing.
+        assert_eq!(resolved("@acme/empty"), None);
+        Ok(())
+    }
+
+    /// Fail-closed neighbors of the directory `index` probe: a file beside
+    /// the directory, two index files, and a directory whose `package.json`
+    /// would pick the entry instead.
+    #[test]
+    fn directory_target_with_a_competing_answer_fails_closed() -> Result<(), String> {
+        let root = temp_dir("directory-index-closed");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"baseUrl":".","paths":{"@acme/*":["packages/*"]}}}"#,
+        );
+        write(&root, "packages/both.ts", "export {}");
+        write(&root, "packages/both/index.ts", "export {}");
+        write(&root, "packages/twice/index.ts", "export {}");
+        write(&root, "packages/twice/index.js", "export {}");
+        write(
+            &root,
+            "packages/manifest/package.json",
+            r#"{"main":"lib.ts"}"#,
+        );
+        write(&root, "packages/manifest/index.ts", "export {}");
+        write(&root, "packages/plain/index.ts", "export {}");
+
+        let map = load_alias_map(&root).ok_or("should parse")?;
+        assert_eq!(map.resolve("@acme/both"), None);
+        assert_eq!(map.resolve("@acme/twice"), None);
+        assert_eq!(map.resolve("@acme/manifest"), None);
+        // The control: the same key resolves a plain directory.
+        assert_eq!(
+            map.resolve("@acme/plain"),
+            Some(PathBuf::from("packages/plain/index.ts"))
+        );
+        Ok(())
+    }
+
+    /// The directory `index` probe follows the effective module resolution,
+    /// and an unfollowed `extends` base that could set it fails closed.
+    #[test]
+    fn directory_target_follows_the_module_resolution() -> Result<(), String> {
+        let resolves = |name: &str, config: &str| -> Result<bool, String> {
+            let root = temp_dir(name);
+            write(&root, "tsconfig.json", config);
+            write(
+                &root,
+                "tsconfig.base.json",
+                r#"{"compilerOptions":{"moduleResolution":"nodenext"}}"#,
+            );
+            write(&root, "packages/core/index.ts", "export {}");
+            let map = load_alias_map(&root).ok_or("should parse")?;
+            Ok(map.resolve("@acme/core").is_some())
+        };
+        let config = |head: &str| {
+            format!(
+                r#"{{{head}"compilerOptions":{{"baseUrl":".","paths":{{"@acme/*":["packages/*"]}}}}}}"#
+            )
+        };
+        assert!(resolves("resolution-default", &config(""))?);
+        assert!(!resolves(
+            "resolution-inherited",
+            &config(r#""extends":"./tsconfig.base.json","#)
+        )?);
+        // A package-name base is not followed; it could set the resolution.
+        assert!(!resolves(
+            "resolution-unfollowed",
+            &config(r#""extends":"@acme/tsconfig","#)
+        )?);
+        let own = r#"{"extends":"@acme/tsconfig","compilerOptions":{"moduleResolution":"node10","baseUrl":".","paths":{"@acme/*":["packages/*"]}}}"#;
+        assert!(resolves("resolution-own", own)?);
+        Ok(())
+    }
+
+    /// The spelling is read from directory listings, so these rows hold on
+    /// a case-insensitive host too, where opening `generated/owner.ts`
+    /// would succeed against `generated/Owner.ts` (#16385).
+    #[test]
+    fn on_disk_spelling_tells_a_case_variant_from_an_absent_path() {
+        let root = temp_dir("disk-spelling");
+        write(&root, "generated/Owner.ts", "export {}");
+        let spelled = |relative: &str| on_disk_spelling(&root, Path::new(relative));
+        assert_eq!(spelled("generated/Owner.ts"), DiskSpelling::Exact);
+        assert_eq!(spelled("./generated/./Owner.ts"), DiskSpelling::Exact);
+        assert_eq!(spelled("generated/owner.ts"), DiskSpelling::CaseVariant);
+        assert_eq!(spelled("Generated/Owner.ts"), DiskSpelling::CaseVariant);
+        assert_eq!(spelled("Generated"), DiskSpelling::CaseVariant);
+        assert_eq!(spelled("generated/other.ts"), DiskSpelling::Absent);
+        assert_eq!(spelled("missing/Owner.ts"), DiskSpelling::Absent);
+        assert_eq!(spelled("../generated/Owner.ts"), DiskSpelling::Unknown);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fallback_array_resolves_the_first_existing_target_in_order() -> Result<(), String> {
+        let root = temp_dir("fallback-order");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        // An unrelated neighbour whose name merely starts with the stem.
+        write(&root, "generated/ownership.ts", "export {}");
+        let map = fallback_map(&root, r#"["generated/*","src/*"]"#)?;
+        assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+        // A missing first directory is also provably absent.
+        let map = fallback_map(&root, r#"["nowhere/deep/*","src/*"]"#)?;
+        assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+        // Once the earlier target exists, `tsc` stops there: the later
+        // same-named file is not what the import names.
+        write(&root, "generated/owner.ts", "export function owner() {}");
+        let map = fallback_map(&root, r#"["generated/*","src/*"]"#)?;
+        assert_eq!(
+            resolved(&map, "@/owner").as_deref(),
+            Some("generated/owner.ts")
+        );
+        // No target exists: unresolved, and the key still owns the import.
+        assert_eq!(resolved(&map, "@/missing"), None);
+        assert!(map.paths_key_matches("@/missing"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_stops_at_an_earlier_target_it_cannot_rule_out() -> Result<(), String> {
+        // Each earlier target is something `tsc` may resolve but this map
+        // does not model. Falling through to `src/owner.ts` would credit a
+        // file the import does not name.
+        for (label, earlier, file) in [
+            ("declaration", "generated/*", Some("generated/owner.d.ts")),
+            (
+                "directory-manifest",
+                "generated/*",
+                Some("generated/owner/package.json"),
+            ),
+            (
+                "other-extension",
+                "generated/*",
+                Some("generated/owner.vue"),
+            ),
+            ("json-module", "generated/*", Some("generated/owner.json")),
+            ("other-case", "generated/*", Some("generated/Owner.ts")),
+            ("other-case-dir", "generated/*", Some("Generated/owner.ts")),
+            ("multi-star", "generated/*/*", None),
+            ("parent-escape", "../generated/*", None),
+            ("absolute", "/generated/*", None),
+        ] {
+            let root = temp_dir(&format!("fallback-unknown-{label}"));
+            write(&root, "src/owner.ts", "export function owner() {}");
+            if let Some(file) = file {
+                write(&root, file, "export {}");
+            }
+            let map = fallback_map(&root, &format!(r#"["{earlier}","src/*"]"#))?;
+            assert_eq!(resolved(&map, "@/owner"), None, "{label}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        // A dotted specifier's declaration file carries the extra extension
+        // in the middle of its name (`allowArbitraryExtensions`).
+        let root = temp_dir("fallback-unknown-arbitrary-extension");
+        write(&root, "src/style.css.ts", "export {}");
+        let map = fallback_map(&root, r#"["generated/*","src/*"]"#)?;
+        assert_eq!(
+            resolved(&map, "@/style.css").as_deref(),
+            Some("src/style.css.ts")
+        );
+        write(&root, "generated/style.d.css.ts", "export {}");
+        assert_eq!(resolved(&map, "@/style.css"), None);
+        let _ = std::fs::remove_dir_all(&root);
+        // Two routed files at the earlier target are ambiguous, not absent.
+        let root = temp_dir("fallback-unknown-ambiguous");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        write(&root, "generated/owner.ts", "export {}");
+        write(&root, "generated/owner.js", "export {}");
+        let map = fallback_map(&root, r#"["generated/*","src/*"]"#)?;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        // An empty list has no target at all.
+        let map = fallback_map(&root, "[]")?;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        assert!(map.paths_key_matches("@/owner"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A target written with an extension loads only what the compiler
+    /// substitutes for that extension. `generated/owner.ts` is not what
+    /// `generated/*.mjs` names, so the compiler moves on to `src/*`.
+    #[test]
+    fn explicit_extension_target_takes_only_compatible_files() -> Result<(), String> {
+        for (target, file, takes) in [
+            ("generated/*.mjs", "generated/owner.ts", false),
+            ("generated/*.mjs", "generated/owner.mts", true),
+            ("generated/*.mjs", "generated/owner.mjs", true),
+            ("generated/*.cjs", "generated/owner.cts", true),
+            ("generated/*.cjs", "generated/owner.mts", false),
+            ("generated/*.js", "generated/owner.tsx", true),
+            ("generated/*.js", "generated/owner.mts", false),
+            ("generated/*.jsx", "generated/owner.tsx", true),
+            ("generated/*.jsx", "generated/owner.ts", false),
+            ("generated/*.ts", "generated/owner.ts", true),
+            ("generated/*.ts", "generated/owner.tsx", false),
+            ("generated/*.mts", "generated/owner.mjs", false),
+        ] {
+            let root = temp_dir("fallback-explicit-extension");
+            write(&root, "src/owner.ts", "export function owner() {}");
+            write(&root, file, "export function owner() {}");
+            let map = fallback_map(&root, &format!(r#"["{target}","src/*"]"#))?;
+            // An incompatible same-stem file is not provably absent either:
+            // the walk stops rather than crediting `src/owner.ts`.
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                takes.then_some(file),
+                "{target} beside {file}"
+            );
+            // Alone, the incompatible file is simply not the target.
+            let map = fallback_map(&root, &format!(r#"["{target}"]"#))?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                takes.then_some(file),
+                "single {target} beside {file}"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        Ok(())
+    }
+
+    /// Under `node16`/`nodenext` an ES-module importer does not
+    /// extension-search `generated/owner`; a CommonJS importer does. The
+    /// importer's format is not modeled, so an extensionless match that has
+    /// a later target stays unresolved.
+    #[test]
+    fn extensionless_match_with_a_later_target_waits_on_a_known_resolution() -> Result<(), String> {
+        for (options, credited) in [
+            (r#""moduleResolution":"bundler","#, true),
+            (r#""moduleResolution":"node10","#, true),
+            (r#""module":"commonjs","#, true),
+            ("", true),
+            (r#""moduleResolution":"NodeNext","#, false),
+            (r#""moduleResolution":"node16","#, false),
+            (r#""module":"nodenext","#, false),
+            (r#""module":"node18","#, false),
+            (r#""moduleResolution":"somethingnew","#, false),
+        ] {
+            let root = temp_dir("fallback-esm-mode");
+            write(&root, "generated/owner.ts", "export function owner() {}");
+            write(&root, "src/owner.ts", "export function owner() {}");
+            let config = |targets: &str| {
+                format!(
+                    r#"{{"compilerOptions":{{{options}"baseUrl":".","paths":{{"@/*":{targets}}}}}}}"#
+                )
+            };
+            write(
+                &root,
+                "tsconfig.json",
+                &config(r#"["generated/*","src/*.js"]"#),
+            );
+            let map = load_alias_map(&root).ok_or("the config must load")?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                credited.then_some("generated/owner.ts"),
+                "{options}"
+            );
+            // A target written with an extension resolves in both formats.
+            write(
+                &root,
+                "tsconfig.json",
+                &config(r#"["generated/*.js","src/*.js"]"#),
+            );
+            let map = load_alias_map(&root).ok_or("the config must load")?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                Some("generated/owner.ts"),
+                "explicit {options}"
+            );
+            // So does the last target: no later one could be the answer.
+            write(&root, "tsconfig.json", &config(r#"["src/*"]"#));
+            let map = load_alias_map(&root).ok_or("the config must load")?;
+            assert_eq!(
+                resolved(&map, "@/owner").as_deref(),
+                Some("src/owner.ts"),
+                "single {options}"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        Ok(())
+    }
+
+    /// `tsc` normalizes `\` to `/` after substitution, so a captured `a\b`
+    /// names `generated/a/b` on every host. Reading it as one file name
+    /// would rule the first target out and credit the later one.
+    #[test]
+    fn backslash_in_a_fallback_substitution_is_a_separator() -> Result<(), String> {
+        let root = temp_dir("fallback-backslash");
+        write(&root, "generated/a/b.ts", "export function b() {}");
+        write(&root, "src/b.ts", "export function b() {}");
+        let map = fallback_map(&root, r#"["generated/*","src/b"]"#)?;
+        assert_eq!(
+            resolved(&map, r"@/a\b").as_deref(),
+            Some("generated/a/b.ts")
+        );
+        let map = fallback_map(&root, r#"["generated\\a\\*","src/*"]"#)?;
+        assert_eq!(resolved(&map, "@/b").as_deref(), Some("generated/a/b.ts"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A candidate listed only in another letter case is a file a
+    /// case-insensitive host opens first. It must not be skipped in favour
+    /// of a lower-priority extension or a later target.
+    #[test]
+    fn case_variant_candidate_keeps_the_target_unresolved() -> Result<(), String> {
+        let root = temp_dir("fallback-case-competitor");
+        write(&root, "generated/Owner.ts", "export function owner() {}");
+        write(&root, "generated/owner.js", "export function owner() {}");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        for targets in [r#"["generated/*"]"#, r#"["generated/*","src/*"]"#] {
+            let map = fallback_map(&root, targets)?;
+            assert_eq!(resolved(&map, "@/owner"), None, "{targets}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        // A directory in another letter case, a directory-index candidate.
+        let root = temp_dir("fallback-case-directory");
+        write(&root, "generated/Owner/index.ts", "export {}");
+        write(&root, "generated/owner.js", "export function owner() {}");
+        let map = fallback_map(&root, r#"["generated/*"]"#)?;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        let _ = std::fs::remove_dir_all(&root);
+        // The target's directory exists only in another letter case and
+        // holds nothing for the import: a case-insensitive host lists it and
+        // a case-sensitive one reports it missing. Neither may fall through.
+        let root = temp_dir("fallback-case-empty-directory");
+        write(&root, "Generated/unrelated.ts", "export {}");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        let map = fallback_map(&root, r#"["generated/*","src/*"]"#)?;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// The fallback answer depends on files the workspace index never
+    /// lists. Creating one at an earlier target must move the cache digest,
+    /// or cached facts would keep crediting the later target.
+    #[test]
+    fn cache_digest_follows_the_listings_a_fallback_walk_reads() -> Result<(), String> {
+        let root = temp_dir("fallback-digest");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        write(&root, "src/deep/owner.ts", "export function owner() {}");
+        write(&root, "unrelated/other.ts", "export {}");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"baseUrl":".","paths":{
+                "@/*":["generated/*","src/*"],
+                "owner":["exact/owner","src/owner"],
+                "plain/*":["src/*"]}}}"#,
+        );
+        let digest = || -> Result<(u64, u64), String> {
+            Ok(load_alias_map(&root)
+                .ok_or("the config must load")?
+                .cache_digest())
+        };
+        let cold = digest()?;
+        assert_eq!(cold, digest()?, "an unchanged tree keeps its digest");
+        // Outside every earlier target: not read by any walk.
+        write(&root, "unrelated/more.generated.ts", "export {}");
+        write(&root, "src/more.generated.ts", "export {}");
+        assert_eq!(cold, digest()?);
+        let mut seen = vec![cold];
+        for file in [
+            "generated/owner.generated.ts",
+            "generated/deep/owner.d.ts",
+            "exact/owner.generated.ts",
+            "exact/owner/index.d.ts",
+        ] {
+            write(&root, file, "export {}");
+            let next = digest()?;
+            assert!(!seen.contains(&next), "{file} must move the digest");
+            seen.push(next);
+        }
+        std::fs::remove_file(root.join("generated/owner.generated.ts"))
+            .map_err(|err| err.to_string())?;
+        assert!(!seen.contains(&digest()?), "a removal moves it too");
+        // A nested config's fallback listings reach the root digest through
+        // the nested fingerprint.
+        write(
+            &root,
+            "pkg/tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["./generated/*","./src/*"]}}}"#,
+        );
+        write(&root, "pkg/src/owner.ts", "export {}");
+        let files = [PathBuf::from("pkg/src/owner.ts")];
+        let before = nested_configs_fingerprint(&root, &files);
+        write(&root, "pkg/generated/owner.generated.ts", "export {}");
+        assert_ne!(before, nested_configs_fingerprint(&root, &files));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// Past the entry budget the listings are not fingerprinted, so every
+    /// fallback list stays unresolved while single targets are unaffected.
+    #[test]
+    fn oversized_fallback_listing_withholds_fallback_lists() -> Result<(), String> {
+        let root = temp_dir("fallback-budget");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["generated/*","src/*"],"one/*":["src/*"]}}}"#,
+        );
+        let mut map = load_alias_map(&root).ok_or("the config must load")?;
+        assert!(!map.fallback_withheld);
+        assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+        map.fallback_withheld = true;
+        assert_eq!(resolved(&map, "@/owner"), None);
+        assert_eq!(resolved(&map, "one/owner").as_deref(), Some("src/owner.ts"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn literal_key_fallback_and_no_base_url_follow_the_same_walk() -> Result<(), String> {
+        let root = temp_dir("fallback-literal");
+        write(&root, "src/owner.ts", "export function owner() {}");
+        write(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"owner":["./generated/owner.ts","./src/owner.ts"],"bad":["generated/owner.ts","./src/owner.ts"]}}}"#,
+        );
+        let map = load_alias_map(&root).ok_or("the no-baseUrl config must load")?;
+        assert_eq!(resolved(&map, "owner").as_deref(), Some("src/owner.ts"));
+        // Without `baseUrl`, `tsc` rejects the non-relative first target
+        // (TS5090); the walk ends there instead of skipping it.
+        assert_eq!(resolved(&map, "bad"), None);
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 

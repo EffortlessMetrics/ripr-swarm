@@ -92,6 +92,14 @@ artifact bytes after replacing the one `content_sha256` value with the fixed
 zero digest placeholder. The producer emits the resulting digest in the final
 artifact. This rule is stable, bounded-memory, and detects later byte changes.
 
+A rewrite of the artifact's line ends to CRLF is such a byte change and is
+refused like any other. When restoring LF line ends reproduces the declared
+commitment, the `agent verify` refusal says the line ends are the only
+difference and names how to regenerate the file with ripr's bytes kept;
+`agent receipt --verify-json` does the same for a verify document that is
+canonical once its line ends are restored. A document changed in any other way
+gets the plain refusal (#16530).
+
 `ripr agent verify` accepts only repo-exposure artifacts with this envelope. It
 rejects missing or unsupported identity, root mismatch, invalid HEAD,
 malformed or duplicate commitments, content mismatch, and incomparable base or
@@ -224,7 +232,14 @@ after movement succeeds but discloses `historical_noncurrent`.
   use explicit owned roots.
   Ordinary archive entries must match committed blobs; only Cargo's original
   manifest, normalized manifest, lock and VCS metadata have explicit generated
-  rules. Archive and installed executable bytes are revalidated before
+  rules. When the committed `crates/ripr/src` holds inline `#[cfg(test)]`
+  modules, the producer packages a publish stage of the admitted commit
+  (#14198, a temporary uploadability bridge) together with its path
+  dependencies, and an entry under `crates/ripr/src` may instead be exactly the
+  inline-test strip of its committed blob. Such an archive is accepted only
+  with all of: a dirty Cargo VCS record, the `.ripr-publish-stage` marker
+  naming the admitted commit, at least one stripped entry and no strippable
+  entry left unstripped; any other difference is refused (#15204). Archive and installed executable bytes are revalidated before
   consumption by installed doctor and the authentic chain. Controller-owned
   reports disclose `qualification_mode`, custody and the exclusive evidence
   root. Without the group, the command remains unqualified legacy smoke;
