@@ -328,7 +328,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    bound from an expression that does one of these. A name with any other
    binding in the test body is not tied, so `label = "old text"` followed by
    `assert label == "old text"` pins nothing, and neither does a fixture
-   parameter or another function's result. The `match=` /
+   parameter or another function's result. A name may read itself
+   (`message = message.strip()`) once another binding ties it. A tuple or
+   list target takes a tuple or list value element by element; any other
+   unpacking, a loop target, an import alias and a `:=` target bind
+   opaquely and tie nothing. The `match=` /
    `assertRaisesRegex` pattern is tied to the caught error by its form.
    Otherwise the change is `weakly_exposed`
    with missing discriminator `class attribute <name> text "<new text>"`;

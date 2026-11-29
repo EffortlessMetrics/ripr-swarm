@@ -6997,6 +6997,55 @@ fn class_attribute_text_literal_pins_only_through_a_tied_operand() -> Result<(),
             format!("{raises}assert {fragment} in str(exc.value)"),
             None,
         ),
+        (
+            "normalized_in_place",
+            format!(
+                "{raises}message = str(exc.value)\n    message = message.strip()\n    assert message == {text}"
+            ),
+            None,
+        ),
+        (
+            "unpacked_from_the_attribute",
+            format!(
+                "{raises}actual, count = Length.message_max, 1\n    assert actual == \"Longer than maximum length {{max}}.\""
+            ),
+            None,
+        ),
+        // Unpacked beside the attribute, a self-reading literal, a loop or
+        // walrus rebinding and an unpacked call result are not tied.
+        (
+            "unpacked_beside_the_attribute",
+            format!(
+                "{raises}actual, label = Length.message_max, {text}\n    assert label == {text}"
+            ),
+            Some("label"),
+        ),
+        (
+            "literal_normalized_in_place",
+            format!(
+                "{raises}label = {text}\n    label = label.strip()\n    assert label == {text}"
+            ),
+            Some("label"),
+        ),
+        (
+            "loop_target_shadows_the_error_text",
+            format!(
+                "{raises}message = str(exc.value)\n    for message in [{text}]:\n        assert message == {text}"
+            ),
+            Some("message"),
+        ),
+        (
+            "walrus_rebinds_the_error_text",
+            format!(
+                "{raises}message = str(exc.value)\n    print(message := {text})\n    assert message == {text}"
+            ),
+            Some("message"),
+        ),
+        (
+            "unpacked_call_result",
+            format!("{raises}label, kind = pair(Length)\n    assert label == {text}"),
+            Some("label"),
+        ),
         // Not tied: a literal local, another function's result, a name
         // rebound away from the error, and membership in an unrelated text.
         (

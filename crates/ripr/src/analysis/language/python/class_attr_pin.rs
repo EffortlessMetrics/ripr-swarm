@@ -253,36 +253,53 @@ impl<'a> OperandTies<'a> {
         else {
             return ties;
         };
-        // `(name, Some(value))` binds from an expression; `(name, None)` binds
-        // the caught error.
-        let mut bindings: Vec<(String, Option<Expr>)> = Vec::new();
+        let mut bindings: Vec<(String, Binding<'_>)> = Vec::new();
         super::module_constants::visit_statements(&module.body, &mut |statement| match statement {
             Stmt::Assign(assign) => {
                 for target in &assign.targets {
-                    bind_targets(target, Some(assign.value.as_ref()), &mut bindings);
+                    bind_targets(target, Binding::Value(&assign.value), &mut bindings);
                 }
             }
             Stmt::AnnAssign(assign) => {
                 if let Some(value) = assign.value.as_deref() {
-                    bind_targets(&assign.target, Some(value), &mut bindings);
+                    bind_targets(&assign.target, Binding::Value(value), &mut bindings);
                 }
             }
             Stmt::With(with) => bind_with_items(&with.items, &mut bindings),
             Stmt::AsyncWith(with) => bind_with_items(&with.items, &mut bindings),
+            // A loop target, an import alias and a walrus target rebind a
+            // name from a value this scan does not follow.
+            Stmt::For(statement) => bind_targets(&statement.target, Binding::Opaque, &mut bindings),
+            Stmt::AsyncFor(statement) => {
+                bind_targets(&statement.target, Binding::Opaque, &mut bindings)
+            }
+            Stmt::Import(import) => bind_aliases(&import.names, &mut bindings),
+            Stmt::ImportFrom(import) => bind_aliases(&import.names, &mut bindings),
             Stmt::Try(statement) => bind_handlers(&statement.handlers, &mut bindings),
             Stmt::TryStar(statement) => bind_handlers(&statement.handlers, &mut bindings),
             _ => {}
         });
+        super::module_constants::visit_exprs_in_statements(&module.body, &mut |expr| {
+            if let Expr::NamedExpr(named) = expr {
+                bind_targets(&named.target, Binding::Opaque, &mut bindings);
+            }
+        });
         // Grow to a fixed point: each round admits the names whose every
-        // binding is tied through the names admitted so far.
+        // binding is tied through the names admitted so far. A name may read
+        // itself (`message = message.strip()`), but one of its bindings must
+        // be tied without it, so a cycle with no tied source admits nothing.
         loop {
-            let mut next = std::collections::BTreeSet::new();
+            let mut next = ties.names.clone();
             for (name, _) in &bindings {
-                let tied = bindings
-                    .iter()
-                    .filter(|(bound, _)| bound == name)
-                    .all(|(_, value)| value.as_ref().is_none_or(|value| ties.expr_is_tied(value)));
-                if tied {
+                if next.contains(name) {
+                    continue;
+                }
+                let own = || bindings.iter().filter(|(bound, _)| bound == name);
+                let grounded = own().any(|(_, binding)| ties.binding_is_tied(binding));
+                ties.names.insert(name.clone());
+                let closed = own().all(|(_, binding)| ties.binding_is_tied(binding));
+                ties.names.remove(name);
+                if grounded && closed {
                     next.insert(name.clone());
                 }
             }
@@ -290,6 +307,14 @@ impl<'a> OperandTies<'a> {
                 return ties;
             }
             ties.names = next;
+        }
+    }
+
+    fn binding_is_tied(&self, binding: &Binding<'_>) -> bool {
+        match binding {
+            Binding::Caught => true,
+            Binding::Opaque => false,
+            Binding::Value(value) => self.expr_is_tied(value),
         }
     }
 
@@ -310,28 +335,58 @@ impl<'a> OperandTies<'a> {
     }
 }
 
-/// Every plain name `target` binds, each from `value`.
-fn bind_targets(target: &Expr, value: Option<&Expr>, out: &mut Vec<(String, Option<Expr>)>) {
-    match target {
-        Expr::Name(name) => out.push((name.id.to_string(), value.cloned())),
-        Expr::Tuple(tuple) => {
-            for element in &tuple.elts {
-                bind_targets(element, value, out);
+/// What one binding of a test-local name reads.
+#[derive(Clone, Copy)]
+enum Binding<'a> {
+    /// The error a `raises` block or an `except` clause catches.
+    Caught,
+    /// An expression of the test body.
+    Value(&'a Expr),
+    /// An element of an unpacked value that cannot be told apart.
+    Opaque,
+}
+
+/// Every plain name `target` binds. A tuple or list target takes a tuple or
+/// list value element by element, so `actual, label = C.text, "x"` ties
+/// `actual` only; any other unpacking binds opaquely.
+fn bind_targets<'a>(target: &Expr, binding: Binding<'a>, out: &mut Vec<(String, Binding<'a>)>) {
+    let elements = match target {
+        Expr::Name(name) => return out.push((name.id.to_string(), binding)),
+        Expr::Tuple(tuple) => &tuple.elts,
+        Expr::List(list) => &list.elts,
+        Expr::Starred(starred) => return bind_targets(&starred.value, Binding::Opaque, out),
+        _ => return,
+    };
+    let values = match binding {
+        Binding::Value(Expr::Tuple(tuple)) => Some(&tuple.elts),
+        Binding::Value(Expr::List(list)) => Some(&list.elts),
+        _ => None,
+    };
+    let starred = |elements: &[Expr]| {
+        elements
+            .iter()
+            .any(|element| matches!(element, Expr::Starred(_)))
+    };
+    match values {
+        Some(values)
+            if values.len() == elements.len() && !starred(elements) && !starred(values) =>
+        {
+            for (element, value) in elements.iter().zip(values) {
+                bind_targets(element, Binding::Value(value), out);
             }
         }
-        Expr::List(list) => {
-            for element in &list.elts {
-                bind_targets(element, value, out);
+        _ => {
+            // The caught error unpacks to nothing readable either.
+            for element in elements {
+                bind_targets(element, Binding::Opaque, out);
             }
         }
-        Expr::Starred(starred) => bind_targets(&starred.value, value, out),
-        _ => {}
     }
 }
 
 /// `with pytest.raises(E) as exc` and `with self.assertRaises(E) as cm` bind
 /// the caught error; any other `with ... as name` binds from its context.
-fn bind_with_items(items: &[ast::WithItem], out: &mut Vec<(String, Option<Expr>)>) {
+fn bind_with_items<'a>(items: &'a [ast::WithItem], out: &mut Vec<(String, Binding<'a>)>) {
     for item in items {
         let Some(target) = item.optional_vars.as_deref() else {
             continue;
@@ -345,14 +400,28 @@ fn bind_with_items(items: &[ast::WithItem], out: &mut Vec<(String, Option<Expr>)
                 )
             })
         );
-        bind_targets(target, (!catches).then_some(&item.context_expr), out);
+        let binding = if catches {
+            Binding::Caught
+        } else {
+            Binding::Value(&item.context_expr)
+        };
+        bind_targets(target, binding, out);
     }
 }
 
-fn bind_handlers(handlers: &[ast::ExceptHandler], out: &mut Vec<(String, Option<Expr>)>) {
+fn bind_aliases(names: &[ast::Alias], out: &mut Vec<(String, Binding<'_>)>) {
+    for alias in names {
+        let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+        // `import a.b` binds `a`.
+        let bound = bound.split('.').next().unwrap_or_default();
+        out.push((bound.to_string(), Binding::Opaque));
+    }
+}
+
+fn bind_handlers(handlers: &[ast::ExceptHandler], out: &mut Vec<(String, Binding<'_>)>) {
     for ast::ExceptHandler::ExceptHandler(handler) in handlers {
         if let Some(name) = &handler.name {
-            out.push((name.to_string(), None));
+            out.push((name.to_string(), Binding::Caught));
         }
     }
 }
