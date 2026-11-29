@@ -72,13 +72,20 @@ evidence without contradictory state text or later prose containing the word
 field) and pending final-review evidence in the PR body or a Conversation
 comment, linking it from the source attestation. See [CI source-review semantics](../../../docs/CI.md#merge-queue-request-cutover).
 
-The installed consumer selects the latest native review per login: a later
-same-account `COMMENT`, including a source-only follow-up marked
+The installed consumer selects the latest substantive native review per login:
+a later same-account `COMMENT`, including a source-only follow-up marked
 `REVIEW_INCOMPLETE`, can replace the earlier positive attestation and refuse
-qualification. Use Conversation comments for additional evidence that does not
-change the source judgment. If source readiness actually changes, publish that
-negative judgment promptly and repair/review the affected dimensions before
-restoring it; do not preserve a positive marker over a material finding.
+qualification. Positive-intent narrative does the same when it is substantive
+and is not an accepted first-line carrier: prose such as `FINAL REVIEW:
+READY TO ENQUEUE` or `Verdict: REVIEW_READY` is not admission evidence. Empty
+or recognized chatter and a malformed-marker body scored neutral add no
+statement; other substantive bodies supersede fail-closed. Use Conversation
+comments for additional evidence that does not change the source judgment, or
+post a fresh plain marker after the evidence. If source readiness actually
+changes, publish that negative judgment promptly with a valid exit such as
+`REPAIR_REQUIRED` (not an invented state such as `REVIEW_HELD`) and
+repair/review the affected dimensions before restoring it; do not preserve a
+positive marker over a material finding.
 These are instructions for the installed marker-based consumer, not completion
 of #8157's remaining structured-record contract.
 

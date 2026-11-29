@@ -303,10 +303,15 @@ and it parses review bodies
   record in prose without those tokens, with any structured record in a
   Conversation comment.
 - Every agent session posts as the same login, and admission reads the latest
-  review per login. A later refusing review supersedes an earlier admitting one
-  on the same head, so a well-meant follow-up record can break an admissible PR.
-  Post follow-up evidence as a Conversation comment, or post a plain marker
-  review after it.
+  substantive review per login. A later substantive review supersedes an
+  earlier admitting one on the same head even when it is positive-intent
+  narrative such as `FINAL REVIEW: READY TO ENQUEUE` or `Verdict:
+  REVIEW_READY`: neither is an accepted first-line carrier. Empty or
+  recognized chatter and a malformed-marker body scored neutral add no
+  statement; any other substantive body does, fail-closed. Post follow-up
+  evidence as a Conversation comment, or post a plain marker review after it.
+  When readiness is withdrawn, use a valid negative `review-pr` exit such as
+  `REPAIR_REQUIRED`; do not invent markers such as `REVIEW_HELD`.
 
 `.github/actions/pr-candidate-admission/review_disposition.py` is the authority
 for this, with its cases in
