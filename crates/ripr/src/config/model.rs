@@ -503,6 +503,11 @@ pub struct LanguagesConfig {
     pub rust: RustLanguageConfig,
     pub python: PythonLanguageConfig,
     pub typescript: TypescriptLanguageConfig,
+    /// Languages an inherited `ripr.toml` enables that this binary was built
+    /// without (#16130). They are not in `enabled`; the diff pipeline names
+    /// their changed files in a `language_adapter_unavailable` limitation so
+    /// the run does not read as complete over them.
+    pub(crate) uncompiled_configured: Vec<LanguageId>,
 }
 
 impl Default for LanguagesConfig {
@@ -512,6 +517,7 @@ impl Default for LanguagesConfig {
             rust: RustLanguageConfig::default(),
             python: PythonLanguageConfig::default(),
             typescript: TypescriptLanguageConfig::default(),
+            uncompiled_configured: Vec::new(),
         }
     }
 }
@@ -994,6 +1000,9 @@ impl RiprConfig {
         let SuppressionsConfig { path: _ } = suppressions;
         let LanguagesConfig {
             enabled,
+            // A function of the `enabled` text, which the identity carries,
+            // and of the binary's compiled features.
+            uncompiled_configured: _,
             rust:
                 RustLanguageConfig {
                     generated_file_patterns,

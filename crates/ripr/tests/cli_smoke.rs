@@ -1039,14 +1039,17 @@ fn normalize_newlines(value: &str) -> String {
 /// `run_ripr_in_workspace`. Project that machine prefix to `<cwd>/` before
 /// comparing so the fixture pins the anchored shape, never a machine
 /// directory (same placeholder rule as the lib-test projections).
-fn assert_anchored_stdout_matches_fixture(
+/// Compare `output`'s stdout with a checked-in golden, projecting the run's
+/// working directory `anchor` (an isolated fixture copy) to `<cwd>/`.
+fn assert_anchored_stdout_matches_fixture_at(
     output: &Output,
     fixture_path: &str,
+    anchor: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     assert_success(output);
     let expected = std::fs::read_to_string(workspace_root().join(fixture_path))?;
     let actual = String::from_utf8(output.stdout.clone())?;
-    let prefix = format!("{}/", workspace_root().to_string_lossy().replace('\\', "/"));
+    let prefix = format!("{}/", anchor.to_string_lossy().replace('\\', "/"));
     assert_eq!(
         normalize_newlines(&actual).replace(&prefix, "<cwd>/"),
         normalize_newlines(&expected),
@@ -8724,27 +8727,47 @@ fn editor_agent_loop_fixture_outputs_match_expected() -> Result<(), Box<dyn std:
     let base = "fixtures/boundary_gap/expected/editor-agent-loop";
     let seam_id = "67fc764ba37d77bd";
 
-    let packet = run_ripr_in_workspace(&[
-        "agent",
-        "packet",
-        "--root",
-        "fixtures/boundary_gap/input",
-        "--seam-id",
-        seam_id,
-        "--json",
-    ])?;
-    assert_anchored_stdout_matches_fixture(&packet, &format!("{base}/agent-packet.json"))?;
+    // #16130: the fixture root runs in an isolated copy, so the checkout's
+    // own `ripr.toml` does not become the fixture's loaded config.
+    let isolated = isolated_fixture_workspace("editor-agent-loop", "fixtures/boundary_gap")?;
+    let bin = env!("CARGO_BIN_EXE_ripr");
+    let packet = run_command(
+        bin,
+        Some(isolated.path()),
+        &[
+            "agent",
+            "packet",
+            "--root",
+            "fixtures/boundary_gap/input",
+            "--seam-id",
+            seam_id,
+            "--json",
+        ],
+    )?;
+    assert_anchored_stdout_matches_fixture_at(
+        &packet,
+        &format!("{base}/agent-packet.json"),
+        isolated.path(),
+    )?;
 
-    let brief = run_ripr_in_workspace(&[
-        "agent",
-        "brief",
-        "--root",
-        "fixtures/boundary_gap/input",
-        "--seam-id",
-        seam_id,
-        "--json",
-    ])?;
-    assert_anchored_stdout_matches_fixture(&brief, &format!("{base}/agent-brief.json"))?;
+    let brief = run_command(
+        bin,
+        Some(isolated.path()),
+        &[
+            "agent",
+            "brief",
+            "--root",
+            "fixtures/boundary_gap/input",
+            "--seam-id",
+            seam_id,
+            "--json",
+        ],
+    )?;
+    assert_anchored_stdout_matches_fixture_at(
+        &brief,
+        &format!("{base}/agent-brief.json"),
+        isolated.path(),
+    )?;
 
     let artifact_dir = workspace_root().join("target/ripr/test-agent-verify");
     std::fs::create_dir_all(&artifact_dir)?;
@@ -8833,13 +8856,30 @@ fn editor_agent_loop_fixture_outputs_match_expected() -> Result<(), Box<dyn std:
     let expected_receipt =
         std::fs::read_to_string(workspace_root().join(base).join("agent-receipt.json"))?;
     let actual_receipt = std::fs::read_to_string(&receipt_path)?;
-    let actual_receipt_value: serde_json::Value = serde_json::from_str(&actual_receipt)?;
+    let mut actual_receipt_value: serde_json::Value = serde_json::from_str(&actual_receipt)?;
     assert_eq!(actual_receipt_value["status"], "advisory");
     assert_eq!(actual_receipt_value["analysis_outcome_status"], "complete");
     assert_eq!(
         actual_receipt_value["analysis_outcome"]["analysis_complete"],
         true
     );
+    // #16130: the receipt runs at the checkout root, which loads ripr's own
+    // `ripr.toml`. It must bind the same config the check run loaded; the
+    // golden holds the shape without that repository-specific identity.
+    let check_value: serde_json::Value = serde_json::from_slice(&analysis_outcome.stdout)?;
+    let loaded = check_value["analysis_outcome"]["outcome"]["identity"]["config_identity"].clone();
+    assert!(
+        loaded
+            .as_str()
+            .is_some_and(|identity| identity.starts_with("fnv1a64:")),
+        "the checkout root must load its ripr.toml: {loaded}"
+    );
+    assert_eq!(
+        actual_receipt_value["provenance"]["config_fingerprint"], loaded,
+        "the receipt must bind the config the check run loaded"
+    );
+    actual_receipt_value["provenance"]["config_fingerprint"] = serde_json::Value::Null;
+    let actual_receipt = serde_json::to_string_pretty(&actual_receipt_value)?;
     assert_eq!(
         normalize_agent_receipt_fixture(&actual_receipt)?,
         normalize_agent_receipt_fixture(&expected_receipt)?,

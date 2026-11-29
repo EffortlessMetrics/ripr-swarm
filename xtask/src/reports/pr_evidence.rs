@@ -3198,11 +3198,18 @@ mod tests {
         let _cwd_guard = crate::acquire_test_cwd_read_guard();
         let policy = fs::read_to_string(repo_root()?.join("ripr.toml"))
             .map_err(|error| format!("read repository language policy ripr.toml: {error}"))?;
-        // Cargo runs xtask unit tests from the package directory, so build
-        // through the fixture owner and resolve the binary the way the
-        // production PR producer does.
-        crate::reports::fixtures::ripr_fixture_binary()?;
-        let binary = built_ripr_binary_path(&repo_root()?)?.display().to_string();
+        // Use the binary the fixture owner built, which is the private
+        // default-feature build when RIPR_FIXTURE_BINARY_ISOLATE is set. Its
+        // default path is relative to the workspace root, and Cargo runs xtask
+        // unit tests from the package directory.
+        let binary = PathBuf::from(crate::reports::fixtures::ripr_fixture_binary()?);
+        let binary = if binary.is_relative() {
+            repo_root()?.join(binary)
+        } else {
+            binary
+        }
+        .display()
+        .to_string();
         let repo = temp_repo("ripr-pr-repository-language-policy")?;
         let result = (|| {
             run_git(&repo, &["init", "-q"])?;
