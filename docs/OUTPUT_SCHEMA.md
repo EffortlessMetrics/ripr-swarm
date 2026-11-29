@@ -3043,6 +3043,10 @@ The evidence-first fields are additive in schema `0.2`:
   candidate path; in a renamed file `base_line` counts lines in the base
   revision at its old path, which the report does not carry. Example:
   `"base_line": 15, "source_currentness": "base_deleted"`.
+  The detail surfaces print the same value: the `source:` line of
+  `--format human-full`, LSP hover and the agent format's `stop=` reason end
+  with `(old line N)`, and the MCP gap document carries `base_line` beside
+  its `location` ([MCP brief](interop/mcp.md)).
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
   only when its source is on disk under the root after resolving symlinks

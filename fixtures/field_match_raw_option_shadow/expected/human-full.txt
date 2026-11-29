@@ -67,7 +67,7 @@ Finding 2: NOTE ./src/lib.rs:6
 Changed
   before: None => 0,
   expr:   None => 0,
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 6)
 Change type
   a match arm changed
   family: match_arm
@@ -96,7 +96,7 @@ Finding 3: NOTE ./src/lib.rs:6
 Changed
   before: None => 0,
   expr:   None => 0,
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 6)
 Change type
   a returned value changed
   family: return_value

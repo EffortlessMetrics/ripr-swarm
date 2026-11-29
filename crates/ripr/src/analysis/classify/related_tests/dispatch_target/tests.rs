@@ -446,13 +446,20 @@ fn a_restricted_earlier_step_twin_keeps_the_relation() -> Result<(), String> {
 /// associated function of that name, which could return a borrow.
 #[test]
 fn a_workspace_trait_providing_the_constructor_keeps_the_relation() -> Result<(), String> {
-    let body = "assert_eq!(Square::default().area(), 9);";
     let provided = format!(
         "{}pub trait Make {{\n    fn default() -> &'static Square {{ &Square(3) }}\n}}\nimpl Make for Square {{}}\n",
         by_value_twin()
     );
-    assert!(direct(&provided, TRAIT_AREA, body)?);
-    assert!(!direct(&by_value_twin(), TRAIT_AREA, body)?);
+    for body in [
+        "assert_eq!(Square::default().area(), 9);",
+        "let s = Square::default(); assert_eq!(s.area(), 9);",
+    ] {
+        assert!(direct(&provided, TRAIT_AREA, body)?, "provided: {body}");
+        assert!(
+            !direct(&by_value_twin(), TRAIT_AREA, body)?,
+            "standard: {body}"
+        );
+    }
     Ok(())
 }
 

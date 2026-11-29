@@ -19,7 +19,7 @@ NOTE ./src/sensors/ripr_limits.rs:137
 Changed
   before: .or_insert_with(BTreeSet::new)
   expr:   .or_insert_with(BTreeSet::new)
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 137)
 
 Change type
   a line that makes a call changed
