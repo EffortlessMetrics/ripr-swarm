@@ -542,20 +542,45 @@ fn return_value_sink(
     owner_fn: Option<&FunctionSummary>,
     owner: Option<SymbolId>,
 ) -> FlowSinkFact {
+    return_value_reading(probe, owner_fn, owner).0
+}
+
+/// #13037 review: whether the return sink of `probe` is the bare-name tail
+/// reading. That reading sees only the new-side owner, so the classifier
+/// asks the shared owner's gate decision
+/// ([`crate::analysis::diff::owner_may_be_swapped`], #15104) for these
+/// probes, as it does for the legacy constant-tail edge: a `cfg` twin the
+/// tests run instead would otherwise be credited through this owner's tail.
+pub(in crate::analysis) fn returns_bare_name_tail(probe: &Probe, owner: &FunctionSummary) -> bool {
+    probe.family == ProbeFamily::ReturnValue && return_value_reading(probe, Some(owner), None).1
+}
+
+/// The return sink, and whether the bare-name tail rule produced it.
+fn return_value_reading(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    owner: Option<SymbolId>,
+) -> (FlowSinkFact, bool) {
     if constructs_result_error(&probe.expression) {
-        return flow_sink(
-            FlowSinkKind::ErrorVariant,
-            result_error_text(&probe.expression),
-            probe.location.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::ErrorVariant,
+                result_error_text(&probe.expression),
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
     if let Some(return_fact) = nearest_return(owner_fn, probe.location.line) {
-        return flow_sink(
-            FlowSinkKind::ReturnValue,
-            return_sink_text(&return_fact.text),
-            return_fact.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&return_fact.text),
+                return_fact.line,
+                owner,
+            ),
+            false,
         );
     }
     // RIPR-SPEC-0360: a zero-initialized accumulator the owner returns as its
@@ -565,11 +590,14 @@ fn return_value_sink(
         && let Some(accumulator) =
             crate::analysis::syntax::loop_accumulator::loop_accumulator_at(&function.body, offset)
     {
-        return flow_sink(
-            FlowSinkKind::ReturnValue,
-            return_sink_text(&accumulator.local),
-            probe.location.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&accumulator.local),
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
     if !is_obvious_return_expression(&probe.expression) {
@@ -582,27 +610,39 @@ fn return_value_sink(
             && owner_fn
                 .is_some_and(|function| compares_one_parameter_to_items(&tail.text, function))
         {
-            return flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner);
+            return (
+                flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner),
+                false,
+            );
         }
         // #13037: a bare name the owner returns as its tail (`amount` in the
         // `else` of the tail `if`, `out` ending a method) is the returned
         // value itself, so the change reaches the return. Only the sink
         // moves: whether a test pins that branch stays with the readers.
         if let Some(tail) = bare_name_returned_tail(probe, owner_fn) {
-            return flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner);
+            return (
+                flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner),
+                true,
+            );
         }
-        return flow_sink(
-            FlowSinkKind::Unknown,
-            "unknown sink",
-            probe.location.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::Unknown,
+                "unknown sink",
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
-    flow_sink(
-        FlowSinkKind::ReturnValue,
-        return_sink_text(&probe.expression),
-        probe.location.line,
-        owner,
+    (
+        flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&probe.expression),
+            probe.location.line,
+            owner,
+        ),
+        false,
     )
 }
 

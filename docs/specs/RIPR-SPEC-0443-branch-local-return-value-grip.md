@@ -377,6 +377,18 @@ hold for it.
 A numeric literal tail (`105`) is not a name, so it keeps the owner-bound
 token credit it had before (#5830).
 
+The reader sees only the new-side owner, so a `cfg` gate that lets the tests
+run a twin in its place would be credited through this owner's tail. The
+classifier therefore asks the shared owner's gate decision
+(`owner_may_be_swapped`, #15104) for every probe whose sink this reader
+produces (`returns_bare_name_tail`), as it does for the constant tail: when a
+`cfg` gate on the owner, its items, file or module chain, or a same-path
+twin may answer the name, propagation stays unknown (`cfg_gated_owner`). A
+prefix `-`/`!` deleted from the name stays with the #14815 unary-tail reader.
+A trailing comment on the tail (`amount /* unchanged */`) is not part of the
+probe's expression, so the sink and the token refusal below read the same
+bare name.
+
 This is not name resolution. Syntax alone cannot tell a binding from a path
 pattern: `let Fallback = x;` is a unit-struct pattern when
 `struct Fallback;` is in scope, and a module-level
@@ -461,6 +473,8 @@ pin both sides in the evidence-promotion honesty corpus.
 - `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::an_item_in_an_enclosing_block_shadows_an_outer_local`
 - `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_numeric_literal_tail_keeps_its_owner_bound_token_credit`
 - `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_deferred_local_tail_is_not_credited_by_a_same_named_test_binding`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_commented_bare_tail_is_read_as_the_bare_name`
+- `crates/ripr/tests/base_owner_cfg_gates.rs::the_bare_name_tail_sink_reads_the_same_gates`
 
 ## Implementation Mapping
 
@@ -482,7 +496,9 @@ pin both sides in the evidence-promotion honesty corpus.
   observation confirmation.
 - `crates/ripr/src/analysis/classify/flow.rs`: `bare_name_returned_tail`, the
   return sink of a bare returned name, and `owner_binding_visible_at`, its
-  lexical binding check; `crates/ripr/src/analysis/classify/reveal.rs`:
+  lexical binding check, and `returns_bare_name_tail`, the probes for which
+  `crates/ripr/src/analysis/classifier.rs` asks `owner_may_be_swapped`;
+  `crates/ripr/src/analysis/classify/reveal.rs`:
   `bare_owner_name_tail`, which keeps that name from confirming by token (#13037).
 
 ## Metrics

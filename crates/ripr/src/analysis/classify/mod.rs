@@ -148,7 +148,7 @@ pub(in crate::analysis) use field_reach::{
 };
 pub(in crate::analysis) use flow::{
     local_flow_sinks, predicate_branch_side_effect_only_in_body, predicate_line_arms_all_agree,
-    propagation_evidence_with_witness, same_line_arm_result_in,
+    propagation_evidence_with_witness, returns_bare_name_tail, same_line_arm_result_in,
 };
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,

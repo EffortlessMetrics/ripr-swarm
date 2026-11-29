@@ -357,3 +357,23 @@ fn a_deferred_local_tail_is_not_credited_by_a_same_named_test_binding() -> Resul
     assert_ne!(found.class, ExposureClass::Exposed, "{found:?}");
     Ok(())
 }
+
+#[test]
+fn a_commented_bare_tail_is_read_as_the_bare_name() -> Result<(), String> {
+    // #16162 review (CodeRabbit 4729513727): the probe carries the tail
+    // without its trailing comment, so the flow sink and the reveal-side
+    // refusal read the same bare `amount`, and the test's own `amount`
+    // still does not confirm a call that takes the member branch.
+    let source = "pub fn discounted(amount: u32, member: bool) -> u32 {
+    if member {
+        amount - 10
+    } else {
+        amount /* unchanged */
+    }
+}";
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5 +5 @@\n-        amount + 5 /* unchanged */\n+        amount /* unchanged */\n";
+    let body = "let amount = discounted(100, true);\n        assert_eq!(amount, 90);";
+    let found = TempRepo::with_patch(source, &test_fn(body), patch)?.return_finding(5, "amount")?;
+    assert_ne!(found.class, ExposureClass::Exposed, "{found:?}");
+    Ok(())
+}

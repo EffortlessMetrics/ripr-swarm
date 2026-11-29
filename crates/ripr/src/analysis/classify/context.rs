@@ -71,7 +71,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// `cfg` gate on it, its enclosing items, file or module chain, or a
     /// same-path `cfg` twin), read by the shared base-owner gate decision
     /// ([`crate::analysis::diff::owner_may_be_swapped`]). The legacy
-    /// whole-body constant-tail edge then claims no direct return.
+    /// whole-body constant-tail edge then claims no direct return, and no
+    /// sink (including the #13037 bare-name tail sink) credits propagation.
     pub owner_may_be_swapped: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
