@@ -550,8 +550,10 @@ checkouts of one range load the same patch. One case is left: a NUL past
 those bytes, on a line the patch shows, in a file under a binary attribute,
 which Git alone prints as text and ripr leaves binary and disclosed. A
 committed `.gitattributes` line is read through the same way: an
-attribute does not take a text source file out of the analysis. Deleted
-files, files in other languages and `--diff` input are untouched (#14230).
+attribute does not take a text source file out of the analysis. A deleted
+source file is read the same way, so its removed lines are in the patch on
+both checkouts. Files in other languages and `--diff` input are untouched
+(#14230).
 
 ## Classifications
 

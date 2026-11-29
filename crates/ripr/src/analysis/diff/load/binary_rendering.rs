@@ -44,13 +44,14 @@ pub(super) struct BinarySourceSection {
     /// The section's bytes in the patch, from its `diff --git` line.
     bytes: Range<usize>,
     /// The section's paths as git spells them relative to the diff root: the
-    /// new path, preceded by the old one for a rename.
+    /// file's path, preceded by the old one for a rename.
     paths: Vec<String>,
 }
 
-/// The binary-rendered sections of `patch` whose new path routes to an
-/// analyzed language, in patch order. A deleted file is not one: it has no
-/// new side to read.
+/// The binary-rendered sections of `patch` whose path routes to an analyzed
+/// language, in patch order. A deleted file is one of them: nothing of it is
+/// analyzed, but without the attribute its removed lines are in the patch,
+/// so they are part of the input identity.
 pub(super) fn binary_source_sections(patch: &[u8]) -> Vec<BinarySourceSection> {
     sections(patch)
         .into_iter()
@@ -183,12 +184,6 @@ fn binary_source_paths(section: &[u8]) -> Option<Vec<String>> {
         .map(std::str::from_utf8)
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    if header_lines
-        .iter()
-        .any(|line| line.starts_with("deleted file mode "))
-    {
-        return None;
-    }
     let renamed_from = header_lines
         .iter()
         .find_map(|line| parse_rename_from_path(line));

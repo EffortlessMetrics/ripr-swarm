@@ -40,7 +40,7 @@ fn only_a_binary_rendered_source_section_is_read_again() {
 }
 
 #[test]
-fn a_binary_patch_payload_is_a_binary_rendering_and_a_deletion_is_not_read() {
+fn a_binary_patch_payload_an_added_file_and_a_deletion_are_read_again() {
     let payload = b"diff --git a/src/lib.rs b/src/lib.rs\nindex 1..2 100644\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n";
     assert_eq!(paths(payload), [["src/lib.rs"]]);
     let quoted = b"diff --git \"a/src/caf\\303\\251.rs\" \"b/src/caf\\303\\251.rs\"\nindex 1..2 100644\nBinary files \"a/src/caf\\303\\251.rs\" and \"b/src/caf\\303\\251.rs\" differ\n";
@@ -48,7 +48,7 @@ fn a_binary_patch_payload_is_a_binary_rendering_and_a_deletion_is_not_read() {
     let added = b"diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\nindex 0..2\nBinary files /dev/null and b/src/new.rs differ\n";
     assert_eq!(paths(added), [["src/new.rs"]]);
     let deleted = b"diff --git a/src/old.rs b/src/old.rs\ndeleted file mode 100644\nindex 1..0\nBinary files a/src/old.rs and /dev/null differ\n";
-    assert!(paths(deleted).is_empty());
+    assert_eq!(paths(deleted), [["src/old.rs"]]);
     // A body line that quotes git's sentinel is not a rendering.
     let quoting = b"diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-x\n+Binary files a and b differ\n";
     assert!(paths(quoting).is_empty());

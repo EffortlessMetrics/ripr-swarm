@@ -489,7 +489,8 @@ fn binary_source_limitation(json: &serde_json::Value) -> Option<String> {
 /// an image stay as git printed them with or without the attribute, so the
 /// UTF-16 file is still named as unread (#15324) and the answer is the same
 /// on both checkouts. A Latin-1 source file is text to git, so it is text
-/// under the attribute too. The package sits below the repository top, so the
+/// under the attribute too, and a deleted source file keeps its removed
+/// lines in the patch. The package sits below the repository top, so the
 /// second read names its paths from the package root.
 #[test]
 fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
@@ -528,6 +529,10 @@ fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
         root.join("src/latin.rs"),
         b"// caf\xe9\npub fn latin() {}\n",
     )?;
+    fs::write(
+        root.join("src/gone.rs"),
+        "pub fn gone() -> u32 {\n    1\n}\n",
+    )?;
     fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0, 1, 2, 3])?;
     fixture_git_ok(&top, &["add", "."])?;
     fixture_git_ok(&top, &["commit", "-qm", "base"])?;
@@ -543,6 +548,7 @@ fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
         utf16("pub fn wide() -> u32 {\n    2\n}\n"),
     )?;
     fs::write(root.join("src/latin.rs"), b"// th\xe9\npub fn latin() {}\n")?;
+    fs::remove_file(root.join("src/gone.rs"))?;
     fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0, 3, 2, 1])?;
     fixture_git_ok(&top, &["add", "."])?;
     fixture_git_ok(&top, &["commit", "-qm", "change"])?;
@@ -566,7 +572,7 @@ fn a_binary_attribute_leaves_a_file_that_is_not_text_disclosed() -> TestResult {
     );
 
     fs::write(top.join(".git/info/attributes"), "* binary\n")?;
-    assert_eq!(binary_sections(&top)?, 4, "the attribute hides the rest");
+    assert_eq!(binary_sections(&top)?, 5, "the attribute hides the rest");
     assert_eq!(
         analyzed(&root, &base)?,
         expected,
