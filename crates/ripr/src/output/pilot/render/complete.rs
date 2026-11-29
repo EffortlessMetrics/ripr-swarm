@@ -554,7 +554,9 @@ fn observe_repair_start(
     let Some(entry) = ranked.first().copied() else {
         return RepairStartObservation::default();
     };
-    let target = uncommitted_inline_target(context.root, entry);
+    // The target's path-commit hazard is read only when the premise is
+    // observed, the one path that prints a commit or start from it.
+    let target = uncommitted_inline_target(context.root, entry, observe_premise);
     let premise =
         (observe_premise && repair_start_command(context.root, entry).is_some()).then(|| {
             crate::app::seam_start_premise(context.root, target.as_ref().map(|t| t.path.as_str()))
@@ -826,7 +828,7 @@ pub(crate) fn render_pilot_summary_md(
     let top = ranked_top(classified, context.max_seams, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry))
+        .and_then(|entry| uncommitted_inline_target(context.root, entry, false))
         .map(|target| target.path);
     render_pilot_summary_md_with_target(
         classified,
@@ -1297,7 +1299,7 @@ pub(crate) fn render_pilot_terminal(
     let top = ranked_top(classified, 1, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry))
+        .and_then(|entry| uncommitted_inline_target(context.root, entry, false))
         .map(|target| target.path);
     render_pilot_terminal_with_target(
         classified,
@@ -1765,10 +1767,11 @@ fn render_pilot_terminal_unescaped(
 fn uncommitted_inline_target(
     root: &std::path::Path,
     entry: &ClassifiedSeam,
+    with_hazard: bool,
 ) -> Option<HeldInlineTarget> {
     repair_start_command(root, entry)?;
     let path = repair_inline_target_file(entry)?;
-    let held = crate::edit_cage::inline_target_uncommitted(root, &path)?;
+    let held = crate::edit_cage::inline_target_uncommitted(root, &path, with_hazard)?;
     Some(HeldInlineTarget {
         path,
         commit_hazard: held.commit_hazard,

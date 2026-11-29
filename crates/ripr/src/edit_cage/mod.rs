@@ -815,7 +815,7 @@ fn inline_target_copies_at_head(
 /// would resolve from the top-level rather than `root`), HEAD is unborn, or
 /// any git command fails for a reason other than the file being absent.
 pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
-    inline_target_uncommitted(root, path).is_some()
+    inline_target_uncommitted(root, path, false).is_some()
 }
 
 /// An inline target [`inline_target_is_uncommitted`] establishes as differing
@@ -847,11 +847,16 @@ pub(crate) enum PathCommitHazard {
 /// [`inline_target_is_uncommitted`]'s answer with the
 /// [`UncommittedInlineTarget`] facts, from the same probes. `None` when the
 /// target is at HEAD or the answer is not positively established.
+///
+/// With `with_hazard` false, `commit_hazard` is `None` without being read:
+/// the extra `git config` and `git status` probes run only for a caller that
+/// prints a commit or a start from the answer.
 pub(crate) fn inline_target_uncommitted(
     root: &Path,
     path: &str,
+    with_hazard: bool,
 ) -> Option<UncommittedInlineTarget> {
-    target_uncommitted(root, path, true)
+    target_uncommitted(root, path, true, with_hazard)
 }
 
 /// Whether `ripr repair` would refuse `path` as a selected external test
@@ -860,7 +865,7 @@ pub(crate) fn inline_target_uncommitted(
 /// carries; a file HEAD does not carry stays with the attempt, which admits a
 /// new external test only when its absence is established.
 pub(crate) fn external_test_target_is_uncommitted(root: &Path, path: &str) -> bool {
-    target_uncommitted(root, path, false).is_some()
+    target_uncommitted(root, path, false, false).is_some()
 }
 
 /// The HEAD, worktree and index copies of one path, as object ids.
@@ -905,7 +910,11 @@ struct EntryFacts {
 /// the answer is not comparable: a git failure (other than the index read),
 /// or a HEAD entry that is not a regular-file blob (a symlink, directory or
 /// submodule defers to the attempt).
-fn path_copies(root: &Path, head: &str, path: &str) -> Option<PathCopies> {
+///
+/// With `read_entry` false the entry holds only the HEAD and index modes;
+/// [`PathCopies::read_entry`] must complete it before
+/// [`PathCopies::commit_hazard`] or [`PathCopies::differs_from_head`] reads it.
+fn path_copies(root: &Path, head: &str, path: &str, read_entry: bool) -> Option<PathCopies> {
     // `ls-tree` succeeds with empty output for a path HEAD does not carry,
     // so that case stays distinct from a git failure.
     let listing = git_text(root, &["--literal-pathspecs", "ls-tree", head, "--", path]).ok()?;
@@ -946,7 +955,15 @@ fn path_copies(root: &Path, head: &str, path: &str) -> Option<PathCopies> {
     let committed_mode = (!listing.is_empty())
         .then(|| listing.split_ascii_whitespace().next().map(str::to_string))
         .flatten();
-    let entry = entry_facts(root, path, committed_mode, index_mode);
+    let entry = if read_entry {
+        entry_facts(root, path, committed_mode, index_mode)
+    } else {
+        Ok(EntryFacts {
+            committed_mode,
+            index_mode,
+            ..EntryFacts::default()
+        })
+    };
     Some(PathCopies {
         committed,
         worktree,
@@ -1033,6 +1050,18 @@ fn entry_facts(
 }
 
 impl PathCopies {
+    /// Complete an entry [`path_copies`] read without its status facts.
+    fn read_entry(&mut self, root: &Path, path: &str) {
+        if let Ok(entry) = &self.entry {
+            self.entry = entry_facts(
+                root,
+                path,
+                entry.committed_mode.clone(),
+                entry.index_mode.clone(),
+            );
+        }
+    }
+
     /// Why `git commit -- <path>` would not record these copies, if any.
     fn commit_hazard(&self) -> Option<PathCommitHazard> {
         let (Ok(index), Ok(entry)) = (self.index.as_ref().map(Option::as_deref), &self.entry)
@@ -1081,35 +1110,48 @@ fn target_uncommitted(
     root: &Path,
     path: &str,
     absent_at_head: bool,
+    with_hazard: bool,
 ) -> Option<UncommittedInlineTarget> {
     let root = canonical_repository_root(root).ok()?;
     let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
         .ok()
         .filter(|head| !head.is_empty())?;
-    let copies = path_copies(&root, &head, path)?;
-    let Some(committed) = copies.committed.as_deref() else {
+    let mut copies = path_copies(&root, &head, path, false)?;
+    // The status facts are read only for a target that differs from HEAD
+    // and a caller that prints from its hazard.
+    let hazard = |copies: &mut PathCopies| {
+        with_hazard
+            .then(|| {
+                copies.read_entry(&root, path);
+                copies.commit_hazard()
+            })
+            .flatten()
+    };
+    if copies.committed.is_none() {
         // HEAD exists but does not carry the file: the attempt refuses an
         // inline target too, and judges a new external test file itself.
         return absent_at_head.then(|| UncommittedInlineTarget {
-            commit_hazard: copies.commit_hazard(),
+            commit_hazard: hazard(&mut copies),
         });
-    };
-    match copies.index.as_ref() {
+    }
+    let uncommitted = match copies.index.as_ref() {
         // A worktree deletion differs from HEAD whatever the index says.
-        Err(()) if copies.worktree.is_none() => Some(UncommittedInlineTarget {
-            commit_hazard: Some(PathCommitHazard::Unverified),
-        }),
+        Err(()) if copies.worktree.is_none() => {
+            return Some(UncommittedInlineTarget {
+                commit_hazard: Some(PathCommitHazard::Unverified),
+            });
+        }
         // A git failure is not an answer: defer.
-        Err(()) => None,
-        Ok(index) => (!inline_target_copies_at_head(
-            Some(committed),
+        Err(()) => return None,
+        Ok(index) => !inline_target_copies_at_head(
+            copies.committed.as_deref(),
             copies.worktree.as_deref(),
             index.as_deref(),
-        ))
-        .then(|| UncommittedInlineTarget {
-            commit_hazard: copies.commit_hazard(),
-        }),
-    }
+        ),
+    };
+    uncommitted.then(|| UncommittedInlineTarget {
+        commit_hazard: hazard(&mut copies),
+    })
 }
 
 /// The `paths` entries (relative to the exact Git top-level `root`) that
@@ -1125,7 +1167,7 @@ pub(crate) fn paths_differing_from_head(root: &Path, paths: &[String]) -> Option
         .filter(|head| !head.is_empty())?;
     let mut differing = Vec::new();
     for path in paths {
-        let copies = path_copies(&root, &head, path)?;
+        let copies = path_copies(&root, &head, path, true)?;
         if copies.differs_from_head()? {
             differing.push(path.clone());
         }
@@ -1167,7 +1209,7 @@ pub(crate) fn path_commit_hazards(
         .iter()
         .filter_map(|path| {
             let hazard = match head.as_ref() {
-                Some((root, head)) => match path_copies(root, head, path) {
+                Some((root, head)) => match path_copies(root, head, path, true) {
                     Some(copies) => copies.commit_hazard()?,
                     None => PathCommitHazard::Unverified,
                 },
