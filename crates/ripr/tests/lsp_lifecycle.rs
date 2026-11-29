@@ -3525,6 +3525,111 @@ fn real_seam_diagnostic_names_the_commit_step_on_an_uncommitted_change() -> Resu
     shutdown_exit_and_wait(&mut session)
 }
 
+/// #16518: a path commit records each worktree copy, so when the uncommitted
+/// production file is also staged apart from its worktree copy (`MM`), the
+/// editor offers neither the commit nor the start. The inert "Start repair"
+/// names the shared reasons and the read-only staged diff, the hover prints no
+/// commit, and producing them leaves the staged blob untouched. The positive
+/// control is `real_seam_diagnostic_names_the_commit_step_on_an_uncommitted_change`.
+#[test]
+fn real_seam_start_prints_no_commit_over_a_file_staged_apart() -> Result<(), String> {
+    let (_base, root) = boundary_change_fixture("repair-start-staged-apart", false)?;
+    let worktree = fs::read_to_string(root.join("src/lib.rs"))
+        .map_err(|err| format!("read src/lib.rs: {err}"))?;
+    fs::write(
+        root.join("src/lib.rs"),
+        format!("{worktree}\npub fn staged_only() {{}}\n"),
+    )
+    .map_err(|err| format!("write staged copy: {err}"))?;
+    run_compat_git(&root, &["add", "src/lib.rs"])?;
+    fs::write(root.join("src/lib.rs"), &worktree)
+        .map_err(|err| format!("restore worktree copy: {err}"))?;
+    let git_stdout = |args: &[&str]| -> Result<String, String> {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .map_err(|err| format!("run git {args:?}: {err}"))?;
+        if !output.status.success() {
+            return Err(format!("git {args:?} failed"));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let status = git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+    if !status.starts_with("MM ") {
+        return Err(format!(
+            "precondition, src/lib.rs is staged apart: {status:?}"
+        ));
+    }
+    let staged_blob = git_stdout(&["rev-parse", ":src/lib.rs"])?;
+
+    let (mut session, uri, diagnostic) = refreshed_seam_session(&root, "HEAD")?;
+    let actions = session.request(
+        "textDocument/codeAction",
+        serde_json::json!({
+            "textDocument": {"uri": uri},
+            "range": diagnostic["range"].clone(),
+            "context": {"diagnostics": [diagnostic.clone()]},
+        }),
+    )?;
+    let actions = expect_result(&actions, "textDocument/codeAction")?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let start = actions
+        .iter()
+        .find(|action| action["title"] == "Start repair: copy repair command")
+        .ok_or_else(|| format!("the inert start must be listed: {actions:?}"))?;
+    let reason = start
+        .pointer("/disabled/reason")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("the start must be inert: {start}"))?;
+    if start.get("command").is_some()
+        || start.pointer("/data/disabled_reason")
+            != Some(&serde_json::json!("uncommitted_production_change"))
+        || reason.contains("--literal-pathspecs commit")
+        || !reason.contains("`src/lib.rs` has staged changes that differ from its working copy")
+        || !reason.contains("--literal-pathspecs diff --cached -- src/lib.rs")
+    {
+        return Err(format!(
+            "the inert start must name the reason and the staged diff, not a commit: {start}"
+        ));
+    }
+    let printed = serde_json::to_string(&actions).map_err(|err| err.to_string())?;
+    if printed.contains("--literal-pathspecs commit") {
+        return Err(format!("no action may carry the commit: {printed}"));
+    }
+
+    let hover = session.request(
+        "textDocument/hover",
+        serde_json::json!({
+            "textDocument": {"uri": uri}, "position": diagnostic["range"]["start"]
+        }),
+    )?;
+    let contents = expect_result(&hover, "textDocument/hover")?
+        .pointer("/contents/value")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if contents.contains("--literal-pathspecs commit")
+        || contents.contains("repair (start here)")
+        || !contents.contains("no commit ripr can print records your files as they are")
+        || !contents.contains("--literal-pathspecs diff --cached -- src/lib.rs")
+    {
+        return Err(format!(
+            "the hover must withhold the commit and name the staged diff:\n{contents}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)?;
+    let after = git_stdout(&["rev-parse", ":src/lib.rs"])?;
+    if after != staged_blob {
+        return Err(format!(
+            "the editor must leave the staged blob untouched: {staged_blob} -> {after}"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-rust")]
 #[path = "common/repair_start_fixture.rs"]
 mod repair_start_fixture;

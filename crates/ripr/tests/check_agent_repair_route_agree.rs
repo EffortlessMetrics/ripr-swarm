@@ -216,3 +216,94 @@ fn python_without_a_route_does_not_get_an_agent_repair_start() -> Result<(), Str
     }
     Ok(())
 }
+
+/// #16518: the gap route refuses its start while production files are
+/// uncommitted and names the commit to run first. A path commit records each
+/// worktree copy, so when the uncommitted file is staged apart from its
+/// worktree copy (`MM`) check prints no commit and no start, names the shared
+/// reasons and the read-only staged diff, and leaves the staged blob as it
+/// was. The control (the file only unstaged) keeps the commit step.
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_gap_route_prints_no_commit_over_a_file_staged_apart() -> Result<(), String> {
+    let git_stdout = |root: &Path, args: &[&str]| -> Result<String, String> {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .map_err(|error| format!("spawn git {args:?}: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("git {args:?} failed"));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let repair_route = |json: &str| -> Result<serde_json::Value, String> {
+        let document: serde_json::Value =
+            serde_json::from_str(json).map_err(|error| format!("check JSON: {error}"))?;
+        Ok(document["finding_routes"][0]["repair"].clone())
+    };
+
+    let (_control_guard, control) = materialize("blind_journey_installed_python", "pyc", None)?;
+    fixture_git_ok(&control, &["reset", "-q", "HEAD~1"])?;
+    let json = check(&control, "HEAD", "json")?;
+    let repair = repair_route(&json)?;
+    let human = check(&control, "HEAD", "human")?;
+    if repair["status"] != "blocked_uncommitted"
+        || repair["uncommitted_files"] != serde_json::json!(["pricing/core.py"])
+        || !human.contains("--literal-pathspecs commit -m \"<message>\" -- pricing/core.py")
+    {
+        return Err(format!(
+            "control: an only-unstaged file keeps the commit step:\n{json}\n{human}"
+        ));
+    }
+
+    let (_guard, root) = materialize("blind_journey_installed_python", "pym", None)?;
+    fixture_git_ok(&root, &["reset", "-q", "HEAD~1"])?;
+    fixture_git_ok(&root, &["add", "pricing/core.py"])?;
+    let staged = std::fs::read_to_string(root.join("pricing/core.py"))
+        .map_err(|error| format!("read pricing/core.py: {error}"))?;
+    std::fs::write(
+        root.join("pricing/core.py"),
+        format!("{staged}\n# worktree only\n"),
+    )
+    .map_err(|error| format!("write pricing/core.py: {error}"))?;
+    let status = git_stdout(&root, &["status", "--porcelain", "--", "pricing/core.py"])?;
+    if !status.starts_with("MM ") {
+        return Err(format!(
+            "precondition, pricing/core.py is staged apart: {status:?}"
+        ));
+    }
+    let staged_blob = git_stdout(&root, &["rev-parse", ":pricing/core.py"])?;
+    let human = check(&root, "HEAD", "human")?;
+    let agent = check(&root, "HEAD", "agent")?;
+    let json = check(&root, "HEAD", "json")?;
+    for (format, text) in [("human", &human), ("agent", &agent), ("json", &json)] {
+        if text.contains("--literal-pathspecs commit")
+            || text.contains("ripr agent repair --gap-id")
+        {
+            return Err(format!(
+                "{format}: no commit and no start over the staged copy:\n{text}"
+            ));
+        }
+    }
+    if !repair_route(&json)?.is_null() {
+        return Err(format!(
+            "a refused gap route carries no repair entry:\n{json}"
+        ));
+    }
+    if !human.contains("no commit ripr can print records your files as they are")
+        || !human.contains("`pricing/core.py` has staged changes that differ from its working copy")
+        || !human.contains("--literal-pathspecs diff --cached -- pricing/core.py")
+    {
+        return Err(format!(
+            "human names the reason and the read-only staged diff:\n{human}"
+        ));
+    }
+    let after = git_stdout(&root, &["rev-parse", ":pricing/core.py"])?;
+    if after != staged_blob {
+        return Err(format!(
+            "check must leave the staged blob untouched: {staged_blob} -> {after}"
+        ));
+    }
+    Ok(())
+}

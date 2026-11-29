@@ -557,6 +557,11 @@ pub(super) enum SeamStartStep {
     /// The start refuses until a dirty file whose name breaks a line is
     /// committed, and no printed commit can name it: offer no start.
     Withheld,
+    /// The start refuses until its dirty files are committed, but no path
+    /// commit ripr can print records them as the user has them (#16518):
+    /// offer neither the commit nor the start, and name the reasons and the
+    /// read-only inspect command `ripr check` prints for the same files.
+    UnsafeCommit(crate::app::PathCommitUnsafe),
 }
 
 /// The [`SeamStartStep`] at `snapshot_root`: the shared before-phase
@@ -568,7 +573,10 @@ pub(super) enum SeamStartStep {
 /// containment, so context a caller adds to the error keeps it `Withheld`.
 pub(super) fn seam_start_step(snapshot_root: &Path, root_display: &str) -> SeamStartStep {
     match seam_start_dirty_files(snapshot_root) {
-        Ok(files) => crate::app::commit_prerequisite_command(root_display, &files)
+        Ok((_, hazards)) if !hazards.is_empty() => {
+            SeamStartStep::UnsafeCommit(crate::app::path_commit_unsafe(root_display, &hazards))
+        }
+        Ok((files, _)) => crate::app::commit_prerequisite_command(root_display, &files)
             .map_or(SeamStartStep::Runnable, SeamStartStep::Commit),
         Err(error) if error.contains(crate::app::repair_attempt::LINE_BREAK_PREMISE) => {
             SeamStartStep::Withheld
@@ -577,10 +585,17 @@ pub(super) fn seam_start_step(snapshot_root: &Path, root_display: &str) -> SeamS
     }
 }
 
-fn seam_start_dirty_files(snapshot_root: &Path) -> Result<Vec<String>, String> {
+/// The dirty premise files and, for those, why a path commit would not
+/// record them (#16518, `edit_cage::path_commit_hazards`).
+type PremiseObservation = (
+    Vec<String>,
+    Vec<(String, crate::edit_cage::PathCommitHazard)>,
+);
+
+fn seam_start_dirty_files(snapshot_root: &Path) -> Result<PremiseObservation, String> {
     #[cfg(test)]
     if let Some(files) = test_premise::overridden() {
-        return Ok(files);
+        return Ok((files, Vec::new()));
     }
     recent_premise::get_or_probe(snapshot_root)
 }
@@ -597,25 +612,32 @@ mod recent_premise {
 
     const TTL: Duration = Duration::from_secs(1);
 
-    type Entry = (PathBuf, Instant, Vec<String>);
+    type Entry = (PathBuf, Instant, super::PremiseObservation);
 
     static RECENT: Mutex<Option<Entry>> = Mutex::new(None);
 
-    pub(super) fn get_or_probe(root: &Path) -> Result<Vec<String>, String> {
+    pub(super) fn get_or_probe(root: &Path) -> Result<super::PremiseObservation, String> {
         if let Ok(guard) = RECENT.lock()
-            && let Some((cached_root, at, files)) = guard.as_ref()
+            && let Some((cached_root, at, observed)) = guard.as_ref()
             && cached_root == root
             && at.elapsed() < TTL
         {
-            return Ok(files.clone());
+            return Ok(observed.clone());
         }
         // No held target is excluded: the editor reports none separately,
         // and a dirty inline target refuses the start too (#16408).
         let files = crate::app::repair_attempt::seam_start_dirty_premise(root, None)?;
+        // #16518: the hazards are read only when a commit would be printed.
+        let hazards = if files.is_empty() {
+            Vec::new()
+        } else {
+            crate::edit_cage::path_commit_hazards(root, &files)
+        };
+        let observed = (files, hazards);
         if let Ok(mut guard) = RECENT.lock() {
-            *guard = Some((root.to_path_buf(), Instant::now(), files.clone()));
+            *guard = Some((root.to_path_buf(), Instant::now(), observed.clone()));
         }
-        Ok(files)
+        Ok(observed)
     }
 
     /// Drops the memo so the next request probes git again (tests that
@@ -722,7 +744,7 @@ fn finding_start_blocked_action(
 /// preflight refuses (#13636): same title, kind and command identity as the
 /// enabled start, no command, and a human reason naming the commit step.
 fn uncommitted_start_disabled_action(
-    commit: &str,
+    reason: &str,
     diagnostic: &Diagnostic,
     snapshot: &AnalysisSnapshot,
 ) -> Option<CodeActionOrCommand> {
@@ -738,9 +760,21 @@ fn uncommitted_start_disabled_action(
     if let CodeActionOrCommand::CodeAction(code_action) = &mut action
         && let Some(disabled) = code_action.disabled.as_mut()
     {
-        disabled.reason = uncommitted_start_reason(commit);
+        disabled.reason = reason.to_string();
     }
     Some(action)
+}
+
+/// Human text for the inert start when no path commit can be printed
+/// (#16518): the start still refuses its uncommitted files, and the shared
+/// reasons and read-only inspect command replace the commit.
+pub(super) fn unsafe_commit_start_reason(unsafe_commit: &crate::app::PathCommitUnsafe) -> String {
+    format!(
+        "{} ripr prints no commit: {}. Inspect them with: {}",
+        ActionDisabledReason::UncommittedProductionChange.human_reason(),
+        unsafe_commit.reasons,
+        unsafe_commit.inspect
+    )
 }
 
 /// Human text for the inert start (#13636), in the `ripr check` route's words.
@@ -1026,8 +1060,23 @@ fn push_seam_actions(
         let step = seam_start_step(&context.snapshot.root, &root);
         if let SeamStartStep::Commit(commit) = &step {
             if client_features.code_action_disabled
-                && let Some(action) =
-                    uncommitted_start_disabled_action(commit, context.diagnostic, context.snapshot)
+                && let Some(action) = uncommitted_start_disabled_action(
+                    &uncommitted_start_reason(commit),
+                    context.diagnostic,
+                    context.snapshot,
+                )
+            {
+                actions.push(action);
+            }
+        } else if let SeamStartStep::UnsafeCommit(unsafe_commit) = &step {
+            // #16518: no commit records these files as they are, so the
+            // inert start names the reasons and the inspect command instead.
+            if client_features.code_action_disabled
+                && let Some(action) = uncommitted_start_disabled_action(
+                    &unsafe_commit_start_reason(unsafe_commit),
+                    context.diagnostic,
+                    context.snapshot,
+                )
             {
                 actions.push(action);
             }

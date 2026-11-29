@@ -345,6 +345,9 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   and `lsp_lifecycle.rs::real_seam_diagnostic_names_the_commit_step_on_an_uncommitted_change`
   pin the inert start, its commit step, the hover order, the CLI refusal it
   mirrors, and re-enabling after a commit without a refresh (#13636).
+  `lsp_lifecycle.rs::real_seam_start_prints_no_commit_over_a_file_staged_apart`
+  pins the withheld commit on the inert start and the hover for an `MM` file
+  and that the staged blob is untouched (#16518).
 - `tests.rs::retained_code_actions_disclose_health_on_the_public_handler`
   verifies inert action identity/diagnostic preservation across shared health
   states, kind filtering, active refresh recovery and fail-closed resolve.
@@ -522,7 +525,13 @@ client supports:
   is listed inert as `uncommitted_production_change` and its human reason
   carries the shared commit step
   (`git -C <root> --literal-pathspecs commit -m "<message>" -- <files>`);
-  the seam hover names the same commit before the start line (#13636). The
+  the seam hover names the same commit before the start line (#13636). When
+  no path commit records those files as the user has them (a file staged
+  apart from its worktree copy, a staged-only mode change, an untracked file;
+  `edit_cage::path_commit_hazards`), neither the commit nor the start is
+  offered: the inert start's reason and the hover name the shared reasons and
+  the read-only inspect command `ripr check` and `ripr pilot` print for the
+  same files (#16518). The
   preflight runs per request (memoized for one second per root), not from
   the snapshot, so a commit re-enables the start without a refresh; an
   unreadable premise keeps the legacy enabled start. When no enabled start
