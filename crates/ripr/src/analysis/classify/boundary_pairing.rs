@@ -1900,6 +1900,26 @@ pub(in crate::analysis) fn test_helper_call_arguments(
 /// A test-local asserting helper can receive the owner result as a value
 /// (including a clone), or through an invoked zero-argument callback. Verify
 /// the input of this argument's own call, independently of other statements.
+/// Whether the workspace's own traits can supply a `clone` method that does
+/// not return its receiver. Only the standard `Clone` keeps a `.clone()`
+/// call transparent: a local trait's `clone` may return anything, so the
+/// call's result is not the receiver's value.
+fn workspace_supplies_nonstandard_clone(index: &RustIndex) -> bool {
+    index.functions().iter().any(|function| {
+        if function.name != "clone" {
+            return false;
+        }
+        match &function.item.container {
+            FunctionContainer::TraitImpl { trait_path, .. } => trait_path
+                .rsplit("::")
+                .next()
+                .is_none_or(|trait_name| trait_name != "Clone"),
+            FunctionContainer::Trait { trait_name } => trait_name != "Clone",
+            _ => false,
+        }
+    })
+}
+
 pub(in crate::analysis) fn helper_argument_is_boundary_call(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -1911,6 +1931,12 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
 ) -> bool {
     let argument = argument.trim();
     let expression = argument.strip_prefix("||").unwrap_or(argument).trim();
+    if expression.ends_with(".clone()") && workspace_supplies_nonstandard_clone(index) {
+        // The workspace's own trait can supply a `clone` that does not return
+        // its receiver, so this call's result is not the owner's result and
+        // cannot pair with the owner's boundary call.
+        return false;
+    }
     let expression = expression.strip_suffix(".clone()").unwrap_or(expression);
     let scope = super::argument_fold::FoldScope::of_test(test, index);
     let resolves = |text: &str, line| {

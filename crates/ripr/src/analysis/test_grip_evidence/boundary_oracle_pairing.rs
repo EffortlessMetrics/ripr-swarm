@@ -178,8 +178,21 @@ pub(super) fn missing(
         });
     }
 
+    // The discriminate stage's admission predicate: the oracle must
+    // distinguish the changed behavior. A weaker equality-assertion
+    // admission admits an assertion whose value never reached the owner --
+    // a clone-trait interception reads the owner's result as paired when it
+    // cannot be.
     let admitted = |test: &TestSummary, assertion: &crate::analysis::rust_index::OracleFact| {
-        syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, index)
+        super::oracle_discriminates_seam_in_test(
+            seam,
+            assertion,
+            test,
+            Some(owner),
+            index,
+            syntax,
+            None,
+        )
     };
     let direct = has_same_test_boundary_oracle_pairing(
         &probe,
@@ -220,10 +233,25 @@ pub(super) fn missing(
             super::helper_argument_boundary_pairing(
                 &probe,
                 owner,
-                *test,
+                test,
                 &direct_activation,
                 index,
-                &admitted,
+                // The seam path's admission predicate: the oracle must
+                // distinguish the changed behavior. A weaker equality
+                // assertion admits a helper assertion whose value never
+                // reached the owner -- a clone-trait interception reads the
+                // owner's result as paired when it cannot be.
+                &|test, oracle| {
+                    super::oracle_discriminates_seam_in_test(
+                        seam,
+                        oracle,
+                        test,
+                        Some(owner),
+                        index,
+                        syntax,
+                        None,
+                    )
+                },
             )
         })
     {

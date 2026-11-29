@@ -28,3 +28,7 @@
   reload's own reason moved to `saved_content_not_yet_analyzed` (#15316) a
   repeated reload no longer registered it, so an identical reload could not
   retry after an uncovered refresh failure (#9366) (#16016).
+- A `.clone()` on the owner's result no longer counts as the owner's result
+  when the workspace's own trait supplies that `clone`. A local trait can
+  return something other than its receiver, so the call observes a value the
+  owner never produced, and the seam stays weakly gripped (#16016).

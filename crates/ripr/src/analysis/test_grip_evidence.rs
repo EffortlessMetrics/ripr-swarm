@@ -5995,7 +5995,7 @@ fn boundary_oracle_paired(
         let pinned = |test: &TestSummary, oracle: &OracleFact| {
             boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, syntax))
         };
-        super::classify::has_same_test_boundary_oracle_pairing(
+        let direct = super::classify::has_same_test_boundary_oracle_pairing(
             &probe,
             Some(owner),
             &[test],
@@ -6005,16 +6005,18 @@ fn boundary_oracle_paired(
             &|test, oracle| syntax.helper_loan(test, oracle, index),
             None,
             index,
-        ) || (activation.unresolved_boundary.is_none()
+        );
+        let fallback = activation.unresolved_boundary.is_none()
             && activation.activation.missing_discriminators.is_empty()
             && helper_argument_boundary_pairing(
                 &probe,
                 owner,
-                *test,
+                test,
                 &activation.activation,
                 index,
                 &admitted,
-            ))
+            );
+        direct || fallback
     })
 }
 
