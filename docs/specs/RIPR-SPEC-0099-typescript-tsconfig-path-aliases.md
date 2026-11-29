@@ -91,6 +91,29 @@ every ambiguity:
   candidate that is ambiguous, unsafe (`..`/absolute), multi-`*`, non-relative
   without a `baseUrl`, or present in a form this reader does not model ends
   the walk unresolved.
+- A candidate listed only in another letter case is a file a case-insensitive
+  host opens, so it keeps its target unresolved; it is never skipped in favour
+  of a lower-priority extension or a later template. A directory that exists
+  only in another letter case proves nothing about its contents.
+- A template written with an extension names a file and tries only the
+  extensions `tsc` substitutes for it: `.js` tries `.ts`, `.tsx`, `.js`, `.jsx`;
+  `.jsx` tries `.tsx`, `.jsx`; `.mjs` tries `.mts`, `.mjs`; `.cjs` tries `.cts`,
+  `.cjs`; a TypeScript extension tries itself. `generated/*.mjs` beside
+  `generated/owner.ts` does not resolve, and the same-stem file still ends a
+  fallback walk.
+- Under `node16`/`nodenext` (or an unrecognized or unfollowed module
+  resolution) an ES-module importer does not extension-search an extensionless
+  substitution and a CommonJS importer does. The importer's format is not
+  modeled, so an extensionless match that has a later template ends the walk
+  unresolved. The last template, and any template written with an extension,
+  resolve as before.
+- `\` in a substituted target is a separator, as in `tsc`.
+- The directory listings a fallback walk reads join the alias cache digest:
+  for each template that has a later one, the tree under the part before its
+  `*`, or its own directory and the directory it may name. A generated or
+  declaration file appearing at an earlier target therefore invalidates cached
+  facts although no indexed source changed. Past 50,000 listed entries the
+  listings are not fingerprinted and every fallback list stays unresolved.
 - Empty `paths` value array, an unresolved fallback walk, or a template with more than one
   `*` â†’ retain the literal/single-wildcard key as an unresolved blocker. A
   broader alias must not take over the blocked key's imports.
@@ -292,9 +315,16 @@ alias_map is Some:
   otherwise matching glob keys      â†’  select unique longest prefix
   longest-prefix tie / no match      â†’  None
 selected key:
-  unsupported template              â†’  None (no broader-key fallback)
-  supported template                â†’  expand, then unique_file_for
-unique_file_for:
+  empty template list               â†’  None (no broader-key fallback)
+  each template in order:
+    unsupported template            â†’  None (no later template)
+    unique_file_for finds 1 file    â†’  Some, unless extensionless with a
+                                       later template under node16/nodenext
+    no later template               â†’  None
+    candidate not provably absent   â†’  None (the walk stops here)
+    provably absent                 â†’  next template
+unique_file_for (names read from the directory listing):
+  candidate listed in another case   â†’  None
   0 files found                      â†’  None
   1 file found                       â†’  Some(workspace-relative path)
   2+ files found                     â†’  None (ambiguous, fail-closed)
