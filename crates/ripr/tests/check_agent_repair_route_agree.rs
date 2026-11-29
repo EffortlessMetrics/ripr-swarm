@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "common/mod.rs"]
 mod common;
 
-use common::fixture_git::fixture_git_ok;
+use common::fixture_git::{fixture_git_ok, fixture_git_output};
 
 struct TempDirGuard(PathBuf);
 
@@ -227,15 +227,7 @@ fn python_without_a_route_does_not_get_an_agent_repair_start() -> Result<(), Str
 #[test]
 fn python_gap_route_prints_no_commit_over_a_file_staged_apart() -> Result<(), String> {
     let git_stdout = |root: &Path, args: &[&str]| -> Result<String, String> {
-        let output = Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .output()
-            .map_err(|error| format!("spawn git {args:?}: {error}"))?;
-        if !output.status.success() {
-            return Err(format!("git {args:?} failed"));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        fixture_git_output(root, args).map(|text| text.trim().to_string())
     };
     let repair_route = |json: &str| -> Result<serde_json::Value, String> {
         let document: serde_json::Value =

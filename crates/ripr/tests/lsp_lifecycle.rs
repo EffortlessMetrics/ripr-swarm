@@ -1565,13 +1565,18 @@ fn write_compat_fixture(root: &Path) -> Result<(), String> {
 }
 
 fn run_compat_git(root: &Path, args: &[&str]) -> Result<(), String> {
+    compat_git_stdout(root, args).map(|_| ())
+}
+
+/// Stdout of a successful fixture `git` run (#16518 reads index blobs).
+fn compat_git_stdout(root: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)
         .output()
         .map_err(|err| format!("run git {args:?} failed: {err}"))?;
     if output.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     Err(format!(
         "git {args:?} failed: {}",
@@ -3545,15 +3550,7 @@ fn real_seam_start_prints_no_commit_over_a_file_staged_apart() -> Result<(), Str
     fs::write(root.join("src/lib.rs"), &worktree)
         .map_err(|err| format!("restore worktree copy: {err}"))?;
     let git_stdout = |args: &[&str]| -> Result<String, String> {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(&root)
-            .output()
-            .map_err(|err| format!("run git {args:?}: {err}"))?;
-        if !output.status.success() {
-            return Err(format!("git {args:?} failed"));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        compat_git_stdout(&root, args).map(|text| text.trim().to_string())
     };
     let status = git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
     if !status.starts_with("MM ") {
