@@ -62,7 +62,7 @@ NOTE ./src/lib.rs:8
 Changed
   before: );
   expr:   );
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 8)
 
 Change type
   a change ripr could not classify

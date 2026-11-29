@@ -443,6 +443,9 @@ mod row_discriminator_coverage;
 mod row_discriminator_coverage_tests;
 mod row_miss;
 mod row_reach;
+mod self_container_reader;
+#[cfg(test)]
+mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
 mod source_facts;
@@ -2720,6 +2723,9 @@ mod nested_result_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;
+
+#[cfg(test)]
+mod guarded_statement_tests;
 
 #[cfg(test)]
 mod conditional_expression_tests;

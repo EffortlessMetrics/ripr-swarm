@@ -67,7 +67,7 @@ NOTE ./src/lib.rs:5
 Changed
   before: None => 601,
   expr:   None => 601,
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 5)
 
 Change type
   a match arm changed
@@ -106,7 +106,7 @@ NOTE ./src/lib.rs:5
 Changed
   before: None => 601,
   expr:   None => 601,
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 5)
 
 Change type
   a returned value changed

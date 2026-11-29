@@ -608,8 +608,12 @@ when:
   a call site that does not name another crate (`wscore::discount(6)` beside
   `pricing::discount(5)`);
 - the test mentions the name anywhere that is not a read call site: a
-  function reference (`let f = wscore::discount;`), a method call, a `use`
-  inside the body;
+  function reference (`let f = wscore::discount;`), a method call, or a `use`
+  inside the body whose path does not start at another crate
+  (`use wscore::discount as cut;`, a leading `::`, a brace-first list). A
+  body `use` whose first segment names another crate
+  (`use pricing::discount;`, `use pricing::{discount, tax};`) is not such a
+  mention;
 - the segment is bound by a local item, a child module, a pattern, a nested
   block, a renamed or unreadable import (an `extern crate` item included), or
   may be bound by a glob other than an inline module's `use super::*;`. A
@@ -634,6 +638,7 @@ namesake of a public entry there is outside this rule.
 - `crates/ripr/tests/foreign_crate_call.rs::a_call_that_may_be_the_workspace_function_keeps_its_relation`
 - `crates/ripr/tests/foreign_crate_call.rs::a_namesake_call_takes_no_other_relation_away`
 - `crates/ripr/tests/foreign_crate_call.rs::a_reference_to_the_function_keeps_its_relation_beside_a_namesake_call`
+- `crates/ripr/tests/foreign_crate_call.rs::a_body_use_that_may_bind_the_function_keeps_its_relation`
 - `crates/ripr/tests/foreign_crate_call.rs::a_unit_test_calling_a_std_namesake_is_not_related`
 
 ## Implementation Mapping
