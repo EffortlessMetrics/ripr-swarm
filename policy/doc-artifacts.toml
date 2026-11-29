@@ -2004,14 +2004,6 @@ owner = "product-swarm"
 standalone_reason = "Pins that the VS Code managed server download relies on VS Code proxy support (http.proxy, http.noProxy) instead of its own proxy client, and that the failure hint names those settings (#15317)."
 
 [[artifact]]
-id = "RIPR-SPEC-0456"
-kind = "spec"
-path = "docs/specs/RIPR-SPEC-0456-spot-check-independent-mutant-population.md"
-status = "proposed"
-owner = "test-infra"
-standalone_reason = "Pins the mutation spot-check independent-population admission gate so calibration-owned totals cannot hide duplicate merges, omissions or substituted denominators (#6894)."
-
-[[artifact]]
 id = "RIPR-SPEC-0455"
 kind = "spec"
 path = "docs/specs/RIPR-SPEC-0455-dx-scoreboard-generated-recall-rows.md"
