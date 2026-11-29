@@ -275,11 +275,11 @@ impl XtaskCommand {
         {
             return Self::Help(vec![command]);
         }
-        if option_args
-            .last()
-            .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-V"))
-            && !command_accepts_version_option(&command)
-        {
+        let trailing_version_meta = option_args.last().is_some_and(|arg| {
+            arg.as_str() == "-V"
+                || (arg.as_str() == "--version" && !command_accepts_version_option(&command))
+        });
+        if trailing_version_meta {
             return Self::Help(vec![command]);
         }
         match command.as_str() {
@@ -3387,6 +3387,10 @@ mod tests {
             assert_eq!(
                 XtaskCommand::parse(strings(&[command, "--version"])),
                 expected
+            );
+            assert_eq!(
+                XtaskCommand::parse(strings(&[command, "-V"])),
+                XtaskCommand::Help(strings(&[command]))
             );
         }
     }
