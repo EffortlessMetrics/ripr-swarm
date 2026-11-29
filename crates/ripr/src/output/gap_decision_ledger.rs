@@ -5926,11 +5926,15 @@ mod tests {
         // #14083: `python_parent_collected_test_shadow` withholds owner credit
         // from an import a helper in the parent test directory shadows; its
         // strong assertion observes the helper, one more orthogonal card.
+        // #15287: `python_slice_comparison_no_witness` passes only inputs the
+        // old and the new `!=` comparison treat alike; its weak card names the
+        // pair of comparisons, one more direct-aligned card. The `"musx"`
+        // control is `exposed` and carries none.
         // #16010: `python_self_container_record_unread_no_exposed_credit`
         // downgrades a recorded value no test reads back; its weak card
         // names the values `tick` records in `self._seen`; its strong oracle
         // observes `tick` on a bound receiver, one more direct-aligned card.
-        if (direct, no_strong, orthogonal, family_selection) != (35, 37, 51, 2) {
+        if (direct, no_strong, orthogonal, family_selection) != (36, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));
@@ -6245,7 +6249,7 @@ mod tests {
             finding["preview_actionability"]["why_not_actionable"].as_str()
         );
         assert!(record.static_limit_detail.as_deref().is_some_and(|detail| detail
-            .contains("validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `login('alice')` does not reach the missing discriminator `user.length == 3`")));
+            .contains("validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `login('alice')` does not reach the missing check `user.length == 3`")));
         assert!(record.static_limits.iter().any(|limit| {
             limit["kind"] == "not_delegatable_target_shape"
                 && limit["detail"] == "Add an exact boundary assertion for `user.length == 3`."

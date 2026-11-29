@@ -67,6 +67,7 @@ METADATA_EXACT = (
 METADATA_PREFIXES = (
     (".ripr/traceability.d/", ".toml"),
     ("policy/process_allowlist.d/", ".txt"),
+    ("policy/network_allowlist.d/", ".txt"),
 )
 # Owners another file loads through `#[path]` or `include!` (xtask, build
 # scripts, tests, sibling modules). Rust resolves their `mod name;` children
@@ -609,9 +610,20 @@ def is_test_name(name: str) -> bool:
     return name == "tests" or name.endswith("_tests")
 
 
-def target_for(owner: str, name: str) -> tuple[str, str | None]:
-    """(target file, `#[path]` value or None) for relocating module `name`."""
+def target_for(owner: str, name: str, indirect: bool = False) -> tuple[str, str | None]:
+    """(target file, `#[path]` value or None) for relocating module `name`.
+
+    An owner another file loads (`#[path]` or `include!`) resolves its plain
+    `mod name;` children from its loader, so its modules move beside it under
+    an explicit `#[path]`: rustc resolves an out-of-line `#[path]` relative
+    to the directory of the file that holds the attribute, whatever loaded
+    that file."""
     bare = name[2:] if name.startswith("r#") else name
+    if indirect:
+        d, f = posixpath.split(owner)
+        stem = f[:-3]
+        leaf = f"{stem}_tests.rs" if bare == "tests" else f"{stem}_{bare}.rs" if is_test_name(bare) else f"{stem}_{bare}_tests.rs"
+        return posixpath.join(d, leaf), leaf
     if is_test_name(bare):
         return posixpath.join(owner_base(owner), f"{bare}.rs"), None
     file = posixpath.join(owner_base(owner), f"{bare}_tests.rs")
@@ -725,7 +737,7 @@ def rewrite_includes(text: str, move: Move) -> str:
     return text
 
 
-def plan_moves(owner: str, text: str, names: Iterable[str] | None = None) -> list[Move]:
+def plan_moves(owner: str, text: str, names: Iterable[str] | None = None, indirect: bool = False) -> list[Move]:
     if not in_scope(owner):
         raise Refusal(f"{owner} is outside the published source roots")
     modules = top_level_test_modules(text)
@@ -741,20 +753,20 @@ def plan_moves(owner: str, text: str, names: Iterable[str] | None = None) -> lis
             continue
         if any(_bare(tok) == "path" for a in m.attrs for tok in raw_tokens(a)):
             raise Refusal(f"{owner}: `{m.name}` carries a `path` attribute, so it does not resolve where the transform places it")
-        target, path_attr = target_for(owner, m.name)
+        target, path_attr = target_for(owner, m.name, indirect)
         body = text[m.open_brace + 1 : m.close_brace]
         moves.append(Move(owner, m.name, target, path_attr, body, body.count("\n")))
     return moves
 
 
-def owner_after(text: str, owner: str, names: set[str]) -> str:
+def owner_after(text: str, owner: str, names: set[str], indirect: bool = False) -> str:
     """The owner with each named top-level test module's `{ BODY }` replaced
     by `;` (and a `#[path]` line added when the name needs one)."""
     modules = [m for m in top_level_test_modules(text) if m.name in names]
     if {m.name for m in modules} != names:
         raise Refusal(f"{owner}: no top-level inline test module named {sorted(names - {m.name for m in modules})}")
     for m in sorted(modules, key=lambda m: m.open_brace, reverse=True):
-        _, path_attr = target_for(owner, m.name)
+        _, path_attr = target_for(owner, m.name, indirect)
         head = text[: m.open_brace].rstrip(" ")
         text = head + ";" + text[m.close_brace + 1 :]
         if path_attr is not None:
@@ -806,6 +818,10 @@ def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str])
     }
     out = []
     for line in text.splitlines(keepends=True):
+        rows = _split_count_row(line, moves, owners_after)
+        if rows is not None:
+            out.extend(rows)
+            continue
         new = line
         for m in moves:
             if m.owner not in new:
@@ -820,6 +836,26 @@ def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str])
                     new = m.target + new[len(m.owner) :]
         out.append(new)
     return "".join(_rekey_test_intent(out, moves, moved_fns))
+
+
+def _split_count_row(line: str, moves: list[Move], owners_after: dict[str, str]) -> list[str] | None:
+    """An exact-count allowlist row `OWNER|pattern|N|..` whose pattern now
+    occurs both in the owner and in a moved body: the count policies count
+    each tracked file, so the row splits into one row per file holding the
+    pattern, with that file's count (the total is kept). None otherwise."""
+    parts = line.rstrip("\n").split("|")
+    if len(parts) < 3 or not parts[1] or not parts[2].isdigit():
+        return None
+    owner, pattern = parts[0], parts[1]
+    holders = [m for m in moves if m.owner == owner and pattern in m.body]
+    if not holders or owner not in owners_after or pattern not in owners_after[owner]:
+        return None
+    counts = [(owner, owners_after[owner].count(pattern))] + [(m.target, m.body.count(pattern)) for m in holders]
+    if sum(n for _, n in counts) != int(parts[2]):
+        raise Refusal(f"{owner}: allowlist row for `{pattern}` counts {parts[2]}, not the {sum(n for _, n in counts)} occurrences it would split")
+    rest = "|".join(parts[3:])
+    tail = "\n" if line.endswith("\n") else ""
+    return [f"{path}|{pattern}|{n}" + (f"|{rest}" if len(parts) > 3 else "") + tail for path, n in counts]
 
 
 _INTENT_TEST = re.compile(r'\s*test\s*=\s*"([^"\\]+)"\s*')
@@ -943,8 +979,6 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
         head = read(owner, "head")
         if base is None or head is None:
             raise Refusal(f"{owner} is missing on one side")
-        if owner in indirect:
-            raise Refusal(f"{owner} is loaded through `#[path]` or `include!` elsewhere ({INDIRECT_OWNERS_PATH})")
         if "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
             raise Refusal(f"{owner} is a crate root the transform does not model")
         base_names = {m.name for m in top_level_test_modules(base)}
@@ -954,10 +988,11 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
         gone = base_names - head_names
         if not gone:
             raise Refusal(f"{owner} changed but relocated no inline test module")
-        if head != owner_after(base, owner, gone):
+        loaded = owner in indirect
+        if head != owner_after(base, owner, gone, loaded):
             raise Refusal(f"{owner} differs from the transform's owner beyond the relocated module bodies")
         owners_after[owner] = head
-        moves.extend(plan_moves(owner, base, gone))
+        moves.extend(plan_moves(owner, base, gone, loaded))
 
     targets = {m.target for m in moves}
     if len(targets) != len(moves):
@@ -1053,7 +1088,7 @@ def git_changed(repo: Path, base: str, head: str) -> list[dict[str, str]]:
     ]
 
 
-def apply(repo: Path, owners: list[str], rustfmt: bool = True) -> list[Move]:
+def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[str] | None = None) -> list[Move]:
     """Relocate every top-level inline test module of each owner. Every owner
     is planned and checked before anything is written, so a refusal leaves the
     checkout untouched."""
@@ -1062,48 +1097,79 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True) -> list[Move]:
     indirect_file = repo / INDIRECT_OWNERS_PATH
     indirect = set(indirect_file.read_text(encoding="utf-8").split()) if indirect_file.exists() else set()
     for owner in owners:
-        if owner in indirect or "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
-            raise Refusal(f"{owner} is loaded indirectly or is an unmodelled crate root")
+        if "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
+            raise Refusal(f"{owner} is a crate root the transform does not model")
         path = repo / owner
         text = path.read_text(encoding="utf-8")
-        planned = plan_moves(owner, text)
+        planned = plan_moves(owner, text, indirect=owner in indirect)
         if not planned:
             raise Refusal(f"{owner} has no top-level inline test module")
         for m in planned:
             expected_body_tokens(m)  # refuses unreproducible bodies before writing
             if (repo / m.target).exists():
                 raise Refusal(f"{m.target} already exists")
-        writes.append((path, owner_after(text, owner, {m.name for m in planned})))
+        writes.append((path, owner_after(text, owner, {m.name for m in planned}, owner in indirect)))
         writes.extend((repo / m.target, target_text(m)) for m in planned)
         moves.extend(planned)
     if len({m.target for m in moves}) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
-    for path, text in writes:
+    originals: dict[Path, str | None] = {}
+    created_dirs: list[Path] = []
+
+    def write(path: Path, text: str) -> None:
+        if path not in originals:
+            originals[path] = path.read_text(encoding="utf-8") if path.exists() else None
+        missing = [d for d in [path.parent, *path.parent.parents] if not d.exists()]
+        created_dirs.extend(reversed(missing))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    if rustfmt and moves:
-        subprocess.run(["rustfmt", "--edition", "2024", *[str(repo / m.target) for m in moves]], check=True)
-    removed: dict[str, int] = {}
-    for m in moves:
-        removed[m.owner] = removed.get(m.owner, 0) + 1
-    baseline = repo / BASELINE_PATH
-    if baseline.exists():
-        baseline.write_text(baseline_after(baseline.read_text(encoding="utf-8"), removed), encoding="utf-8")
-    if indirect_file.exists():
-        before = indirect_file.read_text(encoding="utf-8")
-        after = indirect_after(before, moves)
-        if after != before:
-            indirect_file.write_text(after, encoding="utf-8")
-    owners_after = {m.owner: (repo / m.owner).read_text(encoding="utf-8") for m in moves}
-    meta_files = [repo / p for p in METADATA_EXACT]
-    for prefix, suffix in METADATA_PREFIXES:
-        meta_files += sorted((repo / prefix).glob(f"*{suffix}")) if (repo / prefix).is_dir() else []
-    for meta in meta_files:
-        if meta.exists():
-            before = meta.read_text(encoding="utf-8")
-            after = rewrite_metadata(before, moves, owners_after)
+
+    # Every write, metadata included, is undone on any failure.
+    try:
+        for path, text in writes:
+            write(path, text)
+        if rustfmt and moves:
+            command = formatter or ["rustfmt", "--edition", "2024"]
+            subprocess.run([*command, *[str(repo / m.target) for m in moves]], check=True)
+            # rustfmt can change tokens (a dropped trailing comma); write
+            # nothing `verify` would refuse.
+            for m in moves:
+                text = (repo / m.target).read_text(encoding="utf-8")
+                if significant(text) != expected_body_tokens(m) or comment_texts(text) != comment_texts(m.body):
+                    raise Refusal(f"{m.target}: rustfmt output is not the token-identical body of {m.owner}::{m.name}")
+        removed: dict[str, int] = {}
+        for m in moves:
+            removed[m.owner] = removed.get(m.owner, 0) + 1
+        baseline = repo / BASELINE_PATH
+        if baseline.exists():
+            write(baseline, baseline_after(baseline.read_text(encoding="utf-8"), removed))
+        if indirect_file.exists():
+            before = indirect_file.read_text(encoding="utf-8")
+            after = indirect_after(before, moves)
             if after != before:
-                meta.write_text(after, encoding="utf-8")
+                write(indirect_file, after)
+        owners_after = {m.owner: (repo / m.owner).read_text(encoding="utf-8") for m in moves}
+        meta_files = [repo / p for p in METADATA_EXACT]
+        for prefix, suffix in METADATA_PREFIXES:
+            meta_files += sorted((repo / prefix).glob(f"*{suffix}")) if (repo / prefix).is_dir() else []
+        for meta in meta_files:
+            if meta.exists():
+                before = meta.read_text(encoding="utf-8")
+                after = rewrite_metadata(before, moves, owners_after)
+                if after != before:
+                    write(meta, after)
+    except BaseException:
+        for path, before in originals.items():
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(before, encoding="utf-8")
+        for d in reversed(created_dirs):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        raise
     return moves
 
 
@@ -1114,6 +1180,41 @@ def _literal_value(tok: str) -> str | None:
         return plain
     m = re.fullmatch(r'r(#*)"(.*)"\1', tok, re.S)
     return m.group(2) if m else None
+
+
+def _is_module_name(tok: str) -> bool:
+    """A module name token: an identifier, or a raw identifier (`r#type`)."""
+    return _is_name(tok) or (tok.startswith("r#") and bool(_IDENT.fullmatch(tok[2:])))
+
+
+def _attributes_an_inline_module(raw: list[str], j: int) -> bool:
+    """Whether the item after the attribute that is open at `raw[j]` (and any
+    attributes and visibility after it) is an inline `mod NAME { .. }`."""
+    level = 1  # inside the open attribute's brackets
+    while j < len(raw) and level:
+        level += raw[j] == "["
+        level -= raw[j] == "]"
+        j += 1
+    while j < len(raw):
+        if _is_doc_comment(raw[j]):
+            j += 1
+        elif raw[j] == "#" and j + 1 < len(raw) and raw[j + 1] == "[":
+            level, j = 0, j + 1
+            while j < len(raw):
+                level += raw[j] == "["
+                level -= raw[j] == "]"
+                j += 1
+                if level == 0:
+                    break
+        elif raw[j] == "pub":
+            j += 1
+            if j < len(raw) and raw[j] == "(":
+                while j < len(raw) and raw[j] != ")":
+                    j += 1
+                j += 1
+        else:
+            break
+    return j + 2 < len(raw) and raw[j] == "mod" and _is_module_name(raw[j + 1]) and raw[j + 2] == "{"
 
 
 def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list[str]]:
@@ -1135,7 +1236,18 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
     unresolved: list[str] = []
     attr_depth: list[int] = []  # bracket depths at which an attribute opened
     depth = 0
+    # Enclosing inline modules: (name, brace depth inside its body).
+    inline: list[tuple[str, int]] = []
+    braces = 0
     for k, tok in enumerate(raw):
+        if tok == "{":
+            braces += 1
+            if k >= 2 and raw[k - 2] == "mod" and _is_module_name(raw[k - 1]):
+                inline.append((_bare(raw[k - 1]), braces))
+        elif tok == "}":
+            if inline and inline[-1][1] == braces:
+                inline.pop()
+            braces -= 1
         if tok == "[":
             if k > 0 and (raw[k - 1] == "#" or (raw[k - 1] == "!" and k > 1 and raw[k - 2] == "#")):
                 attr_depth.append(depth)
@@ -1146,8 +1258,16 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
                 attr_depth.pop()
         if _bare(tok) == "path" and k + 2 < len(raw) and raw[k + 1] == "=":
             value = _literal_value(raw[k + 2])
-            if value is not None:
-                found.update(posixpath.normpath(posixpath.join(d, value)) for d in (here, child))
+            if value is not None and attr_depth and _attributes_an_inline_module(raw, k + 3):
+                # Its children then resolve under that path; not modelled.
+                unresolved.append(f"{path}: `path = {raw[k + 2]}` on an inline module")
+            elif value is not None:
+                # Inside inline modules the path resolves under their names
+                # (from the child directory); every prefix is listed.
+                names = [name for name, _ in inline]
+                for d in (here, child):
+                    for n in range(len(names) + 1):
+                        found.add(posixpath.normpath(posixpath.join(d, *names[:n], value)))
             elif attr_depth:
                 unresolved.append(f"{path}: `path = {raw[k + 2]}`")
         if _bare(tok) == "include" and k + 3 < len(raw) and raw[k + 1] == "!" and raw[k + 2] in ("(", "[", "{"):
@@ -1229,7 +1349,59 @@ INDIRECT_OWNERS_HEADER = (
 # Self-test: every refusal branch has a discriminating fixture.
 
 
+def _self_test_apply() -> None:
+    """`apply` on a scratch checkout: an indirect owner moves beside itself, and
+    a formatter that changes tokens or fails leaves the checkout untouched."""
+    import tempfile
+
+    owner = "crates/ripr/src/output/deep.rs"
+    text = "pub fn f() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn one() {\n        assert_eq!(f(), 1);\n    }\n}\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        (repo / owner).parent.mkdir(parents=True)
+        (repo / owner).write_text(text, encoding="utf-8")
+        (repo / INDIRECT_OWNERS_PATH).parent.mkdir(parents=True)
+        (repo / INDIRECT_OWNERS_PATH).write_text(INDIRECT_OWNERS_HEADER + owner + "\n", encoding="utf-8")
+        moves = apply(repo, [owner], rustfmt=False)
+        assert [m.target for m in moves] == ["crates/ripr/src/output/deep_tests.rs"], moves
+        assert '#[path = "deep_tests.rs"]\nmod tests;\n' in (repo / owner).read_text(encoding="utf-8")
+        assert (repo / "crates/ripr/src/output/deep_tests.rs").exists()
+    # A metadata failure after the source writes (here a baseline without the
+    # owner's row) restores the sources too.
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        (repo / owner).parent.mkdir(parents=True)
+        (repo / owner).write_text(text, encoding="utf-8")
+        (repo / BASELINE_PATH).parent.mkdir(parents=True)
+        (repo / BASELINE_PATH).write_text("# header\ncrates/ripr/src/a.rs|1\n", encoding="utf-8")
+        try:
+            apply(repo, [owner], rustfmt=False)
+        except Refusal as why:
+            assert "has no row" in str(why), why
+        else:
+            raise AssertionError("a baseline without the owner's row did not refuse")
+        assert (repo / owner).read_text(encoding="utf-8") == text, "owner restored after a metadata failure"
+        assert not (repo / "crates/ripr/src/output/deep").exists(), "target removed after a metadata failure"
+    for formatter, needle in (
+        ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]: open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
+        ([sys.executable, "-I", "-c", "raise SystemExit(3)"], "returned non-zero"),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / owner).parent.mkdir(parents=True)
+            (repo / owner).write_text(text, encoding="utf-8")
+            try:
+                apply(repo, [owner], rustfmt=True, formatter=formatter)
+            except (Refusal, subprocess.CalledProcessError) as why:
+                assert needle in str(why), why
+            else:
+                raise AssertionError(f"{formatter} did not refuse")
+            assert (repo / owner).read_text(encoding="utf-8") == text, "owner restored"
+            assert not (repo / "crates/ripr/src/output/deep").exists(), "created directory removed"
+
+
 def self_test() -> None:
+    _self_test_apply()
     owner = "crates/ripr/src/output/foo.rs"
     base_owner = (
         "pub fn shown() -> u32 {\n    1\n}\n\n"
@@ -1362,8 +1534,15 @@ def self_test() -> None:
     kept_head = owner_after(kept_owner, owner, {"tests"})
     refused(
         {**good, owner: (kept_owner, kept_head), "policy/process_allowlist.txt": (allow, moved_row)},
-        "not the base re-keyed",
+        "not the 2 occurrences it would split",
     )
+    # A pattern left in both files splits its exact count across them (the
+    # count policies count each file); keeping one row is refused.
+    allow2 = f"{owner}|include_str|2|fixture read\n"
+    split = f"{owner}|include_str|1|fixture read\n{target}|include_str|1|fixture read\n"
+    kept_good = {**good, owner: (kept_owner, kept_head), "policy/process_allowlist.txt": (allow2, split)}
+    assert run(kept_good).status == "validated", run(kept_good).detail
+    refused({**kept_good, "policy/process_allowlist.txt": (allow2, allow2)}, "not the base re-keyed")
     refused({**good, "policy/architecture.txt": ("a\n", "b\n")}, "not an owner, a new test file or relocation metadata")
 
     # Owners another file loads, and crate roots the transform does not model.
@@ -1374,13 +1553,43 @@ def self_test() -> None:
         loaded_target: (None, head_target),
         BASELINE_PATH: (baseline.replace(owner, loaded), "# header\ncrates/ripr/src/a.rs|1\n"),
     }
-    refused(loaded_files, "is loaded through")
+    # An owner another file loads moves its module beside itself under an
+    # explicit `#[path]`; the plain child-directory target is refused.
+    refused(loaded_files, "differs from the transform's owner")
+    sibling, sibling_attr = target_for(loaded, "tests", indirect=True)
+    assert (sibling, sibling_attr) == ("crates/ripr/src/output/loaded_tests.rs", "loaded_tests.rs"), sibling
+    assert target_for(loaded, "unit_tests", indirect=True)[0] == "crates/ripr/src/output/loaded_unit_tests.rs"
+    assert target_for(loaded, "harness", indirect=True)[0] == "crates/ripr/src/output/loaded_harness_tests.rs"
+    loaded_move = plan_moves(loaded, base_owner, indirect=True)[0]
+    loaded_head = owner_after(base_owner, loaded, {"tests"}, indirect=True)
+    assert '#[cfg(test)]\n#[path = "loaded_tests.rs"]\nmod tests;\n' in loaded_head, loaded_head
+    loaded_indirect = INDIRECT_OWNERS_HEADER + loaded + "\n"
+    loaded_good = {
+        loaded: (base_owner, loaded_head),
+        sibling: (None, target_text(loaded_move)),
+        BASELINE_PATH: (baseline.replace(owner, loaded), "# header\ncrates/ripr/src/a.rs|1\n"),
+        INDIRECT_OWNERS_PATH: (loaded_indirect, indirect_after(loaded_indirect, [loaded_move])),
+    }
+    assert run(loaded_good).status == "validated", run(loaded_good).detail
+    misplaced = {k: v for k, v in loaded_good.items() if k != sibling}
+    refused({**misplaced, loaded_target: (None, target_text(loaded_move))}, "are not relocation targets")
     refused(good, "missing at the base", unchanged={INDIRECT_OWNERS_PATH: None})  # type: ignore[dict-item]
     assert indirect_loads(
         "crates/ripr/src/a.rs",
         '#[cfg_attr(unix, path = "x.rs")]\nmod x;\ninclude!("y.rs");\nconst S: &str = include_str!("z.rs");\nlet path = p;\n',
         "crates/ripr",
     ) == ({"crates/ripr/src/x.rs", "crates/ripr/src/a/x.rs", "crates/ripr/src/y.rs"}, [])
+    # A `#[path]` inside inline modules resolves under their names.
+    loads, missed = indirect_loads("crates/ripr/src/lib.rs", 'mod a {\n    #[path = "x.rs"]\n    mod x;\n}\n', "crates/ripr")
+    assert "crates/ripr/src/a/x.rs" in loads and not missed, (loads, missed)
+    loads, _ = indirect_loads("crates/ripr/src/b.rs", 'mod a { mod r#c { #[path = "x.rs"] mod x; } }', "crates/ripr")
+    assert "crates/ripr/src/b/a/c/x.rs" in loads, loads
+    loads, _ = indirect_loads("crates/ripr/src/b.rs", 'mod r#type { #[path = "x.rs"] mod x; }', "crates/ripr")
+    assert "crates/ripr/src/b/type/x.rs" in loads, loads
+    # ...and a `#[path]` on an inline module itself is not modelled.
+    for text in ('#[path = "p"]\n/// docs\nmod a {\n    mod x;\n}\n', '#[path = "p"]\nmod a {\n    mod x;\n}\n', '#[cfg_attr(unix, path = "p")]\n#[allow(dead_code)]\npub(crate) mod a { mod x; }'):
+        _, missed = indirect_loads("crates/ripr/src/lib.rs", text, "crates/ripr")
+        assert len(missed) == 1 and "on an inline module" in missed[0], (text, missed)
     # Load forms the scan cannot resolve are reported, never skipped.
     for text, needle in (
         ("macro_rules! m { ($p:literal) => { #[path = $p] mod x; } }", "path = $"),

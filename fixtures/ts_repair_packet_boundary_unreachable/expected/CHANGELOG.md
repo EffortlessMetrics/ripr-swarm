@@ -642,3 +642,17 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — ts_repair_packet_boundary_unreachable (49)
+
+Reason:
+RIPR-SPEC-0087: the unreachable-boundary refusal says missing check, the glossary's plain wording for missing discriminator (#16502)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_unreachable --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
