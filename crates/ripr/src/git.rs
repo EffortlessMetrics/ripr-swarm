@@ -3246,9 +3246,13 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
             if best < bound {
                 break;
             }
-            let mut command = Command::new("sh");
+            let sleep = ["/usr/bin/sleep", "/bin/sleep"]
+                .into_iter()
+                .find(|candidate| std::path::Path::new(candidate).is_file())
+                .ok_or("no portable Unix sleep utility found")?;
+            let mut command = Command::new("/bin/sh");
             command
-                .args(["-c", "printf x; sleep 0.01"])
+                .args(["-c", &format!("printf x; {sleep} 0.01")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
