@@ -1623,6 +1623,26 @@ fn a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit() -> Result<(
                     "-i",
                     "HEAD~1",
                 ])?;
+                assert!(
+                    repo.0.join(".git/rebase-merge").exists(),
+                    "precondition: the rebase stopped at the edit"
+                );
+                None
+            }
+            "rebase conflict stop" => {
+                repo.git(&["checkout", "-q", "-b", "other"])?;
+                side("1", "other")?;
+                repo.git(&["checkout", "-q", main])?;
+                side("2", "main")?;
+                repo.git(&["checkout", "-q", "other"])?;
+                if repo.git(&["rebase", main]).is_ok() {
+                    return Err("rebase: precondition, a conflict".to_string());
+                }
+                assert!(
+                    repo.0.join(".git/rebase-merge").exists(),
+                    "precondition: the rebase stopped at the conflicted pick"
+                );
+                resolve()?;
                 None
             }
             _ => None,
@@ -1631,7 +1651,7 @@ fn a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit() -> Result<(
         Ok((repo, marker))
     };
 
-    for operation in ["ordinary", "rebase edit stop"] {
+    for operation in ["ordinary", "rebase edit stop", "rebase conflict stop"] {
         let (repo, _) = build(operation)?;
         let check = repo.ripr(&["check", "--base", "HEAD"])?;
         let pilot = human_pilot(&repo)?;

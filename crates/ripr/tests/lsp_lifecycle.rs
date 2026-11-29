@@ -3693,7 +3693,12 @@ fn real_seam_start_prints_no_commit_during_a_merge() -> Result<(), String> {
     if start.get("command").is_some()
         || printed.contains("--literal-pathspecs commit")
         || !reason.contains(merge)
-        || !reason.contains(" status")
+        || !reason.contains(&format!(
+            "git -C {} status",
+            root.canonicalize()
+                .map_err(|err| err.to_string())?
+                .display()
+        ))
     {
         return Err(format!(
             "the inert start must name the merge, not a commit: {start}"

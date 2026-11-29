@@ -897,11 +897,21 @@ fn path_commit_operation(root: &Path) -> Result<Option<PathCommitOperation>, Str
             "REVERT_HEAD",
         ],
     )?;
+    operation_from_markers(&markers, |path| root.join(path).exists())
+}
+
+/// [`path_commit_operation`]'s decision over `rev-parse --git-path`'s answer
+/// (one path per marker, in the order asked) and a presence test. Any other
+/// answer shape is an error, so the caller withholds the commit.
+fn operation_from_markers(
+    markers: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Result<Option<PathCommitOperation>, String> {
     let present: Vec<bool> = markers
         .lines()
         .map(|path| {
             let path = path.trim();
-            !path.is_empty() && root.join(path).exists()
+            !path.is_empty() && exists(path)
         })
         .collect();
     let [rebase_merge, rebase_apply, merge, cherry_pick, revert] = present.as_slice() else {
@@ -4219,6 +4229,36 @@ fn normalize_repo_relative_path(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn operation_markers_decide_the_path_commit_operation() {
+        // #16440: rebase state wins over the pick markers it can leave, a
+        // merge, cherry-pick or revert marker alone blocks, and any other
+        // answer shape is an error the callers treat as unverified.
+        let answer = ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD";
+        let with = |present: &'static [&'static str]| {
+            operation_from_markers(answer, move |path| {
+                present.iter().any(|marker| path.ends_with(marker))
+            })
+        };
+        assert_eq!(with(&[]), Ok(None));
+        assert_eq!(with(&["MERGE_HEAD"]), Ok(Some(PathCommitOperation::Merge)));
+        assert_eq!(
+            with(&["CHERRY_PICK_HEAD"]),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        assert_eq!(
+            with(&["REVERT_HEAD"]),
+            Ok(Some(PathCommitOperation::Revert))
+        );
+        assert_eq!(with(&["rebase-merge", "CHERRY_PICK_HEAD"]), Ok(None));
+        assert_eq!(with(&["rebase-apply", "MERGE_HEAD"]), Ok(None));
+        assert!(matches!(
+            operation_from_markers(".git/MERGE_HEAD", |_| true),
+            Err(_)
+        ));
+        assert!(matches!(operation_from_markers("", |_| true), Err(_)));
+    }
     use super::*;
     use crate::testing::fixture_git::fixture_git_ok as git_ok;
     use serde::de::DeserializeOwned;
