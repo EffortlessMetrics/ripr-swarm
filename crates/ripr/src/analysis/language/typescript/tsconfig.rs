@@ -146,7 +146,9 @@ pub(crate) struct TsAliasMap {
     /// an earlier target out ([`Self::fallback_probe_fingerprint`]). Part of
     /// the cache digest: a file the workspace index never lists, such as a
     /// generated module or a declaration file, can appear at an earlier
-    /// target and move the answer without any indexed file changing.
+    /// target and move the answer without any indexed file changing. The
+    /// persisted store never holds a re-exporting file, so this guards the
+    /// facts a long-lived process keeps in memory between runs.
     fallback_probe: u64,
     /// Those listings were too large to fingerprint, so cached facts could
     /// outlive them. Every fallback list then stays unresolved.

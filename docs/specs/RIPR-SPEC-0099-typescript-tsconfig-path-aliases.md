@@ -111,8 +111,9 @@ every ambiguity:
 - The directory listings a fallback walk reads join the alias cache digest:
   for each template that has a later one, the tree under the part before its
   `*`, or its own directory and the directory it may name. A generated or
-  declaration file appearing at an earlier target therefore invalidates cached
-  facts although no indexed source changed. Past 50,000 listed entries the
+  declaration file appearing at an earlier target therefore invalidates facts
+  a long-lived process holds in memory although no indexed source changed.
+  (The persisted store never holds a file with an `export ... from`.) Past 50,000 listed entries the
   listings are not fingerprinted and every fallback list stays unresolved.
 - Empty `paths` value array, an unresolved fallback walk, or a template with more than one
   `*` â†’ retain the literal/single-wildcard key as an unresolved blocker. A

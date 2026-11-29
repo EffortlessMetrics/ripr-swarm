@@ -240,7 +240,9 @@ fn fallback_array_stops_at_a_first_target_it_cannot_rule_out() -> Result<(), Str
 /// The workspace index never lists a generated file, yet one appearing at
 /// the first target changes what the barrel's aliased re-export names. A
 /// second run over the unchanged barrel and config must read the tree as a
-/// first run would, not reuse the edge it stored for the later target.
+/// first run would. The persisted store holds no file with an
+/// `export ... from` (`export_facts_are_disk_independent`), which is what
+/// keeps this true; the test pins that for an aliased fallback target.
 #[test]
 fn fallback_array_rereads_an_unindexed_first_target_on_a_warm_run() -> Result<(), String> {
     let subject = Subject::create_with(
