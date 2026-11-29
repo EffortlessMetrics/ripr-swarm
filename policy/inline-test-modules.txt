@@ -4,24 +4,7 @@
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
 crates/ripr/src/analysis/classify/macro_item_names.rs|1
-crates/ripr/src/analysis/classify/reveal.rs|1
-crates/ripr/src/analysis/classify/scanner_transfer.rs|2
-crates/ripr/src/analysis/classify/slice_boundary.rs|1
-crates/ripr/src/analysis/classify/slice_counter_boundary.rs|1
 crates/ripr/src/analysis/classify/stop_reason_contract.rs|1
-crates/ripr/src/analysis/classify/text/constructor.rs|1
-crates/ripr/src/analysis/classify/text/delimiter.rs|1
-crates/ripr/src/analysis/classify/text/error_variant.rs|1
-crates/ripr/src/analysis/classify/text/variants.rs|1
-crates/ripr/src/analysis/classify/text/wildcard.rs|1
-crates/ripr/src/analysis/classify/transitive_reach.rs|2
-crates/ripr/src/analysis/classify/unary_tail.rs|1
-crates/ripr/src/analysis/classify/value_transfer.rs|1
-crates/ripr/src/analysis/classify/variant_field_pattern.rs|1
-crates/ripr/src/analysis/consumed_source.rs|1
-crates/ripr/src/analysis/diagnostic_origin.rs|1
-crates/ripr/src/analysis/diff/base_owner.rs|1
-crates/ripr/src/analysis/diff/copy_section.rs|1
 crates/ripr/src/analysis/diff/load.rs|1
 crates/ripr/src/analysis/diff/load/base_advice.rs|1
 crates/ripr/src/analysis/diff/model.rs|1
