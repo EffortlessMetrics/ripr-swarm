@@ -635,3 +635,17 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — source_role_harness_suppression (45)
+
+Reason:
+the restored pairing authority no longer replaces an unpaired-seam story with
+the vaguer same_test_pairing_missing reason, so the report now says why no
+repair start is offered instead of naming that refusal. The finding's class,
+gap id and stage values are unchanged.
+
+Command:
+`cargo xtask goldens bless source_role_harness_suppression --reason "..."`
+
+Updated:
+- `expected/human.txt`

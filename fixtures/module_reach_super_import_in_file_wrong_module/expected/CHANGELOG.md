@@ -261,3 +261,18 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — module_reach_super_import_in_file_wrong_module (22)
+
+Reason:
+the merged tree renders the current note for a related test with no established
+call path; the imported expectation carried the older note that called such a
+test statically linked, which the public lineage's own wording fix replaced.
+Every classified behaviour, gap id and stage value is unchanged.
+
+Command:
+`cargo xtask goldens bless module_reach_super_import_in_file_wrong_module --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

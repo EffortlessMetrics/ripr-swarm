@@ -165,3 +165,17 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_binding_status_wrong_owner_observer (15)
+
+Reason:
+the merged tree records the finding's base line and renders the current legend
+for an unrevealed row; the imported expectation carried the older legend and no
+base line. The finding's class, stage values and evidence are unchanged.
+
+Command:
+`cargo xtask goldens bless rust_binding_status_wrong_owner_observer --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/check.json`

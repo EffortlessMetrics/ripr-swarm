@@ -82,3 +82,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_effect_receiver_intercepted_first (8)
+
+Reason:
+the merged tree renders the current legend for a weakly gripped row; the
+imported expectation carried the older legend. The finding's class, stage
+values and evidence are unchanged.
+
+Command:
+`cargo xtask goldens bless rust_effect_receiver_intercepted_first --reason "..."`
+
+Updated:
+- `expected/human.txt`

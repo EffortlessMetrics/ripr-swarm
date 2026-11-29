@@ -101,3 +101,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_predicate_added_disjunct_sibling_field (10)
+
+Reason:
+the merged tree renders the current legend for a weakly gripped row; the
+imported expectation carried the older legend. The finding's class, gap id and
+stage values are unchanged.
+
+Command:
+`cargo xtask goldens bless rust_predicate_added_disjunct_sibling_field --reason "..."`
+
+Updated:
+- `expected/human.txt`
