@@ -3698,6 +3698,16 @@ fn analyze_related_assertions(
                     || (!import_defeats_owner
                         && !cross_package_defeats_owner
                         && !match_context.owner_shadowed
+                        // The reader resolves the owner call by its bare name.
+                        // A method's bare name is not unique in a program -- a
+                        // foreign type may carry the same method name -- so a
+                        // record read through such a call cannot be
+                        // attributed to this owner. A free function's bare
+                        // name names one function.
+                        && probe
+                            .owner
+                            .as_ref()
+                            .is_some_and(|symbol| !symbol.0.contains("::impl "))
                         && record_field.is_some_and(|field| {
                             match_context.owner_callee.is_some_and(|owner| {
                                 owner_field_value_flow(
