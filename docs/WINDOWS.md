@@ -51,7 +51,8 @@ shell family of the host that printed them. On Windows:
   carry an integrity check over their exact text, and a PowerShell 5.1
   redirect also rewrites line ends to CRLF, so such a file is refused by
   that check. Write these with `cmd /c "ripr ... > before.json"`, which
-  keeps ripr's bytes.
+  keeps ripr's bytes. When CRLF line ends are the only difference, the
+  refusal says so and names this route.
 
 ## Line endings
 

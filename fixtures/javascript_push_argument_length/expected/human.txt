@@ -22,7 +22,7 @@ Start here:
   Changed behavior: buf.push(msg.toUpperCase());
   Missing check (1 of 2): The available evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element
   Related test: test/log.test.js:3 log (the preview adapter could not confirm that this assertion observes the changed behavior)
-  Next step — TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted
+  Next step — JavaScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -36,7 +36,7 @@ Start here:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
     - reach yes: 1 related test(s) found for owner `logLine`
-    - infection unknown: TypeScript preview adapter does not yet model infection
+    - infection unknown: JavaScript preview adapter does not yet model infection
     - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
