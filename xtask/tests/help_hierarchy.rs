@@ -198,6 +198,18 @@ fn trailing_informational_flags_render_command_help() -> Result<(), String> {
             "Usage: cargo xtask release-github-transaction-plan",
         ),
         (&["doctor", "--version"][..], "Usage: cargo xtask doctor"),
+        (
+            &["check-pr-shape", "--help"][..],
+            "Usage: cargo xtask check-pr-shape",
+        ),
+        (
+            &["badge-basis", "--help"][..],
+            "Usage: cargo xtask badge-basis",
+        ),
+        (
+            &["proof", "route", "--help"][..],
+            "Usage: cargo xtask proof route",
+        ),
     ] {
         let stdout = normalized(&rendered_help(args)?);
         if !stdout.contains(usage) {
