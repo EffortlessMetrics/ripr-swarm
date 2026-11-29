@@ -606,15 +606,16 @@ impl ConfigPullCoordinator {
     }
 
     /// Whether the client has announced settings this session has not
-    /// resolved yet: a pull is awaiting its answer, or a re-pull is queued
-    /// behind the one in flight.
+    /// resolved yet: the pull in flight is awaiting its answer, or a re-pull
+    /// is queued behind it. A `Pending` state with no pull in flight (a pull
+    /// dropped by the epoch guard with nothing queued) is not waited on: no
+    /// answer is coming for it.
     pub(super) fn unsettled(&self) -> bool {
-        matches!(self.state(), ConfigPullState::Pending)
-            || self
-                .coalescer
-                .lock()
-                .map(|coalescer| coalescer.queued)
-                .unwrap_or(false)
+        let Ok(coalescer) = self.coalescer.lock() else {
+            return false;
+        };
+        coalescer.in_flight
+            && (coalescer.queued || matches!(self.state(), ConfigPullState::Pending))
     }
 
     /// Wait until no announced settings change is unresolved, or `bound`
@@ -660,6 +661,9 @@ impl ConfigPullCoordinator {
             true
         } else {
             coalescer.in_flight = false;
+            // Releasing the slot settles the pull whatever state it left
+            // behind, so a refresh waiting on it must not sit out the bound.
+            self.state_changed.notify_waiters();
             false
         }
     }

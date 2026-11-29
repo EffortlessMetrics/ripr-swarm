@@ -3878,6 +3878,16 @@ impl Backend {
         self.set_config_pull_state(state);
     }
 
+    /// Put the session where `schedule_configuration_pull` leaves it while
+    /// the client has not answered: the in-flight slot claimed and the state
+    /// `Pending`.
+    #[cfg(test)]
+    pub(super) fn begin_config_pull_for_test(&self) -> bool {
+        let claimed = self.config_pull.begin_or_queue();
+        self.set_config_pull_state(ConfigPullState::Pending);
+        claimed
+    }
+
     /// Schedule one coalesced `workspace/configuration` pull (#2031). At most
     /// one request is in flight; a schedule request arriving while one is
     /// in flight collapses into a single queued re-pull for the latest epoch.

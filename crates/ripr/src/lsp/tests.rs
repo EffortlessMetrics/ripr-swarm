@@ -24870,7 +24870,9 @@ fn explicit_refresh_waits_for_an_unresolved_settings_pull() -> Result<(), String
             LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
         let backend = service.inner();
         backend.initialize_test_workspace_root();
-        backend.set_config_pull_state_for_test(super::state::ConfigPullState::Pending);
+        if !backend.begin_config_pull_for_test() {
+            return Err("the test must own the in-flight pull slot".to_string());
+        }
 
         let refresh = backend.execute_command(ExecuteCommandParams {
             command: REFRESH_COMMAND.to_string(),
@@ -24930,7 +24932,9 @@ fn explicit_refresh_does_not_wait_out_an_unanswered_settings_pull() -> Result<()
         let first = work_done_progress_request(backend, 1)?;
         let first_request = started_request(&first)?;
         backend.mark_attempt_running_for_test(&first_request);
-        backend.set_config_pull_state_for_test(super::state::ConfigPullState::Pending);
+        if !backend.begin_config_pull_for_test() {
+            return Err("the test must own the in-flight pull slot".to_string());
+        }
 
         backend
             .execute_command(ExecuteCommandParams {
