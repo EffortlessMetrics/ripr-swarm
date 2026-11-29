@@ -3200,14 +3200,17 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         use std::io::Read as _;
 
         let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut byte = [0_u8; 1];
-            let result = pipe
-                .read_exact(&mut byte)
-                .map(|()| byte)
-                .map_err(|error| error.to_string());
-            let _ = sender.send(result);
-        });
+        std::thread::Builder::new()
+            .name("fast-child-readiness".to_string())
+            .spawn(move || {
+                let mut byte = [0_u8; 1];
+                let result = pipe
+                    .read_exact(&mut byte)
+                    .map(|()| byte)
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(result);
+            })
+            .map_err(|error| format!("spawn fast-child readiness reader: {error}"))?;
         let received = receiver
             .recv_timeout(Duration::from_secs(2))
             .map_err(|error| {
