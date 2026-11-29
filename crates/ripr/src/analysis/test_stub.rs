@@ -2259,30 +2259,78 @@ fn format_trait_spec(
         "Pointer" => ":p",
         _ => return None,
     };
+    // A file that does not parse cleanly fails closed, and so does one that
+    // rebinds `std`, `core` or `alloc` (`mod std`, `use mine as core`).
+    let parse = parse_clean_source_file(source)?;
+    let root = parse.tree();
+    if !std_roots_are_real_in(&root) {
+        return None;
+    }
     let names_std_trait = match trait_path.strip_prefix("fmt::") {
         // `fmt::Display` is the std trait only when `fmt` is the std module.
-        Some(_) => fmt_module_is_std(source),
-        None if trait_name == trait_path => bare_name_is_std_fmt_trait(source, trait_name),
+        Some(_) => fmt_module_is_std_in(&root),
+        None if trait_name == trait_path => bare_name_is_std_fmt_trait(&root, trait_name),
         None => true,
     };
     names_std_trait.then_some(spec)
 }
 
+/// Whether `std`, `core` and `alloc` name the real crates in this file: no
+/// `mod std`, no `extern crate other as core`, and no `use` that binds one
+/// of those names to another path.
+fn std_roots_are_real_in(root: &ast::SourceFile) -> bool {
+    const ROOTS: [&str; 3] = ["std", "core", "alloc"];
+    let declares = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .any(|module| {
+            module
+                .name()
+                .is_some_and(|n| ROOTS.contains(&n.text().to_string().as_str()))
+        });
+    let renamed_crate = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::ExternCrate::cast)
+        .any(|krate| {
+            let alias = krate
+                .rename()
+                .and_then(|rename| rename.name())
+                .map(|alias| alias.text().to_string());
+            let crate_name = krate.name_ref().map(|name| name.text().to_string());
+            alias.is_some_and(|alias| {
+                ROOTS.contains(&alias.as_str()) && Some(&alias) != crate_name.as_ref()
+            })
+        });
+    let rebound_by_use = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+        .any(|tree| {
+            let full = full_use_path(&tree);
+            let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+            let bound = match tree.rename().and_then(|rename| rename.name()) {
+                Some(alias) => alias.text().to_string(),
+                None => full.rsplit("::").next().unwrap_or_default().to_string(),
+            };
+            ROOTS.contains(&bound.as_str()) && full != bound
+        });
+    !declares && !renamed_crate && !rebound_by_use
+}
+
 /// Whether a bare `name` in an impl header can be the `std::fmt` trait: the
-/// file declares no `trait name` and imports `name` (directly or renamed)
-/// only from `std::fmt`, `core::fmt`, `alloc::fmt` or a local `fmt` path.
-/// A file that does not parse cleanly fails closed.
-fn bare_name_is_std_fmt_trait(source: &str, name: &str) -> bool {
-    let Some(parse) = parse_clean_source_file(source) else {
-        return false;
-    };
-    let root = parse.tree();
+/// file declares no `trait name`, any `fmt` it names is the std module, and
+/// every import that binds `name` is that same trait from `std::fmt`,
+/// `core::fmt`, `alloc::fmt` or `fmt`.
+fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, name: &str) -> bool {
     let declares = root
         .syntax()
         .descendants()
         .filter_map(ast::Trait::cast)
         .any(|declared| declared.name().is_some_and(|n| n.text() == name));
-    if declares || !fmt_module_is_std_in(&root) {
+    if declares || !fmt_module_is_std_in(root) {
         return false;
     }
     root.syntax()
@@ -2305,8 +2353,10 @@ fn bare_name_is_std_fmt_trait(source: &str, name: &str) -> bool {
             ["std::fmt::", "core::fmt::", "alloc::fmt::", "fmt::"]
                 .iter()
                 .any(|prefix| {
-                    full.strip_prefix(prefix)
-                        .is_some_and(|rest| !rest.contains("::"))
+                    // `use std::fmt::Debug as Display` binds `Display` to
+                    // `Debug`: the spec is chosen from the bound name, so
+                    // only an import of that same trait counts.
+                    full.strip_prefix(prefix).is_some_and(|rest| rest == name)
                 })
         })
 }
@@ -2314,11 +2364,7 @@ fn bare_name_is_std_fmt_trait(source: &str, name: &str) -> bool {
 /// Whether a `fmt` path segment in this file can be the `std::fmt` module:
 /// the file declares no `mod fmt` or `extern crate .. as fmt`, and a `use`
 /// binds `fmt` (directly or renamed) only from `std::fmt`, `core::fmt` or
-/// `alloc::fmt`. A file that does not parse cleanly fails closed.
-fn fmt_module_is_std(source: &str) -> bool {
-    parse_clean_source_file(source).is_some_and(|parse| fmt_module_is_std_in(&parse.tree()))
-}
-
+/// `alloc::fmt`.
 fn fmt_module_is_std_in(root: &ast::SourceFile) -> bool {
     let declares = root
         .syntax()

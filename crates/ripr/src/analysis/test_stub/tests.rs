@@ -1491,6 +1491,75 @@ impl fmt::Display for Own {
 }
 
 #[test]
+fn a_renamed_fmt_import_or_rebound_std_root_keeps_the_direct_call() -> Result<(), String> {
+    let user_trait = "pub trait Display { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result; }";
+    let body = |header: &str| {
+        format!(
+            "pub struct Own(pub u8);
+impl {header} for Own {{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{
+        write!(f, \"{{}}\", self.0 + 9)
+    }}
+}}
+"
+        )
+    };
+    for source in [
+        // `Display` is bound to `Debug`: formatting with `{subject}` would
+        // call a trait the owner need not implement.
+        format!("use std::fmt::Debug as Display;\n{}", body("Display")),
+        // A local `std` / `core` root is not the real crate.
+        format!(
+            "mod std {{ pub mod fmt {{ {user_trait} }} }}\n{}",
+            body("std::fmt::Display")
+        ),
+        format!(
+            "mod mine {{ pub mod fmt {{ {user_trait} }} }}\nuse mine as core;\n{}",
+            body("core::fmt::Display")
+        ),
+        format!("extern crate mine as core;\n{}", body("core::fmt::Display")),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self.0 + 9",
+            SeamKind::ReturnValue,
+            return_value("self.0 + 9"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert!(
+            !stub.text.contains("std::format!"),
+            "{source}\n{}",
+            stub.text
+        );
+    }
+    // Controls: the real trait, imported directly or reached by its path.
+    for source in [
+        format!("use std::fmt::Display;\n{}", body("Display")),
+        format!("use core::fmt::Debug;\n{}", body("Debug")),
+        body("core::fmt::Display"),
+        format!("extern crate alloc;\n{}", body("std::fmt::Display")),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self.0 + 9",
+            SeamKind::ReturnValue,
+            return_value("self.0 + 9"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert!(
+            stub.text.contains("assert_eq!(std::format!(\"{subject"),
+            "{source}\n{}",
+            stub.text
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn return_value_guidance_leaves_mut_output_targets_out_of_the_chosen_inputs() -> Result<(), String>
 {
     let source = "pub struct Seed(pub u8);
