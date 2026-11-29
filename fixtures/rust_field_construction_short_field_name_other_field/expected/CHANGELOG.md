@@ -24,3 +24,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_field_construction_short_field_name_other_field (3)
+
+Reason:
+RIPR-SPEC-0001: re-bless #15274 control after merging main's human wording
+
+Command:
+`cargo xtask goldens bless rust_field_construction_short_field_name_other_field --reason "..."`
+
+Updated:
+- `expected/human.txt`
