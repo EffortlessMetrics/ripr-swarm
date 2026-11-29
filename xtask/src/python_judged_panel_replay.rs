@@ -383,8 +383,9 @@ pub(crate) fn replay_inventory_at(
         let path = entry.path();
         let is_marker = path.file_name().and_then(|name| name.to_str())
             == Some(".python-judged-panel-replay-owned");
-        let is_record_json =
-            path.is_file() && path.extension().and_then(|name| name.to_str()) == Some("json");
+        let is_record_json = path.is_file()
+            && path.extension().and_then(|name| name.to_str()) == Some("json")
+            && is_legacy_record_json(&path);
         if !is_marker && !is_record_json {
             return Err(format!(
                 "replay records directory `{}` contains `{}`, which is not a lane-owned JSON record; move it aside or choose another --out rather than deleting unrelated output",
@@ -428,6 +429,25 @@ pub(crate) fn replay_inventory_at(
         }
     }
     Ok(summarize(&records, &binary, bounded_out))
+}
+
+fn is_legacy_record_json(path: &Path) -> bool {
+    let Ok(body) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return false;
+    };
+    value.get("kind").and_then(|item| item.as_str()) == Some(RECORD_KIND)
+        && value.get("spec").and_then(|item| item.as_str()) == Some(SPEC)
+        && value
+            .get("schema_version")
+            .and_then(|item| item.as_str())
+            .is_some_and(|item| !item.trim().is_empty())
+        && value
+            .get("case_id")
+            .and_then(|item| item.as_str())
+            .is_some_and(|item| !item.trim().is_empty())
 }
 
 fn print_summary(summary: &ReplaySummary, records_dir: &Path) {
@@ -2485,6 +2505,16 @@ mod tests {
             .ok_or("unrelated records-dir output must be refused")?;
         if !error.contains("not a lane-owned JSON record") {
             return Err(format!("unrelated-output refusal drifted: {error}"));
+        }
+        fs::remove_file(records_dir.join("unrelated.txt"))
+            .map_err(|error| format!("remove unrelated text fixture: {error}"))?;
+        fs::write(records_dir.join("unrelated.json"), "{}")
+            .map_err(|error| format!("write unrelated json fixture: {error}"))?;
+        let error = replay(&fixture, &envelopes, None)
+            .err()
+            .ok_or("unrelated JSON output must be refused")?;
+        if !error.contains("not a lane-owned JSON record") {
+            return Err(format!("unrelated-json refusal drifted: {error}"));
         }
         Ok(())
     }
