@@ -293,9 +293,9 @@ fn an_item_in_an_enclosing_block_shadows_an_outer_local() -> Result<(), String> 
     pub const fallback: u32 = 7;
 }
 
-#[allow(unused_variables)]
 pub fn price(amount: u32, member: bool) -> u32 {
     let fallback = amount;
+    let _ = fallback;
     if member {
         amount
     } else {
