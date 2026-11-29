@@ -849,7 +849,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// pin beside legacy token matching (#7894).
 /// `1.229`:
 /// a target a manifest names with `path` is a crate root for macro
-/// visibility (#10298); 1.227 is claimed in flight (#16466).
+/// visibility (#10298).
+/// `1.230`: a path-qualified pin is read as unpinned and a peeled bool
+/// payload is compared (#16400).
 /// `1.231`: a bare owner parameter or `let`-bound local returned as the changed
 /// tail reaches the return-value sink, and the matching owner-scoped name alone
 /// no longer confirms observation (#13037).
@@ -1116,6 +1118,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.231";
 /// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
 /// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
 /// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
+/// `0.232`: same path-qualified pin and peeled bool payload reading as full
+/// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.233";
 
@@ -1382,6 +1386,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.233";
 /// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
 /// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
 /// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
+/// `0.232`: same path-qualified pin and peeled bool payload reading as full
+/// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.233";
 
@@ -6070,7 +6076,9 @@ mod tests {
         // 1.225 -> 1.226: src/bin files are macro-visibility crate roots (#10298).
         // 1.226 -> 1.228: repo field seams credit bounded whole-value pins (#7894).
         // 1.228 -> 1.229: manifest-named targets are macro-visibility crate roots (#10298).
-        // 1.229 -> 1.231: bare-name return tails reach the return sink (#13037).
+        // 1.229 -> 1.230: a path-qualified pin is read as unpinned and a peeled
+        // bool payload is compared (#16400).
+        // 1.230 -> 1.231: bare-name return tails reach the return sink (#13037).
         assert_eq!(CACHE_SCHEMA_VERSION, "1.231");
         // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
         // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
@@ -6273,7 +6281,9 @@ mod tests {
         // 0.227 -> 0.228: same binary-root macro visibility as full 1.226 (#10298).
         // 0.228 -> 0.230: same whole-value repo field rule as full 1.228 (#7894).
         // 0.230 -> 0.231: same manifest-named-root macro visibility as full 1.229 (#10298).
-        // 0.231 -> 0.233: same bare-name return tail rule as full 1.231 (#13037).
+        // 0.231 -> 0.232: same path-qualified pin and peeled bool payload
+        // reading as full 1.230 (#16400).
+        // 0.232 -> 0.233: same bare-name return tail rule as full 1.231 (#13037).
         assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.233");
         assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.233");
         // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).

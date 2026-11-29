@@ -5934,7 +5934,11 @@ mod tests {
         // downgrades a recorded value no test reads back; its weak card
         // names the values `tick` records in `self._seen`; its strong oracle
         // observes `tick` on a bound receiver, one more direct-aligned card.
-        if (direct, no_strong, orthogonal, family_selection) != (36, 37, 51, 2) {
+        // #15970: `python_guarded_statement_unreached_arm_no_exposed_credit`
+        // downgrades an assignment in an arm no test enters; its weak card
+        // names the `months >= 1 and diff < 1000` guard, one more
+        // direct-aligned card.
+        if (direct, no_strong, orthogonal, family_selection) != (37, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));
