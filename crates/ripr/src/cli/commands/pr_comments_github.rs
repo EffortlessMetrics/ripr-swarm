@@ -347,7 +347,9 @@ pub(super) fn parse_pr_comments_summary_options(args: &[String]) -> Result<Summa
     Ok(options)
 }
 
-// Keeps the pr-ledger identity silence for unresolved revisions; hex case is
+// Keeps the pr-ledger identity silence for unresolved revisions. Guidance may
+// record the caller's abbreviated SHA rather than a resolved full SHA, so a
+// prefix in either direction is unproven rather than a mismatch. Hex case is
 // normalized because the parser and Git both accept either spelling.
 fn validate_summary_head_identity(guidance: &Value, head_sha: &str) -> Result<(), String> {
     let Some(recorded_head) = guidance.get("head").and_then(Value::as_str) else {
@@ -358,9 +360,7 @@ fn validate_summary_head_identity(guidance: &Value, head_sha: &str) -> Result<()
     }
     let asserted = head_sha.to_ascii_lowercase();
     let recorded = recorded_head.to_ascii_lowercase();
-    if asserted == recorded
-        || (is_full_sha(recorded.as_str()) && recorded.starts_with(asserted.as_str()))
-    {
+    if recorded.starts_with(asserted.as_str()) || asserted.starts_with(recorded.as_str()) {
         return Ok(());
     }
     Err(format!(
@@ -372,10 +372,6 @@ fn is_comparable_revision(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 40
         && value.chars().all(|character| character.is_ascii_hexdigit())
-}
-
-fn is_full_sha(value: &str) -> bool {
-    value.len() == 40 && is_comparable_revision(value)
 }
 
 pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
@@ -607,30 +603,40 @@ mod tests {
     #[test]
     fn summary_refuses_a_guidance_head_mismatch_before_writing() -> Result<(), String> {
         use std::fs;
-        let root = scratch("summary-head-mismatch");
-        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        let recorded = "1111111111111111111111111111111111111111";
         let asserted = "2222222222222222222222222222222222222222";
-        write_summary_guidance(&root, Some(recorded))?;
+        for (label, recorded) in [
+            ("full", "1111111111111111111111111111111111111111"),
+            ("abbreviated", "1111111"),
+        ] {
+            let root = scratch(&format!("summary-head-mismatch-{label}"));
+            fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+            write_summary_guidance(&root, Some(recorded))?;
 
-        let result = run_summary(&root, asserted);
-        let wrote_manifest = root.join("target/ripr/review/summary/summary.tsv").exists();
-        let wrote_request = root
-            .join("target/ripr/review/summary/summary-request.json")
-            .exists();
-        let _ = fs::remove_dir_all(&root);
+            let result = run_summary(&root, asserted);
+            let wrote_manifest = root.join("target/ripr/review/summary/summary.tsv").exists();
+            let wrote_request = root
+                .join("target/ripr/review/summary/summary-request.json")
+                .exists();
+            let _ = fs::remove_dir_all(&root);
 
-        let error = result
-            .err()
-            .ok_or_else(|| "summary accepted a fabricated head sha".to_string())?;
-        assert!(
-            error.contains("pr identity mismatch")
-                && error.contains(asserted)
-                && error.contains(recorded),
-            "mismatch error lost the identities: {error}"
-        );
-        assert!(!wrote_manifest, "mismatch wrote a replayable manifest");
-        assert!(!wrote_request, "mismatch wrote a replayable request");
+            let error = result
+                .err()
+                .ok_or_else(|| format!("{label}: summary accepted a fabricated head sha"))?;
+            assert!(
+                error.contains("pr identity mismatch")
+                    && error.contains(asserted)
+                    && error.contains(recorded),
+                "{label}: mismatch error lost the identities: {error}"
+            );
+            assert!(
+                !wrote_manifest,
+                "{label}: mismatch wrote a replayable manifest"
+            );
+            assert!(
+                !wrote_request,
+                "{label}: mismatch wrote a replayable request"
+            );
+        }
         Ok(())
     }
 
@@ -643,6 +649,7 @@ mod tests {
             ("exact", Some(full), full),
             ("uppercase", Some(full), uppercase.as_str()),
             ("prefix", Some(full), "abcdef0"),
+            ("recorded-prefix", Some("abcdef0"), full),
             ("revision-name", Some("HEAD"), "abc123"),
             ("missing", None, "abc123"),
         ] {
