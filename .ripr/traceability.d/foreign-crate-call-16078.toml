@@ -9,5 +9,6 @@ tests = [
   "crates/ripr/tests/foreign_crate_call.rs::a_call_that_may_be_the_workspace_function_keeps_its_relation",
   "crates/ripr/tests/foreign_crate_call.rs::a_namesake_call_takes_no_other_relation_away",
   "crates/ripr/tests/foreign_crate_call.rs::a_reference_to_the_function_keeps_its_relation_beside_a_namesake_call",
+  "crates/ripr/tests/foreign_crate_call.rs::a_body_use_that_may_bind_the_function_keeps_its_relation",
   "crates/ripr/tests/foreign_crate_call.rs::a_unit_test_calling_a_std_namesake_is_not_related",
 ]
