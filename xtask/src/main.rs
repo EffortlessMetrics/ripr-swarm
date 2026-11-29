@@ -14983,7 +14983,8 @@ mod architecture_rule_tests {
                         .strip_prefix("!cfg(test):")
                         .or_else(|| selector.strip_prefix('!'))
                         .is_some_and(|path| {
-                            paths.contains(&path) || paths.iter().any(|owner| test_file(owner) == path)
+                            paths.contains(&path)
+                                || paths.iter().any(|owner| test_file(owner) == path)
                         }))
             })
             .collect::<Vec<_>>();
@@ -15000,9 +15001,16 @@ mod architecture_rule_tests {
         let moved = "const FIXTURE: &str = \"use crate::cli::parse_options;\";\nuse crate::cli::parse_options;\n";
         let mut files = Vec::new();
         for path in paths {
-            let scoped = records.iter().any(|record| record[0] == format!("!cfg(test):{path}"));
-            let relocated = records.iter().any(|record| record[0] == format!("!{}", test_file(path)));
-            assert!(scoped != relocated, "{path}: expected exactly one crate::cli test exception");
+            let scoped = records
+                .iter()
+                .any(|record| record[0] == format!("!cfg(test):{path}"));
+            let relocated = records
+                .iter()
+                .any(|record| record[0] == format!("!{}", test_file(path)));
+            assert!(
+                scoped != relocated,
+                "{path}: expected exactly one crate::cli test exception"
+            );
             if scoped {
                 files.push((path.to_owned(), inline.to_owned()));
             } else {
