@@ -13,6 +13,10 @@
   established: when the activation still misses a discriminator, that gap
   stays a missing discriminator instead of being replaced by a vaguer
   `same_test_pairing_missing` story (#16016).
+- The editor diagnostic for a boundary seam whose test observes the owner's
+  boundary call now reports the discriminate stage as discriminating again.
+  The history-preserving public import had recorded the narrower pairing
+  authority's weaker reading in the fixture's expected output (#16016).
 - A widened (repair) seam-limit run no longer fails its compact prefill with
   "workspace cache inputs changed during compact prefill". The prefill
   compared the published repair key against the base key, which differ only

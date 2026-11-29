@@ -2106,3 +2106,20 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — boundary_gap (44)
+
+Reason:
+RIPR-SPEC-0186 #16016: the history-preserving public import amended this
+fixture's expected LSP diagnostic to record the narrower pairing authority's
+weaker reading of the discriminate stage. The restored same-test pairing
+authority reads the owner's boundary call as paired, so the diagnostic's
+discriminate stage reads `yes` again. The expected output is restored to the
+value production renders; no other field changes.
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/lsp-diagnostics.json`
+
