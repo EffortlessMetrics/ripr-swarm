@@ -15519,6 +15519,10 @@ fn read_pipe_records(path: &str, field_count: usize) -> Result<Vec<Vec<String>>,
     Ok(records)
 }
 
+/// The producer of `pilot-summary.json`'s `next.repair_start_premise.state`
+/// (#16409).
+const PILOT_COMPLETE_RENDER: &str = "crates/ripr/src/output/pilot/render/complete.rs";
+
 fn check_output_contracts() -> Result<(), String> {
     let records = read_pipe_records("policy/output_contracts.txt", 3)?;
     let mut domain = String::new();
@@ -15545,6 +15549,7 @@ fn check_output_contracts() -> Result<(), String> {
     let mutation_calibration =
         read_text_lossy(Path::new("crates/ripr/src/output/mutation_calibration.rs"))?;
     let swarm_ingest = read_text_lossy(Path::new("crates/ripr/src/output/swarm_ingest.rs"))?;
+    let pilot_complete = read_text_lossy(Path::new(PILOT_COMPLETE_RENDER))?;
     let mut json_output = String::new();
     for path in [
         "crates/ripr/src/output/json/mod.rs",
@@ -15685,6 +15690,22 @@ fn check_output_contracts() -> Result<(), String> {
                 require_contract_value(
                     "domain (crates/ripr-contract/src/domain + crates/ripr/src/domain)",
                     &domain,
+                    value,
+                    kind,
+                    &mut violations,
+                );
+                require_contract_value(
+                    "docs/OUTPUT_SCHEMA.md",
+                    &schema,
+                    value,
+                    kind,
+                    &mut violations,
+                );
+            }
+            "pilot_repair_start_state" => {
+                require_contract_value(
+                    PILOT_COMPLETE_RENDER,
+                    &pilot_complete,
                     value,
                     kind,
                     &mut violations,
