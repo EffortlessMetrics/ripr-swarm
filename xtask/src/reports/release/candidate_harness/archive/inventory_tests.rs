@@ -358,7 +358,7 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
     if packages != ["ripr", "ripr-contract"] {
         return Err(format!("unexpected packaged packages: {packages:?}"));
     }
-    let config = owned_cargo_config(root, "package", None)?;
+    let config = owned_cargo_config(root, "package", None, &[])?;
     let args = package_args(
         &config,
         &stage.join("Cargo.toml"),
@@ -392,6 +392,23 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
         .ok_or("real archive lacks src/lib.rs")?;
     if lib.bytes != stripped(LIB)?.as_bytes() || !inventory.contains_key(PUBLISH_STAGE_MARKER) {
         return Err("real archive is not the stripped publish stage".to_string());
+    }
+    let contract_bytes =
+        std::fs::read(target.join("package/ripr-contract-0.11.0.crate")).map_err(io)?;
+    let contract_rules = ArchiveRules {
+        package_name: "ripr-contract",
+        version: "0.11.0",
+        source_sha: &sha,
+        package_prefix: "crates/ripr-contract/",
+        blobs: &blobs,
+    };
+    let contract_inventory = archive_inventory(&contract_bytes, &contract_rules)?;
+    if contract_inventory
+        .get("src/lib.rs")
+        .is_none_or(|lib| lib.bytes != PLAIN.as_bytes())
+        || contract_inventory.contains_key(PUBLISH_STAGE_MARKER)
+    {
+        return Err("real companion archive is not the exact committed contract".to_string());
     }
     Ok(())
 }

@@ -149,10 +149,102 @@ fn tool_version(root: &Path, tool: &Path, environment: &[(&str, &str)]) -> Resul
     Ok(value.trim().to_string())
 }
 
+pub(super) struct InstallDependency {
+    pub(super) package_name: String,
+    pub(super) package_version: String,
+    pub(super) manifest: PathBuf,
+}
+
 pub(super) struct InstallProducer {
     pub(super) artifact: serde_json::Value,
     pub(super) toolchain: InstallToolchain,
     compiled_path: PathBuf,
+}
+
+fn validate_dependency_artifact(
+    artifacts: &[&serde_json::Value],
+    dependency: &InstallDependency,
+    target: &Path,
+) -> Result<(), String> {
+    let expected_manifest = dependency
+        .manifest
+        .canonicalize()
+        .map_err(|error| format!("resolve dependency install manifest: {error}"))?;
+    let selected = artifacts
+        .iter()
+        .copied()
+        .filter(|artifact| {
+            artifact["profile"]["test"] == false
+                && artifact["target"]["kind"].as_array().is_some_and(|kinds| {
+                    kinds
+                        .iter()
+                        .any(|kind| kind == "lib" || kind == "proc-macro")
+                })
+                && artifact["manifest_path"]
+                    .as_str()
+                    .and_then(|path| Path::new(path).canonicalize().ok())
+                    .as_ref()
+                    == Some(&expected_manifest)
+        })
+        .collect::<Vec<_>>();
+    let [artifact] = selected.as_slice() else {
+        return Err(format!(
+            "Cargo install requires one compiler artifact for dependency {}; got {}",
+            dependency.package_name,
+            selected.len()
+        ));
+    };
+    let actual_manifest = artifact["manifest_path"]
+        .as_str()
+        .ok_or_else(|| "dependency compiler artifact lacks manifest".to_string())?;
+    if Path::new(actual_manifest).canonicalize().ok().as_ref() != Some(&expected_manifest) {
+        return Err(format!(
+            "dependency compiler artifact for {} does not use the extracted packaged manifest",
+            dependency.package_name
+        ));
+    }
+    let package_id = artifact["package_id"]
+        .as_str()
+        .ok_or_else(|| "dependency compiler artifact lacks package identity".to_string())?;
+    if !package_id_matches(
+        package_id,
+        &dependency.package_name,
+        &dependency.package_version,
+    ) {
+        return Err(format!(
+            "dependency compiler artifact package identity {package_id:?} is not {} {}",
+            dependency.package_name, dependency.package_version
+        ));
+    }
+    let filenames = artifact["filenames"]
+        .as_array()
+        .filter(|filenames| !filenames.is_empty())
+        .ok_or_else(|| "dependency compiler artifact lacks output filenames".to_string())?;
+    for filename in filenames {
+        let filename = filename
+            .as_str()
+            .ok_or_else(|| "dependency compiler artifact output is not a path".to_string())?;
+        let filename = Path::new(filename)
+            .canonicalize()
+            .map_err(|error| format!("resolve dependency compiler output: {error}"))?;
+        if !filename.starts_with(target) {
+            return Err(format!(
+                "dependency compiler output for {} escapes the owned install target",
+                dependency.package_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn package_id_matches(package_id: &str, package_name: &str, package_version: &str) -> bool {
+    let Some((_, fragment)) = package_id.rsplit_once('#') else {
+        return false;
+    };
+    if let Some((name, version)) = fragment.rsplit_once('@') {
+        return name == package_name && version == package_version;
+    }
+    fragment == package_version
 }
 
 impl InstallProducer {
@@ -161,6 +253,7 @@ impl InstallProducer {
         extracted: &Path,
         target: &Path,
         package: &str,
+        expected_dependencies: &[InstallDependency],
         toolchain: InstallToolchain,
         installed_bytes: &[u8],
     ) -> Result<Self, String> {
@@ -182,11 +275,15 @@ impl InstallProducer {
         }) {
             return Err("Cargo install lacks terminal successful build-finished".to_string());
         }
-        let selected = messages
-            .into_iter()
+        let artifacts = messages
+            .iter()
+            .filter(|message| message["reason"] == "compiler-artifact")
+            .collect::<Vec<_>>();
+        let selected = artifacts
+            .iter()
+            .copied()
             .filter(|message| {
-                message["reason"] == "compiler-artifact"
-                    && message["target"]["kind"] == serde_json::json!(["bin"])
+                message["target"]["kind"] == serde_json::json!(["bin"])
                     && message["target"]["name"] == package
                     && message["profile"]["test"] == false
                     && message["executable"].is_string()
@@ -198,6 +295,9 @@ impl InstallProducer {
                 selected.len()
             ));
         };
+        for dependency in expected_dependencies {
+            validate_dependency_artifact(&artifacts, dependency, &target)?;
+        }
         let actual_manifest = artifact["manifest_path"]
             .as_str()
             .ok_or_else(|| "selected install artifact lacks manifest".to_string())?;
@@ -224,7 +324,7 @@ impl InstallProducer {
             );
         }
         let producer = Self {
-            artifact: artifact.clone(),
+            artifact: (*artifact).clone(),
             toolchain,
             compiled_path,
         };
