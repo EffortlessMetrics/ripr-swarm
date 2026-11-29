@@ -4166,14 +4166,7 @@ fn operand_reads_owner_call(operand: &str, owner: &str) -> bool {
         "matches!",
     )
     .and_then(|arguments| arguments.first().cloned())
-    .is_some_and(|scrutinee| {
-        // `Some(x)`, `Ok(x)` and `Err(x)` hold the owner's value without
-        // changing it, so the scrutinee still reads the owner.
-        let scrutinee =
-            crate::analysis::value_resolution::unwrap_option_or_result(scrutinee.trim())
-                .unwrap_or_else(|| scrutinee.trim().to_string());
-        super::owner_pin::is_whole_free_owner_call(scrutinee.trim(), owner)
-    })
+    .is_some_and(|scrutinee| super::owner_pin::is_whole_free_owner_call(scrutinee.trim(), owner))
 }
 
 fn has_word(text: &str, word: &str) -> bool {

@@ -2275,7 +2275,7 @@ fn extract_inner_literals(arg: &str) -> Vec<String> {
 
 /// Strip `Some(x)` / `Ok(x)` / `Err(x)` to the inner expression.
 /// Returns the inner text (trimmed). One level only.
-pub(in crate::analysis) fn unwrap_option_or_result(text: &str) -> Option<String> {
+fn unwrap_option_or_result(text: &str) -> Option<String> {
     for ctor in ["Some(", "Ok(", "Err("] {
         if let Some(rest) = text.strip_prefix(ctor)
             && let Some(inner) = rest.strip_suffix(')')

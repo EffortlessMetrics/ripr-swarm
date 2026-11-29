@@ -32,7 +32,6 @@ tests = [
     "crates/ripr/tests/literal_only_assertion_credit.rs::assertions_that_read_the_owner_keep_their_class",
     "crates/ripr/tests/matches_bool_equality_strength.rs::a_matches_compared_with_true_is_only_as_strong_as_its_pattern",
     "crates/ripr/tests/matches_eligibility.rs::matches_return_and_error_assertions_require_execution_context",
-    "crates/ripr/tests/matches_or_pattern_strength.rs::an_or_pattern_of_values_reads_like_a_disjunction_not_an_exact_pin",
 ]
 
 [[extend]]
