@@ -699,7 +699,33 @@ def include_readers(repo: Path, owners: Iterable[str]) -> list[tuple[str, str, i
     return sorted(found)
 
 
-_STRING_LITERAL = re.compile(r'r?(#*)"([^"\\\n]*)"\1')
+_ESCAPE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f_]{1,6})\}|\n\s*|(.))', re.S)
+_SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", "'": "'", '"': '"'}
+
+
+def string_value(lit: str) -> str | None:
+    """The value of a Rust string token (plain, byte, C or raw), with plain
+    escapes decoded; `None` for a malformed one."""
+    body = lit.lstrip("bc")
+    raw = _RAW_STR.match(lit)
+    if raw:
+        hashes = raw.group(1)
+        start = raw.end()
+        end = len(lit) - 1 - len(hashes)
+        return lit[start:end] if end >= start else None
+    if len(body) < 2 or body[0] != '"' or body[-1] != '"':
+        return None
+
+    def decode(m: re.Match[str]) -> str:
+        if m.group(1):
+            return chr(int(m.group(1), 16))
+        if m.group(2):
+            return chr(int(m.group(2).replace("_", ""), 16))
+        if m.group(3) is None:
+            return ""  # line continuation
+        return _SIMPLE_ESCAPES.get(m.group(3), m.group(0))
+
+    return _ESCAPE.sub(decode, body[1:-1])
 
 
 def self_path_mentions(moves: Iterable["Move"]) -> list[tuple[str, str]]:
@@ -713,10 +739,13 @@ def self_path_mentions(moves: Iterable["Move"]) -> list[tuple[str, str]]:
     for m in moves:
         base = posixpath.basename(m.owner)
         name = posixpath.join(posixpath.basename(posixpath.dirname(m.owner)), base) if base == "mod.rs" else base
-        for lit in _STRING_LITERAL.finditer(m.body):
-            text = lit.group(2)
-            if text == name or text.endswith("/" + name):
-                found.append((m.owner, lit.group(0)))
+        for tok in lex(m.body):
+            if tok.kind != "str":
+                continue
+            literal = m.body[tok.start : tok.end]
+            text = string_value(literal)
+            if text is not None and (text == name or text.endswith("/" + name)):
+                found.append((m.owner, literal))
     return found
 
 
@@ -1841,6 +1870,12 @@ def self_test() -> None:
     assert self_path_mentions([exempt]) == [(exempt.owner, '"gap.rs"'), (exempt.owner, '"gap.rs"')], self_path_mentions([exempt])
     nested = Move("crates/ripr/src/a/mod.rs", "tests", "crates/ripr/src/a/tests.rs", None, 'p.ends_with(r"src/a/mod.rs");\nlet m = "mod.rs";\n', 2)
     assert self_path_mentions([nested]) == [(nested.owner, 'r"src/a/mod.rs"')], self_path_mentions([nested])
+    # Whole string tokens: a literal after an escaped one, an escaped owner
+    # name, and quoted text in a comment (ignored).
+    escaped = Move("crates/ripr/src/output/gap.rs", "tests", "crates/ripr/src/output/gap/tests.rs", None,
+                   'let s = "a\\n"; if name == "gap.rs" { }\n// "gap.rs" in a comment\nlet t = "gap\\x2ers";\n', 3)
+    assert self_path_mentions([escaped]) == [(escaped.owner, '"gap.rs"'), (escaped.owner, '"gap\\x2ers"')], self_path_mentions([escaped])
+    assert string_value('r#"a"b"#') == 'a"b' and string_value('"x\\u{41}\\\n   y"') == "xAy" and string_value('b"q"') == "q"
     # `[[allow]]` blocks keyed by path follow their subject: the function that
     # contains a no-panic site, or the `exit(literal)` sites of the CLI-exit pins.
     panic_block = f'[[allow]]\nid = "p1"\npath = "{owner}"\nfamily = "unwrap"\n\n[allow.selector]\ncontainer = "reads"\n\n[[allow]]\nid = "p2"\npath = "{owner}"\n\n[allow.selector]\ncontainer = "shown"\n'
