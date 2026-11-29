@@ -233,3 +233,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — returned_comparison_rival_import (20)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless returned_comparison_rival_import --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

@@ -3671,6 +3671,40 @@ fn names_other_crate(
         || dependencies.foreign.contains(name)
 }
 
+/// The first path segment of the `use` item that holds offset `at` of
+/// `masked` (a body with comments and strings blanked), when `at` sits in
+/// one: `pricing` for either name in `use pricing::{discount, tax};`. A
+/// `use` that opens with `::` or a brace group has no single first segment
+/// and answers `None`, as does an offset outside any `use` item.
+fn use_item_first_segment(masked: &str, at: usize) -> Option<&str> {
+    let before = &masked[..at];
+    let keyword = before
+        .rmatch_indices("use")
+        .map(|(start, _)| start)
+        .find(|start| {
+            !ident_char_before(before, *start)
+                && before[start + 3..].starts_with(char::is_whitespace)
+        })?;
+    // The keyword opens a statement, and only path text lies between it and
+    // the offset, so the offset is inside this item and not a later one.
+    let opens_statement = before[..keyword]
+        .trim_end()
+        .chars()
+        .next_back()
+        .is_none_or(|c| matches!(c, ';' | '{' | '}'));
+    let path = before[keyword + 3..].trim_start();
+    let path_text_only = path.chars().all(|c| {
+        c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | ':' | '{' | '}' | ',' | '*')
+    });
+    if !opens_statement || !path_text_only {
+        return None;
+    }
+    let end = path
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(path.len());
+    (end > 0 && path[end..].trim_start().starts_with("::")).then(|| &path[..end])
+}
+
 /// #16078: whether every call site of the free owner's name in `test` names
 /// a crate that holds no indexed function: `std`, `core`, `alloc`, or a
 /// registry or git dependency of the test's package
@@ -3707,22 +3741,6 @@ pub(super) fn test_calls_only_name_other_crates(
     if read.is_empty() {
         return false;
     }
-    // A mention of the name that is not one of the read call sites (a
-    // function reference `let f = wscore::discount;`, a method call, a
-    // nested `use`) may be how the test runs the owner. The sites then do
-    // not speak for the whole test, and it keeps the name-only reading.
-    let masked = mask_comments_and_strings(body);
-    let unread_mention = masked.match_indices(owner.name.as_str()).any(|(at, _)| {
-        !ident_char_before(&masked, at)
-            && !ident_char_at(&masked, at + owner.name.len())
-            && !quoted.iter().any(|range| range.contains(&at))
-            && !read.iter().any(|(_, site)| *site == at)
-    });
-    if unread_mention {
-        return false;
-    }
-    let sites: Vec<Option<Vec<String>>> =
-        read.into_iter().map(|(qualifier, _)| qualifier).collect();
     let scopes = index.proptest_name_scopes(test).or_else(|| {
         index
             .source_syntax
@@ -3733,6 +3751,26 @@ pub(super) fn test_calls_only_name_other_crates(
         return false;
     };
     let dependencies = index.member_crates.foreign_dependency_names(&test.file);
+    // A mention of the name that is not one of the read call sites (a
+    // function reference `let f = wscore::discount;`, a method call) may be
+    // how the test runs the owner. The sites then do not speak for the
+    // whole test, and it keeps the name-only reading. A `use` item whose
+    // path starts at another crate (`use pricing::discount;`) is not such a
+    // mention: it names that crate's item however it is then called.
+    let masked = mask_comments_and_strings(body);
+    let unread_mention = masked.match_indices(owner.name.as_str()).any(|(at, _)| {
+        !ident_char_before(&masked, at)
+            && !ident_char_at(&masked, at + owner.name.len())
+            && !quoted.iter().any(|range| range.contains(&at))
+            && !read.iter().any(|(_, site)| *site == at)
+            && !use_item_first_segment(&masked, at)
+                .is_some_and(|first| names_other_crate(first, &scopes, &dependencies, false))
+    });
+    if unread_mention {
+        return false;
+    }
+    let sites: Vec<Option<Vec<String>>> =
+        read.into_iter().map(|(qualifier, _)| qualifier).collect();
     sites.iter().all(|site| match site.as_deref() {
         None => false,
         Some([]) => {

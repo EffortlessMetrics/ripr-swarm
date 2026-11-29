@@ -65,7 +65,7 @@ Finding 2: NOTE ./src/lib.rs:2
 Changed
   before: x > 100
   expr:   x > 100
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 2)
 Change type
   a condition or comparison changed
   family: predicate

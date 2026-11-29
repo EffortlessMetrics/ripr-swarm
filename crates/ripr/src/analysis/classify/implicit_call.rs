@@ -1561,6 +1561,13 @@ impl HiddenImpls {
             // write an `impl` (#10625).
             if node.kind() == SyntaxKind::FN {
                 self.read_body_macros(&node);
+                // An impl in a function body applies everywhere, and it can
+                // be written under a name that body aliases or imports.
+                for inner in node.descendants() {
+                    if let Some(name) = renamed_name(&inner) {
+                        self.renamed_types.insert(plain_name(name.text()));
+                    }
+                }
                 walk.skip_subtree();
                 continue;
             }
@@ -1580,14 +1587,9 @@ impl HiddenImpls {
                     self.note_declared_type(it.name());
                     self.read_derives(it, it.name());
                 }
-                ast::Item::TypeAlias(it) => {
-                    if let Some(name) = it.name() {
-                        self.renamed_types.insert(plain_name(name.text()));
-                    }
-                }
-                ast::Item::Use(it) => {
-                    for rename in it.syntax().descendants().filter_map(ast::Rename::cast) {
-                        if let Some(name) = rename.name() {
+                ast::Item::TypeAlias(_) | ast::Item::Use(_) => {
+                    for inner in item.syntax().descendants() {
+                        if let Some(name) = renamed_name(&inner) {
                             self.renamed_types.insert(plain_name(name.text()));
                         }
                     }
@@ -2186,6 +2188,13 @@ pub(super) fn workspace_trait_is_generic(name: &str, index: &RustIndex) -> bool 
         .hidden_impls(index)
         .generic_traits
         .contains(&plain_name(name))
+}
+
+/// The name a `type` alias or a `use .. as` rename at this node declares.
+fn renamed_name(node: &ra_ap_syntax::SyntaxNode) -> Option<ast::Name> {
+    ast::TypeAlias::cast(node.clone())
+        .and_then(|alias| alias.name())
+        .or_else(|| ast::Rename::cast(node.clone()).and_then(|rename| rename.name()))
 }
 
 /// An identifier without a raw `r#` prefix.

@@ -88,3 +88,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rust_guard_return_changed_guard (9)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless rust_guard_return_changed_guard --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

@@ -170,6 +170,16 @@ fn another_method_of_the_name_on_the_type_withholds_the_relation() -> Result<(),
              mod unrelated {\n    pub struct Buffer;\n}\n",
         ),
         (
+            "an alias local to a function, whose name another module declares as a struct",
+            "fn local_items() {\n    type Buffer = BytesMut;\n    impl Buffer {\n        pub fn advance_mut(self, _cnt: usize) {}\n    }\n}\n\
+             mod unrelated {\n    pub struct Buffer;\n}\n",
+        ),
+        (
+            "a renamed import local to a function, whose name another module declares as a struct",
+            "fn local_items() {\n    use crate::BytesMut as Buffer;\n    impl Buffer {\n        pub fn advance_mut(self, _cnt: usize) {}\n    }\n}\n\
+             mod unrelated {\n    pub struct Buffer;\n}\n",
+        ),
+        (
             "a macro call in an impl on an alias another module declares as a struct",
             "macro_rules! by_value {\n    () => {\n        pub fn advance_mut(self, _cnt: usize) {}\n    };\n}\n\
              pub type Buffer = BytesMut;\nimpl Buffer {\n    by_value!();\n}\n\
