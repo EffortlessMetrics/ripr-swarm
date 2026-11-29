@@ -219,3 +219,33 @@ fn sink_identity_real_parser_discarded_return_cannot_lend_identity_to_another_as
     }
     Ok(())
 }
+
+/// #12010: the sink-level evidence check reads the same expression the oracle
+/// strength reads. A path-qualified free call, an exact comparison over the
+/// call and a `matches!` scrutinee over the call each observe the call's
+/// result and keep the identity their strength earned. A nested call, a
+/// method call, an associated call and a name that is not a call observe
+/// nothing of the owner and keep no identity.
+#[test]
+fn sink_identity_reads_the_owner_call_through_its_qualified_and_compared_spellings() {
+    for operand in [
+        "discount(100)",
+        "crate::discount(100)",
+        "demo::discount(100)",
+        "discount(100) == 90",
+        "90 == discount(100)",
+        "matches!(discount(100), 90)",
+    ] {
+        assert!(operand_reads_owner_call(operand, "discount"), "{operand}");
+    }
+    for operand in [
+        "wrap(discount(100))",
+        "order.discount(100)",
+        "Builder::discount(100)",
+        "discount_field",
+        "other_value == 90",
+        "matches!(Some(discount(100)), Some(_))",
+    ] {
+        assert!(!operand_reads_owner_call(operand, "discount"), "{operand}");
+    }
+}

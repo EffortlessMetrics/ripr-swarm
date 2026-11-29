@@ -3652,17 +3652,20 @@ fn analyze_related_assertions(
                     && match_context.owner_callee.is_some_and(|owner| {
                         assertion_comparison_operands(&assertion.text).is_some_and(|operands| {
                             operands.iter().any(|operand| {
-                                is_whole_owner_call(operand.trim(), owner)
+                                operand_reads_owner_call(operand, owner)
                                     || (matches!(probe.family, ProbeFamily::ErrorPath)
                                         && operand
                                             .trim()
                                             .strip_suffix(".unwrap_err().kind()")
                                             .is_some_and(|call| {
-                                                is_whole_owner_call(call.trim(), owner)
+                                                super::owner_pin::is_whole_free_owner_call(
+                                                    call.trim(),
+                                                    owner,
+                                                )
                                             }))
                             })
                         }) || crate::analysis::extract::assertion_observed_operand(&assertion.text)
-                            .is_some_and(|operand| is_whole_owner_call(operand.trim(), owner))
+                            .is_some_and(|operand| operand_reads_owner_call(&operand, owner))
                     });
                 let identity = (direct_owner_oracle
                     && matches!(
@@ -4050,7 +4053,7 @@ fn bound_result_identity(test: &TestSummary, assertion: &OracleFact, owner: &str
             return false;
         };
         let rhs = rhs.split(';').next().unwrap_or(rhs).trim();
-        if !is_whole_owner_call(rhs, owner) {
+        if !operand_reads_owner_call(rhs, owner) {
             return false;
         }
         // No assignment to the name between its binding and the assertion
@@ -4084,6 +4087,33 @@ fn is_whole_owner_call(operand: &str, owner: &str) -> bool {
         let rest = rest.trim_start();
         rest.starts_with('(') && group_end(rest, 0) == Some(rest.len() - 1)
     })
+}
+
+/// Whether the operand reads the owner call's result: the call itself, an
+/// exact comparison over it, or a `matches!` scrutinee over it.
+///
+/// #12010: the sink-level evidence check must read the expression the oracle
+/// strength reads. A path-qualified free call (`crate::owner(..)`) names the
+/// owner whole, and a comparison over the call (`owner(..) == value`) or a
+/// `matches!` scrutinee observes the call's result, so each keeps the
+/// identity its strength earned (#16296, RIPR-SPEC-0231). A nested call, a
+/// method call and an associated call stay refused: the owner-pin machinery
+/// reads those shapes, not this one.
+fn operand_reads_owner_call(operand: &str, owner: &str) -> bool {
+    let operand = operand.trim();
+    if super::owner_pin::is_whole_free_owner_call(operand, owner) {
+        return true;
+    }
+    if let Some((left, right)) = super::activation::comparison_operands(operand) {
+        return super::owner_pin::is_whole_free_owner_call(left.trim(), owner)
+            || super::owner_pin::is_whole_free_owner_call(right.trim(), owner);
+    }
+    operand
+        .strip_prefix("matches!")
+        .and_then(|rest| macro_arguments(rest).first().copied())
+        .is_some_and(|scrutinee| {
+            super::owner_pin::is_whole_free_owner_call(scrutinee.trim(), owner)
+        })
 }
 
 fn has_word(text: &str, word: &str) -> bool {

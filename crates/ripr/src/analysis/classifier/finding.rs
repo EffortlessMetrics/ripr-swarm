@@ -4,8 +4,8 @@ use crate::analysis::classify::{
     body_contains_owner_call, bool_owner_exact_result_next_step, ensure_unknown_stop_reason,
     exact_error_variant, exact_oracle_gap_next_step, is_partial_eq_method, missing_evidence,
     oracle_crediting_relations, recommended_next_step, recommended_next_step_with_boundary,
-    self_comparison_next_step, shared_owner_call_identity, stop_reasons, unresolved_guard_error_edge,
-    wrapper_error_seam_expression,
+    self_comparison_next_step, shared_owner_call_identity, stop_reasons,
+    unresolved_guard_error_edge, wrapper_error_seam_expression,
 };
 
 /// #1579: repair assignment for a changed error return behind a
