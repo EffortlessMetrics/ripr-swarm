@@ -268,7 +268,7 @@ impl XtaskCommand {
         if command != "help" && cataloged_command_root(&command) && is_discovery_request {
             return Self::Help(vec![command]);
         }
-        let parsed = match command.as_str() {
+        match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
             "install-hooks" => Self::InstallHooks(rest),
@@ -587,11 +587,7 @@ impl XtaskCommand {
             "help" => Self::Help(rest),
             "--version" | "-V" | "version" if rest.is_empty() => Self::Version,
             other => Self::Unknown(other.to_string()),
-        };
-        if command != "help" && !matches!(parsed, Self::Unknown(_)) && is_discovery_request {
-            return Self::Help(vec![command]);
         }
-        parsed
     }
 }
 
@@ -3062,8 +3058,8 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
         ),
         command_entry(
             "publish-dry-run",
-            "non_mutating_check",
-            "cargo publish dry-run staging output",
+            "mutating",
+            "target/publish-stage, target/package/publish-receipt.json, and cargo publish dry-run staging output",
             false,
             true,
             "Rehearses the ripr/ripr-contract lockstep publish (contract dry-run, multi-package packaging from the publish stage, packaged check) without publishing.",
@@ -3347,9 +3343,10 @@ mod tests {
     }
 
     #[test]
-    fn every_cataloged_command_routes_help_before_command_parsing() {
+    fn every_cataloged_command_routes_help_before_command_parsing() -> Result<(), String> {
         for command in known_commands() {
             let root = known_command_root(command).to_string();
+            help_message(std::slice::from_ref(&root))?;
             for flag in ["--help", "-h"] {
                 assert_eq!(
                     XtaskCommand::parse([root.clone(), flag.to_string()]),
@@ -3358,6 +3355,18 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn publish_dry_run_catalog_discloses_receipt_mutation() -> Result<(), String> {
+        let entry = command_catalog()
+            .into_iter()
+            .find(|entry| entry.command == "publish-dry-run")
+            .ok_or_else(|| "missing publish-dry-run catalog entry".to_string())?;
+        assert_eq!(entry.mutability, "mutating");
+        assert!(entry.writes.contains("target/package/publish-receipt.json"));
+        Ok(())
     }
 
     #[test]
