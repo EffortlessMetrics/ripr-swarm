@@ -432,10 +432,12 @@ only a head that matches it:
   `!cfg(test):OWNER`) gains a plain `!TARGET` row with the same reason for each
   moved module holding its pattern, since a moved body is wholly `#[cfg(test)]`
   content, and the owner row stays only while the owner still holds the
-  pattern (a `cfg(test)`-scoped one that would both stay and move is refused);
+  pattern (a `cfg(test)`-scoped one that would both stay and move is refused,
+  and so is a deny rule keyed on the owner itself);
   an `[[allow]]` block keyed by `path` follows its subject when that subject
   moved to exactly one module: the containing function of a no-panic entry,
-  or every `process::exit(literal)` site of a CLI-exit pin;
+  or every `process::exit(literal)` site of a CLI-exit pin; a path-keyed
+  metadata file the diff leaves alone must need no re-keying;
 - a module relocated under its own name (loaded through the transform's
   `#[path]`) adds exactly its target to `policy/relocation-indirect-owners.txt`,
   and no other relocation changes that list;
