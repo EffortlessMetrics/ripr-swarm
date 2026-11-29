@@ -1027,7 +1027,7 @@ fn gap_evidence_core(
         })
         .unwrap_or(Value::Null);
 
-    Ok(json!({
+    let mut core = json!({
         "canonical_id": canonical_id,
         "finding_id": finding.id,
         "class": finding.class.as_str(),
@@ -1056,7 +1056,14 @@ fn gap_evidence_core(
             "allowed_edit_surface": "none_declared",
             "must_not_change": "none_declared",
         },
-    }))
+    });
+    // #15335: the old-file line of a finding on removed code. `location.line`
+    // stays the current-file position; the key is present only when the
+    // producer named exactly one removed line, as in check JSON.
+    if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
+        object.insert("base_line".to_string(), Value::from(base_line));
+    }
+    Ok(core)
 }
 
 /// #11213: the finding's own `missing` and `recommended_next_step`, read from
@@ -1814,6 +1821,29 @@ mod tests {
                 "non-candidate-current findings must map to the producer's filtered state"
                     .to_string(),
             );
+        }
+        Ok(())
+    }
+
+    /// #15335: the gap document carries the old-file line of a finding on
+    /// removed code beside the unchanged current-file location, and omits
+    /// the key when the producer named none.
+    #[test]
+    fn evidence_core_carries_the_old_line_of_a_finding_on_removed_code() -> Result<(), String> {
+        let mut removed = finding()?;
+        removed.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        let line = removed.probe.location.line;
+        let without = GapItem::from_finding(&removed, Path::new("."))?;
+        if without.evidence_core.get("base_line").is_some() {
+            return Err(format!("base_line invented: {}", without.evidence_core));
+        }
+        removed.base_line = Some(line + 11);
+        let with = GapItem::from_finding(&removed, Path::new("."))?;
+        if with.evidence_core["base_line"] != serde_json::json!(line + 11)
+            || with.evidence_core["location"]["line"] != serde_json::json!(line)
+            || with.evidence_core["source_currentness"] != "base_deleted"
+        {
+            return Err(format!("old line not carried: {}", with.evidence_core));
         }
         Ok(())
     }

@@ -3046,6 +3046,33 @@ mod top_limitation_parity_tests {
         Ok(())
     }
 
+    /// #15335: hover names the old-file line of a finding on removed code,
+    /// because the diagnostic sits at a current-file position that every
+    /// line of one removed run shares.
+    #[test]
+    fn hover_names_the_old_line_of_a_finding_on_removed_code() -> Result<(), String> {
+        let mut finding = test_finding()?;
+        finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        let without = hover_text(&finding);
+        assert!(
+            without.contains(
+                "**Source:** base_deleted \u{2014} base-side evidence, not a candidate edit target\n"
+            ),
+            "{without}"
+        );
+        assert!(!without.contains("old line"), "{without}");
+
+        finding.base_line = Some(15);
+        let with = hover_text(&finding);
+        assert!(
+            with.contains(
+                "**Source:** base_deleted \u{2014} base-side evidence, not a candidate edit target (old line 15)\n"
+            ),
+            "{with}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_base_side_finding_is_never_offered_as_a_repair_route_on_any_surface() -> Result<(), String>
     {
