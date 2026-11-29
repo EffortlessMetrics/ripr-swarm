@@ -26,7 +26,7 @@ tests = [
   "crates/ripr/src/mcp/worktree_custody_tests.rs::card_request_refuses_after_an_unrefreshed_edit_to_a_bound_file",
   "crates/ripr/src/mcp/worktree_custody_tests.rs::card_request_refuses_after_a_commit_that_moved_a_bound_file",
   "crates/ripr/src/mcp/worktree_custody_tests.rs::card_request_survives_edits_outside_the_evidence_scope_and_restored_bytes",
-  "crates/ripr/src/analysis/consumed_source.rs::tests::first_drift_flags_changed_or_unreadable_captured_paths_only",
+  "crates/ripr/src/analysis/consumed_source/tests.rs::first_drift_flags_changed_or_unreadable_captured_paths_only",
 ]
 
 [[extend]]
