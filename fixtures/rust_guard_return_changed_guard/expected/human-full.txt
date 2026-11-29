@@ -57,7 +57,7 @@ NOTE ./src/lib.rs:2
 Changed
   before: if t > 500 {
   expr:   if t > 500 {
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 2)
 
 Change type
   a condition or comparison changed

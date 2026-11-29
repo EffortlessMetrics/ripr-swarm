@@ -6285,9 +6285,11 @@ fn shallow_clone_without_merge_base_recovers_by_fetching_history() -> Result<(),
         ));
     }
     // The whole spaced root arrives quoted as one `-C` argument.
+    // On Windows the command spells the root as every printed command does:
+    // forward slashes and no verbatim prefix (#15601).
     let clone_text = clone.display().to_string();
     let quoted_root = if cfg!(windows) {
-        format!("\"{clone_text}\"")
+        format!("\"{}\"", clone_text.replace('\\', "/"))
     } else {
         format!("'{clone_text}'")
     };
@@ -6296,6 +6298,33 @@ fn shallow_clone_without_merge_base_recovers_by_fetching_history() -> Result<(),
     {
         return Err(format!(
             "shallow recovery must quote the spaced root {clone_text:?} as one argument: {recovery}"
+        ));
+    }
+
+    // The printed root is one Git accepts: run the fetch with exactly that
+    // spelling, then the named retry finds the merge base.
+    let printed_root = quoted_root.trim_matches(['\'', '"']);
+    fixture_git_ok(
+        Path::new("."),
+        &["-C", printed_root, "fetch", "-q", "--unshallow"],
+    )?;
+    if clone.join(".git").join("shallow").is_file() {
+        return Err("the printed history fetch must leave the clone complete".to_string());
+    }
+    let retried = session.call_tool(
+        "retry",
+        "ripr_refresh",
+        json!({"base": "origin/main"}),
+        timeout,
+    )?;
+    let retried = structured_tool_success(&retried, "retried ripr_refresh")?;
+    if retried
+        .pointer("/attempt/failure/detail")
+        .and_then(Value::as_str)
+        .is_some_and(|detail| detail.contains("no merge base"))
+    {
+        return Err(format!(
+            "the retry after the history fetch must find the merge base: {retried}"
         ));
     }
     Ok(())

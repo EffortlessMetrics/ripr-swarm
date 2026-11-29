@@ -368,3 +368,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — owner_return_pin_json_uncalled_closure (31)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_uncalled_closure --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

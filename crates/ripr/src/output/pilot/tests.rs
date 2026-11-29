@@ -5860,7 +5860,11 @@ fn pilot_not_scanned_block_omits_python_pilot_analyzed() {
 
 /// #15297: every blocker withholds the check command, so no rendered route
 /// sends the reader into a `ripr check` that refuses at this root, and each
-/// names the route that does work there.
+/// names the route that does work there. The fixture is a Python route, so
+/// the test needs the Python adapter (#16322): a Rust-only build reports that
+/// language as not available in this build, so the `needs_git_work_tree`
+/// route asserted here does not exist there.
+#[cfg(feature = "lang-python")]
 #[test]
 fn check_blockers_withhold_the_refused_check_and_name_a_working_route() {
     use crate::domain::LanguageId;
