@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::agent::artifact::current_git_head;
 use crate::agent::command_specs::repair_start_command_spec;
-use crate::agent::loop_commands::{bound_root, shell_arg};
+use crate::agent::loop_commands::{bound_root, root_path_display, shell_arg};
 use crate::analysis::canonical_gap::{
     canonical_gap_identity, probe_id_names_seam, producer_gap_id_names_seam,
 };
@@ -3302,6 +3302,10 @@ fn gap_bound_route(
         }
         let origin = resolved_dirty_origin(&output.root, output.analyzed_revisions.as_ref())
             .map_err(|reason| GapRouteUnavailable { reason })?;
+        // #16518: the printed commit must record the files as they are.
+        if let Some(refusal) = path_commit_refusal(&output.root, &uncommitted_files, None) {
+            return Err(refusal);
+        }
         return Ok(Some(crate::app::GapRepairRoute {
             finding_id: finding.id.clone(),
             gap_id: record.canonical_gap_id,
@@ -3729,12 +3733,54 @@ fn repair_route_lookup(
     if let Some(refusal) = subdirectory_refusal() {
         return refusal;
     }
+    // #16518: the commit step must record the files as the user has them.
+    if let Some(refusal) =
+        path_commit_refusal(root, &uncommitted_files, uncommitted_target.as_deref())
+    {
+        return CheckRepairRoute::Refused(refusal);
+    }
     CheckRepairRoute::Route(crate::app::RepairRoute {
         finding_id: finding.id.clone(),
         seam_id: entry.seam.id().as_str().to_string(),
         uncommitted_target,
         uncommitted_files,
     })
+}
+
+/// The refusal for a commit step that would not record `uncommitted_files`
+/// (plus a held inline target, the set `RepairRoute::commit_prerequisite`
+/// commits) as the user has them (#16518): the edit cage's
+/// `path_commit_hazards`, the check `ripr pilot` runs over the same files
+/// (#16409). `None` when nothing is dirty or every file commits safely.
+fn path_commit_refusal(
+    root: &Path,
+    uncommitted_files: &[String],
+    held_target: Option<&str>,
+) -> Option<super::navigation::RepairRouteRefusal> {
+    if uncommitted_files.is_empty() {
+        return None;
+    }
+    let mut files = uncommitted_files.to_vec();
+    if let Some(target) = held_target
+        && !files.iter().any(|file| file == target)
+    {
+        files.push(target.to_string());
+    }
+    // The hazard read needs the exact Git top-level, and the attempt refuses
+    // every other root once a commit is due, so such a root is named as pilot
+    // names it (`seam_start_premise`) instead of reading as unverifiable.
+    if let Some(top) = crate::edit_cage::exact_git_top_level_above(root) {
+        return Some(super::navigation::RepairRouteRefusal::SubdirectoryRoot {
+            top_level: root_path_display(&top),
+        });
+    }
+    let hazards = crate::edit_cage::path_commit_hazards(root, &files);
+    if hazards.is_empty() {
+        return None;
+    }
+    Some(super::navigation::RepairRouteRefusal::PathCommitUnsafe(
+        crate::app::path_commit_unsafe(&bound_root(&root_path_display(root)), &hazards),
+    ))
 }
 
 /// Why the seam route cannot print a commit step for `uncommitted_files`, in

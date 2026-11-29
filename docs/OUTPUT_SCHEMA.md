@@ -1715,8 +1715,12 @@ the start's full check (for example a dirty production file carrying an inline
 test module), which names the files itself.
 When the check did not analyze those files (a committed-only run, or source or
 test changes it left unanalyzed), neither route prints a commit step and the
-route is refused instead. An absent key means no route was offered, not
-that none exists. The member is present only on the navigation-aware CLI path
+route is refused instead. When no path commit records those files as the
+user has them (a file staged apart from its worktree copy, a staged-only mode
+change, or an untracked file), the route is refused too and the human screen
+names the reasons and a read-only inspect command instead of the commit, as
+pilot's `path_commit_unsafe` does (#16518). An absent key means no route
+was offered, not that none exists. The member is present only on the navigation-aware CLI path
 (never on the generic renderer or `json-terse`), precedes
 `canonical_next_action`, and classification goldens strip it. The schema
 enforces the repair shape: a repair names `seam_id` or `canonical_gap_id`;
