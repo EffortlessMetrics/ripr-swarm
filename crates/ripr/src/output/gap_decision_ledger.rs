@@ -3637,6 +3637,11 @@ pub(crate) fn validate_supported_schema_version(value: &Value) -> Result<(), Str
         return Ok(());
     };
     let Some(schema_version) = object.get("schema_version") else {
+        if object.get("kind").and_then(Value::as_str) == Some(REPORT_KIND) {
+            return Err(format!(
+                "unsupported_schema: gap decision ledger is missing schema_version `{SCHEMA_VERSION}`; regenerate the ledger with the command that wrote it"
+            ));
+        }
         // Legacy record containers predating the envelope carry no schema field.
         return Ok(());
     };
@@ -7648,15 +7653,32 @@ mod tests {
 
     #[test]
     fn persisted_ledger_rejects_an_unsupported_schema_version() {
+        for schema_version in [
+            serde_json::json!("0.2"),
+            serde_json::json!(2),
+            serde_json::Value::Null,
+        ] {
+            let source = serde_json::json!({
+                "schema_version": schema_version,
+                "records": [minimal_record()]
+            });
+            let error = parse_gap_records_json(&source.to_string())
+                .expect_err("an unsupported ledger schema must not parse as 0.1 records");
+            assert!(error.contains("unsupported_schema"), "{error}");
+            assert!(error.contains("0.1"), "{error}");
+        }
+    }
+
+    #[test]
+    fn rendered_ledger_without_a_schema_version_is_rejected() {
         let source = serde_json::json!({
-            "schema_version": "0.2",
+            "kind": "gap_decision_ledger",
             "records": [minimal_record()]
         });
         let error = parse_gap_records_json(&source.to_string())
-            .expect_err("a future ledger schema must not parse as 0.1 records");
+            .expect_err("a rendered ledger missing its schema must not parse as unversioned input");
         assert!(error.contains("unsupported_schema"), "{error}");
-        assert!(error.contains("0.2"), "{error}");
-        assert!(error.contains("0.1"), "{error}");
+        assert!(error.contains("missing schema_version"), "{error}");
     }
 
     #[test]

@@ -21165,8 +21165,10 @@ they are not gate authority.
 
 A persisted object carrying `schema_version` must carry the supported value
 `"0.1"`; readers reject another version or a non-string value as
-`unsupported_schema` rather than interpreting it with the wrong contract.
-Legacy unversioned record containers remain readable. `summary.unknown_total`
+`unsupported_schema` rather than interpreting it with the wrong contract. An
+artifact identifying itself as `gap_decision_ledger` without the field is
+rejected too. Legacy record containers that do not identify themselves as
+this artifact remain readable without it. `summary.unknown_total`
 counts records whose `kind` is `Unknown` or whose `repairability` is `unknown`
 so unclassified records remain visible in denominator reconciliation; it is a
 disclosure count, not a partition complement to the other classification
