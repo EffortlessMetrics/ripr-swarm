@@ -245,8 +245,24 @@ Command:
 Updated:
 - `expected/human.txt`
 ## Pending — inherent_receiver_dormant_body (22)
+
 Reason:
 RIPR-SPEC-0122: the imported bounded match-arm owner receipt withholds a repair start when the producer does not establish owner identity (#11515); the classification rows are unchanged
-=======
+
+Command:
+`cargo xtask goldens bless inherent_receiver_dormant_body --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — inherent_receiver_dormant_body (23)
+
+Reason:
 RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
->>>>>>> origin/main
+
+Command:
+`cargo xtask goldens bless inherent_receiver_dormant_body --reason "..."`
+
+Updated:
+- `expected/human.txt`
+

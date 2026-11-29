@@ -430,12 +430,10 @@ Updated:
 
 Reason:
 RIPR-SPEC-0311: untied-spot count retained when match-arm owner identity is unestablished (#12241)(#16016)
-=======
-RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
->>>>>>> origin/main
 
 Command:
 `cargo xtask goldens bless match_arm_tuple_terminal_generated_constructor --reason "..."`
+
 Updated:
 - `expected/human.txt`
 
@@ -460,3 +458,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — match_arm_tuple_terminal_generated_constructor (37)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_terminal_generated_constructor --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -852,13 +852,20 @@ Updated:
 
 Reason:
 RIPR-SPEC-0108: merge swarm main 4badffabd0 (#16460 Terms wording and 1.217 composed tree) on Linux 1.95.0
-=======
-RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
->>>>>>> origin/main
 
 Command:
 `cargo xtask goldens bless error_variant_boxed_wrapper_downcast_witness --reason "..."`
+
 Updated:
-<<<<<<< HEAD
 - `expected/human-full.txt`
+
+## Pending — error_variant_boxed_wrapper_downcast_witness (64)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless error_variant_boxed_wrapper_downcast_witness --reason "..."`
+
+Updated:
 - `expected/human.txt`
