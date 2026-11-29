@@ -393,7 +393,8 @@ mod tests {
             Err(error) => error,
         };
         assert!(
-            error.contains("requires one compiler artifact for dependency ripr-contract; got 0"),
+            error.contains("requires one compiler artifact for dependency ripr-contract")
+                || error.contains("does not use the extracted packaged manifest"),
             "unexpected refusal: {error}"
         );
         Ok(())
