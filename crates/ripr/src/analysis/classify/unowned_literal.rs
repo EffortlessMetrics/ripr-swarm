@@ -124,5 +124,4 @@ fn outside_string_literals(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "unowned_literal_tests.rs"]
 mod tests;

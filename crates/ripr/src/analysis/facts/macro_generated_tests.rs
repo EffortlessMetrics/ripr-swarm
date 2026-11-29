@@ -25,7 +25,8 @@ pub(super) fn register_macro_generated_tests(index: &mut RustIndex) -> Result<()
             .files
             .iter()
             .map(|(path, file)| (path.clone(), file.data.source.clone())),
-    );
+    )
+    .with_declared_roots(index.declared_crate_roots.clone());
     // Every file's expansion is independent of the others, so the loop runs
     // on the rayon pool; the indexed collect keeps file order, so the
     // generated tests (and the first failure) are those of the serial walk.
