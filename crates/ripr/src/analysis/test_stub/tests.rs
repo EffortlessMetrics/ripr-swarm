@@ -1579,7 +1579,7 @@ impl {header} for Own {{
         format!("use ::std::fmt::Display;\n{}", body("Display")),
         // A non-cfg attribute does not gate the import.
         format!(
-            "#[allow(unused_imports)]\nuse std::fmt::Display;\n{}",
+            "#[doc(hidden)]\nuse std::fmt::Display;\n{}",
             body("Display")
         ),
         // The impl's own module imports the real trait.
