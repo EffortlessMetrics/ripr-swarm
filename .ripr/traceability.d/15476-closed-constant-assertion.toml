@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0094"
 tests = [
-  "crates/ripr/src/analysis/classify/literal_assertion.rs::tests::closed_call_assertions_are_constants_only_on_literal_arguments",
+  "crates/ripr/src/analysis/classify/literal_assertion/tests.rs::closed_call_assertions_are_constants_only_on_literal_arguments",
   "crates/ripr/src/analysis/classify/reveal.rs::tests::predicate_probe_credits_no_constant_of_another_pure_function",
   "crates/ripr/src/analysis/classify/reveal.rs::tests::closed_constant_drop_needs_a_reach_relation",
   "crates/ripr/tests/predicate_constant_assertion.rs::a_constant_assertion_on_another_pure_function_credits_no_observation",

@@ -110,6 +110,102 @@ pub(crate) fn commit_prerequisite_command(root_display: &str, files: &[String]) 
     ))
 }
 
+/// Why no path commit can be printed over a set of files (#16409, #16518):
+/// `git commit -- <files>` would not record each `files` entry as the user
+/// has it. Staged work the worktree copy lacks would be replaced, an
+/// untracked file would fail the commit, and a skip-worktree or unreadable
+/// entry is not known to commit. Built once by [`path_commit_unsafe`] and
+/// shared by `ripr check`, `ripr pilot` and the editor, so every surface
+/// names the same files, reasons and read-only inspect command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PathCommitUnsafe {
+    /// Every hazardous file, in the order the hazards were reported.
+    pub(crate) files: Vec<String>,
+    /// One reason per file, joined for one advisory line.
+    pub(crate) reasons: String,
+    /// The read-only command that shows the user what a commit would lose.
+    pub(crate) inspect: String,
+}
+
+impl PathCommitUnsafe {
+    /// The one-line advisory: no start, the reasons, the inspect command,
+    /// and `rerun` (the command that prints the start again once the files
+    /// are committed, added or unstaged).
+    pub(crate) fn advisory(&self, rerun: &str) -> String {
+        format!(
+            "no repair start offered: no commit ripr can print records your files as they are: {}; inspect them with `{}`, then commit, add or unstage them yourself and rerun `{rerun}`",
+            self.reasons, self.inspect
+        )
+    }
+}
+
+/// [`PathCommitUnsafe`] for `hazards`, with the inspect command bound to
+/// `root_display`. The inspect command is read-only: `git -C <root>
+/// --literal-pathspecs diff --cached -- <files>` over files with staged
+/// work, `git -C <root> --literal-pathspecs status --short
+/// --untracked-files=all -- <files>` when every file is untracked, and
+/// `status -v --untracked-files=all` for a mix, which prints the staged diff
+/// and names the untracked files in one command. `--untracked-files=all`
+/// keeps an untracked file named even under `status.showUntrackedFiles=no`.
+pub(crate) fn path_commit_unsafe(
+    root_display: &str,
+    hazards: &[(String, crate::edit_cage::PathCommitHazard)],
+) -> PathCommitUnsafe {
+    use crate::edit_cage::PathCommitHazard;
+    let quoted = |files: &[&str]| {
+        files
+            .iter()
+            .map(|file| shell_arg(file))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let staged: Vec<&str> = hazards
+        .iter()
+        .filter(|(_, hazard)| *hazard != PathCommitHazard::Untracked)
+        .map(|(file, _)| file.as_str())
+        .collect();
+    let all: Vec<&str> = hazards.iter().map(|(file, _)| file.as_str()).collect();
+    let inspect = if staged.is_empty() {
+        format!(
+            "git -C {} --literal-pathspecs status --short --untracked-files=all -- {}",
+            shell_arg(root_display),
+            quoted(&all)
+        )
+    } else if staged.len() != all.len() {
+        format!(
+            "git -C {} --literal-pathspecs status -v --untracked-files=all -- {}",
+            shell_arg(root_display),
+            quoted(&all)
+        )
+    } else {
+        format!(
+            "git -C {} --literal-pathspecs diff --cached -- {}",
+            shell_arg(root_display),
+            quoted(&staged)
+        )
+    };
+    let reasons = hazards
+        .iter()
+        .map(|(file, hazard)| match hazard {
+            PathCommitHazard::StagedDiffers => format!(
+                "`{file}` has staged changes that differ from its working copy (a commit naming it would replace them with the working copy)"
+            ),
+            PathCommitHazard::Untracked => {
+                format!("`{file}` is untracked (a commit naming it would fail)")
+            }
+            PathCommitHazard::Unverified => format!(
+                "`{file}`'s staged and working copies could not be read (a commit naming it is not known to be safe)"
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    PathCommitUnsafe {
+        files: all.into_iter().map(str::to_string).collect(),
+        reasons,
+        inspect,
+    }
+}
+
 /// What a surface that prints a seam repair start may print before it, from
 /// the before phase's own dirty-premise preflight (#16381). `ripr pilot`
 /// observes it once per run through [`seam_start_premise`], in `ripr check`'s
@@ -122,11 +218,20 @@ pub(crate) enum SeamStartPremise {
     /// `#[cfg(test)]` module other than the held target (#16408). Empty when
     /// it names none; that does not promise the start begins (a dirty test
     /// file outside the packet's surface can still refuse).
-    Dirty(Vec<String>),
-    /// No start may be printed: `ripr check`'s one-line advisory for the same
-    /// state (an unreadable premise, or a root whose start refuses whatever
-    /// is committed, #15488).
+    /// `commit_hazards` names each of those files that `git commit --
+    /// <files>` would not record as the user has it (#16409), from the edit
+    /// cage's own path probe; a surface prints no path commit over them.
+    Dirty {
+        files: Vec<String>,
+        commit_hazards: Vec<(String, crate::edit_cage::PathCommitHazard)>,
+    },
+    /// No start may be printed: `ripr check`'s one-line advisory for a root
+    /// whose start refuses whatever is committed (#15488).
     Withheld(String),
+    /// The preflight could not be read, so whether the start begins is not
+    /// established; no start may be printed, and `ripr check`'s one-line
+    /// advisory for the same state is shown. Never read as clean (#16409).
+    Unreadable(String),
 }
 
 /// The [`SeamStartPremise`] at `root` for a seam whose dirty held inline
@@ -139,7 +244,7 @@ pub(crate) enum SeamStartPremise {
 /// premise is returned as is.
 pub(crate) fn seam_start_premise(root: &Path, held_target: Option<&str>) -> SeamStartPremise {
     let Ok(files) = super::repair_attempt::seam_start_dirty_premise(root, held_target) else {
-        return SeamStartPremise::Withheld(
+        return SeamStartPremise::Unreadable(
             RepairRouteRefusal::SeamRouteUnavailable {
                 reason: "could not validate the prerequisites for the repair start",
             }
@@ -168,7 +273,15 @@ pub(crate) fn seam_start_premise(root: &Path, held_target: Option<&str>) -> Seam
             .advisory(""),
         );
     }
-    SeamStartPremise::Dirty(files)
+    let commit_hazards = if files.is_empty() {
+        Vec::new()
+    } else {
+        crate::edit_cage::path_commit_hazards(root, &files)
+    };
+    SeamStartPremise::Dirty {
+        files,
+        commit_hazards,
+    }
 }
 
 /// The gap-bound repair start the check pipeline computed for a TypeScript
@@ -238,6 +351,10 @@ pub(crate) enum RepairRouteRefusal {
     SubdirectoryRoot {
         top_level: String,
     },
+    /// The start's dirty premise needs a commit first, but no path commit
+    /// ripr can print records those files as the user has them (#16518), so
+    /// neither the commit nor the start is printed.
+    PathCommitUnsafe(PathCommitUnsafe),
     /// The root's typed config could not be loaded.
     ConfigUnreadable,
     /// Classifying seams in the finding's file failed.
@@ -343,6 +460,7 @@ impl RepairRouteRefusal {
                  ({top_level}), and a repair attempt starts only there; rerun \
                  `ripr check` from {top_level}, then use the start it prints there"
             ),
+            Self::PathCommitUnsafe(unsafe_commit) => unsafe_commit.advisory("ripr check"),
             Self::ConfigUnreadable => "no repair start offered: the root's config could not be \
                  read; fix the ripr.toml error at the root, then rerun `ripr check`"
                 .to_string(),

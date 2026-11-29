@@ -24,6 +24,7 @@ Linked issues:
 - #9553 (an index-only difference needs the same precondition)
 - #10037 (share the target observation across human summaries)
 - #16381 (a dirty production premise makes the printed start refuse)
+- #16409 (pilot JSON withholds a start its premise refuses)
 
 Linked PRs:
 
@@ -39,8 +40,12 @@ Support-tier impact:
 Policy impact:
 
 - Register this spec in `.ripr/traceability.toml`.
-- No schema version bump. The pilot summary JSON is unchanged; only terminal
-  and Markdown next-step prose changes.
+- No schema version bump. Rules 1 to 3 change terminal and Markdown
+  next-step prose only. Rule 4 adds the `next.repair_start_premise` object
+  to the pilot summary JSON and makes `next.repair_command` `null` when that
+  premise blocks the start; the field is additive and the schema version
+  stays `0.4`. Its `state` values are registered in
+  `policy/output_contracts.txt` (`pilot_repair_start_state`).
 
 ## Problem
 
@@ -76,6 +81,11 @@ also prints no line when another file is dirty and the current change carries
 The pilot command observes the inline target once and shares the answer between
 the terminal and saved Markdown summary. Rendering both surfaces must not repeat
 the Git probes; their wording remains unchanged.
+
+When pilot observed the start's dirty premise (Rule 3), a dirty target the
+path commit records safely is named by Rule 3's commit step instead of this
+line, even when the premise names no other file, so the terminal, the
+Markdown and the JSON print the same commit.
 
 ### Rule 2: continue command
 
@@ -148,11 +158,14 @@ nested Cargo project keeps the start, as check does, although the attempt
 still refuses it there; that check-side policy is tracked separately
 (#16428).
 
-A committed change, and a dirty test-surface file (the refusal's own
-allowance), add no step. Pilot names every production file the preflight
+A committed change adds no step. A dirty test-surface file adds none
+either, because the preflight defers it to the start's exact check; that
+check can still refuse it (the selected external test file, #15265, or a
+test file outside the packet's surface), so pilot makes no claim that the
+start begins (#16409). Pilot names every production file the preflight
 reports, including one it did not rank (a dirty `Cargo.toml` inside the
-root), because the start refuses over each of them. The refusal itself and the pilot summary JSON are
-unchanged.
+root), because the start refuses over each of them. The refusal itself is unchanged; Rule 4 states what the
+pilot summary JSON carries for the same observation.
 
 The premise names every dirty production file the start refuses over
 (#16408): a deleted tracked file outside the test surface, and a dirty file
@@ -166,6 +179,111 @@ exact check, so a start run before the commit can name only part of the set.
 Symlinks, oversized and unreadable files still defer, and a dirty test file
 outside the packet's surface can still refuse; that refusal stays
 authoritative.
+
+### Rule 4: the pilot summary JSON reads the same premise
+
+`render_pilot_summaries` observes the premise once
+(`observe_repair_start`: the held inline target, then the Rule 3 preflight)
+and renders `pilot-summary.json`, `pilot-summary.md` and the terminal from
+that one answer. `--format json` prints the same document the run saves.
+When the top seam has a repair start, `next.repair_start_premise` is written
+ahead of `next.repair_command`:
+
+- `no_known_block`: the preflight names no file and no held inline target
+  differs from HEAD. `repair_command` carries the start, as before. This is
+  not a clean claim. The preflight defers dirty test-surface files (the
+  selected external test file and others), symlinks, oversized and
+  unreadable files to the start's exact check, which can still refuse.
+- `commit_required`: the start refuses until `files` are committed. These
+  are the Rule 3 files, then a held inline target that differs from HEAD,
+  each once; a held target alone is enough. No listed file has a Rule 5
+  hazard (otherwise the state is `path_commit_unsafe`).
+  `commit_prerequisite_command` is the shared commit the human surfaces
+  print for Rule 3 (spelled the same way for a target alone),
+  `withheld_repair_command` is the start, and `repair_command` is `null`.
+- `path_commit_unsafe`: Rule 5. `files` names the files no path commit
+  records safely, there is no commit, `repair_command` is `null`,
+  `advisory` is the line the human surfaces print and `inspect_command` is
+  the read-only inspect command.
+- `start_withheld`: Rule 3 cases 2 and 4 and a line-breaking held target,
+  where no printed commit clears the refusal. `advisory` is the line the
+  human surfaces print, and `repair_command` is `null`.
+- `premise_unknown`: Rule 3 case 1 (the preflight could not be read). It is
+  never reported as `no_known_block`; `advisory` carries check's advisory and
+  `repair_command` is `null`.
+- `not_observed`: a library render that did not ask the premise. The start
+  stays in `repair_command`, and the state makes no clean claim. The
+  `ripr pilot` command always observes.
+
+A top seam with no repair start writes no `repair_start_premise`, and the
+partial (timeout) summary is unchanged. `ripr agent status` never offers
+`withheld_repair_command` as runnable. For a withholding state its
+`next_command` is `null`, and the `pilot_repair_start_premise_withheld`
+warning repeats pilot's reason. For `commit_required` that is the commit
+prerequisite, then a pilot rerun that records the start. The files may have
+changed since pilot ran, so status rechecks the recorded `files` with one
+read per file (`safe_paths_differing_from_head`). It echoes the commit only
+while the path-commit law still finds no hazard, and only over the files
+that still differ from HEAD; a later unstaged edit keeps the commit. Both
+forms name the pilot rerun for the selected root. It rebuilds the commit from the current
+root and those files with `commit_prerequisite_command`, so the command
+and the check name the same files. Otherwise (every file committed or
+reverted since, a hazard, or a check that cannot run) it names a pilot
+rerun and no commit. `no_known_block`
+and `not_observed` keep the start in `repair_command`, which status repeats
+as before.
+
+### Rule 5: a path commit never replaces staged work
+
+`git commit -- <paths>` records each listed path's worktree copy (checked
+with git). For a file whose staged copy differs from its worktree copy and
+from HEAD (`git status` `MM` or `AM`), the commit replaces the staged work
+with the worktree copy. When the worktree copy matches HEAD (an index-only
+change), it commits nothing for that path. For an untracked file it fails
+with "pathspec did not match". An added file whose staged copy equals its
+worktree copy (`A`) commits correctly. The entry mode is part of the copy:
+the commit records the worktree's executable bit when `core.filemode` is
+true and HEAD's mode (`100644` for a new file) when it is false, so a
+staged `git add --chmod=+x` over the worktree's bytes is lost (checked with
+git 2.43, both settings). An intent-to-add entry (`git add -N`, status
+`.A`) stages nothing; its commit records the worktree copy, so it is not a
+hazard. A file staged empty and then edited (`AM`) still is. A worktree
+edit Git hides (`--skip-worktree`) prints no status record, and the commit
+says "nothing to commit"; a path whose status is silent while its worktree
+blob differs from the index is `unverified`. That also covers
+`--assume-unchanged`, whose path commit records the worktree copy although
+status cannot vouch for it. A listed file in none of HEAD, the index or the
+worktree fails the commit ("pathspec did not match") and is `unverified`.
+
+The edit cage reads each path's HEAD, worktree and index copies once
+(`path_copies`, with their modes and the intent-to-add flag from
+`git --no-optional-locks status --porcelain=v2` and `core.filemode`) and
+reports a `PathCommitHazard`: `staged_differs`,
+`untracked`, or `unverified` when the copies cannot be read. The held inline
+target uses `inline_target_uncommitted`, from the same probes as
+`inline_target_is_uncommitted`. Every premise file uses
+`path_commit_hazards`, asked inside `seam_start_premise` so it is part of
+the one observation. When any file the commit would name has a hazard, no
+pilot surface prints that commit or a runnable start. The terminal
+(`repair this gap:` and the only `Next:` line) and the Markdown print
+
+```text
+no repair start offered: no commit ripr can print records your files as they are: `<file>` has staged changes that differ from its working copy (a commit naming it would replace them with the working copy); inspect them with `git -C <root> --literal-pathspecs diff --cached -- <files>`, then commit, add or unstage them yourself and rerun `ripr pilot`
+```
+
+Each file gets its own reason. An untracked file "is untracked (a commit
+naming it would fail)". When every file is untracked the inspect command
+is `git -C <root> --literal-pathspecs status --short --untracked-files=all
+-- <files>`, and for a mix of untracked and staged files it is `git -C
+<root> --literal-pathspecs status -v --untracked-files=all -- <files>`
+(`--untracked-files=all` names an untracked file even under
+`status.showUntrackedFiles=no`), which prints the staged diff and names the untracked
+files. The JSON
+reads `path_commit_unsafe`. Pilot never writes the index. `ripr check`
+(seam and gap routes) and the editor apply the same check through the shared
+`app::path_commit_unsafe` refusal (#16518): neither prints the commit or the
+start, both name the same reasons and inspect command, and check's advisory
+ends "rerun `ripr check`".
 
 ## Required Evidence
 
@@ -211,6 +329,35 @@ authoritative.
   (`crates/ripr/src/output/pilot/tests.rs`) counts Git spawns. A seam with no
   start keeps zero spawns with the probe enabled; a seam with a start pays
   for exactly one probe, shared by both surfaces.
+- `pilot_json_withholds_a_repair_start_its_premise_refuses`
+  (`crates/ripr/tests/check_repair_agree.rs`) runs the built binary on a
+  committed control, a dirty test file only, an unstaged and a staged
+  production edit, and a staged selected inline target (index equal to the
+  worktree) with an empty preflight. In each case JSON stdout equals the
+  saved `pilot-summary.json` and the human run saves the same `next` block.
+  The committed control and the test-file case read `no_known_block` and keep
+  the terminal's start in `repair_command`; the committed control's start
+  begins. Blocked cases give a `null`
+  `repair_command`, the terminal's start as `withheld_repair_command`, and
+  the files and `-C` root of the commit the human surfaces print. That start
+  refuses, and after running the JSON's commit it begins.
+- `pilot_never_prints_a_commit_over_a_staged_inline_target` covers an `MM`
+  inline target alone and beside another dirty file, an index-only target
+  alone and beside another dirty file, and an unstaged target beside another
+  production file that is `MM`. Each reads `path_commit_unsafe`, naming the
+  unsafe file, with no commit and no runnable start on any surface. The
+  terminal and Markdown name the same staged diff and advisory, and
+  `git rev-parse :<file>` is unchanged after both runs.
+- `path_commit_is_unsafe_only_over_staged_work_the_worktree_lacks` and
+  `a_new_file_path_commit_hazard_names_what_git_does`
+  (`crates/ripr/src/edit_cage/mod.rs`) pin the hazard law, including `A`,
+  `AM` and untracked new files.
+- `pilot_json_never_calls_an_unreadable_premise_clean` (Unix) gives a
+  dirty file name that breaks lines: `premise_unknown`, a `null`
+  `repair_command`, and the advisory the terminal prints.
+- `repair_start_gate_reads_each_observation_without_calling_unknown_clean`
+  (`crates/ripr/src/output/pilot/render/complete.rs`) maps every
+  observation, including `not_observed`, to its state.
 - `merged_commit_files_adds_the_inline_target_once` and
   `is_outside_root_reads_only_parent_spellings`
   (`crates/ripr/src/output/pilot/render/complete.rs`) pin the merge, its
@@ -218,8 +365,8 @@ authoritative.
 
 ## Non-Goals
 
-- Changing pilot's current-change detection or the pilot summary JSON, which
-  stay unchanged.
+- Changing pilot's current-change detection.
+- Changing the pilot summary JSON beyond Rule 4.
 - Changing the repair start's refusal or the `--edit-authorized` flow.
 
 ## Acceptance Examples
@@ -236,6 +383,14 @@ authoritative.
 6. A dirty file outside a nested standalone project root: no copyable
    command and no runnable start; check's subdirectory advisory instead.
 7. A dirty file only inside a nested standalone project root: the same.
+8. `ripr pilot --format json` with an uncommitted production file: `null`
+   `next.repair_command`, and `next.repair_start_premise` with state
+   `commit_required`, the commit and the withheld start.
+9. A selected inline target, or another dirty production file, with a staged
+   change its worktree copy does not carry: no commit and no start on any
+   surface, only the staged diff.
+10. An untracked new inline target: no commit and no start; the advisory
+    says the file is untracked.
 
 ## Test Mapping
 
@@ -245,18 +400,25 @@ authoritative.
   `pilot_names_the_commit_step_before_a_repair_start_that_would_refuse`,
   `pilot_commit_step_merges_the_dirty_inline_target`,
   `pilot_at_a_subdirectory_root_prints_no_commit_step_and_no_runnable_start`,
-  `commit_step_names_deleted_and_inline_test_files_the_start_refuses_over`.
+  `commit_step_names_deleted_and_inline_test_files_the_start_refuses_over`,
+  `pilot_json_withholds_a_repair_start_its_premise_refuses`,
+  `pilot_json_never_calls_an_unreadable_premise_clean`,
+  `pilot_never_prints_a_commit_over_a_staged_inline_target`.
 - `crates/ripr/src/output/pilot/tests.rs`:
   `pilot_premise_probe_runs_only_when_a_repair_start_is_printed`.
 - `crates/ripr/src/output/pilot/render/complete.rs`:
   `merged_commit_files_adds_the_inline_target_once`,
-  `is_outside_root_reads_only_parent_spellings`.
+  `is_outside_root_reads_only_parent_spellings`,
+  `repair_start_gate_reads_each_observation_without_calling_unknown_clean`.
 
 ## Implementation Mapping
 
 - `crates/ripr/src/output/pilot/render/complete.rs`: `render_pilot_terminal_with_target`,
   `render_pilot_summary_md_with_target`,
-  `render_pilot_human_summaries_with_premise`, `repair_start_prerequisite`,
+  `render_pilot_summaries`, `observe_repair_start`, `RepairStartGate`,
+  `PilotRepairStartState`, `push_repair_start_premise_json`,
+  `HeldInlineTarget`, `unsafe_commit_step`,
+  `repair_start_prerequisite`, `commit_step_command`,
   `merged_commit_files`, `is_outside_root`,
   `uncommitted_inline_target`, `dirty_target_precondition`.
 - `crates/ripr/src/cli/commands/pilot.rs`: the complete pilot summary writes,
@@ -264,8 +426,14 @@ authoritative.
 - `crates/ripr/src/app/navigation.rs`: `SeamStartPremise`,
   `seam_start_premise`, `commit_prerequisite_command`.
 - `crates/ripr/src/output/pilot/commands.rs`: `repair_inline_target_file`.
-- `crates/ripr/src/edit_cage/mod.rs`: `inline_target_is_uncommitted`.
+- `crates/ripr/src/edit_cage/mod.rs`: `inline_target_is_uncommitted`,
+  `inline_target_uncommitted`, `UncommittedInlineTarget`,
+  `PathCommitHazard`, `path_copies`, `path_commit_hazards`,
+  `path_commit_unsafe`.
 - `crates/ripr/src/app/repair_attempt/mod.rs`: `seam_start_dirty_premise`.
+- `crates/ripr/src/app/agent_status.rs`: `pilot_withheld_repair_start`
+  (the withheld-premise warning; `pilot_repair_command` reads only
+  `next.repair_command`).
 - `crates/ripr/src/edit_cage/mod.rs`: `enclosing_git_top_level_above`,
   `exact_git_top_level_above`.
 

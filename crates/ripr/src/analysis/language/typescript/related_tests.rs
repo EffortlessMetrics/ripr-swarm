@@ -7232,6 +7232,9 @@ struct RunResolverCache {
     /// configs are clean, `None` when one refuses. Keyed by the directory and
     /// whether it may be a symlink (the analysis root).
     config_directories: HashMap<(PathBuf, bool), Option<bool>>,
+    /// Directory listings the alias resolver read, by absolute path
+    /// (`None`: unreadable). One read per directory per run.
+    directory_listings: HashMap<PathBuf, Option<std::sync::Arc<super::tsconfig::DirNames>>>,
     /// Tracked `*.snap` files per analysis root (`None`: unknown).
     tracked_snapshots: HashMap<PathBuf, Option<std::sync::Arc<HashSet<String>>>>,
     /// Owning nearer-config directory (#12754), keyed by
@@ -7357,6 +7360,18 @@ pub(crate) fn run_cached_config_directory(
     run_memoized(
         &(directory.to_path_buf(), allow_symlink),
         |cache| &mut cache.config_directories,
+        compute,
+    )
+}
+
+/// Per-run memo of one directory's entry names for the alias resolver.
+pub(crate) fn run_cached_directory_listing(
+    directory: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<super::tsconfig::DirNames>>,
+) -> Option<std::sync::Arc<super::tsconfig::DirNames>> {
+    run_memoized(
+        &directory.to_path_buf(),
+        |cache| &mut cache.directory_listings,
         compute,
     )
 }
