@@ -46,8 +46,8 @@ substantive same-account native review supersedes an earlier positive marker in
 the installed admission consumer, including positive-intent narrative that is
 not the bare marker. Put evidence-only follow-ups in Conversation comments or
 post a fresh plain marker after them. Material findings still withdraw
-readiness and require affected proof and review, recorded with a valid
-`review-pr` exit rather than an invented marker.
+readiness and require affected proof and review, recorded with the machine-read
+negative `review-pr` exit truthful to the result rather than an invented marker.
 
 # Procedure
 

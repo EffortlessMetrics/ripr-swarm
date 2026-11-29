@@ -311,8 +311,12 @@ and it parses review bodies
   recognized chatter and a malformed-marker body scored neutral add no
   statement; any other substantive body does, fail-closed. Post follow-up
   evidence as a Conversation comment, or post a plain marker review after it.
-  When readiness is withdrawn, use a valid negative `review-pr` exit such as
-  `REPAIR_REQUIRED`; do not invent markers such as `REVIEW_HELD`.
+  When readiness is withdrawn, use the machine-read negative `review-pr` exit
+  truthful to the result: `REPAIR_REQUIRED` for a defect or
+  `REVIEW_INCOMPLETE` for missing evidence. Do not invent markers such as
+  `REVIEW_HELD`; other valid exits, including bare `NOT_ESTABLISHED`, do not
+  veto a description attestation in the installed parser, so confirm withdrawal
+  or refusal rather than relying on them.
 
 `.github/actions/pr-candidate-admission/review_disposition.py` is the authority
 for this, with its cases in

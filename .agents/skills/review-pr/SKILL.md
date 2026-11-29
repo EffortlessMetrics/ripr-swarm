@@ -85,10 +85,13 @@ or recognized chatter and a malformed-marker body scored neutral add no
 statement; other substantive bodies supersede fail-closed. Use Conversation
 comments for additional evidence that does not change the source judgment, or
 post a fresh plain marker after the evidence. If source readiness actually
-changes, publish that negative judgment promptly with a valid exit such as
-`REPAIR_REQUIRED` (not an invented state such as `REVIEW_HELD`) and
-repair/review the affected dimensions before restoring it; do not preserve a
-positive marker over a material finding.
+changes, publish that negative judgment promptly with the machine-read exit
+truthful to the result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE`
+for missing evidence. Do not invent a state such as `REVIEW_HELD`. Other valid
+exits, including bare `NOT_ESTABLISHED`, do not veto a description attestation
+in the installed parser, so confirm withdrawal or refusal rather than relying
+on them. Repair/review the affected dimensions before restoring readiness; do
+not preserve a positive marker over a material finding.
 These are instructions for the installed marker-based consumer, not completion
 of #8157's remaining structured-record contract.
 

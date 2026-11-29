@@ -67,12 +67,15 @@ substantive native review per login. A later substantive `COMMENT` review
 supersedes the earlier marker fail-closed, even when it is positive-intent
 narrative such as `FINAL REVIEW: READY TO ENQUEUE` or `Verdict: REVIEW_READY`:
 neither is an accepted first-line carrier, and the verdict's non-`APPROVE`
-value is a negative statement rather than neutral prose. Empty or recognized chatter and a
-malformed-marker body scored neutral add no statement. Post follow-up evidence
-as a Conversation comment, or post a fresh plain marker after it. When
-readiness is withdrawn, use a valid negative exit such as `REPAIR_REQUIRED`,
-not an invented state such as `REVIEW_HELD`; never preserve a positive marker
-over a material finding.
+value is a negative statement rather than neutral prose. Empty or recognized
+chatter and a malformed-marker body scored neutral add no statement. Post
+follow-up evidence as a Conversation comment, or post a fresh plain marker
+after it. When readiness is withdrawn, use the machine-read negative exit
+truthful to the result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE`
+for missing evidence. Do not invent a state such as `REVIEW_HELD`; other valid
+exits, including bare `NOT_ESTABLISHED`, do not veto a description attestation
+in the installed parser. Never preserve a positive marker over a material
+finding.
 
 # Inspection workspace
 
