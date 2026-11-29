@@ -60,6 +60,14 @@ The ledger must not rerun hidden analysis, execute mutation tests, run tests,
 edit source, generate tests, call providers, publish comments, mutate
 baselines, or change gate policy.
 
+A persisted gap-decision ledger is schema-versioned independently of the record
+shape. Once an input carries `schema_version` or names
+`kind: "gap_decision_ledger"`, readers accept only schema `0.1`; a missing,
+non-string, older, or newer version fails closed as `[unsupported_schema]`
+before records or other ledger fields are interpreted. Unstamped legacy
+`records`/`gap_records`/fixture-case envelopes remain compatibility inputs, not
+versioned ledgers (#16512).
+
 ### GapRecord
 
 Each ledger item should contain a stable, additive shape:
@@ -508,6 +516,10 @@ stay legacy-string-only),
 `crates/ripr/src/lsp/diagnostics.rs::seam_diagnostic_tests::load_gap_ledger_records_binds_typed_routes_to_the_workspace_root`
 (the LSP binds recovery to its workspace root, not the server's working
 directory, and the legacy-only path recovers nothing).
+Schema validation is pinned by
+`crates/ripr/src/output/gap_decision_ledger.rs::tests::stamped_gap_ledger_schema_version_is_validated`
+and the required-input consumer path by
+`crates/ripr/src/output/gate/tests.rs::gate_rejects_a_future_gap_ledger_schema_before_reading_records`.
 
 `ripr reports gap-ledger` given a readable source that is not valid JSON or
 not that source kind's shape writes the `blocked` ledger to `--out` (replacing
