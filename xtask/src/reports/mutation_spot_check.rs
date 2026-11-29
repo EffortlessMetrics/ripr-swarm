@@ -3586,6 +3586,13 @@ mod tests {
         Ok(())
     }
 
+    fn refusal<T>(result: Result<T, String>, why: &str) -> Result<String, String> {
+        match result {
+            Ok(_) => Err(format!("{why}: unexpected success")),
+            Err(err) => Ok(err),
+        }
+    }
+
     #[test]
     fn mutant_population_completeness_compares_the_independent_mutants_json() -> Result<(), String>
     {
@@ -3608,14 +3615,16 @@ mod tests {
             &population(&["src/a.rs:3:9: replace > with < in f"]),
         )?;
 
-        let omitted = require_mutant_population_complete(
-            &[record("src/a.rs:3:9: replace > with < in f")],
-            &population(&[
-                "src/a.rs:3:9: replace > with < in f",
-                "src/a.rs:5:5: replace + with - in g",
-            ]),
-        )
-        .expect_err("an omitted runtime record must not keep the calibration-owned total as the denominator");
+        let omitted = refusal(
+            require_mutant_population_complete(
+                &[record("src/a.rs:3:9: replace > with < in f")],
+                &population(&[
+                    "src/a.rs:3:9: replace > with < in f",
+                    "src/a.rs:5:5: replace + with - in g",
+                ]),
+            ),
+            "an omitted runtime record must not keep the calibration-owned total as the denominator",
+        )?;
         assert!(
             omitted.contains("classified 1 runtime records")
                 && omitted.contains("carries 2 mutant entries")
@@ -3623,33 +3632,35 @@ mod tests {
             "{omitted}"
         );
 
-        let duplicate_merged = require_mutant_population_complete(
-            &[record("src/a.rs:3:9: replace > with < in f")],
-            &population(&[
-                "src/a.rs:3:9: replace > with < in f",
-                "src/a.rs:3:9: replace > with < in f",
-            ]),
-        )
-        .expect_err("a duplicate merged by the importer must not shrink the scored population");
+        let duplicate_merged = refusal(
+            require_mutant_population_complete(
+                &[record("src/a.rs:3:9: replace > with < in f")],
+                &population(&[
+                    "src/a.rs:3:9: replace > with < in f",
+                    "src/a.rs:3:9: replace > with < in f",
+                ]),
+            ),
+            "a duplicate merged by the importer must not shrink the scored population",
+        )?;
         assert!(
             duplicate_merged.contains("classified 1 runtime records")
                 && duplicate_merged.contains("carries 2 mutant entries"),
             "{duplicate_merged}"
         );
 
-        let substituted = require_mutant_population_complete(
-            &[
-                record("src/a.rs:3:9: replace > with < in f"),
-                record("src/a.rs:9:5: replace * with / in h"),
-            ],
-            &population(&[
-                "src/a.rs:3:9: replace > with < in f",
-                "src/a.rs:5:5: replace + with - in g",
-            ]),
-        )
-        .expect_err(
+        let substituted = refusal(
+            require_mutant_population_complete(
+                &[
+                    record("src/a.rs:3:9: replace > with < in f"),
+                    record("src/a.rs:9:5: replace * with / in h"),
+                ],
+                &population(&[
+                    "src/a.rs:3:9: replace > with < in f",
+                    "src/a.rs:5:5: replace + with - in g",
+                ]),
+            ),
             "a same-count substituted population must not score as the cargo-mutants population",
-        );
+        )?;
         assert!(
             substituted.contains("missing: src/a.rs:5:5: replace + with - in g ×1")
                 && substituted.contains("unexpected: src/a.rs:9:5: replace * with / in h ×1")
@@ -3688,26 +3699,30 @@ mod tests {
             classify_complete_records(&calibration, &exposure, &genres, &population(&[mutant]))?;
         assert_eq!(records.len(), 1);
 
-        let omitted = classify_complete_records(
-            &calibration,
-            &exposure,
-            &genres,
-            &population(&[mutant, "src/a.rs:5:5: replace + with - in g"]),
-        )
-        .expect_err("the production admission path must reject an omitted runtime record");
+        let omitted = refusal(
+            classify_complete_records(
+                &calibration,
+                &exposure,
+                &genres,
+                &population(&[mutant, "src/a.rs:5:5: replace + with - in g"]),
+            ),
+            "the production admission path must reject an omitted runtime record",
+        )?;
         assert!(
             omitted.contains("classified 1 runtime records")
                 && omitted.contains("carries 2 mutant entries"),
             "{omitted}"
         );
 
-        let duplicate = classify_complete_records(
-            &calibration,
-            &exposure,
-            &genres,
-            &population(&[mutant, mutant]),
-        )
-        .expect_err("the production admission path must reject a duplicate merged by calibration");
+        let duplicate = refusal(
+            classify_complete_records(
+                &calibration,
+                &exposure,
+                &genres,
+                &population(&[mutant, mutant]),
+            ),
+            "the production admission path must reject a duplicate merged by calibration",
+        )?;
         assert!(
             duplicate.contains("classified 1 runtime records")
                 && duplicate.contains("carries 2 mutant entries"),
