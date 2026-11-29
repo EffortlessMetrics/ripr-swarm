@@ -2318,11 +2318,7 @@ fn std_roots_are_real_in(root: &ast::SourceFile, roots: &[String]) -> bool {
         .syntax()
         .descendants()
         .filter_map(ast::Module::cast)
-        .any(|module| {
-            module
-                .name()
-                .is_some_and(|n| checked(&n.text().to_string()))
-        });
+        .any(|module| module.name().is_some_and(|n| checked(n.text())));
     let renamed_crate = root
         .syntax()
         .descendants()
