@@ -21081,7 +21081,8 @@ JSON shape:
     "preview_ineligible_total": 1,
     "receipt_improved_total": 1,
     "receipt_unchanged_after_attempt_total": 1,
-    "missing_output_contract_total": 1
+    "missing_output_contract_total": 1,
+    "unknown_total": 2
   },
   "source_subject": {
     "digest_algorithm": "sha256",

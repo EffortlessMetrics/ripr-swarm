@@ -177,6 +177,7 @@ struct GapDecisionLedgerSummary {
     receipt_improved_total: usize,
     receipt_unchanged_after_attempt_total: usize,
     missing_output_contract_total: usize,
+    unknown_total: usize,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1267,6 +1268,7 @@ fn parse_gap_record_source_json_with_root(
             "invalid JSON: {err}; regenerate the input with the command that wrote it, then rerun"
         )
     })?;
+    validate_gap_record_source_schema(&value)?;
     let root = value
         .as_object()
         .and_then(|object| object.get("root"))
@@ -1299,6 +1301,27 @@ fn parse_gap_record_source_json_with_root(
         source_subject: value.get("source_subject").cloned(),
         records,
     })
+}
+
+fn validate_gap_record_source_schema(value: &Value) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Ok(());
+    };
+    if object.get("kind").and_then(Value::as_str) != Some(REPORT_KIND) {
+        return Ok(());
+    }
+    match object.get("schema_version") {
+        Some(Value::String(version)) if version == SCHEMA_VERSION => Ok(()),
+        Some(Value::String(version)) => Err(format!(
+            "unsupported_schema: unsupported gap decision ledger schema_version `{version}`; supported schema_version is `{SCHEMA_VERSION}`; regenerate the input with this ripr version, then rerun"
+        )),
+        Some(_) => Err(format!(
+            "unsupported_schema: gap decision ledger schema_version must be the string `{SCHEMA_VERSION}`; regenerate the input with this ripr version, then rerun"
+        )),
+        None => Err(format!(
+            "unsupported_schema: gap decision ledger is missing schema_version `{SCHEMA_VERSION}`; regenerate the input with this ripr version, then rerun"
+        )),
+    }
 }
 
 fn parse_gap_decision_source(
@@ -3724,7 +3747,7 @@ fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
             .receipt
             .as_ref()
             .and_then(|receipt| receipt.movement.as_deref())
-            == Some("improved")
+            .is_some_and(receipt_movement_is_improved)
         {
             summary.receipt_improved_total += 1;
         }
@@ -3732,12 +3755,53 @@ fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
             .receipt
             .as_ref()
             .and_then(|receipt| receipt.movement.as_deref())
-            == Some("unchanged_after_attempt")
+            .is_some_and(receipt_movement_is_unchanged)
         {
             summary.receipt_unchanged_after_attempt_total += 1;
         }
+        if record.kind == "Unknown" || record.repairability == "unknown" {
+            summary.unknown_total += 1;
+        }
     }
     summary
+}
+
+fn receipt_movement_is_improved(movement: &str) -> bool {
+    matches!(movement, "improved" | "receipt_movement_improved")
+}
+
+fn receipt_movement_is_unchanged(movement: &str) -> bool {
+    matches!(
+        movement,
+        "unchanged" | "receipt_movement_unchanged" | "unchanged_after_attempt"
+    )
+}
+
+fn receipt_movement_is_known(movement: &str) -> bool {
+    matches!(
+        movement,
+        "improved"
+            | "changed"
+            | "regressed"
+            | "unchanged"
+            | "new"
+            | "removed"
+            | "resolved"
+            | "none"
+            | "not_attempted"
+            | "not_applicable"
+            | "missing_receipt"
+            | "receipt_missing"
+            | "receipt_found"
+            | "receipt_stale"
+            | "receipt_gap_mismatch"
+            | "receipt_not_applicable"
+            | "receipt_movement_improved"
+            | "receipt_movement_unchanged"
+            | "receipt_movement_regressed"
+            | "receipt_movement_resolved"
+            | "unchanged_after_attempt"
+    )
 }
 
 fn validate_record(record: &GapRecord, warnings: &mut Vec<String>) {
@@ -3795,6 +3859,17 @@ fn validate_record(record: &GapRecord, warnings: &mut Vec<String>) {
     if record.scope == "artifact_missing" && record.regeneration_commands.is_empty() {
         warnings.push(format!(
             "gap record {} has artifact_missing scope but no regeneration_commands",
+            fallback_gap_id(record)
+        ));
+    }
+    if let Some(movement) = record
+        .receipt
+        .as_ref()
+        .and_then(|receipt| receipt.movement.as_deref())
+        .filter(|movement| !receipt_movement_is_known(movement))
+    {
+        warnings.push(format!(
+            "gap record {} has unknown receipt movement `{movement}`; expected a producer movement token such as `improved`, `unchanged`, `changed`, `regressed`, `new`, `removed`, or `resolved`",
             fallback_gap_id(record)
         ));
     }
@@ -4014,6 +4089,7 @@ mod tests {
         assert_eq!(report.summary.missing_output_contract_total, 1);
         assert_eq!(report.summary.receipt_improved_total, 1);
         assert_eq!(report.summary.receipt_unchanged_after_attempt_total, 1);
+        assert_eq!(report.summary.unknown_total, 2);
         assert!(report.warnings.is_empty());
     }
 
@@ -4030,6 +4106,118 @@ mod tests {
         let gap_records = report_from_json(serde_json::json!({"gap_records": [minimal_record()]}));
         assert_eq!(gap_records.status, "advisory");
         assert_eq!(gap_records.summary.no_action_total, 1);
+    }
+
+    #[test]
+    fn gap_decision_ledger_accepts_supported_rendered_schema_version() {
+        let report = report_from_json(serde_json::json!({
+            "kind": "gap_decision_ledger",
+            "schema_version": "0.1",
+            "records": [minimal_record()]
+        }));
+
+        assert_eq!(report.status, "advisory");
+        assert_eq!(report.summary.records_total, 1);
+        assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn gap_decision_ledger_rejects_unsupported_rendered_schema_version() {
+        for schema_version in [
+            serde_json::json!("0.2"),
+            serde_json::json!(2),
+            serde_json::Value::Null,
+        ] {
+            let report = report_from_json(serde_json::json!({
+                "kind": "gap_decision_ledger",
+                "schema_version": schema_version,
+                "records": [minimal_record()]
+            }));
+
+            assert_eq!(report.status, "blocked");
+            assert!(
+                report.warnings.iter().any(|warning| {
+                    warning.contains("unsupported_schema")
+                        && warning.contains("schema_version")
+                        && warning.contains("0.1")
+                }),
+                "unsupported schema must be rejected with supported-version guidance: {:?}",
+                report.warnings
+            );
+        }
+
+        let missing = report_from_json(serde_json::json!({
+            "kind": "gap_decision_ledger",
+            "records": [minimal_record()]
+        }));
+        assert_eq!(missing.status, "blocked");
+        assert!(
+            missing.warnings.iter().any(|warning| {
+                warning.contains("unsupported_schema") && warning.contains("missing schema_version")
+            }),
+            "missing rendered-ledger schema must be rejected: {:?}",
+            missing.warnings
+        );
+    }
+
+    #[test]
+    fn canonical_unchanged_receipt_movement_counts_without_warnings() {
+        let mut record = minimal_record();
+        record["receipt"] = serde_json::json!({"movement": "unchanged"});
+        let report = report_from_json(serde_json::json!({"records": [record]}));
+
+        assert_eq!(report.status, "advisory");
+        assert_eq!(report.summary.receipt_unchanged_after_attempt_total, 1);
+        assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn unchanged_receipt_aliases_count_and_unknown_movement_warns() {
+        for movement in ["receipt_movement_unchanged", "unchanged_after_attempt"] {
+            let summary = summarize_records(&[GapRecord {
+                gap_id: format!("gap:{movement}"),
+                receipt: Some(GapReceipt {
+                    movement: Some(movement.to_string()),
+                    ..GapReceipt::default()
+                }),
+                ..GapRecord::default()
+            }]);
+            assert_eq!(summary.receipt_unchanged_after_attempt_total, 1);
+        }
+
+        let mut record = minimal_record();
+        record["receipt"] = serde_json::json!({"movement": "future_movement"});
+        let report = report_from_json(serde_json::json!({"records": [record]}));
+        assert_eq!(report.status, "advisory_with_warnings");
+        assert!(
+            report.warnings.iter().any(|warning| {
+                warning.contains("unknown receipt movement `future_movement`")
+                    && warning.contains("`unchanged`")
+            }),
+            "unknown movement must be visible with the recognized vocabulary: {:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn unknown_gap_records_have_a_visible_summary_bucket() {
+        let mut record = minimal_record();
+        record["kind"] = serde_json::json!("Unknown");
+        record["repairability"] = serde_json::json!("unknown");
+        record["scope"] = serde_json::json!("pr_local");
+        let report = report_from_json(serde_json::json!({"records": [record]}));
+
+        assert_eq!(report.summary.records_total, 1);
+        assert_eq!(report.summary.unknown_total, 1);
+        assert_eq!(report.summary.repairable_total, 0);
+        assert_eq!(report.summary.static_limitation_total, 0);
+        assert_eq!(report.summary.no_action_total, 0);
+        assert_eq!(report.summary.missing_artifact_total, 0);
+        let markdown = render_gap_decision_ledger_markdown(&report);
+        assert!(
+            markdown.contains("unknown: `1`"),
+            "markdown summary must disclose the unknown bucket: {markdown}"
+        );
     }
 
     #[test]

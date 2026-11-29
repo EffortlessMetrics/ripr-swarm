@@ -33,6 +33,12 @@ raw evidence
 -> PR comment / CI summary / gate / badge / LSP / agent packet / receipt
 ```
 
+A rendered ledger artifact identifies itself with `kind = "gap_decision_ledger"`
+and `schema_version = "0.1"`. Readers of that rendered artifact must reject a
+missing, non-string, or unsupported schema version instead of interpreting it
+as the supported shape. Raw record arrays and explicitly versioned producer
+inputs that are not rendered ledgers may remain compatibility inputs.
+
 Projection surfaces should consume `GapRecord` fields when deciding whether to
 interrupt a reviewer, render an inline comment, count a badge target, evaluate
 an optional gate, show an editor diagnostic, or create an agent repair packet.
@@ -160,6 +166,11 @@ remains actionable evidence with a suppression overlay.
 
 A gate, PR comment, or agent repair packet must not treat `unknown`,
 `analyzer_limitation`, or `no_action` as a user repairable test gap.
+
+The ledger summary carries `unknown_total` for records whose kind or
+repairability is unknown, so a summary reader can see the unclassified residual
+instead of reconciling only the named repairable, limitation, no-action, and
+missing-artifact buckets against `records_total`.
 
 ### Repair Route
 
@@ -293,11 +304,16 @@ which `<` does not open raw HTML and `@name` does not notify an account.
 whether movement is:
 
 - `improved`;
-- `unchanged_after_attempt`;
-- `resolved`;
-- `worsened`;
+- `unchanged` (the canonical producer movement token; the compatibility
+  summary key remains `receipt_unchanged_after_attempt_total`, and legacy
+  `unchanged_after_attempt` input remains recognized);
+- `changed` or `regressed` when evidence moved without improvement;
+- `new`, `removed`, or `resolved`;
 - `missing_receipt`;
 - `not_applicable`.
+
+Unknown movement vocabulary must be disclosed as a validation warning rather
+than silently counted as absent receipt evidence.
 
 Verification commands should regenerate the evidence needed to reassess the
 same gap decision.
@@ -592,4 +608,5 @@ The ledger should expose or feed these metrics when implemented:
 - `gap_decision_preview_ineligible_total`;
 - `gap_decision_receipt_improved_total`;
 - `gap_decision_receipt_unchanged_after_attempt_total`;
-- `gap_decision_missing_output_contract_total`.
+- `gap_decision_missing_output_contract_total`;
+- `gap_decision_unknown_total`.
