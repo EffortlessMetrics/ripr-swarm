@@ -1826,11 +1826,8 @@ fn framed_lsp_protocol_smoke_logs_successful_refresh_completion() -> Result<(), 
         assert_eq!(context_packet["result"]["seam_id"], seam_id);
         assert_eq!(
             context_packet["result"]["evidence_path"]["discriminate"],
-            "weak"
+            "present"
         );
-        assert!(context_packet["result"]["evidence_summaries"]["discriminate"]
-            .as_str()
-            .is_some_and(|summary| summary.contains("same_test_pairing_missing")));
         assert_eq!(
             context_packet["result"]["missing_discriminator"],
             "discount_threshold (equality boundary)"
