@@ -85,7 +85,11 @@ optional integer directly before `source_currentness`; the removal-only rows
 of the human check output print it as `(old line N)` (RIPR-SPEC-0122). The
 shared source sentence (`Finding::source_currentness_disclosure`) ends with
 `(old line N)` when the finding carries one, so `--format human-full`, LSP
-hover and the agent format's `stop=` reason name the old line too. The MCP
+hover and the agent format's `stop=` reason name the old line too. Removed
+lines of one run share one current-file position, so their diagnostics
+overlap and hover describes one finding: it lists the other removed findings
+at that position under `Other removed code at this position`, each with its
+old line, at most five. The MCP
 gap document carries `base_line` beside the unchanged `location`, and its
 brief text prints `source: base_deleted (old line N)`. SARIF,
 GitHub annotations, LSP diagnostics and `--at FILE:LINE` selection keep using
@@ -161,6 +165,11 @@ TypeScript and reads `base_line` from check JSON, the human rows and the
 shared sentence with and without an old line,
 `hover_names_the_old_line_of_a_finding_on_removed_code`
 (`crates/ripr/src/lsp/hover.rs`) pins hover,
+`hover_over_removed_lines_sharing_a_position_names_every_old_line`
+(`crates/ripr/src/lsp/backend.rs`) pins the hover handler over two
+overlapping removed findings,
+`explain_agent_stop_names_the_old_line_of_removed_code`
+(`crates/ripr/src/output/human/agent_tests.rs`) pins the agent `stop=` line,
 `evidence_core_carries_the_old_line_of_a_finding_on_removed_code`
 (`crates/ripr/src/mcp/gaps.rs`) pins the MCP gap document and
 `brief_gap_text_names_the_old_line_of_removed_code`
