@@ -857,11 +857,12 @@ fn checkout_root_is_refused_by_reduced_build() -> Result<bool, String> {
     if cfg!(all(feature = "lang-typescript", feature = "lang-python")) {
         return Ok(false);
     }
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(workspace_root())
-        .args(["config", "validate", "--root", "."])
-        .output()
-        .map_err(|error| format!("run ripr config validate: {error}"))?;
+    let output = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&workspace_root()),
+        &["config", "validate", "--root", "."],
+    )
+    .map_err(|error| format!("run ripr config validate: {error}"))?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status.success()
         || !stderr.contains("ripr.toml: languages.enabled lists `")

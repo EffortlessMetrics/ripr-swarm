@@ -41,7 +41,7 @@ fn checkout_root_is_refused_by_reduced_build() -> Result<bool, String> {
     if cfg!(all(feature = "lang-typescript", feature = "lang-python")) {
         return Ok(false);
     }
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+    let output = ripr_default()
         .current_dir(workspace_root())
         .args(["config", "validate", "--root", "."])
         .output()
