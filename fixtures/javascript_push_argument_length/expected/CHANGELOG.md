@@ -34,3 +34,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_push_argument_length (4)
+
+Reason:
+#15325: JavaScript findings added on main name JavaScript in human output
+
+Command:
+`cargo xtask goldens bless javascript_push_argument_length --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

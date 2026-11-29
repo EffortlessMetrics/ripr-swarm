@@ -75,6 +75,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 9,
       "source_currentness": "base_deleted"
     },
     {
@@ -211,6 +212,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 8,
       "source_currentness": "base_deleted"
     },
     {
@@ -275,6 +277,7 @@
         "last_established_edge": "trait-impl method `fmt` (Version) -> owner `pad`",
         "non_claim": "named limitation only; ripr cannot confirm or deny that any test reaches or observes the change"
       },
+      "base_line": 126,
       "source_currentness": "base_deleted"
     },
     {
@@ -407,6 +410,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 125,
       "source_currentness": "base_deleted"
     },
     {
@@ -471,6 +475,7 @@
         "last_established_edge": "test `test_basic` (tests/test_version_req.rs:38) -> entry `assert_match_all`",
         "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
       },
+      "base_line": 141,
       "source_currentness": "base_deleted"
     },
     {
@@ -603,6 +608,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 139,
       "source_currentness": "base_deleted"
     },
     {
@@ -667,6 +673,7 @@
         "last_established_edge": "test `test_basic` (tests/test_version_req.rs:38) -> entry `assert_match_all`",
         "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
       },
+      "base_line": 145,
       "source_currentness": "base_deleted"
     },
     {
@@ -795,6 +802,7 @@
         "last_established_edge": "test `test_basic` (tests/test_version_req.rs:38) -> entry `assert_match_all`",
         "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
       },
+      "base_line": 145,
       "source_currentness": "base_deleted"
     },
     {
@@ -863,6 +871,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 144,
       "source_currentness": "base_deleted"
     },
     {
@@ -1247,6 +1256,7 @@
         "last_established_edge": "test `test_basic` (tests/test_version_req.rs:38) -> entry `assert_match_all`",
         "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
       },
+      "base_line": 152,
       "source_currentness": "base_deleted"
     },
     {
@@ -1311,6 +1321,7 @@
         "last_established_edge": "test `test_basic` (tests/test_version_req.rs:38) -> entry `assert_match_all`",
         "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
       },
+      "base_line": 152,
       "source_currentness": "base_deleted"
     },
     {
@@ -1447,6 +1458,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 74,
       "source_currentness": "base_deleted"
     },
     {
@@ -1515,6 +1527,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 74,
       "source_currentness": "base_deleted"
     },
     {
@@ -1583,6 +1596,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 121,
       "source_currentness": "base_deleted"
     },
     {
@@ -1719,6 +1733,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 119,
       "source_currentness": "base_deleted"
     }
   ]
