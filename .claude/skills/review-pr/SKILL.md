@@ -57,8 +57,10 @@ The installed admission consumer reads native reviews on the exact PR head, not
 advisory prose. Publish `SOURCE_REVIEW_READY` only for a source-scope pass that
 still awaits hosted or integration evidence; publish `REVIEW_READY` only for
 the final published-head pass. In either case the first nonblank review line
-must be the bare marker. Put the full inspection record and evidence in the PR
-body or a Conversation comment, linking it from the marker review.
+must be the bare marker. Put the full inspection record and evidence in a
+Conversation comment linked from the marker review. It may go in the PR body
+only when the throttled-write description carrier is not needed: its
+`disposition:` field invalidates the fallback.
 
 Every agent session posts as the same login, and admission selects the latest
 substantive native review per login. A later substantive `COMMENT` review
