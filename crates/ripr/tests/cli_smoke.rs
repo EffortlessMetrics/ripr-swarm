@@ -289,14 +289,17 @@ fn run_ripr(args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Run the matcher calibration CLI from `cwd`, such as an
+/// [`IsolatedFixtureWorkspace`] that keeps the fixture's relative path.
 #[cfg(feature = "lang-rust")]
-fn run_matcher_calibration_with_deadline(
+fn run_matcher_calibration_in(
+    cwd: &Path,
     args: &[&str],
     budget: std::time::Duration,
 ) -> Result<Output, std::io::Error> {
     let mut command = probe_command(env!("CARGO_BIN_EXE_ripr"));
     command
-        .current_dir(workspace_root())
+        .current_dir(cwd)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
