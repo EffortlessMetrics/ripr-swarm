@@ -3477,8 +3477,8 @@ impl Backend {
         }
     }
 
-    fn invalidate_analysis_input(&self, reason: &str) {
-        self.refresh_scheduler.invalidate_input();
+    fn invalidate_analysis_input(&self, reason: &str) -> RefreshScope {
+        let invalidated_scope = self.refresh_scheduler.invalidate_input();
         if let Ok(mut health) = self.analysis_health.lock() {
             health.state = AnalysisAttemptState::Stopped;
             health.reason = Some(reason.to_string());
@@ -3489,17 +3489,22 @@ impl Backend {
             health.pending_reason = None;
             health.pending_scope = None;
         }
+        invalidated_scope
     }
 
     /// Invalidate analysis input and terminate the progress token of any
     /// queued request the invalidation dropped before it could start (#1971).
     /// The active (analyzing) token is left for the refresh loop's
-    /// outcome-based end.
-    async fn invalidate_analysis_input_and_end_queued_progress(&self, reason: &str) {
-        self.invalidate_analysis_input(reason);
+    /// outcome-based end. Returns the strongest scope that was invalidated.
+    async fn invalidate_analysis_input_and_end_queued_progress(
+        &self,
+        reason: &str,
+    ) -> RefreshScope {
+        let invalidated_scope = self.invalidate_analysis_input(reason);
         self.progress
             .end_queued(AnalysisProgressEnd::Superseded)
             .await;
+        invalidated_scope
     }
 
     pub(super) fn set_configuration_failure(&self, message: impl Into<String>) {
@@ -3774,12 +3779,16 @@ impl Backend {
             self.publish_analysis_status().await;
             return;
         }
-        self.invalidate_analysis_input_and_end_queued_progress(
-            RefreshReason::ConfigReload.as_str(),
-        )
-        .await;
+        // #16548: an editor settings change re-runs at the scope it
+        // invalidated. An explicit full refresh that raced ahead of this
+        // change ran, or was still running, under the previous settings;
+        // answering it with a deferred-seam run would drop the seam
+        // inventory the user asked for until they refresh again.
+        let scope = self
+            .invalidate_analysis_input_and_end_queued_progress(RefreshReason::ConfigReload.as_str())
+            .await;
         self.publish_analysis_status().await;
-        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
+        self.refresh_diagnostics(scope, RefreshReason::ConfigReload)
             .await;
     }
 
@@ -3995,12 +4004,16 @@ impl Backend {
             self.publish_analysis_status().await;
             return;
         }
-        self.invalidate_analysis_input_and_end_queued_progress(
-            RefreshReason::ConfigReload.as_str(),
-        )
-        .await;
+        // #16548: an editor settings change re-runs at the scope it
+        // invalidated. An explicit full refresh that raced ahead of this
+        // change ran, or was still running, under the previous settings;
+        // answering it with a deferred-seam run would drop the seam
+        // inventory the user asked for until they refresh again.
+        let scope = self
+            .invalidate_analysis_input_and_end_queued_progress(RefreshReason::ConfigReload.as_str())
+            .await;
         self.publish_analysis_status().await;
-        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
+        self.refresh_diagnostics(scope, RefreshReason::ConfigReload)
             .await;
     }
 

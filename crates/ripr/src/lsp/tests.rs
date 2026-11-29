@@ -24859,6 +24859,51 @@ fn work_done_progress_no_traffic_when_root_or_config_unavailable_before_start() 
 }
 
 #[test]
+fn editor_settings_change_reruns_at_the_scope_it_invalidated() -> Result<(), String> {
+    // #16548: an explicit full refresh that raced ahead of a profile change
+    // was dropped by the change and answered with a deferred-seam run, so
+    // the seam inventory never arrived. The re-run keeps the dropped scope;
+    // an interactive request is still answered with an interactive one.
+    work_done_progress_runtime()?.block_on(async {
+        for (scope, expected) in [
+            (RefreshScope::Full, "full"),
+            (RefreshScope::Interactive, "interactive"),
+        ] {
+            let root = unique_lsp_test_root("settings-change-scope")?;
+            let (service, _socket) =
+                LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
+            let backend = service.inner();
+            backend.initialize_test_workspace_root();
+            let in_flight = backend.refresh_scheduler_for_test().request(
+                root.path().to_path_buf(),
+                LspAnalysisConfig::default(),
+                1,
+                0,
+                scope,
+                RefreshReason::ExplicitRefresh,
+            );
+            started_request(&in_flight)?;
+
+            backend
+                .apply_session_configuration_change_for_test(
+                    &serde_json::json!({"ripr": {"diagnosticProfile": "full"}}),
+                )
+                .await;
+
+            let status = backend.analysis_status_payload();
+            if status["requested_scope"] != expected {
+                return Err(format!(
+                    "a settings change that dropped a {} refresh must re-run at {expected}, got {}",
+                    scope.as_str(),
+                    status["requested_scope"]
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn explicit_refresh_returns_once_the_scheduler_accepts_a_queued_request() -> Result<(), String> {
     // #8733: a refresh that finds work active used to park until the
     // scheduler went fully idle, so the `ripr.refresh` executeCommand

@@ -475,10 +475,21 @@ impl RefreshScheduler {
     /// scheduler. Root/configuration changes use this boundary so an obsolete
     /// blocking analysis can observe cancellation and no queued request for
     /// the prior input can start or publish.
-    pub(super) fn invalidate_input(&self) {
+    ///
+    /// Returns the strongest scope it invalidated, across the active request,
+    /// the queued request and the last completed one (#16548). A caller that
+    /// re-runs analysis for the new input uses it so the re-run does not
+    /// answer a full refresh with deferred seam evidence.
+    pub(super) fn invalidate_input(&self) -> RefreshScope {
         let Ok(mut state) = self.state.lock() else {
-            return;
+            return RefreshScope::Interactive;
         };
+        let invalidated_full = [
+            state.active.as_ref().map(|request| request.scope),
+            state.pending_latest.as_ref().map(|request| request.scope),
+            state.last_completed.as_ref().map(|(_, scope)| *scope),
+        ]
+        .contains(&Some(RefreshScope::Full));
         state.next_generation = bump_generation(state.next_generation);
         if let Some(active) = state.active.as_ref() {
             active.cancellation.cancel(AnalysisAbortKind::Superseded);
@@ -492,6 +503,11 @@ impl RefreshScheduler {
         // Input invalidation also drops the episode Git input authority
         // (#2000): the next request resolves against the live repository.
         state.episode_git_inputs = None;
+        if invalidated_full {
+            RefreshScope::Full
+        } else {
+            RefreshScope::Interactive
+        }
     }
 
     pub(super) fn is_current_generation(&self, generation: u64) -> bool {
@@ -830,6 +846,58 @@ mod tests {
         };
         if next.scope != RefreshScope::Interactive || next.workspace_revision != 2 {
             return Err("newest saved input should retain its interactive scope".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalidation_reports_the_strongest_scope_it_dropped() -> Result<(), String> {
+        // #16548: the caller re-runs at this scope, so a full refresh that an
+        // input change invalidates is not answered with deferred seams.
+        let idle = RefreshScheduler::default();
+        if idle.invalidate_input() != RefreshScope::Interactive {
+            return Err("an idle scheduler dropped no full work".to_string());
+        }
+
+        let interactive = RefreshScheduler::default();
+        let RefreshDecision::Start(_) = request(&interactive, 1, RefreshScope::Interactive) else {
+            return Err("interactive request should start".to_string());
+        };
+        if interactive.invalidate_input() != RefreshScope::Interactive {
+            return Err("dropping interactive work must not ask for a full re-run".to_string());
+        }
+
+        let active_full = RefreshScheduler::default();
+        let RefreshDecision::Start(_) = request(&active_full, 1, RefreshScope::Full) else {
+            return Err("full request should start".to_string());
+        };
+        if active_full.invalidate_input() != RefreshScope::Full {
+            return Err("an active full refresh was dropped without being reported".to_string());
+        }
+        if active_full.invalidate_input() != RefreshScope::Interactive {
+            return Err("a second invalidation has no full work left to report".to_string());
+        }
+
+        let pending_full = RefreshScheduler::default();
+        let RefreshDecision::Start(_) = request(&pending_full, 1, RefreshScope::Interactive) else {
+            return Err("interactive request should start".to_string());
+        };
+        let RefreshDecision::Queued { .. } = request(&pending_full, 2, RefreshScope::Full) else {
+            return Err("full request should queue behind the active one".to_string());
+        };
+        if pending_full.invalidate_input() != RefreshScope::Full {
+            return Err("a queued full refresh was dropped without being reported".to_string());
+        }
+
+        let completed_full = RefreshScheduler::default();
+        let RefreshDecision::Start(active) = request(&completed_full, 1, RefreshScope::Full) else {
+            return Err("full request should start".to_string());
+        };
+        if completed_full.finish(&active, true).is_some() {
+            return Err("no request was queued behind the full one".to_string());
+        }
+        if completed_full.invalidate_input() != RefreshScope::Full {
+            return Err("a completed full refresh was dropped without being reported".to_string());
         }
         Ok(())
     }
