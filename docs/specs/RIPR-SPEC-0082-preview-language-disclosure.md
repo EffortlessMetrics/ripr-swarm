@@ -316,6 +316,15 @@ languages this diff shows enabled, then the languages to add. Tests:
 `a_candidate_tree_snippet_starts_from_the_candidate_list` in
 `crates/ripr/tests/check_not_analyzed_note_pointer.rs`.
 
+When `ripr.toml` already writes a `[languages]` table (an explicit `enabled`
+list, or the bare header without one), a second table is invalid TOML. The
+hint then reads "To enable, set this line under `[languages]` in ripr.toml:"
+and prints the `enabled` line alone. Otherwise it stays a `[languages]` block
+to add. Tests: `the_hint_for_an_existing_list_applies_as_printed` (sets the
+line as printed, runs `ripr config validate`, and reruns the check),
+`the_hint_for_a_table_without_a_list_is_a_line_to_set` and
+`the_hint_without_a_list_is_a_block_to_add` in the same file.
+
 ## Non-Goals
 
 - Per-file disclosure granularity beyond `sample_paths`.
