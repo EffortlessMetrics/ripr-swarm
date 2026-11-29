@@ -215,7 +215,11 @@ partial (timeout) summary is unchanged. `ripr agent status` never offers
 `withheld_repair_command` as runnable. For a withholding state its
 `next_command` is `null`, and the `pilot_repair_start_premise_withheld`
 warning repeats pilot's reason. For `commit_required` that is the commit
-prerequisite, then a pilot rerun that records the start. `no_known_block`
+prerequisite, then a pilot rerun that records the start. The files may have
+changed since pilot ran, so status echoes the commit only while
+`path_commit_hazards` still finds no hazard in the recorded `files`.
+Otherwise, or when that check cannot run, it names a pilot rerun and no
+commit. `no_known_block`
 and `not_observed` keep the start in `repair_command`, which status repeats
 as before.
 
@@ -233,7 +237,10 @@ true and HEAD's mode (`100644` for a new file) when it is false, so a
 staged `git add --chmod=+x` over the worktree's bytes is lost (checked with
 git 2.43, both settings). An intent-to-add entry (`git add -N`, status
 `.A`) stages nothing; its commit records the worktree copy, so it is not a
-hazard. A file staged empty and then edited (`AM`) still is.
+hazard. A file staged empty and then edited (`AM`) still is. A worktree
+edit Git hides (`--skip-worktree`) prints no status record, and the commit
+says "nothing to commit"; a path whose status is silent while its worktree
+blob differs from the index is `unverified`.
 
 The edit cage reads each path's HEAD, worktree and index copies once
 (`path_copies`, with their modes and the intent-to-add flag from

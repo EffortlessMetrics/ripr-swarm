@@ -1658,10 +1658,14 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
 /// `next.repair_start_premise.state` withholds the start. Status repeats
 /// pilot's decision and never the withheld start. For `commit_required` it
 /// names the commit prerequisite pilot printed, then a pilot rerun, which
-/// records the start once the premise is clean. `None` for any other summary,
-/// including `no_known_block` and `not_observed`, whose start stays in
+/// records the start once the premise is clean. The files may have changed
+/// since pilot ran, so the commit is echoed only while the same
+/// path-commit check pilot ran (`edit_cage::path_commit_hazards`) still finds
+/// no hazard; otherwise, or when that check cannot run, status names a pilot
+/// rerun and no commit. `None` for any other summary, including
+/// `no_known_block` and `not_observed`, whose start stays in
 /// `next.repair_command`.
-fn pilot_withheld_repair_start(root: &Path) -> Option<AgentStatusWarning> {
+fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentStatusWarning> {
     let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     if !summary
@@ -1676,10 +1680,29 @@ fn pilot_withheld_repair_start(root: &Path) -> Option<AgentStatusWarning> {
     let message = match state {
         "commit_required" => {
             let commit = text_field("commit_prerequisite_command")
-                .filter(|commit| commit.starts_with("git -C "))?;
-            format!(
-                "the last `ripr pilot` run withheld its repair start until your uncommitted changes are committed: run `{commit}`, then rerun `ripr pilot` to record the start"
-            )
+                .filter(|commit| commit.starts_with("git -C "));
+            let files = premise
+                .get("files")
+                .and_then(Value::as_array)
+                .and_then(|files| {
+                    files
+                        .iter()
+                        .map(|file| file.as_str().map(str::to_string))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .filter(|files| !files.is_empty());
+            let still_safe = files
+                .as_ref()
+                .is_some_and(|files| crate::edit_cage::path_commit_hazards(root, files).is_empty());
+            match commit {
+                Some(commit) if still_safe => format!(
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes are committed: run `{commit}`, then rerun `ripr pilot` to record the start"
+                ),
+                _ => format!(
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes were committed, but the commit it printed no longer records those files as they are (they were staged or changed since, or could not be read): rerun `{}` before committing anything",
+                    pilot_select_command(root_display)
+                ),
+            }
         }
         "path_commit_unsafe" | "start_withheld" | "premise_unknown" => {
             let advisory = text_field("advisory")?;
@@ -2393,7 +2416,7 @@ fn legacy_next_command(
                 command,
             });
         }
-        if let Some(withheld) = pilot_withheld_repair_start(root) {
+        if let Some(withheld) = pilot_withheld_repair_start(root, root_display) {
             warnings.push(withheld);
             return None;
         }
@@ -7271,8 +7294,12 @@ mod tests {
         // `commit_required`, the commit prerequisite), not "no repair target".
         let commit = "git -C . --literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
         let advisory = "no repair start offered: no commit ripr can print records your files as they are: `src/lib.rs` has staged changes that differ from its working copy";
+        // This root is not a Git repository, so status cannot re-check that
+        // the recorded commit still records the files: it names a pilot
+        // rerun, never the commit (an integration test covers the echo).
+        let rerun = format!("rerun `{}`", pilot_select_command(&bound_root(".")));
         for (state, prerequisite, expected) in [
-            ("commit_required", Some(commit), commit),
+            ("commit_required", Some(commit), rerun.as_str()),
             ("path_commit_unsafe", None, advisory),
             ("start_withheld", None, advisory),
             ("premise_unknown", None, advisory),

@@ -892,6 +892,11 @@ struct EntryFacts {
     /// (status `.A`), so the commit records the worktree copy and loses
     /// nothing.
     intent_to_add: bool,
+    /// Status printed no record for the path: Git reports it clean. A
+    /// worktree copy that still differs from the index (a skip-worktree or
+    /// assume-unchanged entry) is then invisible to `git commit -- <path>`,
+    /// which commits nothing for it.
+    status_silent: bool,
 }
 
 /// Read `path`'s copies at the exact top-level `root` and `head`. `None` when
@@ -988,6 +993,7 @@ fn entry_facts(
     let status = String::from_utf8(status).map_err(|_unreadable| ())?;
     let mut intent_to_add = false;
     let mut status_worktree_mode = None;
+    let status_silent = status.split('\0').all(str::is_empty);
     if let Some(record) = status.split('\0').find(|record| !record.is_empty()) {
         let fields: Vec<&str> = record.splitn(9, ' ').collect();
         match fields.first().copied() {
@@ -1020,6 +1026,7 @@ fn entry_facts(
         index_mode,
         recorded_mode,
         intent_to_add,
+        status_silent,
     })
 }
 
@@ -1038,6 +1045,11 @@ impl PathCopies {
         }
         if index.is_none() && committed.is_none() {
             return worktree.map(|_| PathCommitHazard::Untracked);
+        }
+        if entry.status_silent && index.is_some() && worktree != index {
+            // Git hides this worktree change (`--skip-worktree` or
+            // `--assume-unchanged`): the path commit would record nothing.
+            return Some(PathCommitHazard::Unverified);
         }
         // A copy is its mode with its blob: a staged `--chmod` is staged work.
         path_commit_unsafe(
@@ -4867,6 +4879,7 @@ mod tests {
             index_mode: mode("100755"),
             recorded_mode: mode("100644"),
             intent_to_add: false,
+            status_silent: false,
         };
         assert_eq!(
             copies(Some("h"), Some("w"), staged_chmod.clone()).commit_hazard(),
@@ -4887,6 +4900,7 @@ mod tests {
             index_mode: mode("100644"),
             recorded_mode: mode("100755"),
             intent_to_add: false,
+            status_silent: false,
         };
         assert_eq!(
             copies(Some("h"), Some("h"), worktree_chmod).commit_hazard(),
@@ -4917,6 +4931,22 @@ mod tests {
             Some(PathCommitHazard::StagedDiffers),
             "a staged empty file since edited (AM)"
         );
+        // Status silent while the worktree differs from the index: a
+        // skip-worktree entry the path commit would not record.
+        let hidden = EntryFacts {
+            status_silent: true,
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(Some("h"), Some("h"), hidden.clone()).commit_hazard(),
+            Some(PathCommitHazard::Unverified),
+            "skip-worktree edit"
+        );
+        let clean = PathCopies {
+            worktree: Some("h".to_string()),
+            ..copies(Some("h"), Some("h"), hidden)
+        };
+        assert_eq!(clean.commit_hazard(), None, "a clean path");
         let unread_entry = PathCopies {
             entry: Err(()),
             ..copies(Some("h"), Some("w"), EntryFacts::default())

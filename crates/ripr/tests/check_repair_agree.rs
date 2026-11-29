@@ -3152,6 +3152,28 @@ fn pilot_reads_staged_modes_and_intent_to_add_before_printing_a_commit() -> Resu
         serde_json::json!(["src/helper.rs"]),
         "staged empty: {json}"
     );
+
+    // A skip-worktree target with a worktree edit: status hides it and
+    // `git commit -- <target>` commits nothing ("nothing to commit"), so no
+    // commit is printed for it.
+    let hidden = build()?;
+    hidden.git(&["update-index", "--skip-worktree", "src/lib.rs"])?;
+    let status = hidden.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+    assert!(
+        status.is_empty(),
+        "precondition: status hides the edit: {status:?}"
+    );
+    let json = pilot_json(&hidden)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(
+        premise["state"], "path_commit_unsafe",
+        "skip-worktree: {json}"
+    );
+    assert!(
+        premise["commit_prerequisite_command"].is_null()
+            && premise["files"] == serde_json::json!(["src/lib.rs"]),
+        "skip-worktree: no commit that commits nothing: {json}"
+    );
     Ok(())
 }
 
@@ -3221,5 +3243,60 @@ fn agent_status_never_offers_a_start_pilot_withheld() -> Result<(), String> {
         "{status}"
     );
     assert_eq!(status["next_command"]["command"], start, "{status}");
+    Ok(())
+}
+
+/// #16409 (round 5): status re-checks pilot's recorded commit before it
+/// echoes it. A user who stages one copy and edits another after pilot
+/// printed `commit_required` (`MM`) would lose the staged copy to that
+/// commit, so status names a pilot rerun instead; the fresh control still
+/// gets the commit.
+#[test]
+fn agent_status_rechecks_a_recorded_commit_before_echoing_it() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let json = pilot_json(&repo)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "commit_required", "{json}");
+    let commit = premise["commit_prerequisite_command"]
+        .as_str()
+        .ok_or_else(|| format!("pilot records the commit: {json}"))?
+        .to_string();
+    let withheld_message = || -> Result<String, String> {
+        let text = repo.ripr(&["agent", "status", "--root", ".", "--json"])?;
+        let status: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("status json: {e}\n{text}"))?;
+        assert!(status["next_command"].is_null(), "{status}");
+        status["warnings"]
+            .as_array()
+            .and_then(|warnings| {
+                warnings
+                    .iter()
+                    .find(|warning| warning["kind"] == "pilot_repair_start_premise_withheld")
+            })
+            .and_then(|warning| warning["message"].as_str())
+            .map(str::to_string)
+            .ok_or_else(|| format!("a withheld-premise warning: {status}"))
+    };
+
+    // Fresh: the files are as pilot saw them, so status echoes the commit.
+    let fresh = withheld_message()?;
+    assert!(fresh.contains(&commit), "fresh: {fresh}");
+
+    // Stale: staged "3", worktree "4", with no pilot rerun.
+    repo.write("src/lib.rs", &format!("{CONST_NEW}// 3\n"))?;
+    repo.git(&["add", "src/lib.rs"])?;
+    repo.write("src/lib.rs", &format!("{CONST_NEW}// 4\n"))?;
+    let staged = repo.git_stdout(&["rev-parse", ":src/lib.rs"])?;
+    let stale = withheld_message()?;
+    assert!(
+        !stale.contains(&commit) && !stale.contains("--literal-pathspecs commit"),
+        "stale: no commit over the staged copy: {stale}"
+    );
+    assert!(stale.contains("rerun `ripr pilot --root"), "stale: {stale}");
+    assert_eq!(
+        repo.git_stdout(&["rev-parse", ":src/lib.rs"])?,
+        staged,
+        "stale: status leaves the staged blob untouched"
+    );
     Ok(())
 }
