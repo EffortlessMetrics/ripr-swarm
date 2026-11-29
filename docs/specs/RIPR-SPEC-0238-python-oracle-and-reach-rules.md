@@ -167,6 +167,18 @@ any of them. Python reads fixed strengths; the `[oracle]` policy settings
 (`mock_expectation_strength`, `broad_error_strength`) do not apply to
 Python today.
 
+### Related-test order for one changed line
+
+Candidates are ordered per owner by relation rank, strongest assertion, file
+and test name. For one changed line, a tie in relation rank and strength is
+broken first by whether the test passes, by keyword, a parameter of the owner
+that the changed line (or the line it replaces) reads: for
+`if age > max_age:`, a test calling `unsign(signed, max_age=10)` leads one
+that never passes `max_age` (#15292). The first row, the `Related test`
+headline and the repair placement follow that order. It is display and
+placement order only: positional arguments are not matched, a weaker test
+never leads a stronger one, and the class does not depend on it.
+
 ### Assertion table
 
 Only the test function's own body is read. The walker enters `if`, `for`,

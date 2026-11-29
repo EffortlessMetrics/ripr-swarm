@@ -6987,3 +6987,78 @@ fn class_attribute_empty_new_text_rejects_the_old_literal() -> Result<(), String
     }
     Ok(())
 }
+
+// #15292: among related tests of equal relation and strength, one that
+// passes a parameter the changed predicate reads by keyword leads the rows
+// and the repair placement; a weaker test never leads a stronger one, and a
+// change that reads no such parameter keeps the file order.
+#[test]
+fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Result<(), String> {
+    let source = "def expired(age, max_age=None):\n    if max_age is not None and age >= max_age:\n        raise ValueError(\"expired\")\n    return age\n";
+    let file = Path::new("src/session.py");
+    let owners = extract_owners(file, source);
+    let first_row = |limit_test: &str, line: usize, new: &str, old: &str| {
+        let mut tests = extract_tests(
+            Path::new("tests/test_a_plain.py"),
+            "from src.session import expired\n\ndef test_plain():\n    assert expired(5) == 5\n",
+        );
+        tests.extend(extract_tests(
+            Path::new("tests/test_b_limit.py"),
+            &format!("from src.session import expired\n\ndef test_limit():\n    {limit_test}\n"),
+        ));
+        classify_change_with_source(file, line, new, Some(old), &owners, &tests, Some(source))
+            .ok_or_else(|| "the change must produce a finding".to_string())
+            .map(|finding| {
+                let suggested = finding
+                    .evidence
+                    .iter()
+                    .find_map(|line| line.strip_prefix("suggested_test_name: "))
+                    .map(str::to_string);
+                (
+                    finding.class,
+                    finding.related_tests.first().map(|row| row.name.clone()),
+                    suggested,
+                )
+            })
+    };
+    let predicate_new = "    if max_age is not None and age >= max_age:";
+    let predicate_old = "    if max_age is not None and age > max_age:";
+    let keyword = "assert expired(5, max_age=10) == 5";
+    // The keyword test leads although its file sorts second.
+    assert_eq!(
+        first_row(keyword, 2, predicate_new, predicate_old)?,
+        (
+            ExposureClass::WeaklyExposed,
+            Some("test_limit".to_string()),
+            Some("test_limit".to_string())
+        )
+    );
+    // Passed positionally, the name is not on the call: file order stays.
+    let (class, first, _) = first_row(
+        "assert expired(5, 10) == 5",
+        2,
+        predicate_new,
+        predicate_old,
+    )?;
+    assert_eq!(
+        (class, first.as_deref()),
+        (ExposureClass::WeaklyExposed, Some("test_plain"))
+    );
+    // A weaker oracle does not lead a stronger one for passing the keyword.
+    let (_, first, _) = first_row(
+        "assert expired(5, max_age=10)",
+        2,
+        predicate_new,
+        predicate_old,
+    )?;
+    assert_eq!(first.as_deref(), Some("test_plain"));
+    // A changed line that reads no parameter passed by keyword keeps file order.
+    let (_, first, _) = first_row(
+        keyword,
+        3,
+        "        raise ValueError(\"expired\")",
+        "        raise ValueError(\"stale\")",
+    )?;
+    assert_eq!(first.as_deref(), Some("test_plain"));
+    Ok(())
+}
