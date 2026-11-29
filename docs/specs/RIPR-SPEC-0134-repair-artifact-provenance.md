@@ -92,6 +92,14 @@ artifact bytes after replacing the one `content_sha256` value with the fixed
 zero digest placeholder. The producer emits the resulting digest in the final
 artifact. This rule is stable, bounded-memory, and detects later byte changes.
 
+A rewrite of the artifact's line ends to CRLF is such a byte change and is
+refused like any other. When restoring LF line ends reproduces the declared
+commitment, the `agent verify` refusal says the line ends are the only
+difference and names how to regenerate the file with ripr's bytes kept;
+`agent receipt --verify-json` does the same for a verify document that is
+canonical once its line ends are restored. A document changed in any other way
+gets the plain refusal (#16530).
+
 `ripr agent verify` accepts only repo-exposure artifacts with this envelope. It
 rejects missing or unsupported identity, root mismatch, invalid HEAD,
 malformed or duplicate commitments, content mismatch, and incomparable base or

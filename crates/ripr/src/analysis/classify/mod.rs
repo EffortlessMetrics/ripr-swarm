@@ -29,6 +29,7 @@ mod effect_carrier;
 mod element_field_pin;
 mod field_reach;
 mod flow;
+pub(in crate::analysis) use flow::inline_tail_if_has_arm;
 mod framework_oracle;
 mod gap_admission;
 mod gated_doctest;
@@ -42,6 +43,8 @@ pub(in crate::analysis) use implicit_effect::{
 mod facade_reach;
 mod implicit_call;
 mod indirect_owner;
+mod unowned_literal;
+pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 mod infection;
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::asserts_only_dropped_literals;

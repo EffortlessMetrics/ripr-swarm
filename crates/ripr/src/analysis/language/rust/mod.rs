@@ -1936,6 +1936,7 @@ fn apply_probe_and_oracle_limits(
     index: &RustIndex,
     binding_relation: Option<&crate::analysis::probes::ChangedBindingPredicateUse>,
     pre_cap_syntax_only: Option<bool>,
+    changed: Option<&ChangedFile>,
 ) {
     // #7089 matches a bare `owner(` call, which for a method owner
     // (`impl Cart::total`) or a trait default method can only be some other
@@ -1997,6 +1998,10 @@ fn apply_probe_and_oracle_limits(
     // item macro, or called inside an executor helper has no call ripr can
     // pair with the assertion; that is a limit, not a missing assertion.
     classify::withhold_indirect_owner_gap(finding, index);
+    // RIPR-SPEC-0240 / #13843: string-literal text outside every function,
+    // related only by file or name token, has no reader ripr follows. After
+    // the generated-owner rule above, which names an item macro's own limit.
+    classify::withhold_unowned_literal_gap(finding, index, changed);
     // RIPR-SPEC-0352: an inherent receiver blocked only by an unverifiable
     // assertion macro (target placement unavailable) is a named limit.
     classify::withhold_receiver_unestablished_gap(finding, index);
@@ -2178,7 +2183,7 @@ fn apply_repo_classified_finding(
         Some(dependency_edges),
     );
     classifier::withhold_proc_macro_no_path_as_unknown(finding, index);
-    apply_probe_and_oracle_limits(finding, probe, index, None, pre_cap_syntax_only);
+    apply_probe_and_oracle_limits(finding, probe, index, None, pre_cap_syntax_only, None);
     probes::apply_verus_macro_region_limit_in_repo_file(finding, probe, index, path);
 }
 
@@ -3607,6 +3612,8 @@ impl RustAdapter {
                                 changed,
                                 &seeded.probe,
                             );
+                        finding.base_line =
+                            analysis_probes::resolve_probe_base_line(changed, &seeded.probe);
                         panicked_files.insert(changed.path.clone());
                         push_retained_finding(&mut findings, finding);
                         continue;
@@ -3621,6 +3628,8 @@ impl RustAdapter {
                 // evidence that seeded the probe, before any limitation shaping.
                 finding.source_currentness =
                     analysis_probes::resolve_probe_source_currentness(changed, &probe);
+                // #15335: the old-file line of a removed line, read from the diff.
+                finding.base_line = analysis_probes::resolve_probe_base_line(changed, &probe);
                 // `language_status` is omitted for Rust per RIPR-SPEC-0026.
                 // RIPR-SPEC-0114: when the direct-call classifier finds no related
                 // test (no_static_path + empty related_tests), run the bounded
@@ -3812,6 +3821,7 @@ impl RustAdapter {
                     &index,
                     binding_relation.as_ref(),
                     pre_cap_syntax_only,
+                    Some(changed),
                 );
                 // #16302: the enclosing unsafe boundary this probe replaced on
                 // its line hands over its `unsafe_obligation` note.
@@ -9756,6 +9766,7 @@ fn absent_delimiter_boundary_returns_head() {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -11837,7 +11848,7 @@ fn absent_delimiter_boundary_returns_head() {
             ..Default::default()
         });
         let probe = finding.probe.clone();
-        apply_probe_and_oracle_limits(&mut finding, &probe, &rust_index, None, None);
+        apply_probe_and_oracle_limits(&mut finding, &probe, &rust_index, None, None, None);
         assert_eq!(
             finding.static_limit_kind,
             Some(StaticLimitKind::WrapperErrorBindingUnresolved),
@@ -11854,7 +11865,7 @@ fn absent_delimiter_boundary_returns_head() {
             ..Default::default()
         });
         let probe = ffi_finding.probe.clone();
-        apply_probe_and_oracle_limits(&mut ffi_finding, &probe, &ffi_index, None, None);
+        apply_probe_and_oracle_limits(&mut ffi_finding, &probe, &ffi_index, None, None, None);
         assert_eq!(
             ffi_finding.static_limit_kind,
             Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved),

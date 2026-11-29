@@ -34,3 +34,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_mock_count_arguments (4)
+
+Reason:
+#15325: JavaScript findings added on main name JavaScript in human output
+
+Command:
+`cargo xtask goldens bless javascript_mock_count_arguments --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -7232,6 +7232,9 @@ struct RunResolverCache {
     /// configs are clean, `None` when one refuses. Keyed by the directory and
     /// whether it may be a symlink (the analysis root).
     config_directories: HashMap<(PathBuf, bool), Option<bool>>,
+    /// Directory listings the alias resolver read, by absolute path
+    /// (`None`: unreadable). One read per directory per run.
+    directory_listings: HashMap<PathBuf, Option<std::sync::Arc<super::tsconfig::DirNames>>>,
     /// Tracked `*.snap` files per analysis root (`None`: unknown).
     tracked_snapshots: HashMap<PathBuf, Option<std::sync::Arc<HashSet<String>>>>,
     /// Owning nearer-config directory (#12754), keyed by
@@ -7357,6 +7360,18 @@ pub(crate) fn run_cached_config_directory(
     run_memoized(
         &(directory.to_path_buf(), allow_symlink),
         |cache| &mut cache.config_directories,
+        compute,
+    )
+}
+
+/// Per-run memo of one directory's entry names for the alias resolver.
+pub(crate) fn run_cached_directory_listing(
+    directory: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<super::tsconfig::DirNames>>,
+) -> Option<std::sync::Arc<super::tsconfig::DirNames>> {
+    run_memoized(
+        &directory.to_path_buf(),
+        |cache| &mut cache.directory_listings,
         compute,
     )
 }
@@ -9006,8 +9021,8 @@ mod module_extension_tests {
 mod nested_config_withhold_tests {
     //! Per-package resolution (#12754): an importer whose nearest
     //! `tsconfig.json` / `jsconfig.json` declares its own `paths` resolves
-    //! through that config, never the workspace-root map; a `paths` config
-    //! without `baseUrl` stays withheld until #12760 lands. No expect/unwrap: every fallible step maps its error
+    //! through that config, never the workspace-root map, with or without a
+    //! `baseUrl` (#12760). No expect/unwrap: every fallible step maps its error
     //! into the `String` verdict (no-panic-family policy).
     use super::super::tsconfig::load_alias_map;
     use super::*;
@@ -9270,7 +9285,11 @@ mod nested_config_withhold_tests {
     /// the root map does not own still resolves through the package table.
     #[test]
     fn unavailable_package_config_keeps_workspace_package_names() -> Result<(), String> {
-        let root = disagreeing_fixture(r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#)?;
+        // A package-name base could supply the `baseUrl` that anchors these
+        // templates, so the config cannot be compiled exactly.
+        let root = disagreeing_fixture(
+            r#"{"extends":"@acme/tsconfig","compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+        )?;
         write(
             &root,
             "packages/util/package.json",
@@ -9304,8 +9323,9 @@ mod nested_config_withhold_tests {
         }
         // A package-name key in the unusable package config shadows the
         // workspace package: the import stays unresolved.
-        let root =
-            disagreeing_fixture(r#"{"compilerOptions":{"paths":{"@acme/*":["./local/*"]}}}"#)?;
+        let root = disagreeing_fixture(
+            r#"{"extends":"@acme/tsconfig","compilerOptions":{"paths":{"@acme/*":["./local/*"]}}}"#,
+        )?;
         write(
             &root,
             "packages/util/package.json",
@@ -9358,12 +9378,12 @@ mod nested_config_withhold_tests {
         }
     }
 
-    /// A nested config with `paths` but NO `baseUrl` still declares (TS 4.1+,
-    /// #12760: `./`-relative templates resolve against the declaring config),
-    /// so the withhold applies there too — no reintroduced `baseUrl`
-    /// requirement.
+    /// A nested config with `paths` but NO `baseUrl` (TS 4.1+, #12760)
+    /// resolves its `./`-relative templates against its own directory, so
+    /// `@/owner` from package a names the package's file, never the
+    /// same-named root `shared/owner`.
     #[test]
-    fn root_map_withheld_under_nested_config_without_base_url() -> Result<(), String> {
+    fn nested_config_without_base_url_resolves_to_the_package_owner() -> Result<(), String> {
         let root = disagreeing_fixture(r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#)?;
         let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
         // Absolute importer spelling exercises the same walk as the
@@ -9372,15 +9392,33 @@ mod nested_config_withhold_tests {
         let resolved =
             normalized_relative_import_module(&importer, "@/owner", Some(&map), Some(&root));
         cleanup(&root);
-        match resolved {
-            Some(module) if module == "packages/a/src/owner" => Err(
-                "full per-package resolution is out of scope: the safeguard withholds, never remaps"
-                    .to_string(),
-            ),
-            Some(module) => Err(format!(
-                "@/owner from package a must not resolve through the root map, got {module} (wrong owner)"
+        match resolved.as_deref() {
+            Some("packages/a/src/owner") => Ok(()),
+            other => Err(format!(
+                "@/owner from package a must resolve to the package owner, got {other:?}"
             )),
+        }
+    }
+
+    /// `tsc` rejects a non-relative template when no `baseUrl` is set
+    /// (TS5090). The nested key still owns the import: it stays unresolved
+    /// and is never handed to the root map.
+    #[test]
+    fn nested_non_relative_template_without_base_url_stays_withheld() -> Result<(), String> {
+        let root = disagreeing_fixture(r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#)?;
+        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
+        let resolved = normalized_relative_import_module(
+            Path::new("packages/a/src/consumer.test.ts"),
+            "@/owner",
+            Some(&map),
+            Some(&root),
+        );
+        cleanup(&root);
+        match resolved {
             None => Ok(()),
+            Some(module) => Err(format!(
+                "a template tsc rejects must not resolve anywhere, got {module}"
+            )),
         }
     }
 

@@ -38,8 +38,8 @@ Preview actionability
   gap state: unknown
   category: incomplete_repair_packet
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: identify an effect-observing assertion before this repair can be handed to an agent: the strong borrowed assertion is not confirmed to observe the changed effect
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: identify an effect-observing assertion before this repair can be handed to an agent: the strong borrowed assertion is not confirmed to observe the changed effect
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
   evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
   raw evidence: src/log.js:2 (typescript_preview_probe) source=probe:src_log.js:typescript_preview:ec961cf0 owner=logLine
@@ -50,18 +50,18 @@ Static exposure
 
 Evidence
   - reach yes: 1 related test(s) found for owner `logLine`
-  - infection unknown: TypeScript preview adapter does not yet model infection
-  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - infection unknown: JavaScript preview adapter does not yet model infection
+  - propagation unknown: JavaScript preview adapter does not yet model propagation
   - observation weak: An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value
-  - discriminator weak: TypeScript preview: this evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element
+  - discriminator weak: JavaScript preview: this evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element
   - local flow reaches call effect: buf.push(msg.toUpperCase()); (line 2)
   - related test test/log.test.js:3 log uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
 
 Weakness
   - The available evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element
-  - missing discriminator call buf.push includes msg.toUpperCase(: changed TypeScript call side effect at line 2 lacks a concrete preview discriminator
+  - missing discriminator call buf.push includes msg.toUpperCase(: changed JavaScript call side effect at line 2 lacks a concrete preview discriminator
 
-TypeScript preview card (advisory)
+JavaScript preview card (advisory)
   card version: typescript_preview_card.v1
   authority: preview_advisory_only (javascript/preview)
   owner: logLine
@@ -73,20 +73,20 @@ TypeScript preview card (advisory)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   verify: npx --no-install vitest run test/log.test.js
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: identify an effect-observing assertion before this repair can be handed to an agent: the strong borrowed assertion is not confirmed to observe the changed effect
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: identify an effect-observing assertion before this repair can be handed to an agent: the strong borrowed assertion is not confirmed to observe the changed effect
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
-TypeScript repair packet (advisory)
+JavaScript repair packet (advisory)
   status: not actionable
-  limitation: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  limitation: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted
+  JavaScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_push_argument_length/input --diff <cwd>/fixtures/javascript_push_argument_length/diff.patch --mode fast probe:src_log.js:typescript_preview:ec961cf0
