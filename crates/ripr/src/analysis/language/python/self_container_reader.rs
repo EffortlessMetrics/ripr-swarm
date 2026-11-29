@@ -1,35 +1,47 @@
-//! Reader evidence for a private container a method records into (#16010).
+//! Reader evidence for a container an owner records into (#16010).
 //!
-//! `self._seen.append(n + 1)` in an ordinary method changes what the object
-//! holds, not what the method returns. A test that calls the method and pins
-//! its return value reaches the owner without observing the recorded value,
-//! so a strong oracle on that result must not read as discrimination of the
-//! edit. The state is observed only by a test that reads the container or
-//! calls something that reads it.
+//! `self._seen.append(n + 1)` in an ordinary method, or `LOG.append(n + 1)`
+//! on a module-level name in a top-level function, changes what the
+//! container holds, not what the owner returns. A test that calls the owner
+//! and pins its return value reaches it without observing the recorded
+//! value, so a strong oracle on that result must not read as discrimination
+//! of the edit. The state is observed only by a test that reads the
+//! container or calls something that reads it.
 //!
-//! The gap is reported only when static evidence can list every reader from
-//! this file. Each condition that cannot be established keeps the existing
-//! verdict:
+//! The gap is reported only when static evidence can list every reader.
+//! Each condition that cannot be established keeps the existing verdict:
 //!
 //! - the changed line and the line it replaced both record into the same
-//!   single-underscore `self._name`, so readers are expected in this file,
-//!   and neither recorded argument calls, assigns, awaits or yields, so the
-//!   edit cannot change other state the result may carry;
-//! - the owner is an undecorated, non-dunder method of a class with no bases,
-//!   keywords or decorators, so no inherited method reads the container;
-//! - the container is seeded in `__init__` by a fresh empty collection and
-//!   nowhere outside a function body, so no caller holds an alias of it;
+//!   container, and neither recorded argument calls, assigns, awaits or
+//!   yields, so the edit cannot change other state the result may carry;
+//! - for `self.name`, the owner is an undecorated, non-dunder method of a
+//!   class with no bases, keywords or decorators, so no inherited method
+//!   reads the container, and the container is seeded in `__init__` by a
+//!   fresh empty collection and nowhere outside a function body, so no
+//!   caller holds an alias of it;
+//! - for a module `NAME`, the owner is an undecorated top-level function and
+//!   the only module-level mention is one unindented fresh seed
+//!   (`LOG = []`);
 //! - the owner names the container on the changed line only, never hands
 //!   `self` on, and is not itself reached from a reader, so its result does
 //!   not carry the state;
 //! - no dunder method reads the container, since Python invokes those through
-//!   syntax, and the file uses no dynamic attribute access;
+//!   syntax, and the file uses no dynamic attribute or global access;
 //! - no oracle-eligible related test uses a fixture, a setup receiver or a
 //!   value helper, inspects attributes by name (`vars(c)`), imports a reader
 //!   under another name, lets a name it binds escape other than through an
 //!   attribute access (`dump(c)`, `[c]`, `other = c`; a function in another
 //!   module may read the container), calls a method of its own
 //!   test class other than an assertion, or names the container or a reader.
+//!
+//! A single-underscore `self._name` is taken to be read only in its file. A
+//! public `self.name` or any module-level name can be read by an importer,
+//! so it also needs: no method of the class hands `self` on, the file is
+//! not a package `__init__`, no module-level code names the owner or a
+//! reader, no other production file imports the module, no conftest that
+//! declares a fixture or hook sits above any test, and no test, related or
+//! not, names the container or a reader or imports the module, the
+//! container, a reader or `*`.
 //!
 //! A test that calls any reader keeps the existing verdict, even a reader
 //! that projects only the container's size. The gate does not judge whether
@@ -45,6 +57,7 @@ use super::effect_alignment::self_attribute_mutation;
 use super::module_constants::mentions_identifier;
 use super::related_tests::PythonRelatedCandidate;
 use super::static_limits::is_simple_python_identifier;
+use super::{PythonImport, PythonTest};
 use crate::domain::OwnerKind;
 
 /// Why a recorded-container edit is not discriminated.
@@ -68,27 +81,48 @@ const FRESH_SEEDS: [&str; 7] = [
 
 /// Spellings that read or write attributes by name, which a word search for
 /// the container cannot follow.
-const DYNAMIC_ACCESS: [&str; 5] = ["__dict__", "getattr", "setattr", "vars", "__getattr__"];
+const DYNAMIC_ACCESS: [&str; 6] = [
+    "__dict__",
+    "getattr",
+    "setattr",
+    "vars",
+    "__getattr__",
+    "globals",
+];
+
+/// The changed line: its new text, the text it replaced and its 1-based
+/// line number.
+pub(super) struct ChangedRecord<'a> {
+    pub(super) text: &'a str,
+    pub(super) old_text: Option<&'a str>,
+    pub(super) line: usize,
+}
 
 pub(super) fn python_self_container_reader_gap(
-    line_text: &str,
-    old_line_text: Option<&str>,
+    changed_record: &ChangedRecord<'_>,
     owner: &PythonOwner,
     owners: &[PythonOwner],
     owner_source: Option<&str>,
-    line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    all_tests: &[PythonTest],
 ) -> Option<SelfContainerGap> {
-    let new_line = line_text.trim();
-    let old_line = old_line_text?.trim();
-    let attr = self_attribute_mutation(new_line)?;
-    if self_attribute_mutation(old_line) != Some(attr)
+    let new_line = changed_record.text.trim();
+    let old_line = changed_record.old_text?.trim();
+    let line = changed_record.line;
+    let recorded = recorded_container(new_line)?;
+    let name = recorded.name();
+    let owner_kind_fits = match recorded {
+        Recorded::SelfAttr(_) => matches!(owner.owner_kind, Some(OwnerKind::Method)),
+        Recorded::Module(_) => {
+            matches!(owner.owner_kind, Some(OwnerKind::Function)) && owner.class_path.is_empty()
+        }
+    };
+    if recorded_container(old_line) != Some(recorded)
         || new_line == old_line
         || !has_inert_argument(new_line)
         || !has_inert_argument(old_line)
-        || !attr.starts_with('_')
-        || attr.starts_with("__")
-        || !matches!(owner.owner_kind, Some(OwnerKind::Method))
+        || name.starts_with("__")
+        || !owner_kind_fits
         || !owner.decorators.is_empty()
         || is_dunder(&owner.name)
     {
@@ -99,29 +133,6 @@ pub(super) fn python_self_container_reader_gap(
     if lines.get(changed).map(|text| text.trim()) != Some(new_line) {
         return None;
     }
-    // The innermost class around the owner, and nothing between them.
-    let class = owners
-        .iter()
-        .filter(|candidate| {
-            candidate.file == owner.file
-                && candidate.owner_kind.is_none()
-                && !candidate.is_module_owner()
-                && candidate.start_line < owner.start_line
-                && candidate.end_line >= owner.end_line
-        })
-        .max_by_key(|candidate| candidate.start_line)?;
-    if !class.decorators.is_empty()
-        || !is_baseless_class(lines.get(class.start_line.checked_sub(1)?)?.trim())
-    {
-        return None;
-    }
-    if lines.iter().any(|text| {
-        DYNAMIC_ACCESS
-            .iter()
-            .any(|word| mentions_identifier(text, word))
-    }) {
-        return None;
-    }
     let functions: Vec<&PythonOwner> = owners
         .iter()
         .filter(|candidate| {
@@ -130,6 +141,43 @@ pub(super) fn python_self_container_reader_gap(
                 && !candidate.is_module_owner()
         })
         .collect();
+    // The innermost class around the owner, and nothing between them.
+    let class = match recorded {
+        Recorded::SelfAttr(_) => {
+            let class = owners
+                .iter()
+                .filter(|candidate| {
+                    candidate.file == owner.file
+                        && candidate.owner_kind.is_none()
+                        && !candidate.is_module_owner()
+                        && candidate.start_line < owner.start_line
+                        && candidate.end_line >= owner.end_line
+                })
+                .max_by_key(|candidate| candidate.start_line)?;
+            if !class.decorators.is_empty()
+                || !is_baseless_class(lines.get(class.start_line.checked_sub(1)?)?.trim())
+            {
+                return None;
+            }
+            Some(class)
+        }
+        Recorded::Module(_) => {
+            // A nested function's enclosing scope may hold the name.
+            if functions.iter().any(|function| {
+                function.start_line < owner.start_line && function.end_line >= owner.end_line
+            }) {
+                return None;
+            }
+            None
+        }
+    };
+    if lines.iter().any(|text| {
+        DYNAMIC_ACCESS
+            .iter()
+            .any(|word| mentions_identifier(text, word))
+    }) {
+        return None;
+    }
     // The innermost function a line sits in.
     let function_at = |index: usize| {
         functions
@@ -138,21 +186,37 @@ pub(super) fn python_self_container_reader_gap(
             .max_by_key(|function| function.start_line)
             .copied()
     };
+    let in_class = |function: &PythonOwner| {
+        class.is_some_and(|class| {
+            function.start_line > class.start_line && function.end_line <= class.end_line
+        })
+    };
     let mut seeded = false;
     let mut readers = std::collections::BTreeSet::new();
     for (index, text) in lines.iter().enumerate() {
-        if index == changed || !mentions_identifier(text, attr) {
+        if index == changed || !mentions_identifier(text, name) {
             continue;
         }
-        let function = function_at(index)?;
+        let Some(function) = function_at(index) else {
+            // Module code: only the single fresh seed of a module container.
+            if matches!(recorded, Recorded::Module(_))
+                && !seeded
+                && !text.starts_with(char::is_whitespace)
+                && is_fresh_seed(text, name)
+            {
+                seeded = true;
+                continue;
+            }
+            return None;
+        };
         if function.start_line == owner.start_line {
             // Another read in the owner can reach its result.
             return None;
         }
-        if function.name == "__init__"
-            && function.start_line > class.start_line
-            && function.end_line <= class.end_line
-            && is_fresh_seed(text, attr)
+        if matches!(recorded, Recorded::SelfAttr(_))
+            && function.name == "__init__"
+            && in_class(function)
+            && is_fresh_seed(text, &recorded.spelled())
         {
             seeded = true;
             continue;
@@ -172,13 +236,22 @@ pub(super) fn python_self_container_reader_gap(
             .take(function.end_line.saturating_sub(function.start_line))
     };
     // `self` handed on (`return self`, `notify(self)`) lets a caller read
-    // the container without a method of this class.
-    if body(owner).any(|text| names_bare_self(text)) {
+    // the container without a method of this class. A public container can
+    // be read by any holder of the instance, so no method may hand it on.
+    let hands_self_on = |function: &PythonOwner| body(function).any(|text| names_bare_self(text));
+    let handed = match recorded {
+        Recorded::Module(_) => false,
+        Recorded::SelfAttr(_) if recorded.wide() => functions
+            .iter()
+            .any(|function| in_class(function) && hands_self_on(function)),
+        Recorded::SelfAttr(_) => hands_self_on(owner),
+    };
+    if handed {
         return None;
     }
     // `extend`, `extendleft` and `update` iterate their argument, which
     // consumes an iterator the method may still return or read.
-    if consumes_argument(new_line, attr) {
+    if consumes_argument(new_line, &recorded.spelled()) {
         let names: Vec<&str> = [new_line, old_line]
             .iter()
             .flat_map(|text| argument_names(text))
@@ -210,6 +283,19 @@ pub(super) fn python_self_container_reader_gap(
     if readers.contains(owner.name.as_str()) || readers.iter().any(|reader| is_dunder(reader)) {
         return None;
     }
+    if recorded.wide()
+        && !wide_container_is_unobserved(
+            &recorded,
+            owner,
+            owners,
+            &lines,
+            &function_at,
+            &readers,
+            all_tests,
+        )
+    {
+        return None;
+    }
     let mut eligible = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -224,18 +310,11 @@ pub(super) fn python_self_container_reader_gap(
                 .iter()
                 .any(|word| mentions_identifier(&test.body_text, word))
             || test.imports.iter().any(|import| {
-                import.alias != import.imported
-                    && readers.contains(
-                        import
-                            .imported
-                            .rsplit('.')
-                            .next()
-                            .unwrap_or(import.imported.as_str()),
-                    )
+                import.alias != import.imported && readers.contains(last_segment(&import.imported))
             })
             || test_local_escapes(&test.body_text)
             || calls_own_helper_method(&test.body_text)
-            || mentions_identifier(&test.body_text, attr)
+            || mentions_identifier(&test.body_text, name)
             || readers
                 .iter()
                 .any(|reader| mentions_identifier(&test.body_text, reader))
@@ -243,6 +322,7 @@ pub(super) fn python_self_container_reader_gap(
             return None;
         }
     }
+    let spelled = recorded.spelled();
     let read_by = if readers.is_empty() {
         "nothing in this file reads it".to_string()
     } else {
@@ -256,16 +336,143 @@ pub(super) fn python_self_container_reader_gap(
         )
     };
     Some(SelfContainerGap {
-        discriminator: format!("the values `{}` records in `self.{attr}`", owner.name),
+        discriminator: format!("the values `{}` records in `{spelled}`", owner.name),
         reason: format!(
-            "no related test reads `self.{attr}` or calls a function that reads it ({read_by}), so the tests pin the result of `{}` without observing what it records",
+            "no related test reads `{spelled}` or calls a function that reads it ({read_by}), so the tests pin the result of `{}` without observing what it records",
             owner.name
         ),
         advice: format!(
-            "After calling `{}`, assert the values `self.{attr}` holds, not only its size.",
+            "After calling `{}`, assert the values `{spelled}` holds, not only its size.",
             owner.name
         ),
     })
+}
+
+/// What the changed line records into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recorded<'a> {
+    /// `self.<attr>`: private when it starts with one underscore.
+    SelfAttr(&'a str),
+    /// A module-level name, as in `LOG.append(..)` or `_REGISTRY.add(..)`.
+    Module(&'a str),
+}
+
+impl<'a> Recorded<'a> {
+    fn name(self) -> &'a str {
+        match self {
+            Self::SelfAttr(name) | Self::Module(name) => name,
+        }
+    }
+
+    fn spelled(self) -> String {
+        match self {
+            Self::SelfAttr(attr) => format!("self.{attr}"),
+            Self::Module(name) => name.to_string(),
+        }
+    }
+
+    /// Whether code outside this file may read the container: a public
+    /// attribute through any holder of the instance, a module name through
+    /// any importer of the module, even a single-underscore one.
+    fn wide(self) -> bool {
+        match self {
+            Self::SelfAttr(attr) => !attr.starts_with('_'),
+            Self::Module(_) => true,
+        }
+    }
+}
+
+fn recorded_container(line: &str) -> Option<Recorded<'_>> {
+    if let Some(attr) = self_attribute_mutation(line) {
+        return Some(Recorded::SelfAttr(attr));
+    }
+    module_name_mutation(line).map(Recorded::Module)
+}
+
+/// `NAME.append(..)` and the other in-place mutators, as a whole statement,
+/// for a plain identifier `NAME`.
+fn module_name_mutation(line: &str) -> Option<&str> {
+    let (callee, _) = line.split_once('(')?;
+    let (name, mutator) = callee.trim_end().split_once('.')?;
+    (is_simple_python_identifier(name)
+        && name != "self"
+        && name != "cls"
+        && matches!(
+            mutator,
+            "append" | "appendleft" | "extend" | "extendleft" | "insert" | "add" | "update"
+        )
+        && line.trim_end().ends_with(')'))
+    .then_some(name)
+}
+
+/// Facts outside the owner's file and outside the related tests that a
+/// public or module container needs before its readers count as listed:
+/// nothing at import time calls the owner or a reader, no other production
+/// file imports the module, no conftest declares a fixture or hook above a
+/// test, and no test anywhere names the container or a reader or imports the
+/// module itself, a reader or `*`.
+fn wide_container_is_unobserved<'o>(
+    recorded: &Recorded<'_>,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    lines: &[&str],
+    function_at: &dyn Fn(usize) -> Option<&'o PythonOwner>,
+    readers: &std::collections::BTreeSet<&str>,
+    all_tests: &[PythonTest],
+) -> bool {
+    let name = recorded.name();
+    let Some(stem) = owner.file.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    // A package's `__init__` is imported by every import of the package.
+    if stem == "__init__" {
+        return false;
+    }
+    let named = |text: &str| {
+        mentions_identifier(text, &owner.name)
+            || readers
+                .iter()
+                .any(|reader| mentions_identifier(text, reader))
+    };
+    // `@register`, `atexit.register(dump)` or `__all__ = ["dump"]` at module
+    // level runs or exports them outside every test.
+    if lines
+        .iter()
+        .enumerate()
+        .any(|(index, text)| function_at(index).is_none() && named(text))
+    {
+        return false;
+    }
+    let names_module = |import: &PythonImport| {
+        import.imported == "*"
+            || last_segment(&import.imported) == stem
+            || last_segment(&import.source_module) == stem
+    };
+    if owners
+        .iter()
+        .filter(|other| other.file != owner.file)
+        .any(|other| other.imports.iter().any(names_module))
+    {
+        return false;
+    }
+    // A conftest fixture or hook may read the container around any test.
+    !all_tests.iter().any(|test| {
+        test.constant_rebinding.implicit_reach
+            || mentions_identifier(&test.body_text, name)
+            || readers
+                .iter()
+                .any(|reader| mentions_identifier(&test.body_text, reader))
+            || test.imports.iter().any(|import| {
+                import.imported == "*"
+                    || last_segment(&import.imported) == stem
+                    || last_segment(&import.imported) == name
+                    || readers.contains(last_segment(&import.imported))
+            })
+    })
+}
+
+fn last_segment(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
 }
 
 /// The recorded argument only computes a value: no call, assignment
@@ -349,8 +556,8 @@ fn calls_own_helper_method(body: &str) -> bool {
 }
 
 /// Whether the recorded call iterates its argument.
-fn consumes_argument(line: &str, attr: &str) -> bool {
-    let call = format!("self.{attr}.");
+fn consumes_argument(line: &str, container: &str) -> bool {
+    let call = format!("{container}.");
     line.split_once(call.as_str())
         .and_then(|(_, rest)| rest.split_once('('))
         .is_some_and(|(mutator, _)| matches!(mutator, "extend" | "extendleft" | "update"))
@@ -369,14 +576,11 @@ fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
-/// `self._name = []` or `self._name: T = []`, with nothing after it but a
-/// comment.
-fn is_fresh_seed(line: &str, attr: &str) -> bool {
+/// `self._name = []`, `NAME = []` or the same with an annotation
+/// (`NAME: T = []`), with nothing after it but a comment.
+fn is_fresh_seed(line: &str, target: &str) -> bool {
     let code = line.split('#').next().unwrap_or(line).trim();
-    let Some(rest) = code
-        .strip_prefix("self.")
-        .and_then(|rest| rest.strip_prefix(attr))
-    else {
+    let Some(rest) = code.strip_prefix(target) else {
         return false;
     };
     let rest = rest.trim_start();

@@ -1,7 +1,7 @@
 //! Tests for the recorded-container reader gate (#16010): a rewritten
-//! `self._name.append(..)` is observed only by a test that reads the
-//! container or calls a function that reads it, not by a pin on the result
-//! of the recording method.
+//! `self.name.append(..)` or `NAME.append(..)` is observed only by a test
+//! that reads the container or calls a function that reads it, not by a pin
+//! on the result of the recording function.
 
 use super::*;
 use std::path::PathBuf;
@@ -46,6 +46,19 @@ fn analyze_edit(
     old_line: Option<&str>,
     tests: &str,
 ) -> Result<Finding, String> {
+    analyze_files(label, source, RECORD_LINE, old_line, tests, &[])
+}
+
+/// Analyzes line `record_line` of `src/clock.py` = `source`, beside
+/// `tests/test_clock.py` = `tests` and the `extra` files.
+fn analyze_files(
+    label: &str,
+    source: &str,
+    record_line: usize,
+    old_line: Option<&str>,
+    tests: &str,
+    extra: &[(&str, &str)],
+) -> Result<Finding, String> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|err| format!("system time: {err}"))?
@@ -54,7 +67,8 @@ fn analyze_edit(
         "ripr-python-self-container-{label}-{}-{nanos}",
         std::process::id()
     ));
-    for (path, contents) in [("src/clock.py", source), ("tests/test_clock.py", tests)] {
+    let files = [("src/clock.py", source), ("tests/test_clock.py", tests)];
+    for (path, contents) in files.iter().chain(extra) {
         let file = root.join(path);
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)
@@ -81,17 +95,17 @@ fn analyze_edit(
     };
     let new_text = source
         .lines()
-        .nth(RECORD_LINE - 1)
+        .nth(record_line - 1)
         .ok_or_else(|| "fixture has no record line".to_string())?;
     assert!(
-        new_text.trim().starts_with("self.") && new_text.contains('('),
+        new_text.contains('.') && new_text.contains('('),
         "fixture record line: {new_text}"
     );
     let old_text = old_line.map_or_else(|| new_text.replace("n + 1", "n"), str::to_string);
     assert_ne!(old_text, new_text, "{label}: the edit changes nothing");
     let changed = |text: String| crate::analysis::diff::ChangedLine {
-        line: RECORD_LINE,
-        new_side_line: RECORD_LINE,
+        line: record_line,
+        new_side_line: record_line,
         text,
     };
     let changed_files = vec![ChangedFile {
@@ -102,7 +116,7 @@ fn analyze_edit(
     let result = PythonAdapter.analyze_diff(&options, &OraclePolicy::default(), &changed_files);
     let _ = std::fs::remove_dir_all(&root);
     let mut findings = result?.findings;
-    findings.retain(|finding| finding.probe.location.line == RECORD_LINE);
+    findings.retain(|finding| finding.probe.location.line == record_line);
     match findings.len() {
         1 => Ok(findings.remove(0)),
         _ => Err(format!(
@@ -170,7 +184,6 @@ fn unreadable_shapes_keep_the_oracle_verdict() -> Result<(), String> {
             "return self.hours + n",
             "return self.hours + self.count()",
         ),
-        ("public", "_seen", "seen"),
         ("dunder-reader", "def count(self):", "def __len__(self):"),
     ] {
         assert!(CLOCK_PY.contains(from), "{label}: fixture has no `{from}`");
@@ -277,5 +290,247 @@ fn calling_argument_keeps_the_oracle_verdict() -> Result<(), String> {
         ExposureClass::Exposed,
         "consumed-iterator: {consumed:?}"
     );
+    Ok(())
+}
+
+/// A labelled source, test file and extra files that must keep the verdict.
+type HiddenReadCase<'a> = (&'a str, String, String, Vec<(&'a str, &'a str)>);
+
+/// `CLOCK_PY` with the public container `self.seen`.
+fn public_clock() -> String {
+    CLOCK_PY.replace("_seen", "seen")
+}
+
+/// A public container is read by any holder of the instance, so it reads as
+/// unobserved only when nothing outside the file can hold one: no method
+/// hands `self` on and no other module imports this one.
+#[test]
+fn public_attribute_record_no_test_reads_is_weakly_exposed() -> Result<(), String> {
+    for (label, tests) in [
+        ("public-local", tests_then("")),
+        (
+            "public-chained",
+            "from src.clock import Clock\n\n\ndef test_tick():\n    assert Clock(1).tick(2) == 3\n"
+                .to_string(),
+        ),
+    ] {
+        let finding = analyze(label, &public_clock(), &tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {finding:?}"
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|missing| missing.contains("`self.seen`") && missing.contains("`count`")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// Reads of a public container from outside the file or the related test
+/// keep the oracle verdict: another test reading the attribute or calling a
+/// reader, another production module importing this one, a method handing
+/// `self` on, and a conftest fixture.
+#[test]
+fn public_attribute_hidden_reads_keep_the_oracle_verdict() -> Result<(), String> {
+    let other_test = format!(
+        "{}\n\ndef test_seen():\n    c = Clock(1)\n    c.tick(2)\n    assert c.seen == [3]\n",
+        tests_then("")
+    );
+    let other_reader = format!(
+        "{}\n\ndef test_count():\n    c = Clock(1)\n    assert c.count() == 0\n",
+        tests_then("")
+    );
+    let importer =
+        "from src.clock import Clock\n\n\ndef history(clock: Clock):\n    return clock.seen\n";
+    let conftest = "import pytest\n\n\n@pytest.fixture\ndef clock():\n    return None\n";
+    let cases: [HiddenReadCase<'_>; 5] = [
+        ("other-test-reads", public_clock(), other_test, Vec::new()),
+        (
+            "other-test-calls-reader",
+            public_clock(),
+            other_reader,
+            Vec::new(),
+        ),
+        (
+            "importer",
+            public_clock(),
+            tests_then(""),
+            vec![("src/report.py", importer)],
+        ),
+        (
+            "hands-self-on",
+            format!(
+                "{}\n    def me(self):\n        return self\n",
+                public_clock()
+            ),
+            tests_then(""),
+            Vec::new(),
+        ),
+        (
+            "conftest",
+            public_clock(),
+            tests_then(""),
+            vec![("tests/conftest.py", conftest)],
+        ),
+    ];
+    for (label, source, tests, extra) in cases {
+        let finding = analyze_files(label, &source, RECORD_LINE, None, &tests, &extra)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `tick` records into the module container `LOG`; `dump` reads it.
+const MODULE_PY: &str = concat!(
+    "LOG = []\n",
+    "\n",
+    "\n",
+    "def tick(hours, n):\n",
+    "    LOG.append(n + 1)\n",
+    "    return hours + n\n",
+    "\n",
+    "\n",
+    "def dump():\n",
+    "    return list(LOG)\n",
+);
+
+const MODULE_RECORD_LINE: usize = 5;
+
+const MODULE_TESTS: &str =
+    "from src.clock import tick\n\n\ndef test_tick():\n    assert tick(1, 2) == 3\n";
+
+fn analyze_module(
+    label: &str,
+    source: &str,
+    tests: &str,
+    extra: &[(&str, &str)],
+) -> Result<Finding, String> {
+    analyze_files(label, source, MODULE_RECORD_LINE, None, tests, extra)
+}
+
+/// A module container no test reads, through no reader and no import of
+/// the module from elsewhere, reads as unobserved by a result pin. The
+/// single-underscore spelling is not trusted to be file-local.
+#[test]
+fn module_container_record_no_test_reads_is_weakly_exposed() -> Result<(), String> {
+    for (label, source) in [
+        ("module", MODULE_PY.to_string()),
+        ("module-private", MODULE_PY.replace("LOG", "_REGISTRY")),
+    ] {
+        let finding = analyze_module(label, &source, MODULE_TESTS, &[])?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {finding:?}"
+        );
+        let container = if label == "module" {
+            "`LOG`"
+        } else {
+            "`_REGISTRY`"
+        };
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|missing| missing.contains(container)
+                    && missing.contains("`dump`")
+                    && missing.contains("not only its size")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// Module-container shapes with a reader the gate cannot rule out keep the
+/// oracle verdict.
+#[test]
+fn module_container_hidden_reads_keep_the_oracle_verdict() -> Result<(), String> {
+    let other_test = format!("{MODULE_TESTS}\n\ndef test_dump():\n    assert dump() == []\n");
+    let importer = "from src.clock import LOG\n\n\ndef summary():\n    return list(LOG)\n";
+    let conftest = "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef log():\n    yield\n";
+    let cases: [HiddenReadCase<'_>; 9] = [
+        (
+            "other-test-calls-reader",
+            MODULE_PY.to_string(),
+            other_test,
+            Vec::new(),
+        ),
+        (
+            "test-imports-container",
+            MODULE_PY.to_string(),
+            MODULE_TESTS.replace("import tick", "import LOG, tick"),
+            Vec::new(),
+        ),
+        (
+            "test-imports-module",
+            MODULE_PY.to_string(),
+            "import src.clock as clock\n\n\ndef test_tick():\n    assert clock.tick(1, 2) == 3\n"
+                .to_string(),
+            Vec::new(),
+        ),
+        (
+            "importer",
+            MODULE_PY.to_string(),
+            MODULE_TESTS.to_string(),
+            vec![("src/report.py", importer)],
+        ),
+        (
+            "conftest",
+            MODULE_PY.to_string(),
+            MODULE_TESTS.to_string(),
+            vec![("tests/conftest.py", conftest)],
+        ),
+        (
+            "import-time-call",
+            format!("{MODULE_PY}\n\ntick(0, 5)\n"),
+            MODULE_TESTS.to_string(),
+            Vec::new(),
+        ),
+        (
+            "reseeded",
+            format!("{MODULE_PY}\n\nLOG = list()\n"),
+            MODULE_TESTS.to_string(),
+            Vec::new(),
+        ),
+        (
+            "aliased-seed",
+            format!(
+                "SHARED = []\n{}",
+                MODULE_PY.replace("LOG = []\n", "LOG = SHARED\n")
+            ),
+            MODULE_TESTS.to_string(),
+            Vec::new(),
+        ),
+        (
+            "owner-calls-reader",
+            MODULE_PY.replace("return hours + n", "return hours + len(dump())"),
+            MODULE_TESTS.to_string(),
+            Vec::new(),
+        ),
+    ];
+    for (label, source, tests, extra) in cases {
+        let record_line = if label == "aliased-seed" {
+            MODULE_RECORD_LINE + 1
+        } else {
+            MODULE_RECORD_LINE
+        };
+        let finding = analyze_files(label, &source, record_line, None, &tests, &extra)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
     Ok(())
 }
