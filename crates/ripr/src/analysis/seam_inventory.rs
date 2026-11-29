@@ -11545,6 +11545,41 @@ marker = "libtest_mimic::Trial"
         Ok(())
     }
 
+    /// Apply `mode` to `path` and wait until the filesystem has recorded the
+    /// change in the inode's ctime.
+    ///
+    /// An inode timestamp can be written from a coarse clock, so a permission
+    /// change that lands in the same filesystem timestamp tick as the write
+    /// before it leaves the recorded ctime unchanged. A witness that reads the
+    /// ctime cannot see such a change at all, so the change has to be visible
+    /// in the recorded timestamp before the witness is asked about it.
+    #[cfg(unix)]
+    fn set_permissions_and_wait_for_recorded_ctime(
+        path: &std::path::Path,
+        mode: u32,
+    ) -> Result<(), String> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let before =
+            std::fs::metadata(path).map_err(|err| format!("stat before chmod: {err}"))?;
+        let before_ctime = (before.ctime(), before.ctime_nsec());
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|err| format!("chmod {mode:o}: {err}"))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let now =
+                std::fs::metadata(path).map_err(|err| format!("stat after chmod: {err}"))?;
+            if (now.ctime(), now.ctime_nsec()) != before_ctime {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "chmod {mode:o} did not move the recorded ctime within 5s"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), String> {
@@ -11564,8 +11599,7 @@ marker = "libtest_mimic::Trial"
         // path must decline rather than pair the key with a corpus no
         // stored fingerprint witnesses (issue #3848).
         let source = root.join("src/lib.rs");
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000))
-            .map_err(|err| format!("revoke source permissions: {err}"))?;
+        set_permissions_and_wait_for_recorded_ctime(&source, 0o000)?;
         let outcome = try_no_impact_fast_path(&root, &config, &changed, &[]);
         // Restore before asserting so the temp dir cleans up.
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644))
