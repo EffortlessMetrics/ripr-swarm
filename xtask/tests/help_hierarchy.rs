@@ -191,6 +191,7 @@ fn lone_meta_flags_render_command_help_without_dispatching_the_body() -> Result<
         &["check-fast", "--version"][..],
         &["publish-dry-run", "--help"][..],
         &["publish-precheck", "--help"][..],
+        &["version", "--help"][..],
     ] {
         let output = run_xtask_in(&root, args)?;
         if !output.status.success() {

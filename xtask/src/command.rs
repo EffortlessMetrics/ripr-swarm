@@ -259,7 +259,7 @@ impl XtaskCommand {
         if !rest.is_empty()
             && matches!(
                 command.as_str(),
-                "commands" | "publish-dry-run" | "publish-precheck"
+                "commands" | "publish-dry-run" | "publish-precheck" | "version"
             )
         {
             return Self::UnexpectedArgs {
@@ -629,6 +629,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "fix-pr",
         "install-hooks",
         "commands",
+        "version",
         "pr-summary",
         "proof route [--base <rev>] [--head <rev>]",
         "proof preflight [--base <rev>] [--head <rev>]",
@@ -946,6 +947,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Writes this command mutability catalog.",
+        ),
+        command_entry(
+            "version",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Prints the workspace release version carried by the root Cargo manifest.",
         ),
         command_entry(
             "pr-summary",
@@ -3338,7 +3347,7 @@ mod tests {
 
     #[test]
     fn no_arg_commands_do_not_ignore_trailing_input() {
-        for command in ["commands", "publish-dry-run", "publish-precheck"] {
+        for command in ["commands", "publish-dry-run", "publish-precheck", "version"] {
             assert_eq!(
                 parse_argv(&[command, "junk"]),
                 XtaskCommand::UnexpectedArgs {
