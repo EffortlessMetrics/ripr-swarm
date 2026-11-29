@@ -710,6 +710,14 @@ fn spot_check_repo(
         .get("cargo_mutants_version")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let records = classify_complete_records(
+        &calibration,
+        &exposure_json,
+        &mutant_genres(&mutant_records),
+        &mutant_records,
+    )
+    .map_err(|err| format!("`{name}`: {err}"))?;
+
     let diff_mode = if options.rust_diff_mode {
         let read_source = |path: &str| {
             let relative = synthetic_diff::checkout_relative(path)?;
@@ -740,15 +748,6 @@ fn spot_check_repo(
     } else {
         None
     };
-
-    let records = classify_records(
-        &calibration,
-        &exposure_json,
-        &mutant_genres(&mutant_records),
-    )
-    .map_err(|err| format!("`{name}`: {err}"))?;
-    require_mutant_population_complete(&records, &mutant_records)
-        .map_err(|err| format!("`{name}`: {err}"))?;
 
     let span_join = RepoRun {
         name: name.to_string(),
@@ -1122,6 +1121,21 @@ fn mutant_set_sha256(mutants: &Value) -> Result<String, String> {
         digest.update(b"\n");
     }
     Ok(format!("{:x}", digest.finalize()))
+}
+
+/// The production admission path: classify a calibration document only after
+/// it accounts for the independent cargo-mutants population. Keeping the two
+/// checks in one callee lets tests exercise the same gate `spot_check_repo`
+/// uses instead of a helper the caller can omit.
+fn classify_complete_records(
+    calibration: &Value,
+    exposure: &Value,
+    genres: &BTreeMap<String, String>,
+    mutants: &Value,
+) -> Result<Vec<Record>, String> {
+    let records = classify_records(calibration, exposure, genres)?;
+    require_mutant_population_complete(&records, mutants)?;
+    Ok(records)
 }
 
 /// Refuse to score a population whose calibration rows no longer cover the
@@ -3641,6 +3655,63 @@ mod tests {
                 && substituted.contains("unexpected: src/a.rs:9:5: replace * with / in h ×1")
                 && substituted.contains("partial or substituted join"),
             "{substituted}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn production_record_admission_rejects_an_incomplete_mutants_json_population()
+    -> Result<(), String> {
+        let mutant = "src/a.rs:3:9: replace > with < in f";
+        let calibration = calibration_v2(
+            json!([
+                {"join_method": "seam_id",
+                 "static": {"seam_id": "s1", "seam_kind": "predicate_boundary", "seam_grip_class": "strongly_gripped", "file": "src/a.rs", "line": 3},
+                 "runtime": {"mutant_id": mutant, "runtime_outcome": "caught"}}
+            ]),
+            json!([]),
+            json!([]),
+            json!([]),
+        );
+        let exposure = json!({"seams": [{"seam_id": "s1", "expression": "i > 0"}]});
+        let genres = BTreeMap::from([(mutant.to_string(), "BinaryOperator".to_string())]);
+        let population = |names: &[&str]| {
+            Value::Array(
+                names
+                    .iter()
+                    .map(|name| json!({"name": name, "genre": "BinaryOperator"}))
+                    .collect(),
+            )
+        };
+
+        let records =
+            classify_complete_records(&calibration, &exposure, &genres, &population(&[mutant]))?;
+        assert_eq!(records.len(), 1);
+
+        let omitted = classify_complete_records(
+            &calibration,
+            &exposure,
+            &genres,
+            &population(&[mutant, "src/a.rs:5:5: replace + with - in g"]),
+        )
+        .expect_err("the production admission path must reject an omitted runtime record");
+        assert!(
+            omitted.contains("classified 1 runtime records")
+                && omitted.contains("carries 2 mutant entries"),
+            "{omitted}"
+        );
+
+        let duplicate = classify_complete_records(
+            &calibration,
+            &exposure,
+            &genres,
+            &population(&[mutant, mutant]),
+        )
+        .expect_err("the production admission path must reject a duplicate merged by calibration");
+        assert!(
+            duplicate.contains("classified 1 runtime records")
+                && duplicate.contains("carries 2 mutant entries"),
+            "{duplicate}"
         );
         Ok(())
     }
