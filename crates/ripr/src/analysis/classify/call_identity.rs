@@ -3685,13 +3685,14 @@ fn use_item_first_segment(masked: &str, at: usize) -> Option<&str> {
             !ident_char_before(before, *start)
                 && before[start + 3..].starts_with(char::is_whitespace)
         })?;
-    // The keyword opens a statement, and only path text lies between it and
-    // the offset, so the offset is inside this item and not a later one.
+    // The keyword opens a statement (after an attribute's `]` too), and
+    // only path text lies between it and the offset, so the offset is
+    // inside this item and not a later one.
     let opens_statement = before[..keyword]
         .trim_end()
         .chars()
         .next_back()
-        .is_none_or(|c| matches!(c, ';' | '{' | '}'));
+        .is_none_or(|c| matches!(c, ';' | '{' | '}' | ']'));
     let path = before[keyword + 3..].trim_start();
     let path_text_only = path.chars().all(|c| {
         c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | ':' | '{' | '}' | ',' | '*')

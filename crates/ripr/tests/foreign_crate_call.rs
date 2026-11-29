@@ -151,6 +151,13 @@ fn a_call_through_another_crate_is_not_a_call_of_the_workspace_function() -> Res
             ),
         ),
         (
+            "an attributed import from a registry dependency inside the body",
+            app_test(
+                "",
+                "    #[cfg(test)]\n    use pricing::discount;\n    assert!(discount(5) > 0);\n",
+            ),
+        ),
+        (
             "a grouped import from a registry dependency inside the body",
             app_test(
                 "",
@@ -353,6 +360,10 @@ fn a_body_use_that_may_bind_the_function_keeps_its_relation() -> Result<(), Stri
         (
             "the function renamed by a body import",
             "    use wscore::discount as cut;\n    assert_eq!(cut(1), 3);\n    assert!(pricing::discount(5) > 0);\n",
+        ),
+        (
+            "the function renamed by an attributed body import",
+            "    #[cfg(test)]\n    use wscore::discount as cut;\n    assert_eq!(cut(1), 3);\n    assert!(pricing::discount(5) > 0);\n",
         ),
         (
             "the function imported in a nested block",

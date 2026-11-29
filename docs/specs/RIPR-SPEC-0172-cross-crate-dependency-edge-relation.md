@@ -612,8 +612,8 @@ when:
   inside the body whose path does not start at another crate
   (`use wscore::discount as cut;`, a leading `::`, a brace-first list). A
   body `use` whose first segment names another crate
-  (`use pricing::discount;`, `use pricing::{discount, tax};`) is not such a
-  mention;
+  (`use pricing::discount;`, `use pricing::{discount, tax};`, with or
+  without attributes before it) is not such a mention;
 - the segment is bound by a local item, a child module, a pattern, a nested
   block, a renamed or unreadable import (an `extern crate` item included), or
   may be bound by a glob other than an inline module's `use super::*;`. A
