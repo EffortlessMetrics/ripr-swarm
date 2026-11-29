@@ -75,7 +75,47 @@ every ambiguity:
 
 - Missing file, JSONC parse error, or a config chain that sets neither `compilerOptions.baseUrl` nor `compilerOptions.paths` â†’ `None`.
 - `references` present fails closed. `extends` chains are followed up to 8 hops when every target is a relative (`./`, `../`) path naming a regular, non-symlinked file inside the workspace root (#11204): bases merge first, a declared `paths` object replaces the inherited one whole (as `tsc` treats it, even when empty), and `baseUrl` is the nearest declaration, anchored at the directory of the config that declares it (as `tsc` resolves an inherited `baseUrl`). `paths` templates resolve against that anchored `baseUrl`. A `baseUrl` with `..` segments is accepted when its anchored location stays inside the workspace; one that escapes it or is absolute keeps the named limitation. A target without a `.json` suffix tries `<target>.json` first, as `tsc` does. An explicit `null` `baseUrl` or `paths` clears the inherited value. Package-name bases, bases outside the root or reached through a symlinked file or directory, cycles (at any depth), over-deep chains, and missing or invalid targets fail closed, except that an unfollowable base (never a cycle) is ignored when the extending config itself declares a non-null `baseUrl` and `paths`, because nothing it could inherit changes alias resolution.
-- Empty or multi-entry `paths` value array, or a template with more than one
+- A `paths` value array is `tsc`'s fallback list and is walked in order: the
+  first template whose candidate is exactly one workspace file wins. A later
+  template is reached only when every earlier candidate is provably absent:
+  its directory holds no entry named `<stem>` or `<stem>.<anything>`, where
+  `<stem>` is the candidate's last segment up to its first `.`, compared
+  without regard to case. That rules out a declaration file (`owner.d.ts`,
+  `style.d.css.ts`), any other extension `tsc` may load, a directory it would
+  search for an index or `package.json`, and a differently-cased file a
+  case-insensitive host would open. A candidate counts as a workspace file
+  only when a directory listing shows every component in exactly the spelling
+  the import produces, and a missing directory counts as absent only when no
+  component on the way exists in another letter case. The answer is then the
+  same on a case-sensitive and a case-insensitive checkout (#16385). An earlier
+  candidate that is ambiguous, unsafe (`..`/absolute), multi-`*`, non-relative
+  without a `baseUrl`, or present in a form this reader does not model ends
+  the walk unresolved.
+- A candidate listed only in another letter case is a file a case-insensitive
+  host opens, so it keeps its target unresolved; it is never skipped in favour
+  of a lower-priority extension or a later template. A directory that exists
+  only in another letter case proves nothing about its contents.
+- A template written with an extension names a file and tries only the
+  extensions `tsc` substitutes for it: `.js` tries `.ts`, `.tsx`, `.js`, `.jsx`;
+  `.jsx` tries `.tsx`, `.jsx`; `.mjs` tries `.mts`, `.mjs`; `.cjs` tries `.cts`,
+  `.cjs`; a TypeScript extension tries itself. `generated/*.mjs` beside
+  `generated/owner.ts` does not resolve, and the same-stem file still ends a
+  fallback walk.
+- Under `node16`/`nodenext` (or an unrecognized or unfollowed module
+  resolution) an ES-module importer does not extension-search an extensionless
+  substitution and a CommonJS importer does. The importer's format is not
+  modeled, so an extensionless match that has a later template ends the walk
+  unresolved. The last template, and any template written with an extension,
+  resolve as before.
+- `\` in a substituted target is a separator, as in `tsc`.
+- The directory listings a fallback walk reads join the alias cache digest:
+  for each template that has a later one, the tree under the part before its
+  `*`, or its own directory and the directory it may name. A generated or
+  declaration file appearing at an earlier target therefore invalidates facts
+  a long-lived process holds in memory although no indexed source changed.
+  (The persisted store never holds a file with an `export ... from`.) Past 50,000 listed entries the
+  listings are not fingerprinted and every fallback list stays unresolved.
+- Empty `paths` value array, an unresolved fallback walk, or a template with more than one
   `*` â†’ retain the literal/single-wildcard key as an unresolved blocker. A
   broader alias must not take over the blocked key's imports.
 
@@ -103,9 +143,10 @@ relative path ONLY when ALL of:
 1. Specifier is non-relative (does not start with `./` or `../`).
 2. An exact key matches, or there is a unique matching single-`*` key with
    the longest prefix before `*`. Exact keys take priority over all globs.
-3. The matched value array has exactly one entry.
-4. The value template has at most one `*`.
-5. After substituting the captured `*`, the candidate path resolves to
+3. Walking the matched value array in order, every template before the
+   winning one names a location where provably nothing exists.
+4. The winning template has at most one `*`.
+5. After substituting the captured `*`, its candidate path resolves to
    EXACTLY ONE existing workspace file (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs`).
    Zero or >1 matches â†’ `None`. Ambiguity is never broken by suffix
    preference: two existing candidates for one alias (`src/owner.mts` and
@@ -215,12 +256,12 @@ in `finding.evidence`.
 ### AC-3 (AMBIGUOUS FAIL-CLOSED, flag ON)
 
 Given:
-- `tsconfig.json` with `paths={"@/*":["src/*","lib/*"]}` (multi-entry value).
-- `src/owner.ts` exists.
+- `tsconfig.json` with `paths={"@/*":["gen/*","src/*"]}` (fallback list).
+- `gen/owner/` exists as a directory (`tsc` may resolve an index there) and `src/owner.ts` exists.
 - Test imports owner from `@/owner`.
 - `resolve_tsconfig_paths = true`.
 
-Then: alias map retains the multi-entry key as a blocker â†’ resolution returns `None` â†’
+Then: the fallback walk stops at the first target it cannot rule out; the key stays a blocker â†’ resolution returns `None` â†’
 `finding.class == NoStaticPath`, AND
 `typescript_limitation: typescript_path_alias_unresolved` IS emitted.
 
@@ -275,9 +316,16 @@ alias_map is Some:
   otherwise matching glob keys      â†’  select unique longest prefix
   longest-prefix tie / no match      â†’  None
 selected key:
-  unsupported template              â†’  None (no broader-key fallback)
-  supported template                â†’  expand, then unique_file_for
-unique_file_for:
+  empty template list               â†’  None (no broader-key fallback)
+  each template in order:
+    unsupported template            â†’  None (no later template)
+    unique_file_for finds 1 file    â†’  Some, unless extensionless with a
+                                       later template under node16/nodenext
+    no later template               â†’  None
+    candidate not provably absent   â†’  None (the walk stops here)
+    provably absent                 â†’  next template
+unique_file_for (names read from the directory listing):
+  candidate listed in another case   â†’  None
   0 files found                      â†’  None
   1 file found                       â†’  Some(workspace-relative path)
   2+ files found                     â†’  None (ambiguous, fail-closed)
@@ -365,7 +413,7 @@ Unit tests in `crates/ripr/src/analysis/language/typescript/tests.rs`:
    no_static_path`, `typescript_path_alias_unresolved` present in evidence.
 
 3. `tsconfig_alias_resolution_multi_entry_value_fails_closed` â€” AMBIGUOUS
-   FAIL-CLOSED (AC-3): multi-entry value array, flag ON â†’ alias blocked
+   FAIL-CLOSED (AC-3): fallback list whose first target cannot be ruled out, flag ON â†’ alias blocked
    without falling back to a broader key â†’ `class: no_static_path`, disclosure present.
 
 4. `tsconfig_alias_non_owner_import_emits_no_limitation` â€” NON-MATCH
