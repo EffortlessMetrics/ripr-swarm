@@ -83,3 +83,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_binding_status_wrong_owner_observer (8)
+
+Reason:
+RIPR-SPEC-0108: #12010 re-bless after merging main; removed-code findings now name their old line (#15335)
+
+Command:
+`cargo xtask goldens bless rust_binding_status_wrong_owner_observer --reason "..."`
+
+Updated:
+- `expected/check.json`
