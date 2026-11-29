@@ -7611,6 +7611,22 @@ fn holding_after(
             continue;
         }
         let in_scope = visible_at(rest, at);
+        let before = before.trim_end();
+        let tail = &rest[at..];
+        // A declaration (`let p = ..`, also inside a block that has since
+        // closed) binds a new name; it never writes the one being followed.
+        if before.ends_with("let") && !before[..before.len() - 3].ends_with(is_ident_char)
+            || before
+                .strip_suffix("mut")
+                .is_some_and(|head| head.trim_end().ends_with("let"))
+        {
+            if in_scope {
+                holding = head_level_value(tail).map_or(Holding::Unknown, |value| {
+                    value_holding(&value[..statement_semicolon(value)], &derived)
+                });
+            }
+            continue;
+        }
         if let Some(value) = whole_value_assignment(after) {
             let value = &value[..statement_semicolon(value)];
             holding = if in_scope {
@@ -7620,7 +7636,6 @@ fn holding_after(
             };
             continue;
         }
-        let before = before.trim_end();
         if let Some(loan) = before.strip_suffix("mut")
             && loan.trim_end().ends_with('&')
         {
@@ -7635,68 +7650,131 @@ fn holding_after(
             };
             continue;
         }
-        let head_start = before.rfind([';', '{', '}']).map_or(0, |index| index + 1);
-        let head = before[head_start..].trim_start();
-        // `head` is trimmed, so `for p` leaves the bare keyword `for`.
-        let pattern_head = |keyword: &str| {
-            head.strip_prefix(keyword)
-                .is_some_and(|tail| !tail.starts_with(is_ident_char))
-                && !head.contains('=')
-                && !head.contains(" in ")
-        };
-        let tail = &rest[at..];
-        let after_head = head
-            .find("if let ")
-            .or_else(|| head.find("while let "))
-            .map(|index| &head[index..]);
-        if pattern_head("for") || after_head.is_some_and(|head| !head.contains('=')) {
-            if body_still_open(tail) {
-                let source = if pattern_head("for") {
-                    tail.split_once(" in ").map(|(_, source)| source)
-                } else {
-                    head_level_value(tail)
-                };
-                holding = source.map_or(Holding::Unknown, |source| {
-                    value_holding(&source[..body_open(source)], &derived)
-                });
+        match binder_kind(before) {
+            Some(Binder::For) => {
+                let source = tail
+                    .find(" in ")
+                    .map(|index| index + " in ".len())
+                    .unwrap_or(tail.len());
+                let open = source + body_open(&tail[source..]);
+                if block_still_open(tail, open) {
+                    holding = value_holding(&tail[source..open], &derived);
+                }
             }
-            continue;
-        }
-        if pattern_head("fn") {
-            if body_still_open(tail) {
-                holding = Holding::Unknown;
+            Some(Binder::IfLet) => {
+                let source =
+                    head_level_value(tail).map_or(tail.len(), |value| tail.len() - value.len());
+                let open = source + body_open(&tail[source..]);
+                if block_still_open(tail, open) {
+                    holding = value_holding(&tail[source..open], &derived);
+                }
             }
-            continue;
-        }
-        if head.replace("||", "").matches('|').count() % 2 == 1 {
-            if closure_still_open(tail) {
-                holding = Holding::Unknown;
+            Some(Binder::Fn) => {
+                if block_still_open(tail, body_open(tail)) {
+                    holding = Holding::Unknown;
+                }
             }
-            continue;
-        }
-        if !in_scope {
-            continue;
-        }
-        if pattern_head("let") {
-            holding = head_level_value(tail).map_or(Holding::Unknown, |value| {
-                value_holding(&value[..statement_semicolon(value)], &derived)
-            });
-            continue;
-        }
-        let arm_pattern = tail
-            .split([';', '{', '}'])
-            .next()
-            .is_some_and(|pattern| pattern.contains("=>"));
-        if arm_pattern {
-            holding = before
-                .rfind("match ")
-                .map(|index| &before[index + "match ".len()..])
-                .map_or(Holding::Unknown, |scrutinee| {
-                    value_holding(&scrutinee[..body_open(scrutinee)], &derived)
-                });
+            Some(Binder::Closure) => {
+                if closure_still_open(tail) {
+                    holding = Holding::Unknown;
+                }
+            }
+            Some(Binder::Let) => {
+                if in_scope {
+                    holding = head_level_value(tail).map_or(Holding::Unknown, |value| {
+                        value_holding(&value[..statement_semicolon(value)], &derived)
+                    });
+                }
+            }
+            None => {
+                let arm_pattern = tail
+                    .split([';', '{', '}'])
+                    .next()
+                    .is_some_and(|pattern| pattern.contains("=>"));
+                if arm_pattern && in_scope {
+                    holding = before
+                        .rfind("match ")
+                        .map(|index| &before[index + "match ".len()..])
+                        .map_or(Holding::Unknown, |scrutinee| {
+                            value_holding(&scrutinee[..body_open(scrutinee)], &derived)
+                        });
+                }
+            }
         }
     }
     holding
+}
+
+/// Which pattern a receiver mention sits in, read from the text before it.
+#[derive(Clone, Copy)]
+enum Binder {
+    For,
+    IfLet,
+    Let,
+    Fn,
+    Closure,
+}
+
+/// The binder whose pattern `before` (trimmed, ending just before the
+/// mention) is still in: each statement head from the nearest `;`, `{` or
+/// `}` back to the first `;` or `}` is tried, so a record pattern's own
+/// braces (`for Wrap { point: p } in ..`) do not hide its keyword.
+fn binder_kind(before: &str) -> Option<Binder> {
+    let keyword = |head: &str, keyword: &str| {
+        head.strip_prefix(keyword)
+            .is_some_and(|tail| !tail.starts_with(is_ident_char))
+            && !head.contains('=')
+            && !head.contains(" in ")
+    };
+    let mut end = before.len();
+    loop {
+        let start = before[..end].rfind([';', '{', '}']);
+        let head = before[start.map_or(0, |index| index + 1)..].trim_start();
+        if keyword(head, "for") {
+            return Some(Binder::For);
+        }
+        if ["if let ", "while let "]
+            .iter()
+            .any(|form| head.find(form).is_some_and(|at| !head[at..].contains('=')))
+        {
+            return Some(Binder::IfLet);
+        }
+        if keyword(head, "let") {
+            return Some(Binder::Let);
+        }
+        if keyword(head, "fn") {
+            return Some(Binder::Fn);
+        }
+        if head.replace("||", "").matches('|').count() % 2 == 1 {
+            return Some(Binder::Closure);
+        }
+        match start {
+            Some(index) if before.as_bytes()[index] == b'{' => end = index,
+            _ => return None,
+        }
+    }
+}
+
+/// Whether the block whose `{` sits at `open` in `text` is still open at
+/// the end of `text`.
+fn block_still_open(text: &str, open: usize) -> bool {
+    if !text[open..].starts_with('{') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for ch in text[open..].chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The text after the pattern's `=` (not `==` or `=>`) in `text`, a
@@ -7795,25 +7873,6 @@ fn whole_value_assignment(after: &str) -> Option<&str> {
         _ => operator.len() == 1 && !matches!(operator, "<" | ">"),
     };
     plain_or_compound.then_some(value)
-}
-
-/// Whether a block that opens in `text` is still open at its end, without
-/// first closing the block `text` starts in.
-fn body_still_open(text: &str) -> bool {
-    let mut depth = 0isize;
-    for ch in text.chars() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth < 0 {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    depth > 0
 }
 
 /// Names bound in `body` from the receiver or another owner call, directly
@@ -12535,6 +12594,8 @@ mod tests {
             "let mut q = bundle(3);\n q += Quote::default();\n assert_eq!(q.total, 0);",
             "let mut q = bundle(3);\n let _ = std::mem::replace(&mut q, Quote::default());\n assert_eq!(q.total, 0);",
             "let mut q = bundle(3);\n std::mem::swap(&mut  q, &mut other);\n assert_eq!(q.total, 0);",
+            // A record pattern's braces do not hide its `for`.
+            "let q = bundle(3);\n for Wrap { inner: q } in [Wrap { inner: Quote::default() }] {\n assert_eq!(q.total, 0);",
         ];
         for body in withheld {
             let assertion = body.rsplit('\n').next().unwrap_or_default().trim();
@@ -12584,6 +12645,12 @@ mod tests {
             "let q = bundle(3);\n let same = q == other || q <= other;\n assert_eq!(q.total, 45);",
             "let mut q = bundle(3);\n q = bundle(4);\n assert_eq!(q.total, 45);",
             "let q = bundle(3);\n let r = Wrap { q: 1 };\n assert_eq!(q.total, 45);",
+            // A declaration in a closed block binds a new name, and a
+            // binder's body that closed leaves the owner's value even when a
+            // later block opens or the read sits in the `else` branch.
+            "let q = bundle(3);\n { let q = 0; drop(q); }\n assert_eq!(q.total, 45);",
+            "let q = bundle(3);\n for q in [0] { drop(q); } {\n assert_eq!(q.total, 45);",
+            "let q = bundle(3);\n if let Some(q) = Some(Quote::default()) { drop(q); } else {\n assert_eq!(q.total, 45);",
         ];
         for body in credited {
             let assertion = body.rsplit('\n').next().unwrap_or_default().trim();

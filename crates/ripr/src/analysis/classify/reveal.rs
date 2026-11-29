@@ -3248,7 +3248,10 @@ fn analyze_related_assertions(
             if !foreign_field_reads.is_empty() {
                 let narrowed_tokens: Vec<String> = probe_tokens
                     .iter()
-                    .filter(|token| !foreign_field_reads.contains(token))
+                    // Keep the builder-override narrowing above.
+                    .filter(|token| {
+                        !foreign_field_reads.contains(token) && !overridden.contains(token)
+                    })
                     .cloned()
                     .collect();
                 let narrowed = RevealMatchContext {
