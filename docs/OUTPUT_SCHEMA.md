@@ -19634,8 +19634,9 @@ Field contract:
 - `actionable_seams_total_is_lower_bound` — complete summaries only. `true`
   when a seam limit cut the classified seams before ranking, so
   `actionable_seams_total` counts only the kept seams and seams past the cut
-  may hold more, or when `declined_rust_files` is present (#9308); `false` when
-  no limit applied and the total is exact. The
+  may hold more, when `declined_rust_files` is present (#9308), or when
+  `analysis_completeness` reports incomplete scope/package attribution (#16556);
+  `false` when no such limit applied and the total is exact. The
   Markdown summary says "at least N" in the same case.
 - `seam_limit` — complete summaries only. `null` when no limit applied;
   otherwise `{"analyzed": <kept>, "total": <available>, "source":

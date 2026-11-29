@@ -190,7 +190,9 @@ pub(crate) fn render_pilot_summary_json(
     // total above covers only the kept seams and is a lower bound.
     out.push_str(&format!(
         "  \"actionable_seams_total_is_lower_bound\": {},\n",
-        context.seam_limit.is_some() || !declined_rust_files(context).is_empty()
+        context.seam_limit.is_some()
+            || !declined_rust_files(context).is_empty()
+            || context.scope_attribution.is_some()
     ));
     match context.seam_limit {
         Some(limit) => out.push_str(&format!(
@@ -866,7 +868,9 @@ fn render_pilot_summary_md_with_target(
             return out;
         }
         (None, None) if context.scope_attribution.is_some() => {
-            let limit = context.scope_attribution.expect("checked above");
+            let Some(limit) = context.scope_attribution else {
+                return out;
+            };
             out.push_str(
                 "Analysis of the selected root is incomplete, so the snapshot/outcome loop is withheld. To analyze the verified package root, run:\n\n",
             );
@@ -1391,6 +1395,13 @@ fn render_pilot_terminal_unescaped(
     if top.is_empty() && withheld > 0 {
         out.push_str(&withheld_only_next(context.seam_limit));
         out.push('\n');
+        return out;
+    }
+    if let Some(limit) = context.scope_attribution {
+        out.push_str(&format!(
+            "Analysis of the selected root is incomplete, so the snapshot/outcome loop is withheld. Correct root recovery: {}\n",
+            scope_attribution_recovery_command(limit)
+        ));
         return out;
     }
     if let Some(entry) = top.first().filter(|_| no_repair_target) {
