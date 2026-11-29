@@ -3089,6 +3089,7 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         }
     }
 
+    #[cfg(any(unix, windows))]
     fn successful_exit_status() -> std::process::ExitStatus {
         #[cfg(unix)]
         {
@@ -3102,12 +3103,14 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         }
     }
 
+    #[cfg(any(unix, windows))]
     struct ScriptedRunningThenExitedChild {
         running_polls: usize,
         exit_status: std::process::ExitStatus,
         terminate_calls: usize,
     }
 
+    #[cfg(any(unix, windows))]
     impl ScriptedRunningThenExitedChild {
         fn running_for(running_polls: usize) -> Self {
             Self {
@@ -3118,6 +3121,7 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
         }
     }
 
+    #[cfg(any(unix, windows))]
     impl PollChild for ScriptedRunningThenExitedChild {
         fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
             if self.running_polls == 0 {
@@ -3139,6 +3143,7 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
     /// 4, 8 ms schedule. Restoring the pre-#5348 fixed 50 ms wait records
     /// 50 ms for the first request and fails this test without any wall-clock
     /// bound.
+    #[cfg(any(unix, windows))]
     #[test]
     fn poll_child_requests_exponential_backoff_for_a_scripted_fast_exit() -> Result<(), String> {
         let mut child = ScriptedRunningThenExitedChild::running_for(4);
