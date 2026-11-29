@@ -387,6 +387,25 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::WorkAdapterCheck(args) => {
             super::work_adapter_identity::work_adapter_check_command(&args)
         }
+        XtaskCommand::Version => {
+            println!(
+                "xtask {}",
+                crate::policy::workspace_package_version(include_str!("../../Cargo.toml"))?
+            );
+            Ok(())
+        }
+        XtaskCommand::InvalidArgs { command, args } => {
+            if matches!(command.as_str(), "--help" | "--version") {
+                Err(format!(
+                    "usage: cargo xtask {command} (this route accepts no other arguments)"
+                ))
+            } else {
+                Err(format!(
+                    "unknown {command} argument `{}`; run `cargo xtask help {command}`",
+                    args.join(" ")
+                ))
+            }
+        }
         XtaskCommand::Help(args) => print_help_route(&args),
         XtaskCommand::Unknown(command) if matches!(command.as_str(), "--help" | "-h") => {
             front_door::print()

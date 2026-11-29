@@ -220,6 +220,8 @@ pub(crate) enum XtaskCommand {
     Package,
     PublishDryRun,
     PublishPrecheck,
+    Version,
+    InvalidArgs { command: String, args: Vec<String> },
     Help(Vec<String>),
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
@@ -239,17 +241,52 @@ pub(crate) enum XtaskCommand {
 }
 
 impl XtaskCommand {
+    fn no_args(command_name: &str, rest: Vec<String>, command: Self) -> Self {
+        if rest.is_empty() {
+            command
+        } else {
+            Self::InvalidArgs {
+                command: command_name.to_string(),
+                args: rest,
+            }
+        }
+    }
+
     pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Self {
         let mut args = args.into_iter();
         let Some(command) = args.next() else {
             return Self::Help(Vec::new());
         };
         let rest: Vec<String> = args.collect();
+        if matches!(command.as_str(), "--help" | "-h") {
+            return Self::no_args("--help", rest, Self::Help(Vec::new()));
+        }
+        if matches!(command.as_str(), "--version" | "-V" | "version") {
+            return Self::no_args("--version", rest, Self::Version);
+        }
+        let option_end = rest
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(rest.len());
+        let option_args = &rest[..option_end];
+        if option_args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+        {
+            return Self::Help(vec![command]);
+        }
+        if option_args
+            .last()
+            .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-V"))
+            && !command_accepts_version_option(&command)
+        {
+            return Self::Help(vec![command]);
+        }
         match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
             "install-hooks" => Self::InstallHooks(rest),
-            "commands" => Self::Commands,
+            "commands" => Self::no_args("commands", rest, Self::Commands),
             "pr-summary" => Self::PrSummary,
             "proof" => Self::Proof(rest),
             "pr-ready" => Self::PrReady(rest),
@@ -476,8 +513,8 @@ impl XtaskCommand {
             "vscode-test" => Self::VscodeTest,
             "vscode-test-e2e" => Self::VscodeTestE2e,
             "package" => Self::Package,
-            "publish-dry-run" => Self::PublishDryRun,
-            "publish-precheck" => Self::PublishPrecheck,
+            "publish-dry-run" => Self::no_args("publish-dry-run", rest, Self::PublishDryRun),
+            "publish-precheck" => Self::no_args("publish-precheck", rest, Self::PublishPrecheck),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -562,6 +599,13 @@ impl XtaskCommand {
             other => Self::Unknown(other.to_string()),
         }
     }
+}
+
+fn command_accepts_version_option(command: &str) -> bool {
+    known_commands().into_iter().any(|entry| {
+        known_command_root(entry) == command
+            && entry.split_whitespace().any(|token| token == "--version")
+    })
 }
 
 pub(crate) fn print_help(args: &[String]) -> Result<(), String> {
@@ -3242,7 +3286,123 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{XtaskCommand, command_catalog, help_message, levenshtein};
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    #[test]
+    fn top_level_version_flags_parse_as_version_without_extra_args() {
+        for flag in ["--version", "-V", "version"] {
+            assert_eq!(XtaskCommand::parse(strings(&[flag])), XtaskCommand::Version);
+            assert_eq!(
+                XtaskCommand::parse(strings(&[flag, "unexpected"])),
+                XtaskCommand::InvalidArgs {
+                    command: "--version".to_string(),
+                    args: strings(&["unexpected"]),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn command_help_flags_route_to_help_before_command_dispatch() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(
+                XtaskCommand::parse(strings(&["release-github-transaction-plan", flag])),
+                XtaskCommand::Help(strings(&["release-github-transaction-plan"]))
+            );
+            assert_eq!(
+                XtaskCommand::parse(strings(&["publish-dry-run", flag])),
+                XtaskCommand::Help(strings(&["publish-dry-run"]))
+            );
+        }
+        assert_eq!(
+            XtaskCommand::parse(strings(&[
+                "release-github-transaction-plan",
+                "--request",
+                "request.json",
+                "--help",
+            ])),
+            XtaskCommand::Help(strings(&["release-github-transaction-plan"]))
+        );
+    }
+
+    #[test]
+    fn trailing_version_on_a_command_without_a_version_option_routes_to_help() {
+        for flag in ["--version", "-V"] {
+            assert_eq!(
+                XtaskCommand::parse(strings(&["doctor", flag])),
+                XtaskCommand::Help(strings(&["doctor"]))
+            );
+        }
+    }
+
+    #[test]
+    fn meta_flags_after_the_argument_separator_stay_command_arguments() {
+        assert_eq!(
+            XtaskCommand::parse(strings(&["proof", "--", "--help", "--version"])),
+            XtaskCommand::Proof(strings(&["--", "--help", "--version"]))
+        );
+    }
+
+    #[test]
+    fn declared_command_version_options_remain_command_arguments() {
+        for (command, expected) in [
+            ("back-sync", XtaskCommand::BackSync(strings(&["--version"]))),
+            (
+                "release-readiness",
+                XtaskCommand::ReleaseReadiness(strings(&["--version"])),
+            ),
+            (
+                "release-negative-corpus",
+                XtaskCommand::ReleaseNegativeCorpus(strings(&["--version"])),
+            ),
+            (
+                "release-manifest-proposal",
+                XtaskCommand::ReleaseManifestProposal(strings(&["--version"])),
+            ),
+            (
+                "release-server-archive",
+                XtaskCommand::ReleaseServerArchive(strings(&["--version"])),
+            ),
+            (
+                "release-server-manifest",
+                XtaskCommand::ReleaseServerManifest(strings(&["--version"])),
+            ),
+            (
+                "release-bind-server-descriptor",
+                XtaskCommand::ReleaseBindServerDescriptor(strings(&["--version"])),
+            ),
+            (
+                "release-upload-assets",
+                XtaskCommand::ReleaseUploadAssets(strings(&["--version"])),
+            ),
+            (
+                "source-promotion",
+                XtaskCommand::SourcePromotion(strings(&["--version"])),
+            ),
+        ] {
+            assert_eq!(
+                XtaskCommand::parse(strings(&[command, "--version"])),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn no_arg_commands_reject_trailing_input_instead_of_executing() {
+        for command in ["commands", "publish-dry-run", "publish-precheck"] {
+            assert_eq!(
+                XtaskCommand::parse(strings(&[command, "--definitely-invalid"])),
+                XtaskCommand::InvalidArgs {
+                    command: command.to_string(),
+                    args: strings(&["--definitely-invalid"]),
+                }
+            );
+        }
+    }
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {

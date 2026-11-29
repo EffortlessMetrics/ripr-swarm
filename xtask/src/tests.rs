@@ -37247,6 +37247,59 @@ fn ripr_swarm_plan_blocks_public_projection_excluded_packets() -> Result<(), Str
 }
 
 #[test]
+fn release_no_arg_help_and_invalid_input_do_not_touch_publish_state() -> Result<(), String> {
+    with_temp_cwd("xtask-release-help-no-side-effect", |root| {
+        let package_dir = root.join("target/package");
+        std::fs::create_dir_all(&package_dir).map_err(|error| error.to_string())?;
+        let receipt = package_dir.join("publish-receipt.json");
+        let receipt_bytes = b"{\"version\":\"0.11.0\",\"retained\":true}\n";
+        std::fs::write(&receipt, receipt_bytes).map_err(|error| error.to_string())?;
+
+        for (command_name, flag) in [
+            ("publish-dry-run", "--help"),
+            ("publish-dry-run", "-h"),
+            ("publish-precheck", "--help"),
+        ] {
+            let command = XtaskCommand::parse([command_name.to_string(), flag.to_string()]);
+            dispatch::execute(command)?;
+            assert_eq!(
+                std::fs::read(&receipt).map_err(|error| error.to_string())?,
+                receipt_bytes,
+                "{command_name} {flag} changed the publish receipt"
+            );
+        }
+
+        for command_name in ["publish-dry-run", "publish-precheck", "commands"] {
+            let invalid =
+                XtaskCommand::parse([command_name.to_string(), "--definitely-invalid".to_string()]);
+            let error = dispatch::execute(invalid)
+                .err()
+                .ok_or_else(|| format!("{command_name} accepted trailing input"))?;
+            assert!(
+                error.contains(&format!("unknown {command_name} argument")),
+                "unexpected error for {command_name}: {error}"
+            );
+            assert_eq!(
+                std::fs::read(&receipt).map_err(|error| error.to_string())?,
+                receipt_bytes,
+                "{command_name} invalid input changed the publish receipt"
+            );
+        }
+
+        let target_entries = std::fs::read_dir(root.join("target"))
+            .map_err(|error| error.to_string())?
+            .map(|entry| {
+                entry
+                    .map_err(|error| error.to_string())
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(target_entries, vec!["package".to_string()]);
+        Ok(())
+    })
+}
+
+#[test]
 fn ripr_swarm_command_parses_plan_args() {
     let command = XtaskCommand::parse([
         "ripr-swarm".to_string(),
