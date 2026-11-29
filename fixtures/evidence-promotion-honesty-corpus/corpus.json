@@ -23692,6 +23692,30 @@
           "class": "weakly_exposed"
         }
       ]
+    },
+    {
+      "id": "rust_return_value_inline_tail_if_arm_operator_branch_not_driven",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_return_value_inline_tail_if_arm_operator_branch_not_driven",
+      "vector": "an_operator_test_that_takes_the_unchanged_inline_arm_does_not_promote_the_changed_arm",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
     }
   ]
 }
