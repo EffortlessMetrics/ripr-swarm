@@ -1135,6 +1135,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     };
 
     // Build snapshot satisfying is_consistent().
@@ -18644,6 +18645,7 @@ pub(super) fn sample_finding() -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
