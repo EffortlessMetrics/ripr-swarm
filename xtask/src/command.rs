@@ -606,7 +606,11 @@ const CATALOG_HELP_COMMANDS: &[&str] = &[
 ];
 
 fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String>> {
-    let last = rest.last()?;
+    let option_end = rest
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap_or(rest.len());
+    let last = rest[..option_end].last()?;
     let help = matches!(last.as_str(), "--help" | "-h");
     let long_version = last == "--version";
     let version = long_version || last == "-V";
@@ -624,7 +628,7 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
     }
 
     let mut query = vec![command.to_string()];
-    for argument in &rest[..rest.len() - 1] {
+    for argument in &rest[..option_end - 1] {
         if argument.starts_with('-') {
             break;
         }
@@ -3377,6 +3381,18 @@ mod tests {
         assert_eq!(
             parse_args(&["back-sync", "verify", "-V"]),
             XtaskCommand::Help(vec!["back-sync".to_string(), "verify".to_string()])
+        );
+    }
+
+    #[test]
+    fn informational_tokens_after_the_separator_remain_command_input() {
+        assert_eq!(
+            parse_args(&["proof", "--", "--help"]),
+            XtaskCommand::Proof(vec!["--".to_string(), "--help".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["proof", "--", "--version"]),
+            XtaskCommand::Proof(vec!["--".to_string(), "--version".to_string()])
         );
     }
 
