@@ -1,0 +1,137 @@
+//! Replay fixtures use the verbose JSON receipt. Capture dates belong to the
+//! fixture, since the production stats are merged in encounter order.
+use super::{FileFactCacheStats, FileFactStoreFailure, MAX_STORE_FAILURE_ROWS};
+use serde::Deserialize;
+use std::path::PathBuf;
+
+#[derive(Deserialize)]
+struct Snapshot<'a> {
+    captured_at: &'a str,
+    #[serde(borrow)]
+    receipt: Receipt<'a>,
+}
+
+#[derive(Deserialize)]
+struct Receipt<'a> {
+    hits: usize,
+    misses: usize,
+    corrupt_ignored: usize,
+    stores: usize,
+    store_errors: usize,
+    store_failures_dropped: usize,
+    #[serde(borrow)]
+    store_failures: Vec<Row<'a>>,
+}
+
+#[derive(Deserialize)]
+struct Row<'a> {
+    path: PathBuf,
+    stage: &'a str,
+    error: String,
+}
+
+impl Receipt<'static> {
+    fn into_stats(self) -> FileFactCacheStats {
+        FileFactCacheStats {
+            hits: self.hits,
+            misses: self.misses,
+            corrupt_ignored: self.corrupt_ignored,
+            stores: self.stores,
+            store_errors: self.store_errors,
+            store_failures_dropped: self.store_failures_dropped,
+            store_failures: self
+                .store_failures
+                .into_iter()
+                .map(|row| FileFactStoreFailure {
+                    path: row.path,
+                    stage: row.stage,
+                    error: row.error,
+                })
+                .collect(),
+            ..FileFactCacheStats::zero_work()
+        }
+    }
+}
+
+#[test]
+fn capped_snapshots_keep_the_first_rows_across_equivalent_replays() -> Result<(), serde_json::Error>
+{
+    let snapshots: [Snapshot; 3] =
+        serde_json::from_str(include_str!("testdata/failure_snapshots.json"))?;
+    let [middle, newest, oldest] = &snapshots;
+    assert!(oldest.captured_at < middle.captured_at && middle.captured_at < newest.captured_at);
+    let [middle, newest, oldest] = snapshots.map(|s| s.receipt.into_stats());
+    for stats in [&middle, &newest, &oldest] {
+        assert_eq!(stats.store_failures.len(), MAX_STORE_FAILURE_ROWS);
+        assert!(stats.store_failures_dropped > 0);
+    }
+
+    let mut direct = FileFactCacheStats::zero_work();
+    direct.merge_from(&middle);
+    // Only store_errors can signal work on this snapshot.
+    assert!(direct.did_work());
+    direct.merge_from(&newest);
+    direct.merge_from(&oldest);
+    assert_eq!(direct.store_failures, middle.store_failures);
+    assert_eq!(
+        (
+            direct.hits,
+            direct.misses,
+            direct.corrupt_ignored,
+            direct.stores
+        ),
+        (11, 23, 35, 47)
+    );
+    assert_eq!(direct.store_errors, 105);
+    assert_eq!(direct.store_failures_dropped, 73);
+    assert_eq!(
+        direct.store_failures.len() + direct.store_failures_dropped,
+        direct.store_errors
+    );
+
+    // Parenthesizing the same sequence cannot change the complete result.
+    let mut tail = newest.clone();
+    tail.merge_from(&oldest);
+    let mut regrouped = middle.clone();
+    regrouped.merge_from(&tail);
+    assert_eq!(regrouped, direct);
+
+    // Replay a different prefix: now even the older capture wins every slot.
+    let mut reordered = oldest.clone();
+    reordered.merge_from(&middle);
+    reordered.merge_from(&newest);
+    assert_eq!(reordered.store_failures, oldest.store_failures);
+    assert_ne!(reordered.store_failures, direct.store_failures);
+    Ok(())
+}
+
+#[test]
+fn merging_at_or_below_cap_keeps_every_row_and_carried_drops() {
+    let row = |n| FileFactStoreFailure {
+        path: PathBuf::from(format!("src/{n}.rs")),
+        stage: "write",
+        error: String::from("disk full"),
+    };
+    let mut merged = FileFactCacheStats::zero_work();
+    assert!(!merged.did_work());
+    for n in 0..MAX_STORE_FAILURE_ROWS {
+        merged.merge_from(&FileFactCacheStats {
+            store_errors: 1,
+            store_failures: vec![row(n)],
+            ..FileFactCacheStats::zero_work()
+        });
+        assert_eq!(merged.store_failures.len(), n + 1);
+        assert_eq!(merged.store_failures_dropped, 0);
+    }
+    assert_eq!(
+        merged.store_failures,
+        (0..MAX_STORE_FAILURE_ROWS).map(row).collect::<Vec<_>>()
+    );
+
+    // Previously dropped diagnostics are still counted when all source rows fit.
+    let mut fresh = FileFactCacheStats::zero_work();
+    merged.store_errors += 2;
+    merged.store_failures_dropped = 2;
+    fresh.merge_from(&merged);
+    assert_eq!(fresh, merged);
+}

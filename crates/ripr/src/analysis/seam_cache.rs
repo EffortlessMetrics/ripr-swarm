@@ -5408,6 +5408,9 @@ fn proptest_cache_identity(
 }
 
 #[cfg(test)]
+mod failure_merge_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::analysis::seam_classification::ClassifiedSeam;
