@@ -13,6 +13,7 @@
 mod driver;
 #[cfg(test)]
 mod driver_tests;
+mod http;
 mod inventory;
 pub(crate) mod model;
 mod observe;
