@@ -1,8 +1,8 @@
 //! Run the PR staleness watchdog's sweep against a fake `gh` (#10136).
 //!
 //! A merge-ready PR that conflicts with its base has no merge ref, so no
-//! qualification run can exist. The notice workflow tells a PR at label time;
-//! the sweep reaches the ones labeled earlier or conflicting since. It must
+//! PR Result run can exist. The existing scheduled sweep owns supplemental
+//! conflict feedback after the label companion is retired (#14500). It must
 //! write only for same-repo, non-draft, labeled, dirty heads that this
 //! repository's actions bot has not already flagged, and clear only its own
 //! earlier failure. The fake `gh` serves fixtures through the real `jq`.
@@ -164,6 +164,30 @@ struct Outcome {
     summary: String,
     log: String,
     stdout: String,
+}
+
+#[test]
+fn conflict_feedback_keeps_only_the_existing_scheduled_entrypoint() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or_else(|| "xtask package has a repository parent".to_string())?;
+    assert!(
+        !root
+            .join(".github/workflows/merge-ready-conflict-notice.yml")
+            .exists(),
+        "the retired label companion must not keep creating policy-blocked runs",
+    );
+    let source = fs::read_to_string(root.join(WORKFLOW)).map_err(|e| e.to_string())?;
+    let events = source
+        .split_once("\non:\n")
+        .and_then(|(_, tail)| tail.split_once("\npermissions:\n"))
+        .map(|(events, _)| events.trim())
+        .ok_or_else(|| "watchdog keeps an explicit event mapping".to_string())?;
+    assert_eq!(
+        events, "schedule:\n    - cron: \"*/30 * * * *\"\n  workflow_dispatch:",
+        "retirement must not add a timer or event to replace the label companion",
+    );
+    Ok(())
 }
 
 fn run_block() -> Result<String, String> {
