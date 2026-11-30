@@ -18,6 +18,7 @@ crates/ripr/src/analysis/facts/index_tests.rs
 crates/ripr/src/analysis/file_guidance_inventory_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
 crates/ripr/src/analysis/language/perl/recommendation_tests.rs
+crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7483_masker_tests.rs
