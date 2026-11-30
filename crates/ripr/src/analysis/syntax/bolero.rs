@@ -66,9 +66,13 @@ pub(crate) fn bolero_profiles(source: &str) -> Vec<BoleroProfile> {
         .filter_map(ast::Fn::cast)
         .filter(has_test_attribute)
     {
-        let Some(name) = function.name().map(|name| name.text().to_string()) else {
+        let (Some(name), Some(token)) = (function.name(), function.fn_token()) else {
             continue;
         };
+        let name = name.text().to_string();
+        // TestFact identifies the declaration by its fn token. The syntax node
+        // starts at the test attribute, which can be on an earlier line.
+        let function_line = lines.line(token.text_range().start());
         let Some(body) = function.body() else {
             continue;
         };
@@ -87,7 +91,7 @@ pub(crate) fn bolero_profiles(source: &str) -> Vec<BoleroProfile> {
                 continue;
             };
             profiles.push(BoleroProfile {
-                function_line: lines.line(function.syntax().text_range().start()),
+                function_line,
                 function_name: name.clone(),
                 for_each_line: lines.line(for_each.syntax().text_range().start()),
                 input_type,
@@ -281,7 +285,10 @@ pub(crate) fn bolero_macro_escape_allowed(
         return false;
     };
     let lines = super::ra::LineIndex::new(module_source);
-    let function_line = lines.line(function.syntax().text_range().start());
+    let Some(token) = function.fn_token() else {
+        return false;
+    };
+    let function_line = lines.line(token.text_range().start());
     bolero_profiles(module_source).into_iter().any(|profile| {
         profile.complete && profile.function_name == name && profile.function_line == function_line
     })
