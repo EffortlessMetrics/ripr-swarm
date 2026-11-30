@@ -2,7 +2,6 @@
 
 use super::{RustIndex, TestFact};
 use crate::analysis::syntax::bolero_profiles;
-use crate::analysis::workspace::verified_bolero_identity;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BoleroReceipt {
@@ -13,10 +12,11 @@ pub(super) struct BoleroReceipt {
 
 pub(super) fn register_bolero_tests(
     index: &mut RustIndex,
-    root: &std::path::Path,
+    providers: &crate::analysis::workspace::ProviderPass,
 ) -> Result<(), String> {
+    let root = providers.root();
     index.bolero_receipts.clear();
-    let Some(identity) = verified_bolero_identity(root) else {
+    let Some(identity) = providers.bolero().result().ok().flatten() else {
         return Ok(());
     };
     let files = index

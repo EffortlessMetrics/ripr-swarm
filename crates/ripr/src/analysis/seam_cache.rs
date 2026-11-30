@@ -2240,7 +2240,19 @@ pub(crate) struct WorkspaceKeyContext<'a> {
 }
 
 impl WorkspaceKeyContext<'_> {
+    #[cfg(test)]
     pub(crate) fn cache_key(&self, files_content_hash: String) -> RepoSeamCacheKey {
+        self.cache_key_for_pass(
+            files_content_hash,
+            &super::workspace::ProviderPass::new(self.workspace_root),
+        )
+    }
+
+    pub(crate) fn cache_key_for_pass(
+        &self,
+        files_content_hash: String,
+        providers: &super::workspace::ProviderPass,
+    ) -> RepoSeamCacheKey {
         let workspace_root_hash = hash_str(&self.workspace_root.to_string_lossy());
 
         // Encode the effective seam limit into the key so capped runs and
@@ -2254,48 +2266,34 @@ impl WorkspaceKeyContext<'_> {
             Err(_) => "invalid".to_string(),
         };
 
-        let workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
-        // Rule 7a is initially limited to a standalone owning package. A fresh
-        // locked dependency/config receipt participates before every classified
-        // cache lookup, so stale favorable results cannot survive replacement,
-        // unavailable resolution or an ambient configuration change.
-        let workspace_manifests_hash = if super::workspace::eligible_manifest(self.workspace_root) {
-            let dependency = super::workspace::verified_anyhow_identity(self.workspace_root)
-                .map_or_else(
-                    || "unverified".to_string(),
-                    |receipt| receipt.validation_digest,
-                );
-            hash_str(&format!(
-                "{workspace_manifests_hash}:fallible-check:{dependency}"
-            ))
-        } else {
-            workspace_manifests_hash
-        };
-        let workspace_manifests_hash = if super::workspace::eligible_json_root(self.workspace_root)
-        {
-            let identity = super::workspace::verified_json_identity(self.workspace_root)
-                .map_or_else(
-                    || "unverified".to_string(),
-                    |receipt| receipt.validation_digest,
-                );
-            hash_str(&format!(
-                "{workspace_manifests_hash}:literal-json:{identity}"
-            ))
-        } else {
-            workspace_manifests_hash
-        };
-        let workspace_manifests_hash =
-            if super::workspace::eligible_proptest_root(self.workspace_root) {
-                let identity = proptest_cache_identity(
-                    super::workspace::verified_proptest_identity_result(self.workspace_root)
-                        .map(|identity| identity.map(|receipt| receipt.validation_digest)),
-                );
-                hash_str(&format!(
-                    "{workspace_manifests_hash}:proptest-1.11-singleton:{identity}"
-                ))
-            } else {
-                workspace_manifests_hash
-            };
+        let mut workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
+        // An eligible provider changes the domain even on refusal: old entries
+        // could pair a key and evidence from different verifications (#16445).
+        for (provider, outcome) in [
+            (
+                "fallible-check",
+                providers.anyhow().key_input(|r| &r.validation_digest),
+            ),
+            (
+                "literal-json",
+                providers.json().key_input(|r| &r.validation_digest),
+            ),
+            (
+                "proptest-1.11-singleton",
+                providers.proptest().key_input(|r| &r.validation_digest),
+            ),
+            (
+                "bolero-0.13.7",
+                providers.bolero().key_input(|r| &r.validation_digest),
+            ),
+        ] {
+            if let Some(outcome) = outcome {
+                let identity = provider_cache_identity(outcome);
+                workspace_manifests_hash = hash_str(&format!(
+                    "{workspace_manifests_hash}:provider-pass:{provider}:{identity}"
+                ));
+            }
+        }
         // #12189 (before the Cargo identity, whose unavailable marker must stay
         // the key's suffix): a committed `.snap` file decides whether a file-backed
         // snapshot assertion can fail, so adding, deleting or (un)tracking
@@ -5397,7 +5395,7 @@ fn ignore_remove_dir_all(path: &std::path::Path) {
 
 /// Operationally different provider refusals require different classified
 /// evidence: a capture failure must not retain missing-input recovery advice.
-fn proptest_cache_identity(
+fn provider_cache_identity(
     identity: Result<Option<String>, super::workspace::MetadataProbeFailure>,
 ) -> String {
     match identity {
@@ -5422,19 +5420,19 @@ mod tests {
     fn property_cache_identity_separates_operational_failure_recovery() {
         use crate::analysis::workspace::MetadataProbeFailure;
         let missing =
-            proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
-        let capture = proptest_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
+            provider_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
+        let capture = provider_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
             std::io::ErrorKind::NotFound,
         )));
         assert_ne!(missing, capture);
-        assert_ne!(missing, proptest_cache_identity(Ok(None)));
+        assert_ne!(missing, provider_cache_identity(Ok(None)));
         assert_ne!(
             missing,
-            proptest_cache_identity(Ok(Some("verified-generation".into())))
+            provider_cache_identity(Ok(Some("verified-generation".into())))
         );
         assert_eq!(
             missing,
-            proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
+            provider_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
         );
     }
 

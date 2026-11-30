@@ -11450,6 +11450,7 @@ tests = [
   "fixtures/rust_mixed_direct_macro_reach/expected/check.json",
   "crates/ripr/src/analysis/facts/proptest/metadata_failure_tests.rs::repository_provider_failure_uses_the_same_source_bound_diagnosis",
   "crates/ripr/src/analysis/seam_cache.rs::tests::property_cache_identity_separates_operational_failure_recovery",
+  "crates/ripr/tests/registered_proptest_profile/provider_diagnostics.rs::classified_key_and_evidence_share_the_first_provider_outcome",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
