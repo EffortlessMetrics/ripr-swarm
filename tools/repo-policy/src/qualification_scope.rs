@@ -250,7 +250,8 @@ pub fn load(
 }
 
 fn identity_env(name: &str) -> Result<String, String> {
-    std::env::var(name).map_err(|_| format!("docs qualification inventory: {name} is required"))
+    std::env::var(name)
+        .map_err(|error| format!("docs qualification inventory: {name} is required: {error}"))
 }
 
 pub fn load_from_env(root: &Path) -> Result<Option<Scope>, String> {
