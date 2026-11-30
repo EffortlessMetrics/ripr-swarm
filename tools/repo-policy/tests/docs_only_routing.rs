@@ -33,7 +33,7 @@ fn result_step() -> TestResult<&'static str> {
     let (_, step) = job("result")?
         .split_once("      - name: Summarize routed result\n")
         .ok_or("production summary step exists")?;
-    Ok(step)
+    Ok(step.split_once("\n      - ").map_or(step, |(body, _)| body))
 }
 
 fn detector_step() -> TestResult<&'static str> {
