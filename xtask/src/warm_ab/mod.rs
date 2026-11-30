@@ -2,9 +2,8 @@
 //! (#10639).
 //!
 //! Times a warm `ripr check` of one pinned diff of this repository with two
-//! binaries on the same runner in the same job, so runner class and load
-//! cancel, and fails when the candidate costs more than the allowed multiple
-//! of the baseline. #10489 doubled the warm check of this repository's own
+//! binaries in the same job. It fails when the candidate costs more than the
+//! allowed multiple of the baseline. #10489 doubled the warm check of this repository's own
 //! diff and nothing failed: the size-scaling cells are far smaller than
 //! `xtask/src/tests.rs`, and a stored number is not comparable across runner
 //! classes.
@@ -58,6 +57,7 @@ struct Side {
     warm_ms: Vec<u128>,
     findings: usize,
     findings_sha256: String,
+    warm_reports: Vec<ReportOutput>,
 }
 
 #[derive(Serialize)]
@@ -79,7 +79,9 @@ struct Packet {
     /// failing verdict shows the gate can fail on this pin; a ratio inside the
     /// judge's limits can still pass.
     control_slowdown: Option<f64>,
+    // v1 compatibility: parity of the final warm pair only.
     findings_identical: bool,
+    all_warm_reports_identical: bool,
     verdict: String,
     detail: String,
     passed: bool,
@@ -305,6 +307,11 @@ fn findings_count(report: &serde_json::Value, label: &str) -> Result<usize, Stri
 
 struct Timed {
     millis: u128,
+    output: ReportOutput,
+}
+
+#[derive(Serialize)]
+struct ReportOutput {
     findings: usize,
     stdout_sha256: String,
 }
@@ -371,8 +378,10 @@ fn check_once(
     let findings = findings_count(&report, label)?;
     Ok(Timed {
         millis: timed.duration.as_millis(),
-        findings,
-        stdout_sha256: crate::blind_journey::sha256_hex(&timed.stdout),
+        output: ReportOutput {
+            findings,
+            stdout_sha256: crate::blind_journey::sha256_hex(&timed.stdout),
+        },
     })
 }
 
@@ -436,11 +445,11 @@ fn measure_pair(
     let cand_cold = check_once(&candidate, tree, diff, &home, "candidate cold check")?;
     let mut base_warm = Vec::new();
     let mut cand_warm = Vec::new();
-    let mut base_counts = vec![base_cold.findings];
-    let mut cand_counts = vec![cand_cold.findings];
-    let mut base_last = None;
-    let mut cand_last = None;
-    // Alternate sides so a drifting runner touches both alike.
+    let mut base_counts = vec![base_cold.output.findings];
+    let mut cand_counts = vec![cand_cold.output.findings];
+    let mut base_reports = Vec::new();
+    let mut cand_reports = Vec::new();
+    // Each candidate runs immediately after its paired baseline.
     for run in 0..options.runs {
         let base = check_once(&baseline, tree, diff, &home, "baseline warm check")?;
         let mut cand = check_once(&candidate, tree, diff, &home, "candidate warm check")?;
@@ -467,12 +476,12 @@ fn measure_pair(
         );
         base_warm.push(base.millis);
         cand_warm.push(cand.millis);
-        base_counts.push(base.findings);
-        cand_counts.push(cand.findings);
-        base_last = Some(base);
-        cand_last = Some(cand);
+        base_counts.push(base.output.findings);
+        cand_counts.push(cand.output.findings);
+        base_reports.push(base.output);
+        cand_reports.push(cand.output);
     }
-    let (Some(base_last), Some(cand_last)) = (base_last, cand_last) else {
+    let (Some(base_last), Some(cand_last)) = (base_reports.last(), cand_reports.last()) else {
         return Err("no warm run was taken".to_string());
     };
     let judged = judge(&base_warm, &cand_warm, &options.limits);
@@ -483,6 +492,10 @@ fn measure_pair(
         None => (judged.verdict, judged.detail),
     };
     let identical = base_last.stdout_sha256 == cand_last.stdout_sha256;
+    let all_warm_reports_identical = base_reports
+        .iter()
+        .zip(&cand_reports)
+        .all(|(a, b)| a.stdout_sha256 == b.stdout_sha256);
     Ok(Packet {
         schema: SCHEMA,
         pin: options.pin.clone(),
@@ -496,20 +509,23 @@ fn measure_pair(
             cold_ms: base_cold.millis,
             warm_ms: base_warm,
             findings: base_last.findings,
-            findings_sha256: base_last.stdout_sha256,
+            findings_sha256: base_last.stdout_sha256.clone(),
+            warm_reports: base_reports,
         },
         candidate: Side {
             binary_sha256: candidate.sha256,
             cold_ms: cand_cold.millis,
             warm_ms: cand_warm,
             findings: cand_last.findings,
-            findings_sha256: cand_last.stdout_sha256,
+            findings_sha256: cand_last.stdout_sha256.clone(),
+            warm_reports: cand_reports,
         },
         baseline_median_ms: judged.baseline_ms,
         candidate_median_ms: judged.candidate_ms,
         ratio: judged.ratio,
         control_slowdown: options.control_slowdown,
         findings_identical: identical,
+        all_warm_reports_identical,
         verdict: verdict.as_str().to_string(),
         detail,
         passed: verdict == Verdict::Pass,
@@ -517,7 +533,7 @@ fn measure_pair(
             "Wall time only; peak memory is not measured.",
             "Medians of a few interleaved runs on one runner; a regression under the ratio limit or the noise floor passes.",
             "One pinned diff per report. A cost that only shows on other shapes of change is not seen.",
-            "findings_identical compares whole report bytes. A difference is reported, not failed: baseline and candidate are different builds and may legitimately differ.",
+            "findings_identical compares the final warm pair. all_warm_reports_identical compares whole stdout bytes within every timed pair. Output differences can reflect changed analysis. The ratio measures elapsed time on the pinned input; it does not attribute that time to an implementation change.",
             "Does not change product behavior or qualify a release.",
         ],
     })
@@ -561,8 +577,8 @@ fn render_markdown(packet: &Packet) -> String {
         ));
     }
     text.push_str(&format!(
-        "\nFindings report bytes identical across sides: **{}**.\n\n## Non-claims\n\n",
-        packet.findings_identical
+        "\nWhole report bytes identical within every warm pair: **{}**. Final pair: **{}**.\n\n## Non-claims\n\n",
+        packet.all_warm_reports_identical, packet.findings_identical
     ));
     for claim in &packet.non_claims {
         text.push_str(&format!("- {claim}\n"));
