@@ -264,3 +264,25 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_nested_use_dependency_glob (22)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless rust_nested_use_dependency_glob --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — rust_nested_use_dependency_glob (23)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless rust_nested_use_dependency_glob --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

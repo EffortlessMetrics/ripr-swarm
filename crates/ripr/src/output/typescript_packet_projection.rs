@@ -18,10 +18,13 @@ use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, StageState
 use crate::output::gap_decision_ledger::{
     GapAnchor, GapRecord, GapRepairRoute, ProjectionEligibility, preview_receipt_write_command,
 };
+use observed_value::{ObservedOwnerValue, observed_owner_value};
 use ripr_contract::domain::language_capability::{
     CapabilityFamily, cell_state, state_establishes_capability,
 };
 use std::collections::BTreeMap;
+
+mod observed_value;
 
 /// The authority-boundary string carried by all TypeScript preview packets.
 const TS_AUTHORITY_BOUNDARY: &str = "preview_advisory_only";
@@ -108,6 +111,12 @@ pub(crate) enum TargetAssertionShape {
         discriminator: String,
         kind: String,
     },
+    /// The observed value is not the owner call's own value (#16502): it
+    /// reads a member of the result, formats it, combines two owner calls,
+    /// or holds a comment beside a `/` that cannot be told apart from it.
+    /// No concrete shape is built from it. `shape` names the owner call with
+    /// a placeholder input, and the packet fails closed.
+    NotWholeOwnerCall { shape: String, owner: String },
 }
 
 /// The analysis-side boundary input fact (`typescript_boundary_input:
@@ -246,7 +255,8 @@ impl TargetAssertionShape {
             | Self::UnresolvedBoundary { shape, .. }
             | Self::UnboundOperand { shape, .. }
             | Self::DerivedBoundary { shape, .. }
-            | Self::KindInput { shape, .. } => shape,
+            | Self::KindInput { shape, .. }
+            | Self::NotWholeOwnerCall { shape, .. } => shape,
         }
     }
 
@@ -260,6 +270,11 @@ impl TargetAssertionShape {
                 "do not replay the nested call; find a direct owner call with matching arguments \
                  that reaches `{discriminator}`"
             )),
+            Self::NotWholeOwnerCall { owner, .. } => Some(format!(
+                "write an assertion on the whole `{owner}(...)` result before this repair can \
+                 be handed to an agent: the related assertion does not assert that result \
+                 itself, so its expression is not reused as the shape"
+            )),
             Self::Unreachable {
                 observed_call,
                 discriminator,
@@ -267,7 +282,7 @@ impl TargetAssertionShape {
             } => Some(format!(
                 "derive an input that hits the boundary before this repair can be \
                  handed to an agent: observed call input `{observed_call}` does not \
-                 reach the missing discriminator `{discriminator}`"
+                 reach the missing check `{discriminator}`"
             )),
             Self::UnresolvedBoundary {
                 observed_call,
@@ -357,6 +372,11 @@ impl TargetAssertionShape {
                  `{operand}` so that the missing discriminator `{discriminator}` \
                  holds. Derive an input where `{discriminator}` holds first."
             )),
+            Self::NotWholeOwnerCall { owner, .. } => Some(format!(
+                "Do not reuse the related assertion's expression; it is not the whole \
+                 `{owner}(...)` result. Assert that result with an input that reaches the \
+                 changed behavior."
+            )),
         }
     }
 }
@@ -422,6 +442,7 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_input(
         owner_name,
         boundary_input,
         None,
+        None,
     )
 }
 
@@ -448,17 +469,60 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     owner_name: Option<&str>,
     boundary_input: Option<&TypeScriptBoundaryInputFact>,
     boundary_parameters: Option<&TypeScriptBoundaryParametersFact>,
+    selected_nested_callee: Option<&str>,
 ) -> TargetAssertionShape {
-    // #16458: a wrapper around the owner call (`Math.max(owner(100), 100)`)
-    // is the observation the classifier refused as a discriminator; a packet
-    // repeating it would hand an agent the same non-discriminating shape.
-    // Project from the wrapped direct owner call instead.
-    let unwrapped = wrapped_owner_call_argument(observed, owner_name);
-    let observed = unwrapped.as_deref().unwrap_or(observed);
     let expected_clause = match family {
         crate::domain::ProbeFamily::ErrorPath => ".toThrow(expected)",
         _ => ".toBe(expected)",
     };
+    let normalized = observed_owner_value(observed, owner_name);
+    // Inspect the selected observation before normalization can discard its
+    // outer callee, or substitute the generic whole-result refusal.
+    if matches!(family, crate::domain::ProbeFamily::Predicate)
+        && let Some(discriminator) = missing_discriminator
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        && let Some(callee) = selected_nested_callee.map(str::to_owned).or_else(|| {
+            unverified_nested_owner_callee(observed, owner_name).or_else(|| match &normalized {
+                ObservedOwnerValue::Text(text) if text != observed => {
+                    unverified_nested_owner_callee(text, owner_name)
+                }
+                _ => None,
+            })
+        })
+    {
+        return TargetAssertionShape::UnverifiedNestedOwner {
+            shape: format!(
+                "expect({callee}(/* boundary input for {discriminator} */)){expected_clause}"
+            ),
+            discriminator: discriminator.to_string(),
+        };
+    }
+    // #16458, #16502: a shape repeats only the owner call's own value. A
+    // wrapper call (`Math.max(owner(100), 100)`) or an operator around the
+    // call (`owner(100) > 0`) gives the owner call; comments are removed; any
+    // other value that calls the owner gives no concrete shape.
+    let observed = match normalized {
+        ObservedOwnerValue::Text(text) => text,
+        ObservedOwnerValue::NotWholeOwnerCall => {
+            let owner = owner_name
+                .map(str::trim)
+                .filter(|owner| !owner.is_empty())
+                .unwrap_or("owner");
+            let input = missing_discriminator
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map_or_else(
+                    || "input that reaches the changed behavior".to_string(),
+                    |d| format!("boundary input for {d}"),
+                );
+            return TargetAssertionShape::NotWholeOwnerCall {
+                shape: format!("expect({owner}(/* {input} */)){expected_clause}"),
+                owner: owner.to_string(),
+            };
+        }
+    };
+    let observed = observed.as_str();
     let observed_shape = TargetAssertionShape::Observed {
         shape: format!("expect({observed}){expected_clause}"),
     };
@@ -470,19 +534,6 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     };
     let call = parse_static_call_expression(observed)
         .filter(|call| call_callee_is_owner(&call.callee, owner_name));
-    // #16458: a literal at the boundary does not validate a nested inner or
-    // outer call's argument list. The current finding has no signature proof
-    // for repairing either shape. Never hand off a rewrite of that call.
-    if matches!(family, crate::domain::ProbeFamily::Predicate)
-        && let Some(callee) = unverified_nested_owner_callee(observed, owner_name, call.as_ref())
-    {
-        return TargetAssertionShape::UnverifiedNestedOwner {
-            shape: format!(
-                "expect({callee}(/* boundary input for {discriminator} */)){expected_clause}"
-            ),
-            discriminator: discriminator.to_string(),
-        };
-    }
     // A `typeof` kind test is met by a value of that kind at the guard's
     // parameter, whatever the observed oracle looks like (#11196).
     if let Some(kind) = typeof_kind_of_discriminator(discriminator)
@@ -694,129 +745,23 @@ fn wrapped_owner_call_argument(observed: &str, owner_name: Option<&str>) -> Opti
 /// Check the whole observation before relying on the positional parser, whose
 /// plain-call grammar excludes type arguments, trivia, and parentheses.
 /// A repeated spelling is only a refusal signal, without a signature claim.
-fn unverified_nested_owner_callee(
-    _observed: &str,
-    _owner_name: Option<&str>,
-    fallback: Option<&StaticCall>,
-) -> Option<String> {
+fn unverified_nested_owner_callee(_observed: &str, _owner_name: Option<&str>) -> Option<String> {
     #[cfg(feature = "lang-typescript")]
     {
-        use oxc_allocator::Allocator;
-        use oxc_parser::Parser;
-        use oxc_span::SourceType;
-
-        let allocator = Allocator::default();
-        if let Ok(expression) =
-            Parser::new(&allocator, _observed, SourceType::ts()).parse_expression()
+        use crate::analysis::language::{NestedOwnerIdentity, nested_owner_call};
+        if let Ok(callee) = nested_owner_call(_observed, NestedOwnerIdentity::Spelling(_owner_name))
         {
-            return parsed_nested_owner_callee(&expression, _owner_name);
+            return callee;
         }
     }
     // Keep the bounded lexical check when the TypeScript parser is unavailable
     // or cannot read the observation as an expression.
-    let call = fallback?;
+    let call = parse_static_call_expression(_observed)
+        .filter(|call| call_callee_is_owner(&call.callee, _owner_name))?;
     call.args
         .iter()
         .any(|argument| mentions_same_callee_call(argument, &call.callee))
         .then(|| call.callee.clone())
-}
-
-#[cfg(feature = "lang-typescript")]
-fn parsed_nested_owner_callee(
-    observed: &oxc_ast::ast::Expression<'_>,
-    owner_name: Option<&str>,
-) -> Option<String> {
-    use oxc_ast::ast::{ArrowFunctionExpression, CallExpression, Expression, Function};
-    use oxc_ast_visit::{Visit, walk};
-    use oxc_syntax::scope::ScopeFlags;
-
-    fn callee_spelling(expression: &Expression<'_>) -> Option<String> {
-        match expression.get_inner_expression() {
-            Expression::Identifier(identifier) => Some(identifier.name.to_string()),
-            Expression::StaticMemberExpression(member) => Some(format!(
-                "{}.{}",
-                callee_spelling(&member.object)?,
-                member.property.name
-            )),
-            _ => None,
-        }
-    }
-
-    struct NestedCall<'s> {
-        callee: &'s str,
-        found: bool,
-    }
-
-    impl<'a> Visit<'a> for NestedCall<'_> {
-        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            self.found |= callee_spelling(&call.callee).as_deref() == Some(self.callee);
-            if self.found {
-                return;
-            }
-            // A function expression used directly as a callee runs now.
-            // Merely constructing a function value (also inside an object or
-            // array) leaves its body and parameter initializers deferred.
-            match call.callee.get_inner_expression() {
-                Expression::ArrowFunctionExpression(arrow) => {
-                    walk::walk_arrow_function_expression(self, arrow);
-                }
-                Expression::FunctionExpression(function) if !function.generator => {
-                    walk::walk_function(self, function, ScopeFlags::Function);
-                }
-                _ => {}
-            }
-            if !self.found {
-                walk::walk_call_expression(self, call);
-            }
-        }
-
-        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
-
-        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
-    }
-
-    fn repeats_callee(call: &CallExpression<'_>, callee: &str) -> bool {
-        let mut nested = NestedCall {
-            callee,
-            found: false,
-        };
-        for argument in &call.arguments {
-            nested.visit_argument(argument);
-            if nested.found {
-                return true;
-            }
-        }
-        false
-    }
-
-    let Expression::CallExpression(outer) = observed.get_inner_expression() else {
-        return None;
-    };
-    let callee = callee_spelling(&outer.callee)?;
-    let outer_matches_owner = call_callee_is_owner(&callee, owner_name);
-    // A repeated bare spelling also makes a borrowed alias shape unsafe.
-    // This refusal does not establish what the bare name resolves to.
-    if (outer_matches_owner || !callee.contains('.')) && repeats_callee(outer, &callee) {
-        return Some(callee);
-    }
-    if outer_matches_owner {
-        return None;
-    }
-    // Follow the existing one-direct-argument wrapper boundary. For a
-    // qualified wrapper, also withhold a repeated bare spelling without
-    // claiming it resolves to the owner. Do not treat an ordinary bare
-    // alias call's nested helper as a borrowed wrapper argument.
-    let qualified_wrapper = callee.contains('.');
-    outer.arguments.iter().find_map(|argument| {
-        let Expression::CallExpression(inner) = argument.as_expression()?.get_inner_expression()
-        else {
-            return None;
-        };
-        let callee = callee_spelling(&inner.callee)?;
-        let borrowed_callee = call_callee_is_owner(&callee, owner_name)
-            || (qualified_wrapper && !callee.contains('.'));
-        (borrowed_callee && repeats_callee(inner, &callee)).then_some(callee)
-    })
 }
 
 /// Look for same-spelled calls inside arguments when syntax is unavailable.
@@ -1687,6 +1632,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
             owner_name.as_deref(),
             boundary_input.as_ref(),
             boundary_parameters.as_ref(),
+            evidence_value(finding, "typescript_oracle_nested_owner_call: "),
         )
     });
     // #7514: a strong assertion rejected by the effect observation guard has
@@ -1702,8 +1648,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // #12953: a bare `toThrow()` packet pins the named thrown variant
     // instead of the generic `toThrow(expected)` placeholder.
     let bare_variant_shape = bare_variant.as_ref().and_then(|variant| {
-        evidence_value(finding, "typescript_oracle_observed: ")
-            .map(|observed| format!("expect({observed}).toThrow({variant})"))
+        evidence_value(finding, "typescript_oracle_observed: ").and_then(|observed| {
+            match observed_owner_value(observed, owner_name.as_deref()) {
+                ObservedOwnerValue::Text(observed) => {
+                    Some(format!("expect({observed}).toThrow({variant})"))
+                }
+                ObservedOwnerValue::NotWholeOwnerCall => None,
+            }
+        })
     });
     let assertion_shape = if bare_variant_shape.is_some() {
         bare_variant_shape.filter(|_| !unconfirmed_effect)
@@ -2142,6 +2094,7 @@ pub(crate) mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -3924,6 +3877,7 @@ pub(crate) mod tests {
             Some("discount"),
             None,
             fact,
+            None,
         )
     }
 

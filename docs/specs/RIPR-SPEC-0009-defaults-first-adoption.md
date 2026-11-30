@@ -124,9 +124,12 @@ The default contract is:
   user-authored front matter and content outside the markers stay untouched.
 - `ripr init --mcp` suggests `--agents cursor --mcp` for Cursor only when the
   run does not already plan `.cursor/mcp.json`.
-- `ripr init --agents` repeats the "register the MCP server" follow-up only
-  when the same run does not actually write the MCP config (an existing `ripr`
-  entry left unchanged does not count).
+- When `ripr init --agents` writes agent instructions, it prints optional MCP
+  setup commands only if the run does not plan `.mcp.json`. When the run plans
+  `.mcp.json`, it prints the project-specific client hints, including when an
+  existing `ripr` entry is left unchanged. The Claude Code and Cursor setup
+  commands retain `--root` when needed and show a PowerShell form when a
+  supported translation is needed.
 - Explicit CLI flags and LSP initialization options override repo config.
 - Repo config overrides built-in defaults.
 - Config discovery stops at a `.git` directory entry, including a dangling or
@@ -182,6 +185,16 @@ remain accepted by the parser. The rendered `doctor` option line names
 `--profile NAME`, `analysis` as the default, and `source-build` as the
 alternative. Both profiles remain accepted. Help exits 0 with empty stderr;
 invalid or missing option values remain usage errors with exit 2.
+
+Misplacing `pilot` under `ripr agent` still refuses with exit 2. Only the exact
+`pilot` token adds guidance to the usual unknown-subcommand diagnostic:
+`pilot` is a top-level command; try `ripr pilot --root <dir>`. The accepted
+agent subcommand list stays the same and the hint does not dispatch the pilot.
+Plain output keeps stdout empty and writes the `ripr: `-prefixed diagnostic to
+stderr. With `--json`, the exit and stderr stay the same, and stdout carries
+the existing typed refusal (`unknown_value`, token `pilot`, the same message, and
+`next: null`). Other unknown agent subcommands keep their existing diagnostics
+(#16373).
 
 ## Surface Defaults
 
@@ -267,6 +280,19 @@ Without `--root`, `ripr check` first searches for a Cargo workspace, then the
 nearest Cargo package or JavaScript/Python workspace declaration, then a
 verified Git work-tree root. `ripr cache` shares this resolver. Explicit
 `--root` remains authoritative.
+
+`ripr pilot` preserves an explicit narrow root too (#16556). When its current
+Rust change has limited or unavailable package attribution, the shared scope
+producer's typed limitation makes the ranking incomplete across terminal,
+Markdown and JSON output. Any count remains a lower bound, and no snapshot
+comparison is offered as the missing-scope remedy. A verified, lossless Cargo
+ancestor may be offered as a quoted recovery command with its output directory
+bound to that root. Agent Status reconstructs this command from the structured
+root fact only while it remains a strict Cargo ancestor within the selected
+root's current Git work tree; saved command text is not command authority.
+Without a verified ancestor, it preserves the incomplete warning and offers
+no next command. A correct-root gap or genuinely clean result keeps its
+existing behavior.
 
 Structural-marker hardening (#8126) narrows the former field-presence rule:
 `package.json` marks a workspace only when its top-level `workspaces` value is
@@ -940,6 +966,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/cli/mod.rs::tests::run_dispatches_check_parse_errors`
 - `crates/ripr/src/cli/mod.rs::tests::run_treats_a_repeated_global_verbose_as_one_enable`
 - `crates/ripr/src/cli/execute.rs::tests::execute_dispatches_subcommand_args_without_reparsing_argv`
+- `crates/ripr/tests/cli_smoke/cli_value_contracts.rs::misplaced_agent_pilot_preserves_usage_refusal_and_suggests_top_level`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::detected_but_not_enabled_languages_are_not_promised`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::force_refreshes_generated_cursor_frontmatter_but_not_user_frontmatter`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::python_block_names_pytest_and_does_not_promise_guided_repair`
@@ -1040,6 +1067,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/tests/cli_smoke/pilot_timeout_retry.rs::timeout_json_retry_replays_as_json_from_a_foreign_directory`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_default_extension_wall_clock_stays_within_total_budget`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_extension_notice_fires_at_first_phase_boundary`
+- `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_extension_notice_fires_when_one_wait_crosses_both_boundaries`
 - `crates/ripr/tests/cli_smoke/pilot_wall_budget.rs::many_function_pilot_hard_timeout_exits_within_cancel_grace`
 - `crates/ripr/src/output/pilot/tests.rs::timeout_summary_md_explains_partial_status_and_retry_command`
 - `crates/ripr/tests/cli_smoke.rs::pilot_accepts_python_project_without_ripr_config`

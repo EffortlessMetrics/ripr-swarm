@@ -412,9 +412,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     } else {
         None
     };
+    let scope_limitations = pilot_scope_limitations(&input, &current_change, rust_enabled)?;
     let current_change = current_change
         .with_absent_file_limitations(absent_file_limitations)
         .with_evidence_limitations(folded.evidence_limitations)
+        .with_scope_limitations(scope_limitations)
         .with_seams_counted(&classified, folded.caveat_limit);
     // #15278: a changed spot the inventory reads as gripped may still hold a
     // gap `ripr check` reports for the changed lines. Check runs only when
@@ -596,14 +598,17 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         ),
     )?;
 
-    let summary_json = output::pilot::render_pilot_summary_json(&classified, context);
-    // #16381: observe the before phase's own dirty-premise preflight (in
-    // `ripr check`'s order) for both human surfaces, so a printed repair
+    // #16381/#16409: observe the before phase's own dirty-premise preflight
+    // (in `ripr check`'s order) once, for every surface, so a printed repair
     // start is preceded by the commit it needs, or withheld with check's
-    // advisory where no commit can clear it. The renderer asks it once, and
-    // only when a start will be printed.
-    let (summary_md, terminal) =
-        output::pilot::render_pilot_human_summaries_with_premise(&classified, context, true);
+    // advisory where no commit can clear it, and the JSON (stdout and the
+    // saved summary alike) withholds `next.repair_command` from the same
+    // answer. The renderer asks it only when a start will be printed.
+    let output::pilot::PilotSummaries {
+        json: summary_json,
+        markdown: summary_md,
+        terminal,
+    } = output::pilot::render_pilot_summaries(&classified, context, true);
     write_pilot_file(&artifacts.pilot_summary_json, &summary_json)?;
     write_pilot_file(&artifacts.pilot_summary_md, summary_md)?;
     timings.record("write_artifacts", write_started, Some(classified.len()));
@@ -993,6 +998,78 @@ fn load_pilot_current_change(
         .with_working_tree(from_working_tree)
 }
 
+/// The typed package-scope limitation pilot inherits from the same
+/// reverse-dependency producer `ripr check` uses. Pilot's inventory is
+/// repo-wide, but its change-first reading is not complete when that producer
+/// cannot attribute the changed files under the selected root; an explicit
+/// narrow root stays narrow and the limitation carries the recovery instead.
+fn pilot_scope_limitations(
+    input: &CheckInput,
+    change: &output::pilot::PilotCurrentChange,
+    rust_enabled: bool,
+) -> Result<Vec<output::pilot::PilotScopeLimitation>, String> {
+    if !rust_enabled
+        || !input.include_unchanged_tests
+        || !matches!(
+            input.mode.analysis_mode(),
+            analysis::AnalysisMode::Draft | analysis::AnalysisMode::Fast
+        )
+    {
+        return Ok(Vec::new());
+    }
+    let changed_rust_files = change.changed_rust_files();
+    if changed_rust_files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut changed_package_roots = std::collections::BTreeSet::new();
+    let mut unattributed_changed_files = std::collections::BTreeSet::new();
+    for path in &changed_rust_files {
+        match analysis::package_root(path) {
+            Some(root) => {
+                changed_package_roots.insert(root);
+            }
+            None => {
+                unattributed_changed_files.insert(analysis::normalize_path(path));
+            }
+        }
+    }
+    if changed_package_roots.is_empty() && unattributed_changed_files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let expansion = analysis::reverse_dependent_scope_expansion(
+        &input.root,
+        &changed_package_roots,
+        &unattributed_changed_files,
+    );
+    Ok(expansion
+        .scope_limitation()?
+        .map(|limitation| output::pilot::PilotScopeLimitation {
+            limitation,
+            recovery_root: verified_corrected_pilot_root(&input.root),
+        })
+        .into_iter()
+        .collect())
+}
+
+/// A corrected pilot root only when the established implicit-root
+/// policy verifies a different ancestor root. The analyzed root is never
+/// rewritten: a command built from this fact is guidance the user can choose,
+/// not a widening of the current run. Without a lossless ancestor path there
+/// is no verified command.
+fn verified_corrected_pilot_root(root: &Path) -> Option<PathBuf> {
+    let selected = std::fs::canonicalize(root).ok()?;
+    let (corrected, _) = super::check::resolve_project_root(root).ok()??;
+    let corrected = std::fs::canonicalize(corrected).ok()?;
+    corrected.to_str()?;
+    if corrected == selected
+        || !selected.starts_with(&corrected)
+        || !corrected.join("Cargo.toml").is_file()
+    {
+        return None;
+    }
+    Some(corrected)
+}
+
 /// `ripr check` refuses a root that is not a Git work tree (and a bare
 /// repository, or any root when Git is missing), so pilot must not print it as the follow-up there (#15297).
 /// Probed only when a route would otherwise print a check command.
@@ -1249,15 +1326,18 @@ where
     let mut on_extend = Some(on_extend);
     loop {
         let elapsed = started.elapsed();
-        let remaining = Duration::from_millis(total_budget_ms).saturating_sub(elapsed);
-        if remaining.is_zero() {
-            break;
-        }
+        // Announce the extension before the budget check: one wait that
+        // overshoots both boundaries (a descheduled thread on a loaded host,
+        // #16104) must still report that the run entered its extension.
         if extension_ms.is_some()
             && elapsed >= Duration::from_millis(timeout_ms)
             && let Some(callback) = on_extend.take()
         {
             callback();
+        }
+        let remaining = Duration::from_millis(total_budget_ms).saturating_sub(elapsed);
+        if remaining.is_zero() {
+            break;
         }
         let mut wait = remaining.min(PILOT_DEADLINE_POLL);
         if on_extend.is_some() {
@@ -1966,12 +2046,38 @@ mod tests {
     }
 
     #[test]
+    fn pilot_extension_notice_fires_when_one_wait_crosses_both_boundaries() {
+        // A zero-length extension puts both boundaries at the same instant,
+        // the shape of a wait that overshoots the whole budget at once
+        // (#16104). The notice must still fire before the run times out.
+        let extension_notice = std::cell::Cell::new(false);
+        let result = run_pilot_analysis_with_timeout::<(), _>(
+            20,
+            Some(0),
+            || extension_notice.set(true),
+            || {
+                loop {
+                    if crate::analysis::cancellation::checkpoint().is_err() {
+                        return Err("analysis cancelled".to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            },
+        );
+        assert!(matches!(result, Ok(PilotAnalysisResult::TimedOut)));
+        assert!(extension_notice.get());
+    }
+
+    #[test]
     fn pilot_extension_notice_fires_at_first_phase_boundary() -> Result<(), String> {
         // Negative control for a single long recv through the whole budget:
         // the extension callback must fire at the first-phase boundary, not
-        // only after the combined budget elapses (#5322).
+        // only after the combined budget elapses (#5322). The extension is
+        // long so the two outcomes stay hundreds of milliseconds apart: a
+        // loaded runner delayed a correct notice to 81 ms against a 60 ms
+        // bound (#16104), while the regression fires only after 640 ms.
         const FIRST_MS: u64 = 40;
-        const EXTENSION_MS: u64 = 60;
+        const EXTENSION_MS: u64 = 600;
         let started = Instant::now();
         let notice_at = std::cell::Cell::new(None::<Duration>);
         let result = run_pilot_analysis_with_timeout::<(), _>(
@@ -1992,7 +2098,7 @@ mod tests {
             "default-plus-extension run must emit the extension notice".to_string()
         })?;
         assert!(
-            notice <= Duration::from_millis(FIRST_MS + 20),
+            notice < Duration::from_millis(FIRST_MS + EXTENSION_MS / 2),
             "extension notice must fire at the first-phase boundary, not after the whole budget; got {notice:?}"
         );
         assert!(

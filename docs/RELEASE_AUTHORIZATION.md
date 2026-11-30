@@ -9,17 +9,25 @@ page describes the machine object that carries one owner decision
 packet, the comment record that holds it, the authorizer policy, and the
 read-only verifier.
 
-Binding a packet to a tag push or continuation request, reserving it and
-consuming it belong to
-[ripr#1652](https://github.com/EffortlessMetrics/ripr/issues/1652) and are not
-part of this contract.
+Consumption records, the event envelope, the annotated tag and the pre-event
+control (`prepare-tag`) belong to
+[ripr#1652](https://github.com/EffortlessMetrics/ripr/issues/1652) and are
+described from [Consumption records](#consumption-records) on, followed by
+the verdict the triggered workflow computes for its own event (`verify-event`).
+The read-only `verify-workflow` adapter binds that decision to the actual
+runner and an independently read Actions attempt as the first source slice of
+[ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646).
 
 ## Commands
 
 ```bash
 cargo xtask release-authority render-packet --input <packet-draft.json> [--out <dir>]
 cargo xtask release-authority render-revocation --input <revocation-draft.json> [--out <dir>]
+cargo xtask release-authority render-consumption --input <consumption-draft.json> [--out <dir>]
 cargo xtask release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
 ```
 
 `render-packet` reads a draft, which is a packet without `authorization_id`,
@@ -40,6 +48,11 @@ requests no environment or credential.
 A replay can show any disposition, but its receipt carries
 `"live_authority": false` and the command exits nonzero. A replay is never
 authority.
+
+A release candidate's cited ruling is a second comment, so its replay needs
+that comment's own `comment-<ruling-id>.json` as well. `live_authority` is
+true only when the record comment itself was read live: a run that reached the
+repository but not the comment is `unavailable` and not live.
 
 ## The packet
 
@@ -81,9 +94,18 @@ less than its boundary; anything outside it is refused.
 | --- | --- | --- | --- | --- |
 | `reserved_probe` | `probe` | none | tag `v0.0.0-ripr-trigger-probe.<nonce>` | none; window at most 24 hours |
 | `public_rc` | `github` | `git_tag`, `github_prerelease` | tag `v<X.Y.Z-rc.N>` | ship packet, readiness, qualification, cited policy ruling |
-| `stable_core` | `github` | `git_tag`, `github_release` | tag `v<X.Y.Z>` | the above plus public-RC verification, cohort, stable decision |
+| `stable_core` | `github` | `git_tag`, `github_release` | tag `v<X.Y.Z>` | ship packet, readiness, qualification, public-RC verification, stable decision |
 | `stable_core` | `crates_io` | `crates_io` | continuation | same as stable GitHub |
 | `stable_channel_continuation` | `vs_marketplace` or `open_vsx` | that one channel | continuation | stable evidence plus predecessor receipt |
+
+For both stable profiles, the repair cohort is optional under
+[ripr#1637](https://github.com/EffortlessMetrics/ripr/issues/1637).
+Keep `evidence.cohort` explicitly `null` when no study is supplied. When a study
+is supplied, its digest is part of the authorization identity and must match
+the verifier's exact input bindings; the stable decision dispositions any
+material findings. Absence, fewer than five attempts, or zero improvements
+does not require a placeholder digest. Probe and RC profiles still forbid
+cohort evidence, and all other required evidence remains required.
 
 Consequences of the matrix:
 
@@ -197,6 +219,10 @@ authorizer. A revocation is a record with marker
 `<!-- ripr-release-authorization-revocation:v1 -->` and schema
 `ripr-release-authorization-revocation/v1`.
 
+A superseding packet retires the earlier one when it is posted, not when its
+own validity window opens. Until that window opens neither packet is
+authorized: the issuer who posted a replacement has withdrawn the original.
+
 A comment that says "cancelled", an issue closure, a label, a reaction or an
 edit revokes nothing. A later record that names the packet but is malformed,
 edited, unauthorized or outside the boundary is listed in the receipt under
@@ -232,3 +258,383 @@ The schemas of the transactions a packet names (GitHub, crates.io,
 marketplaces) and of the release plan are owned by their own issues. This
 verifier treats their schema names, request ids and digests as exact opaque
 identities and compares them with the supplied bindings.
+
+## Consumption records
+
+A packet is one-use. Its reservation and consumption state (ripr#1652) is
+derived from two durable sources and nothing else: the packet's exact remote
+tag, for tag-backed packets, and canonical consumption records posted on the
+packet's record issue.
+
+`render-consumption` canonicalizes a draft (the record without
+`consumption_id`), checks it, and writes `consumption-comment.md`. It posts
+nothing and reads no remote state. A draft that contains a credential-shaped
+value is refused and the value is not printed.
+
+### The record
+
+A consumption record is an issue comment that holds the marker
+`<!-- ripr-release-authorization-consumption:v1 -->` alone on a line, followed
+by one `json` fence with one line of canonical JSON, schema
+`ripr-release-authorization-consumption/v1`. The field set is closed; a missing
+or unknown field is refused. Flags are JSON booleans, not strings.
+
+| Field | Content |
+| --- | --- |
+| `schema` | `ripr-release-authorization-consumption/v1` |
+| `consumption_id` | `sha256:` of the canonical record without this field |
+| `repository` | `id` and `name`, equal to the packet's |
+| `record` | `issue`, equal to the packet's record issue, and `purpose` `release_authorization_consumption` |
+| `issuer` | `user_id` and `login` of the account that posts the record |
+| `authorization_id` | The packet this record is about |
+| `event_envelope_id` | `sha256:` identity of the event the execution was bound to; opaque here |
+| `tag_object` | The annotated tag object id for a tag-backed packet, `null` for a continuation |
+| `run_id` | The workflow run, a positive integer; opaque here |
+| `state` | One of the recordable states below |
+| `channels` | One `{channel, result}` entry for each channel the packet authorizes and no other, ascending by channel; `result` is `completed_exact`, `failed_terminal` or `not_started` |
+| `aggregate` | `pending`, `completed_exact` or `failed_terminal` |
+| `credentials` | Booleans `requested` and `used`; `used` requires `requested` |
+| `publication_performed` | Boolean |
+| `probe_tag_deleted` | Boolean for a `reserved_probe` packet, `null` for every other profile |
+| `created_at` | `YYYY-MM-DDTHH:MM:SSZ`, not earlier than the packet's `created_at` |
+
+Rules that tie the fields together:
+
+- `aggregate` is `pending` exactly when `state` is `execution_started`.
+- When the packet authorizes at least one channel, `aggregate` is
+  `completed_exact` exactly when every channel result is `completed_exact`.
+  A probe authorizes no channel and states its result directly.
+- `completed_exact` needs a completed aggregate and `failed_terminal` a failed
+  one.
+- A probe record reports no publication and no credential request or use, and
+  its state is `consumed` exactly when `probe_tag_deleted` is `true`.
+- For every other profile `cleanup_pending` cannot be recorded and `consumed`
+  needs a completed aggregate.
+
+### Who may write one
+
+A record counts only when all of these hold. Otherwise it changes nothing and
+is listed under `ignored_records` with the reason.
+
+- The comment is on the packet's record issue and has not been edited.
+- The comment body holds no credential-shaped text. The value is never copied
+  into the reason.
+- The comment author's numeric id and login both equal the record's `issuer`.
+- The author is in the authorizer policy with that login, or is one of the
+  packet's `user` executors. An `app` executor entry does not match a comment
+  author.
+- The record names the packet's repository and record issue and satisfies the
+  rules above for the packet's profile and channels.
+
+A record that parses and names a different `authorization_id` belongs to
+another packet and is neither counted nor listed. A comment that carries the
+marker but does not parse is listed only when its body mentions this packet's
+`authorization_id`. Prose, labels, reactions and issue closure are not read.
+
+### States
+
+`execution_started`, `completed_exact`, `failed_terminal`, `cleanup_pending`
+and `consumed` can be recorded. `unused`, `reserved_tag_exact`, `conflict` and
+`unavailable` are derived only and are refused in a record.
+
+"Furthest" below is the latest of the counted records' states in the order
+`execution_started`, `completed_exact`, `failed_terminal`, `cleanup_pending`,
+`consumed`. The first matching row decides.
+
+| Observation | State |
+| --- | --- |
+| The comment index or the remote tag could not be read | `unavailable` |
+| A tag observation is supplied for a continuation, or none for a tag-backed packet | `unavailable` |
+| A counted record names a tag object other than the expected one | `conflict` |
+| Counted records carry both a completed and a failed aggregate | `conflict` |
+| The remote tag exists with an object other than the expected one | `conflict` |
+| No counted record, the exact tag exists | `reserved_tag_exact` |
+| No counted record, the tag is absent or the packet is a continuation | `unused` |
+| Probe: furthest is `consumed` and the tag still exists | `conflict` |
+| Probe: furthest is `consumed` and the tag is absent | `consumed` |
+| Probe: furthest is `cleanup_pending` and the tag is absent | `cleanup_pending` |
+| Tag-backed: a record is counted and the tag is absent | `conflict` |
+| Otherwise | The furthest recorded state |
+
+Two sources that disagree are a conflict; neither is preferred. The order in
+which GitHub enumerates comments does not change the state, the record list or
+the ignored list.
+
+### What each source contributes
+
+- The remote tag shows that a tag-backed packet is reserved, and with which
+  object. It cannot show that a packet was executed, and an absent tag cannot
+  tell a deleted tag from one that was never created.
+- Consumption records show execution, its result and, for a probe, that the
+  tag deletion was recorded. A deleted probe tag with a counted `consumed`
+  record is `consumed`, not `unused`. This is why the record is posted before
+  the probe tag is deleted.
+- Neither source is inferred from the other. An observation that could not be
+  made is `unavailable` and is never read as absence.
+
+### Claim boundary
+
+This module derives one state from the comments and the tag observation it is
+given. It posts nothing, creates and deletes no ref, and does not observe the
+remote itself. The caller supplies the tag observation and the expected tag
+object. A candidate job never receives issue-write permission; a consumption
+record is posted by the separately authorized closeout.
+
+A deleted probe tag for which no record was ever posted is indistinguishable
+from an unused packet in these two sources, and is reported as `unused`. An
+ignored record that names the packet is listed and does not move the state, so
+a caller that must not reuse a packet treats a nonempty `ignored_records` as a
+reason to stop and inspect. The derived state is static evidence about records
+and one tag observation. It makes no claim about what a run did.
+
+## Event envelope
+
+The envelope (`ripr-release-event/v1`) is what a tag annotation or a
+continuation request carries. It is derived, never authored: a pure function
+of one verified packet and the locator of its record (repository, issue,
+comment id, body SHA-256). It restates the event kind and ref, the target
+commit and tree, the profile, the authorization id, sequence and nonce, the
+workflow path, blob, commit and plan digest, the transaction request id, the
+ship-packet digest, a digest of the subject list, the allowed executors, and
+for a continuation its one channel, environment and predecessor receipt.
+
+`event_envelope_id` is the SHA-256 of the canonical envelope without that
+field. Because nothing in the envelope is chosen by whoever pushes or
+dispatches, an observed annotation is never parsed for authority. It is
+compared, byte for byte, with the envelope derived again from the re-fetched
+record.
+
+A continuation packet has an envelope only when it names exactly one channel
+and one environment of that channel.
+
+## The annotated tag
+
+For a tag-backed packet the tag object is also derived:
+
+```text
+object <packet source commit>
+type commit
+tag <name from the packet's event ref>
+tagger ripr-release-authority <release-authority@ripr.invalid> <packet not_before> +0000
+
+<canonical envelope>
+```
+
+The tagger is a fixed label, not an identity claim, and the timestamp comes
+from the packet. Two controllers therefore build the identical object, and
+its id (`git hash-object -t tag`) is known before anything is pushed. Who may
+push is the packet's executor list.
+
+## Pre-event control
+
+`prepare-tag` gathers observations and decides one of `ready`, `verify_only`,
+`rejected` or `unavailable`. It always writes `pre-event-receipt.json`
+(`ripr-release-pre-event-receipt/v1`) and exits zero only for `ready` or
+`verify_only` on a record read live from GitHub.
+
+Checks run in this order, and the first failure stops. A check that was not
+reached is reported as `not_evaluated`.
+
+| Check | Passes when |
+| --- | --- |
+| `record_authorized` | `verify-record`'s verdict on the re-fetched record is `authorized` |
+| `tag_backed_packet` | the packet's event is an annotated tag push |
+| `remote_identity` | every fetch and push URL of `--remote`, after `insteadOf` and `pushInsteadOf` rewriting, is the packet's repository on GitHub |
+| `control_checkout` | the checkout has no uncommitted or untracked change and is at the packet's workflow commit |
+| `candidate_tree` | the packet's source commit is present and has the packet's tree |
+| `executor` | the declared `--executor-id` is in the packet's executor list |
+| `consumption_state` | the packet is `unused`, or already reserved, started, completed or consumed for an RC or stable packet (verify only) |
+| `remote_ref` | the tag ref is absent, or already holds the exact derived object |
+| `push` | only with `--push exact-tag`: the one push created the tag |
+
+Outcomes:
+
+- The tag is absent and the packet unused: `ready`. Without `--push` nothing
+  is pushed and the receipt names the one proposed refspec.
+- The remote already holds the exact object: `verify_only`. Nothing is pushed.
+  A second controller that loses the race lands here.
+- The ref holds any other object: `rejected`. It is never replaced.
+- Any other consumption state: `rejected`. That covers a probe packet that
+  was already reserved, started or consumed, and any packet whose records
+  show a terminal failure, a pending cleanup or a conflict. A new attempt
+  needs a new packet, nonce and tag.
+- The record, the comment listing, the checkout or the remote could not be
+  read: `unavailable`. An unreadable remote is never read as an absent tag.
+
+### The push
+
+`--push exact-tag` is the only mutation in this module. The tag object is
+written to the local object store, its id is compared with the planned id,
+and one `git push` runs with exactly one `<object id>:<refs/tags/name>`
+refspec. There is no force marker, glob, deletion, mirror or follow-tags, and
+hooks are disabled for the push (`core.hooksPath=/dev/null`). A rejected push leaves the remote unchanged
+and is not a reservation.
+
+`--remote` must be a configured remote name. The tag read and the push go
+nowhere but the packet's repository: a remote with any other fetch or push
+URL is refused before either happens.
+
+`--push` is refused with `--fixture`, since a replay is never authority, and
+inside a CI or workflow run, since the release workflow must not create the
+tag whose push triggers it. That guard reads `CI` and `GITHUB_ACTIONS` and
+only prevents an accident; it is not a control against a workflow that unsets
+them. `--executor-id` is a declaration by the caller, recorded as
+`declared_executor_id`; the actor who actually pushed is observed and checked
+by event verification. The authorizer policy is read from the control
+checkout at the packet's workflow commit; this command does not compare it
+with the default branch. The command uses the operator's own Git transport.
+It reads no token, requests no environment, and creates no release, comment or
+other ref.
+
+### Claim boundary
+
+A `ready` receipt says that these observations, at the time they were read,
+permit this one tag. It is not the event verdict: the triggered workflow
+re-fetches the record and re-derives the envelope and tag object itself with
+`verify-event`. The tests run against local bare repositories and a stand-in
+for each observation; no network remote was pushed to.
+
+## Event verification
+
+`verify-event` runs inside the workflow the event triggered. It trusts neither
+the event nor the pre-event control. It re-reads the record, derives the
+envelope and tag object again, and compares them with what the run observed:
+the event name and payload, the tag object read from the repository, the
+actor, the workflow file and authorizer policy in the workflow commit, and the
+consumption state. It writes `event-receipt.json`
+(`ripr-release-event-receipt/v1`) and exits zero only for `admitted` on a
+record read live from GitHub. `verify_only` exits nonzero: the receipt records
+the completed state, and a step that gates on this command's status does not
+proceed. A workflow that wants a verification-only path reads `outcome` from
+the receipt.
+
+The workflow file and the authorizer policy are read from Git commit objects,
+not from the directory the command runs in. The workflow blob is the one at
+the packet's workflow path in the tree of the `--workflow-sha` commit. The
+policy this run verified the record against must be byte for byte the policy
+in the tree of the packet's workflow commit. A commit that is not in the local
+object store reads as an absent file and is rejected.
+
+The event sender is a GitHub account id. An App's id and its bot account's id
+are different numbers, so an `app` executor entry never matches a sender, the
+same as for a consumption comment's author. An App's event is authorized by
+listing its bot account id as a `user` executor.
+
+The packet, not the event, says which event may carry it. A tag-backed packet
+is admitted only by a `push` event; a continuation packet only by
+`workflow_dispatch` or `repository_dispatch`.
+
+| Check | Passes when |
+| --- | --- |
+| `event_payload` | the event payload was read and is an object |
+| `record_authorized` | the re-fetched record is `authorized` and an envelope derives from it; an authorized packet with no envelope is a written rejection that states why |
+| `event_kind` | the event name is one the packet's event kind allows |
+| `repository` | payload repository id and full name equal the packet's |
+| `event_ref` | tag: the payload is an unforced creation of exactly the packet's tag ref |
+| `tag_object` | tag: the ref holds an annotated tag whose id, and the payload's `after`, equal the derived id |
+| `annotation` | tag: the tag message is byte for byte the derived envelope |
+| `tagger` | tag: the tag name and tagger line are the derived ones |
+| `target` | tag: the tag names the packet's commit, which has the packet's tree |
+| `continuation_request` | continuation: the request bytes equal the derived envelope and its newline |
+| `actor` | the supplied actor id is the payload sender and one of the packet's `user` executors |
+| `workflow` | `--workflow-sha` equals the packet's workflow commit, the workflow file's blob id in that commit equals the packet's, and the policy read equals the policy in that commit |
+| `consumption_state` | see below |
+| `pre_event_agreement` | when a pre-event receipt is supplied, its authorization id, envelope id, tag object and record disposition equal this run's |
+
+Consumption decides between a first run, a resume and a replay:
+
+| State | Tag-backed RC or stable | Probe | Continuation |
+| --- | --- | --- | --- |
+| `unused` | rejected (the tag is the reservation) | rejected | admitted |
+| `reserved_tag_exact` | admitted | admitted | rejected |
+| `execution_started` | admitted (resume) | rejected | admitted (resume) |
+| `completed_exact`, `consumed` | `verify_only` | rejected | `verify_only` |
+| `failed_terminal`, `cleanup_pending`, `conflict` | rejected | rejected | rejected |
+| `unavailable` | unavailable | unavailable | unavailable |
+
+The record receipt id is not part of the pre-event agreement. It covers the
+number of comments on the record issue, so an unrelated comment between the
+two readings would otherwise refuse a valid event.
+
+### What the receipt grants
+
+`channel_authority` holds one boolean per channel and
+`credential_request_eligible` one more. They are `true` only for an `admitted`
+event and only for what the packet authorizes; a `verify_only`, `rejected` or
+`unavailable` receipt carries `false` throughout. No packet string is emitted
+for a workflow expression to interpret. A Rust consumer asks
+`EventReceipt::authorizes(channel)`, which is the answer the booleans are
+rendered from.
+
+### One use
+
+An admitted tag event stays admitted on a rerun until an `execution_started`
+consumption record exists, and `verify-event` posts nothing. The release
+workflow must post `execution_started` (rendered by `render-consumption`)
+after an admitted receipt and before its first credentialed step. From then on
+a rerun is a resume for a tag-backed RC or stable packet and a rejection for a
+probe. Until that workflow exists, one use per authorization is not
+established by this command alone.
+
+### Claim boundary
+
+`verify-event` decides from the observations it is given. `--actor-id`,
+`--workflow-sha`, `--event-name` and `--event-payload` are observations only
+when the calling workflow fills them from the runner's own context and not
+from an input. This command cannot prove that it did; that wiring is part of
+the release workflow
+([ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)) and is
+not established by that command alone. Its tests use synthetic event
+payloads, not a real GitHub delivery.
+
+## Live workflow observations
+
+`verify-workflow` supplies the existing verifier with observations from a
+github.com Actions runner. It reads `GITHUB_EVENT_PATH` and the runner's
+repository, run, attempt, actor and workflow identities, then reads that exact
+run attempt independently through the bounded GitHub reader. The API must
+agree on repository and head repository, event, original actor, run ID,
+attempt, head commit and workflow path, with the run still in progress and
+its conclusion explicitly null. The actual triggering account of this
+attempt must also be an authorized user executor. An App ID cannot stand in
+for its bot account ID.
+
+This adapter belongs to the top-level source workflow: its workflow commit
+and run head must agree. The clean local checkout must be the packet's
+workflow commit; the separately named product source commit must resolve to
+the packet's source tree. The existing event verifier still checks the
+workflow blob, pinned authorizer policy, delivered sender and repository,
+exact annotated tag or continuation envelope, and durable authorization
+validity. For a continuation, the exact string bytes come from
+`inputs.release_authorization` on `workflow_dispatch` or
+`client_payload.release_authorization` on `repository_dispatch`. There is no
+fixture mode or command-line override for these runtime observations.
+
+The complete stable comment index is checked for the execution start using
+the consumption parser and author rules already used by the event owner.
+One valid non-probe `execution_started` record may resume only for the same
+event envelope, exact tag object (or no tag for a continuation), and run ID.
+Another run's start, duplicate starts, or an invalid owned start refuse.
+Malformed claims by unrelated commenters remain ignored. A rerun without a
+retained start refuses. The adapter reads the live authority again and
+requires the runtime, packet, event and full start-comment observation to be
+unchanged before it writes its diagnostic `workflow-event-receipt.json`.
+Revocation, expiry, a changed attempt, edited start or deletion of a known
+start therefore cannot reuse the in-process result. Existing completed
+states remain verification-only under the event owner, and a probe cannot
+resume after its start.
+
+The internal verified value has no JSON deserializer or caller-supplied
+constructor. The rendered receipt remains evidence, not a serialized
+execution capability. Before observation, the command invalidates only the
+prior `workflow-event-receipt.json` in its output directory. A refused or
+unavailable observation therefore leaves no earlier admitted result at that
+name; if invalidation fails, observation does not begin. Sibling reports and
+directories remain intact. This command posts no start or terminal record,
+requests no channel credential and publishes nothing. Durable execution
+start/readback, per-channel execution, terminal recording, separate channel
+environments and non-cancelling workflow concurrency remain later #1646
+integration slices. GitHub comments are mutable and deletable, and comment
+POST is not a mutex; read-only admission does not establish exactly-once
+publication. The public workflow integration and real reserved probe are
+also still required.

@@ -618,3 +618,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — assertion_form_parity_err_guard (48)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless assertion_form_parity_err_guard --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — assertion_form_parity_err_guard (49)
+
+Reason:
+RIPR-SPEC-0443: re-apply the bare-name tail weakly_exposed move on main's human wording
+
+Command:
+`cargo xtask goldens bless assertion_form_parity_err_guard --reason "..."`
+
+Updated:
+- `expected/human.txt`

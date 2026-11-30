@@ -467,7 +467,11 @@
         "changed_files_by_language"
       ],
       "properties": {
-        "changed_rust_files": { "type": "integer", "minimum": 0 },
+        "changed_rust_files": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of changed files admitted by the Rust adapter only. It is 0 for a diff with no Rust files, by design; read changed_files_by_language for the per-language changed-file counts."
+        },
         "probes": { "type": "integer", "minimum": 0 },
         "findings": { "type": "integer", "minimum": 0 },
         "exposed": { "type": "integer", "minimum": 0 },
@@ -714,6 +718,11 @@
         "observed_sink": { "type": "string" },
         "oracle_alignment": { "type": "string" },
         "alignment_reason": { "type": "string" },
+        "base_line": {
+          "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position. In a renamed file the line counts in the base revision at its old path, which the report does not carry.",
+          "type": "integer",
+          "minimum": 1
+        },
         "source_currentness": { "$ref": "#/$defs/source_currentness" }
       }
     },

@@ -68,6 +68,18 @@ impl Repo {
         test: &str,
         commit_change: bool,
     ) -> Result<Self, String> {
+        Self::create_with_base_files(old_src, new_src, test, commit_change, &[])
+    }
+
+    /// [`Self::create_with`] with extra (relative path, text) files committed
+    /// in the base commit alongside `src/lib.rs` and `tests/t.rs`.
+    fn create_with_base_files(
+        old_src: &str,
+        new_src: &str,
+        test: &str,
+        commit_change: bool,
+        base_files: &[(&str, &str)],
+    ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-check-repair-agree-{}-{}",
@@ -82,6 +94,9 @@ impl Repo {
         repo.write("Cargo.toml", CARGO_TOML)?;
         repo.write("src/lib.rs", old_src)?;
         repo.write("tests/t.rs", test)?;
+        for (name, text) in base_files {
+            repo.write(name, text)?;
+        }
         repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
         repo.git(&["config", "user.email", "t@example.com"])?;
         repo.git(&["config", "user.name", "t"])?;
@@ -109,13 +124,18 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> Result<(), String> {
+        self.git_stdout(args).map(|_| ())
+    }
+
+    /// A successful git command's stdout.
+    fn git_stdout(&self, args: &[&str]) -> Result<String, String> {
         let output = Command::new("git")
             .current_dir(&self.0)
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;
         if output.status.success() {
-            Ok(())
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
             Err(format!(
                 "git {args:?}: {}",
@@ -137,12 +157,7 @@ impl Repo {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> Result<(Option<i32>, String), String> {
-        let output: Output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&self.0)
-            .args(args)
-            .envs(env.iter().copied())
-            .output()
-            .map_err(|e| e.to_string())?;
+        let output = self.ripr_output(args, env)?;
         Ok((
             output.status.code(),
             format!(
@@ -151,6 +166,18 @@ impl Repo {
                 String::from_utf8_lossy(&output.stderr)
             ),
         ))
+    }
+}
+
+impl Repo {
+    /// The built `ripr` run in this repository, stdout and stderr apart.
+    fn ripr_output(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Output, String> {
+        Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .args(args)
+            .envs(env.iter().copied())
+            .output()
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -988,9 +1015,9 @@ fn sibling_err_variant_pin_leaves_the_return_value_seam_weak() -> Result<(), Str
 }
 
 /// #15278: the regex `is_word_byte` shape. Tests elsewhere in the repository
-/// pin the whole match seam, so the seam inventory reads it as already gripped,
-/// while `ripr check` reads the changed arm as weak (no test input selects the
-/// changed digit range). Bare repair must not say "the existing tests already
+/// pin the whole match seam, so the seam inventory used to read the arm as
+/// already gripped, while `ripr check` reads the changed arm as weak (no test
+/// input selects the changed digit range). Bare repair must not say "the existing tests already
 /// check it, and `ripr check` reports the same" while check reports a gap.
 const WORD_OLD: &str = "pub fn is_word_byte(c: u8) -> bool {\n    match c {\n        b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => true,\n        _ => false,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn word_byte() {\n        assert!(is_word_byte(b'a'));\n        assert!(!is_word_byte(b'-'));\n    }\n}\n";
 const WORD_TEST: &str = "use ar::is_word_byte;\n\n#[test]\nfn pins() {\n    assert_eq!(is_word_byte(b'a'), true);\n    assert_eq!(is_word_byte(b'-'), false);\n}\n";
@@ -1012,10 +1039,14 @@ fn repair_never_says_check_reports_the_same_while_check_reports_a_weak_gap() -> 
             && !repair.contains("already check it"),
         "repair must not call a change check reads as weak already checked:\n{repair}"
     );
+    // Since #15359 no test input is read as selecting the changed arm, so the
+    // arm is no longer read as gripped and repair names the missing evidence
+    // instead of contradicting check.
     assert!(
-        repair.contains("`ripr check` reads this changed code as weak")
-            && repair.contains("write or strengthen the test by hand"),
-        "repair must name check's reading and the by-hand next step:\n{repair}"
+        repair.contains("repair route not ready")
+            && repair.contains("a test input that reaches the changed code")
+            && repair.contains("Check by hand"),
+        "repair must name the missing evidence and the by-hand next step:\n{repair}"
     );
     Ok(())
 }
@@ -1424,6 +1455,549 @@ fn uncommitted_change_check_names_the_commit_step_before_the_repair_start() -> R
         check.contains("\n  ripr repair ") && !check.contains("Commit your production change"),
         "a committed change needs no commit step:\n{check}"
     );
+    Ok(())
+}
+
+/// #16518: `git commit -- <paths>` records each worktree copy, so when the
+/// production file the start refuses over is staged apart from its worktree
+/// copy (`MM`), the commit `ripr check` used to print would replace the staged
+/// work. Check then prints no commit and no start, names the reasons and the
+/// read-only staged diff pilot prints for the same file (#16409), and leaves
+/// the staged blob untouched. The positive control (the same file only
+/// unstaged) keeps the commit step.
+#[test]
+fn check_never_prints_a_commit_over_a_file_staged_apart() -> Result<(), String> {
+    const STAGED: &str = "pub const GREETING: &str = \"hiya\";\n\npub fn greet(name: &str) -> String {\n    format!(\"{GREETING}, {name}\")\n}\n\npub fn shout(name: &str) -> String {\n    format!(\"{name}!\")\n}\n";
+    let control = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let check = control.ripr(&["check", "--base", "HEAD"])?;
+    assert!(
+        check.contains("--literal-pathspecs commit -m \"<message>\" -- src/lib.rs"),
+        "control: an only-unstaged file keeps the commit step:\n{check}"
+    );
+
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    repo.write("src/lib.rs", STAGED)?;
+    repo.git(&["add", "src/lib.rs"])?;
+    repo.write("src/lib.rs", CONST_NEW)?;
+    let status = repo.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+    assert!(
+        status.starts_with("MM "),
+        "precondition, src/lib.rs is staged apart: {status:?}"
+    );
+    let staged_blob = repo.git_stdout(&["rev-parse", ":src/lib.rs"])?;
+    let check = repo.ripr(&["check", "--base", "HEAD"])?;
+    let inspect = format!(
+        "git -C {} --literal-pathspecs diff --cached -- src/lib.rs",
+        repo.canonical_root()?
+    );
+    assert!(
+        !check.contains("--literal-pathspecs commit")
+            && !check.contains("\n  ripr repair ")
+            && !check.contains("Commit your production change first"),
+        "check prints no commit and no start over the staged copy:\n{check}"
+    );
+    assert!(
+        check.contains("no commit ripr can print records your files as they are")
+            && check.contains("`src/lib.rs` has staged changes that differ from its working copy")
+            && check.contains(&inspect)
+            && check.contains("rerun `ripr check`"),
+        "check names the reason and the read-only staged diff:\n{check}"
+    );
+    let json = repo.ripr(&["check", "--base", "HEAD", "--format", "json"])?;
+    assert!(
+        !json.contains("--literal-pathspecs commit") && !json.contains("\"ripr repair "),
+        "the JSON carries no commit and no start:\n{json}"
+    );
+    match json_repair_route(&json) {
+        Ok(route) => {
+            return Err(format!(
+                "a refused route must carry no repair entry: {route}\n{json}"
+            ));
+        }
+        Err(error) => assert!(
+            error.starts_with("the finding route must carry a repair entry:"),
+            "expected the missing-repair error, got: {error}"
+        ),
+    }
+    assert_eq!(
+        repo.git_stdout(&["rev-parse", ":src/lib.rs"])?,
+        staged_blob,
+        "producing the output leaves the staged blob untouched"
+    );
+    Ok(())
+}
+
+/// #16519: the start refuses an uncommitted test file the dirty-premise
+/// preflight defers to its exact surface check: the selected test file ("The
+/// test file ... has uncommitted changes") or one outside the packet's surface
+/// ("Uncommitted: ..."). `ripr check` names that file's commit before the
+/// start, calls it a change rather than a production change, and blocks the
+/// JSON route. The printed start refuses today and begins after the printed
+/// commit.
+#[test]
+fn check_names_the_commit_a_dirty_test_file_needs_before_the_start() -> Result<(), String> {
+    const OTHER_TEST: &str = "#[test]\nfn other() {}\n";
+    for file in ["tests/t.rs", "tests/other.rs"] {
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_NEW,
+            CONST_TEST,
+            true,
+            &[("tests/other.rs", OTHER_TEST)],
+        )?;
+        let text = std::fs::read_to_string(repo.0.join(file)).map_err(|e| e.to_string())?;
+        repo.write(file, &format!("{text}// still editing\n"))?;
+        let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+        assert!(
+            check.contains("Commit your change first (the repair start refuses")
+                && !check.contains("production change"),
+            "{file}: check names the commit as a change:\n{check}"
+        );
+        let (commit_root, commit_files) = printed_commit(&check)?;
+        assert_eq!(commit_files, vec![file.to_string()], "{file}:\n{check}");
+        let json = repo.ripr(&["check", "--base", "HEAD~1", "--format", "json"])?;
+        let route = json_repair_route(&json)?;
+        assert_eq!(route["status"], "blocked_uncommitted", "{file}:\n{json}");
+        assert_eq!(
+            route["uncommitted_files"],
+            serde_json::json!([file]),
+            "{file}:\n{json}"
+        );
+        assert!(route.get("command").is_none(), "{file}:\n{json}");
+
+        let id = offered_repair_id(&check)
+            .ok_or_else(|| format!("{file}: check prints the start:\n{check}"))?;
+        let (code, refused) = repo.ripr_status(&["repair", &id, "--root", "."])?;
+        assert_ne!(code, Some(0), "{file}: the start refuses today:\n{refused}");
+        assert!(
+            refused.contains(file),
+            "{file}: it refuses that file:\n{refused}"
+        );
+        run_printed_commit(&repo, &commit_root, &commit_files)?;
+        let (code, started) = repo.ripr_status(&["repair", &id, "--root", "."])?;
+        assert_eq!(
+            code,
+            Some(0),
+            "{file}: after the printed commit the start begins:\n{started}"
+        );
+    }
+    Ok(())
+}
+
+/// #16518 review: a dirty premise at a standalone nested Cargo project (check's
+/// top-level gate keeps that root) prints no commit step: the attempt refuses
+/// every root that is not the exact Git top-level once a commit is due, and the
+/// hazard read cannot verify the files from it. Check names the top-level as
+/// pilot does (`pilot_at_a_subdirectory_root_prints_no_commit_step_and_no_runnable_start`)
+/// instead of calling the copies unreadable.
+#[test]
+fn check_at_a_standalone_nested_root_names_the_top_level_not_a_commit() -> Result<(), String> {
+    let repo = outer_repo(false, true, false)?;
+    let check = repo.ripr(&["check", "--root", "crate", "--base", "HEAD"])?;
+    assert!(
+        !check.contains("--literal-pathspecs commit")
+            && !check.contains("\n  ripr repair ")
+            && !check.contains("could not be read")
+            && check.contains("is not the exact Git top-level"),
+        "a dirty standalone nested root names the top-level, not a commit:\n{check}"
+    );
+    Ok(())
+}
+
+/// The installed Git's `(major, minor)` from `git --version`.
+fn git_version() -> Result<(u32, u32), String> {
+    let output = Command::new("git")
+        .arg("--version")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let version = text
+        .split_whitespace()
+        .nth(2)
+        .ok_or_else(|| format!("unexpected git --version: {text:?}"))?;
+    let mut parts = version.split('.').map(|part| part.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => Ok((major, minor)),
+        _ => Err(format!("unexpected git --version: {text:?}")),
+    }
+}
+
+/// #16653: under the reftable ref backend `CHERRY_PICK_HEAD`,
+/// `REVERT_HEAD` and `REBASE_HEAD` are refs inside the table, not files, so
+/// the file probe cannot tell whether a pick or revert is in progress and
+/// check and pilot print no path commit there. The control is the same
+/// repository before migration, which prints the commit. Git before 2.46
+/// cannot migrate a repository (`git refs migrate`), and 2.46 and 2.47
+/// refuse one with reflogs; there the test checks only the control and says
+/// so, and on 2.48 or later (the hosted runners) a failed migration fails
+/// the test.
+#[test]
+fn a_reftable_repository_prints_no_path_commit() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let commit = "--literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
+    let control = repo.ripr(&["check", "--base", "HEAD"])?;
+    assert!(
+        control.contains(commit),
+        "control: the files backend prints the commit:\n{control}"
+    );
+    if let Err(error) = repo.git(&["refs", "migrate", "--ref-format=reftable"]) {
+        let version = git_version()?;
+        assert!(
+            version < (2, 48),
+            "git {version:?} must migrate to reftable: {error}"
+        );
+        eprintln!("git {version:?} cannot migrate to reftable; only the control ran");
+        return Ok(());
+    }
+    assert_eq!(
+        repo.git_stdout(&["rev-parse", "--show-ref-format"])?.trim(),
+        "reftable",
+        "precondition: the refs live in reftable"
+    );
+    let check = repo.ripr(&["check", "--base", "HEAD"])?;
+    assert!(
+        !check.contains("--literal-pathspecs commit")
+            && check.contains(
+                "no repair start offered: no commit ripr can print records your files as they are"
+            ),
+        "reftable: check prints no path commit:\n{check}"
+    );
+    let json = pilot_json(&repo)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "path_commit_unsafe", "{json}");
+    assert!(
+        premise["commit_prerequisite_command"].is_null()
+            && json["next"]["repair_command"].is_null(),
+        "reftable: pilot prints no commit and no start: {json}"
+    );
+    Ok(())
+}
+
+/// #16440 / #16570: a path commit cannot run under every Git operation.
+/// Checked with git 2.43: during a merge or a cherry-pick Git refuses it
+/// ("cannot do a partial commit during a merge"), and during a conflicted
+/// revert it succeeds but clears `REVERT_HEAD`, ending the revert. With the
+/// production change uncommitted and a staged conflict resolution in
+/// `src/side.rs`, `ripr check` and `ripr pilot` print no commit and no start,
+/// name the operation with its own continue and abort commands, offer `git
+/// status` read-only, and leave the operation state and the staged
+/// resolution untouched. Controls: an ordinary checkout and a rebase edit
+/// stop (where Git records a path commit and keeps the rebase) still print
+/// the commit.
+#[test]
+fn a_merge_cherry_pick_or_revert_in_progress_prints_no_path_commit() -> Result<(), String> {
+    // Build the operation over a clean tree, then leave the production change
+    // uncommitted beside it. `marker` is the state file the operation keeps.
+    let build = |operation: &str| -> Result<(Repo, Option<&'static str>), String> {
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_OLD,
+            CONST_TEST,
+            false,
+            &[("src/side.rs", "pub fn side() -> u8 {\n    0\n}\n")],
+        )?;
+        let main = repo.git_stdout(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let main = main.trim();
+        let side = |text: &str, message: &str| -> Result<(), String> {
+            repo.write(
+                "src/side.rs",
+                &format!("pub fn side() -> u8 {{\n    {text}\n}}\n"),
+            )?;
+            repo.git(&["commit", "-q", "--no-gpg-sign", "-am", message])
+        };
+        let resolve = || -> Result<(), String> {
+            repo.write("src/side.rs", "pub fn side() -> u8 {\n    9\n}\n")?;
+            repo.git(&["add", "src/side.rs"])
+        };
+        let marker = match operation {
+            "merge" | "cherry-pick" => {
+                repo.git(&["checkout", "-q", "-b", "other"])?;
+                side("1", "other")?;
+                repo.git(&["checkout", "-q", main])?;
+                side("2", "main")?;
+                let args: &[&str] = if operation == "merge" {
+                    &["-c", "core.editor=true", "merge", "-q", "other"]
+                } else {
+                    &["cherry-pick", "other"]
+                };
+                if repo.git(args).is_ok() {
+                    return Err(format!("{operation}: precondition, a conflict"));
+                }
+                resolve()?;
+                Some(if operation == "merge" {
+                    "MERGE_HEAD"
+                } else {
+                    "CHERRY_PICK_HEAD"
+                })
+            }
+            "revert" => {
+                side("1", "one")?;
+                side("2", "two")?;
+                if repo.git(&["revert", "--no-edit", "HEAD~1"]).is_ok() {
+                    return Err("revert: precondition, a conflict".to_string());
+                }
+                resolve()?;
+                Some("REVERT_HEAD")
+            }
+            "rebase edit stop" => {
+                side("1", "one")?;
+                repo.git(&[
+                    "-c",
+                    "sequence.editor=sed -i 1s/^pick/edit/",
+                    "rebase",
+                    "-q",
+                    "-i",
+                    "HEAD~1",
+                ])?;
+                assert!(
+                    repo.0.join(".git/rebase-merge").exists(),
+                    "precondition: the rebase stopped at the edit"
+                );
+                None
+            }
+            "rebase conflict stop" => {
+                repo.git(&["checkout", "-q", "-b", "other"])?;
+                side("1", "other")?;
+                repo.git(&["checkout", "-q", main])?;
+                side("2", "main")?;
+                repo.git(&["checkout", "-q", "other"])?;
+                if repo.git(&["rebase", main]).is_ok() {
+                    return Err("rebase: precondition, a conflict".to_string());
+                }
+                assert!(
+                    repo.0.join(".git/rebase-merge").exists(),
+                    "precondition: the rebase stopped at the conflicted pick"
+                );
+                resolve()?;
+                None
+            }
+            _ => None,
+        };
+        repo.write("src/lib.rs", CONST_NEW)?;
+        Ok((repo, marker))
+    };
+
+    for operation in ["ordinary", "rebase edit stop", "rebase conflict stop"] {
+        let (repo, _) = build(operation)?;
+        let check = repo.ripr(&["check", "--base", "HEAD"])?;
+        let pilot = human_pilot(&repo)?;
+        for (surface, text) in [("check", &check), ("pilot", &pilot.terminal)] {
+            assert!(
+                text.contains("--literal-pathspecs commit -m \"<message>\" --")
+                    && !text.contains("in progress ("),
+                "{operation} control: {surface} keeps the commit step:\n{text}"
+            );
+        }
+        if operation != "ordinary" {
+            continue;
+        }
+        // Agent status re-checks pilot's recorded commit (#16409): a merge
+        // begun after pilot recorded `commit_required` blocks the echo.
+        let status_message = || -> Result<String, String> {
+            let text = repo.ripr(&["agent", "status", "--root", ".", "--json"])?;
+            let status: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| format!("status json: {e}\n{text}"))?;
+            assert!(status["next_command"].is_null(), "{status}");
+            status["warnings"]
+                .as_array()
+                .and_then(|warnings| {
+                    warnings
+                        .iter()
+                        .find(|warning| warning["kind"] == "pilot_repair_start_premise_withheld")
+                })
+                .and_then(|warning| warning["message"].as_str())
+                .map(str::to_string)
+                .ok_or_else(|| format!("a withheld-premise warning: {status}"))
+        };
+        let recorded = status_message()?;
+        assert!(
+            recorded.contains("--literal-pathspecs commit"),
+            "control: status echoes the recorded commit: {recorded}"
+        );
+        let main = repo.git_stdout(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+        repo.git(&["checkout", "-q", "-b", "other"])?;
+        repo.write("src/side.rs", "pub fn side() -> u8 {\n    1\n}\n")?;
+        repo.git(&[
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "other",
+            "--",
+            "src/side.rs",
+        ])?;
+        repo.git(&["checkout", "-q", main.trim()])?;
+        repo.write("src/side.rs", "pub fn side() -> u8 {\n    2\n}\n")?;
+        repo.git(&[
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "main",
+            "--",
+            "src/side.rs",
+        ])?;
+        if repo
+            .git(&["-c", "core.editor=true", "merge", "-q", "other"])
+            .is_ok()
+        {
+            return Err("status: precondition, a merge conflict".to_string());
+        }
+        repo.write("src/side.rs", "pub fn side() -> u8 {\n    9\n}\n")?;
+        repo.git(&["add", "src/side.rs"])?;
+        let merging = status_message()?;
+        assert!(
+            !merging.contains("--literal-pathspecs commit")
+                && merging.contains("rerun `ripr pilot"),
+            "status must not echo the commit during a merge: {merging}"
+        );
+    }
+
+    for (operation, effect) in [
+        (
+            "merge",
+            "a merge is in progress (Git refuses a commit naming files until it is finished); finish it with `git merge --continue` or abort it with `git merge --abort`",
+        ),
+        (
+            "cherry-pick",
+            "a cherry-pick is in progress (Git refuses a commit naming files until it is finished); finish it with `git cherry-pick --continue` or abort it with `git cherry-pick --abort`",
+        ),
+        (
+            "revert",
+            "a revert is in progress (a commit naming files would end the revert and drop its state); finish it with `git revert --continue` or abort it with `git revert --abort`",
+        ),
+    ] {
+        let (repo, marker) = build(operation)?;
+        let marker = marker.ok_or("an operation keeps a marker")?;
+        let marker_path = repo.0.join(".git").join(marker);
+        assert!(marker_path.exists(), "{operation}: precondition, {marker}");
+        let resolution = repo.git_stdout(&["rev-parse", ":src/side.rs"])?;
+        let inspect = format!("git -C {} status", repo.canonical_root()?);
+
+        let check = repo.ripr(&["check", "--base", "HEAD"])?;
+        let pilot = human_pilot(&repo)?;
+        let json = pilot_json(&repo)?;
+        for (surface, text) in [
+            ("check", &check),
+            ("pilot terminal", &pilot.terminal),
+            ("pilot markdown", &pilot.markdown),
+        ] {
+            assert!(
+                !text.contains("--literal-pathspecs commit")
+                    && !text.contains("\n  ripr repair ")
+                    && !text.contains("1. ripr agent repair"),
+                "{operation}: {surface} prints no commit and no start:\n{text}"
+            );
+            assert!(
+                text.contains(effect) && text.contains(&format!("`{inspect}`")),
+                "{operation}: {surface} names the operation and `git status`:\n{text}"
+            );
+        }
+        assert!(
+            check.contains(&format!(
+                "finish or abort the {operation} and rerun `ripr check`"
+            )),
+            "{operation}: check names its own rerun:\n{check}"
+        );
+        let premise = &json["next"]["repair_start_premise"];
+        assert_eq!(
+            premise["state"], "path_commit_unsafe",
+            "{operation}: {json}"
+        );
+        assert!(
+            json["next"]["repair_command"].is_null()
+                && premise["commit_prerequisite_command"].is_null()
+                && premise["inspect_command"] == serde_json::json!(inspect),
+            "{operation}: JSON withholds the commit and the start: {json}"
+        );
+        assert!(
+            marker_path.exists() && repo.git_stdout(&["rev-parse", ":src/side.rs"])? == resolution,
+            "{operation}: the outputs leave {marker} and the staged resolution untouched"
+        );
+    }
+
+    // `CHERRY_PICK_HEAD` beside a rebase state: Git refuses the path commit,
+    // naming a rebase when it equals `REBASE_HEAD` ("cannot do a partial
+    // commit during a rebase") and a cherry-pick otherwise. The cherry-pick
+    // case is a real conflicted `git cherry-pick` run at a rebase edit stop.
+    // Git 2.43 leaves no `CHERRY_PICK_HEAD` at its own conflicted rebase
+    // picks, so the rebase-pick case sets it to `REBASE_HEAD` as older Git
+    // does.
+    for (case, name) in [
+        ("cherry-pick during a rebase", "cherry-pick"),
+        ("rebase pick", "rebase"),
+    ] {
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_OLD,
+            CONST_TEST,
+            false,
+            &[("src/side.rs", "pub fn side() -> u8 {\n    0\n}\n")],
+        )?;
+        let main = repo.git_stdout(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let side = |text: &str, message: &str| -> Result<(), String> {
+            repo.write(
+                "src/side.rs",
+                &format!("pub fn side() -> u8 {{\n    {text}\n}}\n"),
+            )?;
+            repo.git(&["commit", "-q", "--no-gpg-sign", "-am", message])
+        };
+        repo.git(&["checkout", "-q", "-b", "other"])?;
+        side("5", "other")?;
+        repo.git(&["checkout", "-q", main.trim()])?;
+        side("1", "one")?;
+        repo.git(&[
+            "-c",
+            "sequence.editor=sed -i 1s/^pick/edit/",
+            "rebase",
+            "-q",
+            "-i",
+            "HEAD~1",
+        ])?;
+        if name == "cherry-pick" {
+            if repo.git(&["cherry-pick", "other"]).is_ok() {
+                return Err(format!("{case}: precondition, a cherry-pick conflict"));
+            }
+            repo.write("src/side.rs", "pub fn side() -> u8 {\n    9\n}\n")?;
+            repo.git(&["add", "src/side.rs"])?;
+        } else {
+            let rebase_head = repo.git_stdout(&["rev-parse", "REBASE_HEAD"])?;
+            repo.git(&["update-ref", "CHERRY_PICK_HEAD", rebase_head.trim()])?;
+        }
+        repo.write("src/lib.rs", CONST_NEW)?;
+        let cherry = repo.git_stdout(&["rev-parse", "CHERRY_PICK_HEAD"])?;
+        let rebase = repo.git_stdout(&["rev-parse", "REBASE_HEAD"])?;
+        assert!(
+            repo.0.join(".git/rebase-merge").exists() && (cherry == rebase) == (name == "rebase"),
+            "{case}: precondition, the rebase state and the pick marker"
+        );
+        let effect = format!(
+            "a {name} is in progress (Git refuses a commit naming files until it is finished); finish it with `git {name} --continue` or abort it with `git {name} --abort`"
+        );
+        let check = repo.ripr(&["check", "--base", "HEAD"])?;
+        let pilot = human_pilot(&repo)?;
+        let json = pilot_json(&repo)?;
+        for (surface, text) in [("check", &check), ("pilot terminal", &pilot.terminal)] {
+            assert!(
+                !text.contains("--literal-pathspecs commit") && text.contains(&effect),
+                "{case}: {surface} names the {name} and prints no commit:\n{text}"
+            );
+        }
+        assert_eq!(
+            json["next"]["repair_start_premise"]["state"], "path_commit_unsafe",
+            "{case}: {json}"
+        );
+        assert!(json["next"]["repair_command"].is_null(), "{case}: {json}");
+        // The commit the earlier classifier printed really is refused here.
+        repo.write("src/lib.rs", &format!("{CONST_NEW}// edit\n"))?;
+        let refused = repo.git(&["commit", "-q", "-m", "p", "--", "src/lib.rs"]);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains(&format!("during a {name}"))),
+            "{case}: Git refuses the path commit: {refused:?}"
+        );
+    }
     Ok(())
 }
 
@@ -2014,8 +2588,8 @@ fn pilot_names_the_method_a_test_must_call() -> Result<(), String> {
 /// refuses ("commit first ... Nothing was started"), so its ordered list names
 /// the commit before the repair start, in the terminal and the saved Markdown
 /// summary alike. Staged and unstaged tracked production edits both hold the
-/// premise; a committed change and a dirty test file (the refusal's own
-/// allowance) do not.
+/// premise; a committed change does not. A dirty selected test file holds
+/// the start too (#16519), and its commit is named as a change.
 #[test]
 fn pilot_names_the_commit_step_before_a_repair_start_that_would_refuse() -> Result<(), String> {
     const COMMIT: &str = "--literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
@@ -2119,19 +2693,179 @@ fn pilot_names_the_commit_step_before_a_repair_start_that_would_refuse() -> Resu
         }
     }
 
-    // A dirty test file is the refusal's allowance: no commit step.
+    // #16519: the dirty-premise refusal allows a test file inside the
+    // packet's surface, but the start still refuses the selected test file
+    // while it differs from HEAD (#15265). Pilot names its commit as a
+    // change, and after that commit the printed start begins.
     let test_dirty = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
     test_dirty.write("tests/t.rs", &format!("{CONST_TEST}\n// still editing\n"))?;
     let pilot = test_dirty.ripr(&["pilot", "--root", "."])?;
     assert!(
+        pilot.contains("Before step 1, commit your change (")
+            && !pilot.contains("production change"),
+        "a dirty selected test file adds its commit step:\n{pilot}"
+    );
+    let (commit_root, commit_files) = printed_commit(&pilot)?;
+    assert_eq!(commit_files, vec!["tests/t.rs".to_string()], "{pilot}");
+    assert!(
+        pilot_md(&test_dirty)?.contains("--literal-pathspecs commit"),
+        "the Markdown names the same commit step"
+    );
+    let start = pilot
+        .split_once("\n  1. ")
+        .and_then(|(_, rest)| rest.lines().next())
+        .ok_or_else(|| format!("pilot prints the start:\n{pilot}"))?;
+    let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+    let (code, refused) = test_dirty.ripr_status(&args)?;
+    assert_eq!(code, Some(2), "the start refuses today:\n{refused}");
+    run_printed_commit(&test_dirty, &commit_root, &commit_files)?;
+    let (code, started) = test_dirty.ripr_status(&args)?;
+    assert_eq!(code, Some(0), "after the commit it begins:\n{started}");
+    Ok(())
+}
+
+/// #16408: the commit step pilot and check print before a repair start names
+/// every dirty file the start then refuses over, so running it and then the
+/// printed start begins the repair. A deleted tracked file (repros a, b) and a
+/// dirty file carrying an inline `#[cfg(test)]` module that is not this
+/// seam's target (repro e3) hold the premise as any dirty production file
+/// does; a committed tree with the same files prints no commit step.
+#[test]
+fn commit_step_names_deleted_and_inline_test_files_the_start_refuses_over() -> Result<(), String> {
+    const OTHER: &str = "pub fn other() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn other_is_one() {\n        assert_eq!(super::other(), 1);\n    }\n}\n";
+    const PLAIN: &str = "pub fn plain() -> u32 {\n    2\n}\n";
+    const OLD: &str = "pub fn old() -> u32 {\n    3\n}\n";
+    let base = [
+        ("src/old.rs", OLD),
+        ("src/other.rs", OTHER),
+        ("src/plain.rs", PLAIN),
+    ];
+    let create = |commit_change: bool| {
+        Repo::create_with_base_files(CONST_OLD, CONST_NEW, CONST_TEST, commit_change, &base)
+    };
+
+    // Clean control: the same files, all committed, print no commit step.
+    let clean = create(true)?;
+    let pilot = clean.ripr(&["pilot", "--root", "."])?;
+    assert!(
         pilot.contains("Next, in order:\n  1. ripr agent repair --root ")
             && !pilot.contains("--literal-pathspecs commit"),
-        "a dirty test file adds no commit step:\n{pilot}"
+        "precondition, a committed tree starts the repair first:\n{pilot}"
     );
+    let check = clean.ripr(&["check"])?;
     assert!(
-        !pilot_md(&test_dirty)?.contains("--literal-pathspecs commit"),
-        "a dirty test file adds no Markdown commit step"
+        !check.contains("--literal-pathspecs commit"),
+        "a committed tree's check prints no commit step:\n{check}"
     );
+
+    // (a) a deleted file plus the uncommitted lib.rs change.
+    let deleted_and_edited = create(false)?;
+    std::fs::remove_file(deleted_and_edited.0.join("src/old.rs")).map_err(|e| e.to_string())?;
+    // (b) only a deleted file.
+    let deleted_only = create(true)?;
+    std::fs::remove_file(deleted_only.0.join("src/old.rs")).map_err(|e| e.to_string())?;
+    // (e3) a dirty inline-test file that is not the target, plus a dirty
+    // plain production file.
+    let inline_and_plain = create(true)?;
+    inline_and_plain.write("src/other.rs", &format!("{OTHER}// edited\n"))?;
+    inline_and_plain.write("src/plain.rs", &format!("{PLAIN}// edited\n"))?;
+    // (e3 + lib) the same beside the uncommitted lib.rs change, so check
+    // prints its start too.
+    let inline_plain_and_edited = create(false)?;
+    inline_plain_and_edited.write("src/other.rs", &format!("{OTHER}// edited\n"))?;
+    inline_plain_and_edited.write("src/plain.rs", &format!("{PLAIN}// edited\n"))?;
+
+    for (case, repo, expected) in [
+        ("a", &deleted_and_edited, vec!["src/lib.rs", "src/old.rs"]),
+        ("b", &deleted_only, vec!["src/old.rs"]),
+        (
+            "e3",
+            &inline_and_plain,
+            vec!["src/other.rs", "src/plain.rs"],
+        ),
+        (
+            "e3+lib",
+            &inline_plain_and_edited,
+            vec!["src/lib.rs", "src/other.rs", "src/plain.rs"],
+        ),
+    ] {
+        let pilot = repo.ripr(&["pilot", "--root", "."])?;
+        let heading_at = pilot
+            .find("Next, in order:\n")
+            .ok_or_else(|| format!("{case}: pilot must keep its ordered list:\n{pilot}"))?;
+        let next = &pilot[heading_at..];
+        let start_at = next
+            .find("  1. ripr agent repair --root ")
+            .ok_or_else(|| format!("{case}: pilot must name the repair start:\n{pilot}"))?;
+        let start = next[start_at + "  1. ".len()..]
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+
+        // The printed start refuses today, naming dirty files (its early
+        // preflight may name only part of the set; the late check names the
+        // rest after a partial commit).
+        let (code, repair) = repo.ripr_status(&args)?;
+        assert_eq!(code, Some(2), "{case}: the start must refuse:\n{repair}");
+        let refused = refused_uncommitted(&repair)?;
+
+        // Pilot's commit step names every dirty file the start refuses over,
+        // before the start.
+        let (commit_root, pilot_files) = printed_commit(next)?;
+        let mut sorted = pilot_files.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted, expected,
+            "{case}: pilot's commit names every dirty file the start refuses over:\n{pilot}\n{repair}"
+        );
+        assert!(
+            refused.iter().all(|file| sorted.contains(file)),
+            "{case}: pilot's commit covers the start's refusal:\n{pilot}\n{repair}"
+        );
+        let commit_at = next
+            .find(" --literal-pathspecs commit -m")
+            .unwrap_or(usize::MAX);
+        assert!(
+            commit_at < start_at,
+            "{case}: the commit step comes before the start:\n{pilot}"
+        );
+
+        // `ripr check` prints the same commit set before any seam start it
+        // prints. Check analyzes the working-tree diff, so with the lib.rs
+        // change committed (b, e3) it has no finding and prints no start at
+        // all, which cannot refuse; a and e3+lib keep check's commit step on
+        // the deleted and the inline-test paths.
+        let check = repo.ripr(&["check"])?;
+        if check.contains("ripr repair ") || check.contains("--seam-id") {
+            let (_, check_files) = printed_commit(&check)?;
+            let mut check_sorted = check_files;
+            check_sorted.sort();
+            assert_eq!(
+                check_sorted, expected,
+                "{case}: check's commit names every dirty file the start refuses over:\n{check}"
+            );
+        } else {
+            assert!(
+                case == "b" || case == "e3",
+                "{case}: check must print the seam start:\n{check}"
+            );
+        }
+
+        // Running the printed commit clears the dirty premise.
+        run_printed_commit(repo, &commit_root, &pilot_files)?;
+        let (code, started) = repo.ripr_status(&args)?;
+        assert!(
+            !started.contains("ripr repair needs your source changes committed first"),
+            "{case}: after the printed commit the start must not refuse the premise:\n{started}"
+        );
+        assert_eq!(
+            code,
+            Some(0),
+            "{case}: after the printed commit the start must start:\n{started}"
+        );
+    }
     Ok(())
 }
 
@@ -2148,24 +2882,54 @@ fn printed_root(path: &str) -> String {
 
 /// The `git -C <root> --literal-pathspecs commit -m "<message>" -- <files>`
 /// step a pilot screen prints: its `-C` value and its file list, in order.
-/// The temporary roots these tests use need no quoting, so the words split
-/// on whitespace; the root is returned in the [`printed_root`] spelling.
+/// A root the printer quotes (`'...'`, or `"..."` on Windows, as a temporary
+/// base with a space is) is read as one word without its quotes; the file
+/// names these tests use need no quoting, so they split on whitespace. The
+/// root is returned in the [`printed_root`] spelling.
 fn printed_commit(screen: &str) -> Result<(String, Vec<String>), String> {
     let line = screen
         .lines()
         .find(|line| line.contains(" --literal-pathspecs commit -m \"<message>\" -- "))
         .ok_or_else(|| format!("the screen prints no commit step:\n{screen}"))?;
     let (head, files) = line
-        .split_once(" -- ")
+        .split_once(" --literal-pathspecs commit -m \"<message>\" -- ")
         .ok_or_else(|| format!("the commit step names no files: {line}"))?;
     let root = head
         .split_once("git -C ")
-        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|(_, rest)| match rest.chars().next() {
+            Some(quote @ ('\'' | '"')) => rest[1..].split_once(quote).map(|(root, _)| root),
+            _ => rest.split_whitespace().next(),
+        })
         .ok_or_else(|| format!("the commit step names no -C root: {line}"))?;
     Ok((
         printed_root(root),
         files.split_whitespace().map(str::to_string).collect(),
     ))
+}
+
+/// `printed_commit` reads a quoted root with a space as one word, and an
+/// unquoted root as before (the control).
+#[test]
+fn printed_commit_reads_a_quoted_root_whole() -> Result<(), String> {
+    let step = |root: &str| {
+        format!(
+            "  git -C {root} --literal-pathspecs commit -m \"<message>\" -- src/lib.rs src/extra.rs"
+        )
+    };
+    let files = vec!["src/lib.rs".to_string(), "src/extra.rs".to_string()];
+    assert_eq!(
+        printed_commit(&step("/tmp/plain-root"))?,
+        (printed_root("/tmp/plain-root"), files.clone())
+    );
+    assert_eq!(
+        printed_commit(&step("'/tmp/with space/root'"))?,
+        (printed_root("/tmp/with space/root"), files.clone())
+    );
+    assert_eq!(
+        printed_commit(&step("\"/tmp/double quoted/root\""))?,
+        (printed_root("/tmp/double quoted/root"), files)
+    );
+    Ok(())
 }
 
 /// The exact `Uncommitted:` file list of a dirty-premise refusal.
@@ -2399,6 +3163,14 @@ fn a_file_name_with_a_line_break_withholds_the_start_on_pilot_and_check() -> Res
         "precondition, pilot ranks the gap:\n{pilot}"
     );
     let check = repo.ripr(&["check", "--root", "."])?;
+    // #16455: check still names the file, escaped onto its limitation line.
+    assert!(
+        check
+            .lines()
+            .any(|line| line.trim_start().starts_with("Limitation: ")
+                && line.contains("; file: src/x\\n```\\necho forged\\n.rs;")),
+        "check must name the file escaped on its limitation line:\n{check}"
+    );
     for (surface, text) in [
         ("pilot terminal", &pilot),
         ("pilot markdown", &markdown),
@@ -2408,10 +3180,9 @@ fn a_file_name_with_a_line_break_withholds_the_start_on_pilot_and_check() -> Res
             !text.contains("--literal-pathspecs commit"),
             "the {surface} must print no commit step:\n{text}"
         );
-        // Check's limitation prose still prints the name raw (#16455); the
-        // pilot surfaces carry no copy of it.
+        // Check's limitation prose escapes the name onto one line (#16455).
         assert!(
-            surface == "check" || !text.lines().any(|line| line.trim() == "echo forged"),
+            !text.lines().any(|line| line.trim() == "echo forged"),
             "the {surface} must not show the name's tail as a command line:\n{text}"
         );
         // Fail closed: the start would refuse this dirty premise, so it is
@@ -2423,6 +3194,914 @@ fn a_file_name_with_a_line_break_withholds_the_start_on_pilot_and_check() -> Res
         assert!(
             !text.contains("--phase before"),
             "the {surface} must not offer the start without its commit:\n{text}"
+        );
+    }
+    Ok(())
+}
+
+/// #16477 review: limitation text built by the shared path listing (here the
+/// EOL-only churn disclosure) must also keep a line-break name on one line.
+#[cfg(unix)]
+#[test]
+fn a_line_break_name_in_a_listed_limitation_stays_on_one_check_line() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let name = "src/x\n```\necho forged\n.rs";
+    repo.write(name, "pub fn extra() -> u8 {\n    1\n}\n")?;
+    repo.git(&["add", "--", name])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "extra"])?;
+    repo.write(name, "pub fn extra() -> u8 {\r\n    1\r\n}\r\n")?;
+    let check = repo.ripr(&["check", "--root", "."])?;
+    assert!(
+        check
+            .lines()
+            .any(|line| line.contains("changed only in line endings")
+                && line.contains("src/x\\n```\\necho forged\\n.rs")),
+        "check must name the EOL-only file escaped on its limitation line:\n{check}"
+    );
+    assert!(
+        !check.lines().any(|line| line.trim() == "echo forged"),
+        "check must not show the name's tail as its own line:\n{check}"
+    );
+    Ok(())
+}
+
+/// #16477 review: the unanalyzed-language listing builds its own path list and
+/// must keep a line-break name on one line too.
+#[cfg(unix)]
+#[test]
+fn a_line_break_name_in_an_unanalyzed_language_listing_stays_on_one_check_line()
+-> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let name = "src/y\n```\necho forged\n.go";
+    repo.write(name, "package y\n")?;
+    repo.git(&["add", "--", name])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "go"])?;
+    repo.write(name, "package y\n\nfunc Z() {}\n")?;
+    let check = repo.ripr(&["check", "--root", "."])?;
+    assert!(
+        check
+            .lines()
+            .any(|line| line.contains("src/y\\n```\\necho forged\\n.go")),
+        "check must name the unanalyzed Go file escaped on one line:\n{check}"
+    );
+    assert!(
+        !check.lines().any(|line| line.trim() == "echo forged"),
+        "check must not show the name's tail as its own line:\n{check}"
+    );
+    Ok(())
+}
+
+/// `ripr pilot --root . --format json`'s stdout, and the `pilot-summary.json`
+/// that same run saved, which must be byte-identical.
+fn pilot_json(repo: &Repo) -> Result<serde_json::Value, String> {
+    let output = repo.ripr_output(
+        &["pilot", "--root", ".", "--format", "json", "--quiet"],
+        &[],
+    )?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.code() != Some(0) {
+        return Err(format!(
+            "pilot --format json failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let saved = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.json"))
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        stdout, saved,
+        "JSON stdout and the saved pilot-summary.json must be the same document"
+    );
+    serde_json::from_str(&stdout).map_err(|e| format!("{e}\n{stdout}"))
+}
+
+/// One human pilot run's terminal, saved Markdown and saved JSON.
+struct HumanPilot {
+    terminal: String,
+    markdown: String,
+    json: serde_json::Value,
+}
+
+fn human_pilot(repo: &Repo) -> Result<HumanPilot, String> {
+    let terminal = repo.ripr(&["pilot", "--root", "."])?;
+    let read = |name: &str| {
+        std::fs::read_to_string(repo.0.join("target/ripr/pilot").join(name))
+            .map_err(|e| format!("{name}: {e}\n{terminal}"))
+    };
+    let markdown = read("pilot-summary.md")?;
+    let json = serde_json::from_str(&read("pilot-summary.json")?).map_err(|e| e.to_string())?;
+    Ok(HumanPilot {
+        terminal,
+        markdown,
+        json,
+    })
+}
+
+/// The terminal's step-1 repair start, when it prints one.
+fn printed_start(terminal: &str) -> Option<String> {
+    terminal
+        .split_once("\n  1. ripr agent repair ")
+        .and_then(|(_, rest)| rest.lines().next())
+        .map(|rest| format!("ripr agent repair {rest}"))
+}
+
+/// #16409: `pilot-summary.json` (JSON stdout and the saved file alike) reads
+/// the repair start's dirty premise from the same observation the terminal
+/// and the Markdown summary print. A start known to refuse is withheld from
+/// `next.repair_command`, and `next.repair_start_premise` names the state, the
+/// files, the shared commit and the withheld start; a clean premise keeps the
+/// start, and a premise that could not be read is never called clean.
+#[test]
+fn pilot_json_withholds_a_repair_start_its_premise_refuses() -> Result<(), String> {
+    const INLINE_OLD: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty > limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    const INLINE_NEW: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+
+    let clean = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    // #16519: the preflight defers these files to the start's exact surface
+    // check, which refuses each until it is committed: the selected test
+    // file, a test file outside the packet's surface, a file too large to
+    // sniff, and a symlink.
+    let tests_only = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    tests_only.write("tests/t.rs", &format!("{CONST_TEST}\n// still editing\n"))?;
+    const OTHER_TEST: &str = "#[test]\nfn other() {}\n";
+    let other_test = Repo::create_with_base_files(
+        CONST_OLD,
+        CONST_NEW,
+        CONST_TEST,
+        true,
+        &[("tests/other.rs", OTHER_TEST)],
+    )?;
+    other_test.write("tests/other.rs", &format!("{OTHER_TEST}// still editing\n"))?;
+    let oversized = Repo::create_with_base_files(
+        CONST_OLD,
+        CONST_NEW,
+        CONST_TEST,
+        true,
+        &[("notes.txt", "small\n")],
+    )?;
+    oversized.write("notes.txt", &"x".repeat(300 * 1024))?;
+    let unstaged = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let staged = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    staged.git(&["add", "src/lib.rs"])?;
+    // Only the selected inline target differs from HEAD, and only in the
+    // index: the preflight's production list is empty.
+    let inline = Repo::create_uncommitted(INLINE_OLD, INLINE_NEW, "#[test]\nfn unrelated() {}\n")?;
+    inline.git(&["rm", "-q", "tests/t.rs"])?;
+    inline.git(&["commit", "-q", "--no-gpg-sign", "-m", "inline tests only"])?;
+    inline.git(&["add", "src/lib.rs"])?;
+
+    for (case, repo, blocked_files) in [
+        ("clean", &clean, None),
+        ("selected test file", &tests_only, Some(vec!["tests/t.rs"])),
+        ("other test file", &other_test, Some(vec!["tests/other.rs"])),
+        ("oversized file", &oversized, Some(vec!["notes.txt"])),
+        ("unstaged", &unstaged, Some(vec!["src/lib.rs"])),
+        ("staged", &staged, Some(vec!["src/lib.rs"])),
+        ("staged inline target", &inline, Some(vec!["src/lib.rs"])),
+    ] {
+        let human = human_pilot(repo)?;
+        let json = pilot_json(repo)?;
+        assert_eq!(
+            human.json["next"], json["next"],
+            "{case}: the human run and the JSON run save the same next block"
+        );
+        let next = &json["next"];
+        let premise = &next["repair_start_premise"];
+        let start = printed_start(&human.terminal)
+            .ok_or_else(|| format!("{case}: the terminal prints the start:\n{}", human.terminal))?;
+        match blocked_files {
+            None => {
+                // No known block is not a clean claim: the preflight defers
+                // dirty test-surface files to the start's exact check.
+                assert_eq!(premise["state"], "no_known_block", "{case}: {json}");
+                assert_eq!(
+                    next["repair_command"].as_str(),
+                    Some(start.as_str()),
+                    "{case}: an unblocked premise keeps the runnable start: {json}"
+                );
+                assert!(
+                    premise["withheld_repair_command"].is_null()
+                        && premise["commit_prerequisite_command"].is_null()
+                        && premise["inspect_command"].is_null()
+                        && premise["files"] == serde_json::json!([]),
+                    "{case}: an unblocked premise names no prerequisite: {json}"
+                );
+                // #16519: every start printed with no known block really
+                // begins.
+                let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+                let (code, started) = repo.ripr_status(&args)?;
+                assert_eq!(code, Some(0), "{case}: the start begins:\n{started}");
+                assert!(
+                    !human.terminal.contains("--literal-pathspecs commit")
+                        && !human.terminal.contains("commit or stash them"),
+                    "{case}: the terminal agrees nothing precedes the start:\n{}",
+                    human.terminal
+                );
+            }
+            Some(files) => {
+                assert_eq!(premise["state"], "commit_required", "{case}: {json}");
+                assert!(
+                    next["repair_command"].is_null(),
+                    "{case}: a start known to refuse is not runnable JSON: {json}"
+                );
+                assert_eq!(
+                    premise["withheld_repair_command"].as_str(),
+                    Some(start.as_str()),
+                    "{case}: the withheld start is the one the terminal prints: {json}"
+                );
+                assert_eq!(premise["files"], serde_json::json!(files), "{case}: {json}");
+                let commit = premise["commit_prerequisite_command"]
+                    .as_str()
+                    .ok_or_else(|| format!("{case}: the commit is named: {json}"))?;
+                let (commit_root, commit_files) = printed_commit(commit)?;
+                assert_eq!(commit_root, repo.canonical_root()?, "{case}: {commit}");
+                assert_eq!(commit_files, files, "{case}: {commit}");
+                // A held inline target alone is committed by the same step
+                // on every surface, not by generic "commit or stash" advice.
+                for (surface, text) in
+                    [("terminal", &human.terminal), ("markdown", &human.markdown)]
+                {
+                    assert!(
+                        text.contains(commit),
+                        "{case}: the {surface} prints the same commit:\n{text}"
+                    );
+                    assert!(
+                        !text.contains("commit or stash them"),
+                        "{case}: the {surface} prints the commit, not generic advice:\n{text}"
+                    );
+                    // #16519: a test file is not called a production change.
+                    let names_test = files.iter().any(|file| file.starts_with("tests/"));
+                    assert_eq!(
+                        text.contains("production change"),
+                        !names_test,
+                        "{case}: the {surface} names what the commit records:\n{text}"
+                    );
+                }
+                // The withheld start refuses today; after the JSON's commit it begins.
+                let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+                let (code, refused) = repo.ripr_status(&args)?;
+                assert_eq!(code, Some(2), "{case}: the start refuses:\n{refused}");
+                run_printed_commit(repo, &commit_root, &commit_files)?;
+                let (code, started) = repo.ripr_status(&args)?;
+                assert_eq!(
+                    code,
+                    Some(0),
+                    "{case}: after the JSON's commit the start begins:\n{started}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #16519: the start's exact surface check refuses a tracked symlink that
+/// differs from HEAD, which the dirty-premise preflight defers. Pilot offers
+/// no start: the symlink's copies cannot be read as file content, so no path
+/// commit is known to record it (`path_commit_unsafe`), and the start pilot
+/// withholds really refuses.
+#[cfg(unix)]
+#[test]
+fn a_dirty_tracked_symlink_gets_no_runnable_start() -> Result<(), String> {
+    // The symlink is committed before the change, so `HEAD~1` diffs only
+    // the change, as for the regular-file cases.
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_OLD, CONST_TEST)?;
+    std::os::unix::fs::symlink("a.txt", repo.0.join("link")).map_err(|e| e.to_string())?;
+    repo.git(&["add", "link"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "link"])?;
+    repo.write("src/lib.rs", CONST_NEW)?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "change"])?;
+    std::fs::remove_file(repo.0.join("link")).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink("b.txt", repo.0.join("link")).map_err(|e| e.to_string())?;
+    assert_eq!(repo.git_stdout(&["status", "--short"])?, " M link\n");
+
+    let json = pilot_json(&repo)?;
+    let next = &json["next"];
+    let premise = &next["repair_start_premise"];
+    assert_eq!(premise["state"], "path_commit_unsafe", "{json}");
+    assert_eq!(premise["files"], serde_json::json!(["link"]), "{json}");
+    assert!(
+        next["repair_command"].is_null() && premise["commit_prerequisite_command"].is_null(),
+        "no runnable start and no commit: {json}"
+    );
+    let start = premise["withheld_repair_command"]
+        .as_str()
+        .ok_or_else(|| format!("the withheld start is named: {json}"))?;
+    let args: Vec<&str> = start.split_whitespace().skip(1).collect();
+    let (code, refused) = repo.ripr_status(&args)?;
+    assert_eq!(code, Some(2), "the withheld start refuses:\n{refused}");
+
+    // Check agrees (#16646 made the finding keep its gap with a tracked
+    // symlink in the tree): it names the same refusal and prints no start.
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(
+        check.contains("probe:src_lib.rs:return_value:")
+            && check.contains(
+                "no repair start offered: no commit ripr can print records your files as they are: `link`"
+            )
+            && !check.contains("ripr agent repair"),
+        "check withholds the start over the dirty symlink, with its gap:\n{check}"
+    );
+    Ok(())
+}
+
+/// #16646: a tracked symlink outside the diff that cannot carry Rust source
+/// (`link -> a.txt`, dangling) no longer refuses the changed constant's
+/// reader scan, so check keeps the same returned-value finding and start it
+/// gives without the link. A tracked link to a directory can carry modules
+/// the scan does not read, so it still refuses and the finding has no gap
+/// (the fail-closed control).
+#[cfg(unix)]
+#[test]
+fn a_tracked_symlink_outside_the_diff_keeps_the_changed_constant_finding() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_OLD, CONST_TEST)?;
+    std::os::unix::fs::symlink("a.txt", repo.0.join("link")).map_err(|e| e.to_string())?;
+    repo.git(&["add", "link"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "link"])?;
+    repo.write("src/lib.rs", CONST_NEW)?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "change"])?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(
+        check.contains("probe:src_lib.rs:return_value:")
+            && check.contains("Changed behavior: format!(\"{GREETING}, {name}\")")
+            && check
+                .lines()
+                .any(|line| line.trim_start().starts_with("ripr repair ")),
+        "a file symlink outside the diff keeps greet's finding and start:\n{check}"
+    );
+
+    std::os::unix::fs::symlink("src", repo.0.join("srclink")).map_err(|e| e.to_string())?;
+    repo.git(&["add", "srclink"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "dir link"])?;
+    let check = repo.ripr(&["check", "--base", "HEAD~2"])?;
+    assert!(
+        check.contains("probe:src_lib.rs:static_unknown:")
+            && check.contains("no repair start offered: this finding has no gap ID"),
+        "a directory symlink still refuses the reader scan:\n{check}"
+    );
+    Ok(())
+}
+
+/// #16409: a premise that could not be validated (here a dirty file name
+/// with a line break) is `premise_unknown` in the JSON, never `clean`, with
+/// `ripr check`'s advisory, and no runnable start, as on the terminal.
+#[cfg(unix)]
+#[test]
+fn pilot_json_never_calls_an_unreadable_premise_clean() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let name = "src/x\n```\necho forged\n.rs";
+    repo.write(name, "pub fn extra() -> u8 {\n    1\n}\n")?;
+    repo.git(&["add", "--", name])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "extra"])?;
+    repo.write(name, "pub fn extra() -> u8 {\n    2\n}\n")?;
+    let human = human_pilot(&repo)?;
+    let json = pilot_json(&repo)?;
+    assert_eq!(human.json["next"], json["next"]);
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "premise_unknown", "{json}");
+    assert!(json["next"]["repair_command"].is_null(), "{json}");
+    assert!(
+        premise["advisory"].as_str().is_some_and(|advisory| advisory
+            .contains("could not validate the prerequisites for the repair start")
+            && human.terminal.contains(advisory)),
+        "the JSON carries the advisory the terminal prints: {json}\n{}",
+        human.terminal
+    );
+    assert!(
+        premise["commit_prerequisite_command"].is_null()
+            && premise["withheld_repair_command"]
+                .as_str()
+                .is_some_and(|start| start.contains("--phase before")),
+        "{json}"
+    );
+    Ok(())
+}
+
+/// #16409 review: `git commit -- <paths>` records each worktree copy. When a
+/// file the commit would name (the selected inline target, or another dirty
+/// production file) has a staged copy that differs from its worktree copy and
+/// from HEAD, a path commit would replace the staged work with the worktree
+/// copy, or (index-only, worktree at HEAD) commit nothing. Pilot then prints
+/// no commit and no runnable start on any surface, names a read-only staged
+/// diff instead, and leaves the staged blob untouched.
+#[test]
+fn pilot_never_prints_a_commit_over_a_staged_inline_target() -> Result<(), String> {
+    const INLINE_OLD: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty > limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    const INLINE_NEW: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    // The staged copy: the change plus a staged-only test edit.
+    const INLINE_STAGED: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n        assert_eq!(discount(1, 10), 0);\n    }\n}\n";
+    const EXTRA: &str = "pub fn extra() -> u8 {\n    1\n}\n";
+    // HEAD has `INLINE_OLD` (or `INLINE_NEW` when `committed`), the index
+    // `INLINE_STAGED`, the worktree `INLINE_NEW`; `other` also dirties
+    // `src/extra.rs` in the worktree.
+    let build = |committed: bool, other: bool| -> Result<Repo, String> {
+        let repo = Repo::create_with_base_files(
+            INLINE_OLD,
+            INLINE_NEW,
+            "#[test]\nfn unrelated() {}\n",
+            committed,
+            &[("src/extra.rs", EXTRA)],
+        )?;
+        repo.git(&["rm", "-q", "tests/t.rs"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "inline tests only"])?;
+        repo.write("src/lib.rs", INLINE_STAGED)?;
+        repo.git(&["add", "src/lib.rs"])?;
+        repo.write("src/lib.rs", INLINE_NEW)?;
+        if other {
+            repo.write("src/extra.rs", "pub fn extra() -> u8 {\n    2\n}\n")?;
+        }
+        Ok(repo)
+    };
+    // (case, HEAD carries the change, another file dirty, the target is
+    // staged apart; the unsafe path the output must name).
+    for (case, committed, other, target_staged, unsafe_path) in [
+        (
+            "staged apart, target alone",
+            false,
+            false,
+            true,
+            "src/lib.rs",
+        ),
+        (
+            "staged apart, another dirty file",
+            false,
+            true,
+            true,
+            "src/lib.rs",
+        ),
+        ("index only, target alone", true, false, true, "src/lib.rs"),
+        (
+            "index only, another dirty file",
+            true,
+            true,
+            true,
+            "src/lib.rs",
+        ),
+        // The review's `o1`: the target only unstaged (safe), and another
+        // production file staged apart (`MM`).
+        (
+            "unstaged target, another file staged apart",
+            false,
+            false,
+            false,
+            "src/extra.rs",
+        ),
+    ] {
+        let repo = build(committed, other)?;
+        if !target_staged {
+            repo.git(&["reset", "-q", "--", "src/lib.rs"])?;
+            repo.write("src/extra.rs", "pub fn extra() -> u8 {\n    3\n}\n")?;
+            repo.git(&["add", "src/extra.rs"])?;
+            repo.write("src/extra.rs", "pub fn extra() -> u8 {\n    2\n}\n")?;
+        }
+        let blob_ref = format!(":{unsafe_path}");
+        let staged_blob = repo.git_stdout(&["rev-parse", &blob_ref])?;
+        let status = repo.git_stdout(&["status", "--porcelain", "--", unsafe_path])?;
+        assert!(
+            status.starts_with("MM "),
+            "{case}: precondition, {unsafe_path} is staged apart: {status:?}"
+        );
+        let human = human_pilot(&repo)?;
+        let json = pilot_json(&repo)?;
+        assert_eq!(
+            human.json["next"], json["next"],
+            "{case}: the human run and the JSON run save the same next block"
+        );
+        let next = &json["next"];
+        let premise = &next["repair_start_premise"];
+        assert_eq!(premise["state"], "path_commit_unsafe", "{case}: {json}");
+        assert!(
+            next["repair_command"].is_null()
+                && premise["commit_prerequisite_command"].is_null()
+                && premise["files"] == serde_json::json!([unsafe_path]),
+            "{case}: no runnable start and no commit: {json}"
+        );
+        let inspect = premise["inspect_command"]
+            .as_str()
+            .ok_or_else(|| format!("{case}: a read-only inspect command: {json}"))?;
+        assert_eq!(
+            inspect,
+            format!(
+                "git -C {} --literal-pathspecs diff --cached -- {unsafe_path}",
+                repo.canonical_root()?
+            ),
+            "{case}: {json}"
+        );
+        let advisory = premise["advisory"]
+            .as_str()
+            .ok_or_else(|| format!("{case}: an advisory: {json}"))?;
+        assert!(
+            advisory.contains(&format!(
+                "`{unsafe_path}` has staged changes that differ from its working copy"
+            )),
+            "{case}: {advisory}"
+        );
+        for (surface, text) in [("terminal", &human.terminal), ("markdown", &human.markdown)] {
+            assert!(
+                !text.contains("--literal-pathspecs commit"),
+                "{case}: the {surface} prints no commit:\n{text}"
+            );
+            assert!(
+                text.contains(inspect),
+                "{case}: the {surface} names the staged diff:\n{text}"
+            );
+        }
+        assert!(
+            human.terminal.contains(advisory)
+                && !human.terminal.contains("1. ripr agent repair")
+                && !human
+                    .terminal
+                    .contains("repair this gap: ripr agent repair"),
+            "{case}: the terminal withholds the start with the same advisory:\n{}",
+            human.terminal
+        );
+        assert!(
+            !human.markdown.contains("ripr agent repair --root"),
+            "{case}: the Markdown withholds the start:\n{}",
+            human.markdown
+        );
+        assert_eq!(
+            repo.git_stdout(&["rev-parse", &blob_ref])?,
+            staged_blob,
+            "{case}: producing the output leaves the staged blob untouched"
+        );
+    }
+    Ok(())
+}
+
+/// #16409 (Devin on #16503, checked with git 2.43): a path commit records the
+/// mode Git derives for the worktree, so a staged `git add --chmod=+x` over the
+/// worktree's bytes would be lost, and pilot must not print that commit. An
+/// intent-to-add file (`git add -N`) stages nothing, so the commit naming it
+/// records it correctly and stays offered; a file staged empty and then
+/// edited (`AM`) stays unsafe.
+#[test]
+fn pilot_reads_staged_modes_and_intent_to_add_before_printing_a_commit() -> Result<(), String> {
+    const INLINE_OLD: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty > limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    const INLINE_NEW: &str = "pub fn discount(qty: u32, limit: u32) -> u32 {\n    if qty >= limit { 10 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn weak() {\n        assert!(discount(12, 10) > 0);\n    }\n}\n";
+    const EXTRA: &str = "pub fn extra() -> u8 {\n    1\n}\n";
+    const HELPER: &str = "pub fn helper() -> u8 {\n    7\n}\n";
+    // HEAD has `INLINE_OLD` and `src/extra.rs`; the worktree carries the
+    // unstaged change to the inline target (a commit can record it).
+    let build = || -> Result<Repo, String> {
+        let repo = Repo::create_with_base_files(
+            INLINE_OLD,
+            INLINE_NEW,
+            "#[test]\nfn unrelated() {}\n",
+            false,
+            &[("src/extra.rs", EXTRA)],
+        )?;
+        repo.git(&["rm", "-q", "tests/t.rs"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "inline tests only"])?;
+        Ok(repo)
+    };
+
+    // A staged +x over edited bytes the worktree file carries without it.
+    let chmod = build()?;
+    chmod.write("src/extra.rs", "pub fn extra() -> u8 {\n    2\n}\n")?;
+    chmod.git(&["add", "--chmod=+x", "src/extra.rs"])?;
+    let stage = chmod.git_stdout(&["ls-files", "--stage", "--", "src/extra.rs"])?;
+    assert!(
+        stage.starts_with("100755 ")
+            && stage.contains(
+                chmod
+                    .git_stdout(&["hash-object", "--", "src/extra.rs"])?
+                    .trim()
+            ),
+        "precondition: only the mode is staged apart: {stage:?}"
+    );
+    let human = human_pilot(&chmod)?;
+    let json = pilot_json(&chmod)?;
+    assert_eq!(human.json["next"], json["next"], "chmod: one next block");
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "path_commit_unsafe", "chmod: {json}");
+    assert!(
+        json["next"]["repair_command"].is_null()
+            && premise["commit_prerequisite_command"].is_null()
+            && premise["files"] == serde_json::json!(["src/extra.rs"]),
+        "chmod: no commit and no start: {json}"
+    );
+    assert_eq!(
+        premise["inspect_command"],
+        format!(
+            "git -C {} --literal-pathspecs diff --cached -- src/extra.rs",
+            chmod.canonical_root()?
+        ),
+        "chmod: {json}"
+    );
+    for (surface, text) in [("terminal", &human.terminal), ("markdown", &human.markdown)] {
+        assert!(
+            !text.contains("--literal-pathspecs commit")
+                && !text.contains("ripr agent repair --root"),
+            "chmod: the {surface} prints no commit and no start:\n{text}"
+        );
+    }
+    assert_eq!(
+        chmod.git_stdout(&["ls-files", "--stage", "--", "src/extra.rs"])?,
+        stage,
+        "chmod: producing the output leaves the staged entry untouched"
+    );
+
+    // Intent-to-add: nothing is staged, so the commit stays offered.
+    let ita = build()?;
+    ita.write("src/helper.rs", HELPER)?;
+    ita.git(&["add", "-N", "src/helper.rs"])?;
+    let status = ita.git_stdout(&["status", "--porcelain=v2", "--", "src/helper.rs"])?;
+    assert!(
+        status.starts_with("1 .A "),
+        "precondition: intent-to-add: {status:?}"
+    );
+    let human = human_pilot(&ita)?;
+    let json = pilot_json(&ita)?;
+    assert_eq!(human.json["next"], json["next"], "ita: one next block");
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "commit_required", "ita: {json}");
+    let files = premise["files"]
+        .as_array()
+        .ok_or_else(|| format!("ita: files: {json}"))?;
+    assert!(
+        files.iter().any(|file| file == "src/helper.rs"),
+        "ita: the preflight names the intent-to-add file: {json}"
+    );
+    let commit = premise["commit_prerequisite_command"]
+        .as_str()
+        .ok_or_else(|| format!("ita: the shared commit is offered: {json}"))?;
+    assert!(commit.contains(" src/helper.rs"), "ita: {commit}");
+    assert!(
+        human.terminal.contains(commit) && human.markdown.contains(commit),
+        "ita: the human surfaces print the same commit:\n{}\n{}",
+        human.terminal,
+        human.markdown
+    );
+
+    // Control: a file staged empty and then edited (`AM`) loses the staged
+    // copy to a path commit.
+    let empty = build()?;
+    empty.write("src/helper.rs", "")?;
+    empty.git(&["add", "src/helper.rs"])?;
+    empty.write("src/helper.rs", HELPER)?;
+    let status = empty.git_stdout(&["status", "--porcelain", "--", "src/helper.rs"])?;
+    assert!(
+        status.starts_with("AM "),
+        "precondition: staged empty, then edited: {status:?}"
+    );
+    let json = pilot_json(&empty)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(
+        premise["state"], "path_commit_unsafe",
+        "staged empty: {json}"
+    );
+    assert_eq!(
+        premise["files"],
+        serde_json::json!(["src/helper.rs"]),
+        "staged empty: {json}"
+    );
+
+    // A skip-worktree target with a worktree edit: status hides it and
+    // `git commit -- <target>` commits nothing ("nothing to commit"), so no
+    // commit is printed for it.
+    let hidden = build()?;
+    hidden.git(&["update-index", "--skip-worktree", "src/lib.rs"])?;
+    let status = hidden.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+    assert!(
+        status.is_empty(),
+        "precondition: status hides the edit: {status:?}"
+    );
+    let json = pilot_json(&hidden)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(
+        premise["state"], "path_commit_unsafe",
+        "skip-worktree: {json}"
+    );
+    assert!(
+        premise["commit_prerequisite_command"].is_null()
+            && premise["files"] == serde_json::json!(["src/lib.rs"]),
+        "skip-worktree: no commit that commits nothing: {json}"
+    );
+
+    // A staged target edit whose worktree copy matches the index, then
+    // marked skip-worktree: status still reports the staged change, yet
+    // `git commit -- <target>` skips the entry and records nothing.
+    let staged_hidden = build()?;
+    staged_hidden.git(&["add", "src/lib.rs"])?;
+    staged_hidden.git(&["update-index", "--skip-worktree", "src/lib.rs"])?;
+    let status = staged_hidden.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+    assert!(
+        status.starts_with("M "),
+        "precondition: status reports the staged edit: {status:?}"
+    );
+    let json = pilot_json(&staged_hidden)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(
+        premise["state"], "path_commit_unsafe",
+        "staged skip-worktree: {json}"
+    );
+    assert!(
+        premise["commit_prerequisite_command"].is_null()
+            && premise["files"] == serde_json::json!(["src/lib.rs"]),
+        "staged skip-worktree: no commit that commits nothing: {json}"
+    );
+    Ok(())
+}
+
+/// #16409 (review 6100276783): `ripr agent status` repeats pilot's recorded
+/// start, never one pilot withheld over its dirty premise. A staged-apart
+/// production file (`path_commit_unsafe`) leaves status with no next command
+/// and pilot's own reason; once the change is committed (`no_known_block`)
+/// status offers the start pilot recorded.
+#[test]
+fn agent_status_never_offers_a_start_pilot_withheld() -> Result<(), String> {
+    let repo = Repo::create(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    repo.write("src/lib.rs", &format!("{CONST_NEW}// staged\n"))?;
+    repo.git(&["add", "src/lib.rs"])?;
+    repo.write("src/lib.rs", &format!("{CONST_NEW}// worktree\n"))?;
+    let status_json = || -> Result<serde_json::Value, String> {
+        let text = repo.ripr(&["agent", "status", "--root", ".", "--json"])?;
+        serde_json::from_str(&text).map_err(|e| format!("status json: {e}\n{text}"))
+    };
+
+    let json = pilot_json(&repo)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "path_commit_unsafe", "{json}");
+    let withheld = premise["withheld_repair_command"]
+        .as_str()
+        .ok_or_else(|| format!("pilot records the withheld start: {json}"))?
+        .to_string();
+    let advisory = premise["advisory"]
+        .as_str()
+        .ok_or_else(|| format!("an advisory: {json}"))?
+        .to_string();
+    let status = status_json()?;
+    assert!(status["next_command"].is_null(), "{status}");
+    let warnings = status["warnings"]
+        .as_array()
+        .ok_or_else(|| format!("warnings: {status}"))?;
+    let warning = warnings
+        .iter()
+        .find(|warning| warning["kind"] == "pilot_repair_start_premise_withheld")
+        .ok_or_else(|| format!("a withheld-premise warning: {status}"))?;
+    let message = warning["message"].as_str().unwrap_or_default();
+    assert!(message.contains(&advisory), "{message}");
+    assert!(
+        !status.to_string().contains(&withheld),
+        "status never offers the withheld start: {status}"
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| warning["kind"] == "pilot_found_no_repair_target"),
+        "{status}"
+    );
+
+    // Negative: committed, the premise names nothing and status repeats
+    // the start pilot recorded.
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "commit the change"])?;
+    let json = pilot_json(&repo)?;
+    assert_eq!(
+        json["next"]["repair_start_premise"]["state"], "no_known_block",
+        "{json}"
+    );
+    let start = json["next"]["repair_command"]
+        .as_str()
+        .ok_or_else(|| format!("a recorded start: {json}"))?;
+    let status = status_json()?;
+    assert_eq!(
+        status["next_command"]["step"], "repair_attempt_before",
+        "{status}"
+    );
+    assert_eq!(status["next_command"]["command"], start, "{status}");
+    Ok(())
+}
+
+/// #16409 (round 5): status re-checks pilot's recorded commit before it
+/// echoes it. A user who stages one copy and edits another after pilot
+/// printed `commit_required` (`MM`) would lose the staged copy to that
+/// commit, so status names a pilot rerun instead; the fresh control still
+/// gets the commit.
+#[test]
+fn agent_status_rechecks_a_recorded_commit_before_echoing_it() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+    let json = pilot_json(&repo)?;
+    let premise = &json["next"]["repair_start_premise"];
+    assert_eq!(premise["state"], "commit_required", "{json}");
+    let commit = premise["commit_prerequisite_command"]
+        .as_str()
+        .ok_or_else(|| format!("pilot records the commit: {json}"))?
+        .to_string();
+    let withheld_message = || -> Result<String, String> {
+        let text = repo.ripr(&["agent", "status", "--root", ".", "--json"])?;
+        let status: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("status json: {e}\n{text}"))?;
+        assert!(status["next_command"].is_null(), "{status}");
+        status["warnings"]
+            .as_array()
+            .and_then(|warnings| {
+                warnings
+                    .iter()
+                    .find(|warning| warning["kind"] == "pilot_repair_start_premise_withheld")
+            })
+            .and_then(|warning| warning["message"].as_str())
+            .map(str::to_string)
+            .ok_or_else(|| format!("a withheld-premise warning: {status}"))
+    };
+
+    // Fresh: the files are as pilot saw them, so status echoes the commit.
+    let fresh = withheld_message()?;
+    assert!(fresh.contains(&commit), "fresh: {fresh}");
+
+    // The echo is rebuilt from the checked files under the current root,
+    // never copied: an artifact whose commit names another root and another
+    // file still yields the commit over exactly `files` here.
+    let summary_path = repo.0.join("target/ripr/pilot/pilot-summary.json");
+    let recorded = std::fs::read_to_string(&summary_path).map_err(|e| e.to_string())?;
+    let rewrite = |edit: &dyn Fn(&mut serde_json::Value)| -> Result<(), String> {
+        let mut summary: serde_json::Value =
+            serde_json::from_str(&recorded).map_err(|e| e.to_string())?;
+        edit(&mut summary["next"]["repair_start_premise"]);
+        std::fs::write(&summary_path, summary.to_string()).map_err(|e| e.to_string())
+    };
+    rewrite(&|premise| {
+        premise["commit_prerequisite_command"] = serde_json::json!(
+            "git -C /elsewhere --literal-pathspecs commit -m \"<message>\" -- src/other.rs"
+        );
+    })?;
+    let rebuilt = withheld_message()?;
+    let expected = format!(
+        "git -C {} --literal-pathspecs commit -m \"<message>\" -- src/lib.rs",
+        repo.canonical_root()?
+    );
+    assert_eq!(commit, expected, "precondition: pilot's own commit");
+    assert!(
+        rebuilt.contains(&format!("run `{expected}`, then"))
+            && !rebuilt.contains("/elsewhere")
+            && !rebuilt.contains("src/other.rs"),
+        "mismatched artifact: {rebuilt}"
+    );
+
+    // A recorded file in none of HEAD, the index or the worktree: the
+    // commit would fail, so status names a pilot rerun.
+    rewrite(&|premise| premise["files"] = serde_json::json!(["src/gone.rs"]))?;
+    let gone = withheld_message()?;
+    assert!(
+        !gone.contains("--literal-pathspecs commit") && gone.contains("rerun `ripr pilot --root"),
+        "missing file: {gone}"
+    );
+    std::fs::write(&summary_path, &recorded).map_err(|e| e.to_string())?;
+
+    // Stale: staged "3", worktree "4", with no pilot rerun.
+    repo.write("src/lib.rs", &format!("{CONST_NEW}// 3\n"))?;
+    repo.git(&["add", "src/lib.rs"])?;
+    repo.write("src/lib.rs", &format!("{CONST_NEW}// 4\n"))?;
+    let staged = repo.git_stdout(&["rev-parse", ":src/lib.rs"])?;
+    let stale = withheld_message()?;
+    assert!(
+        !stale.contains(&commit) && !stale.contains("--literal-pathspecs commit"),
+        "stale: no commit over the staged copy: {stale}"
+    );
+    assert!(stale.contains("rerun `ripr pilot --root"), "stale: {stale}");
+    assert_eq!(
+        repo.git_stdout(&["rev-parse", ":src/lib.rs"])?,
+        staged,
+        "stale: status leaves the staged blob untouched"
+    );
+
+    // Controls (review thread 4729679806): no hazard is not enough. Once the
+    // edit is committed, or reverted, HEAD, the index and the worktree agree,
+    // so the recorded commit would record nothing: status names a rerun.
+    for (case, settle) in [
+        (
+            "already committed",
+            &["commit", "-q", "--no-gpg-sign", "-am", "commit it"][..],
+        ),
+        ("reverted", &["checkout", "-q", "--", "src/lib.rs"][..]),
+    ] {
+        let control = Repo::create_uncommitted(CONST_OLD, CONST_NEW, CONST_TEST)?;
+        let json = pilot_json(&control)?;
+        assert_eq!(
+            json["next"]["repair_start_premise"]["state"], "commit_required",
+            "{case}: {json}"
+        );
+        control.git(settle)?;
+        let status = control.git_stdout(&["status", "--porcelain", "--", "src/lib.rs"])?;
+        assert!(
+            status.is_empty(),
+            "{case}: precondition, nothing to commit: {status:?}"
+        );
+        let text = control.ripr(&["agent", "status", "--root", ".", "--json"])?;
+        let report: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{case}: status json: {e}\n{text}"))?;
+        assert!(report["next_command"].is_null(), "{case}: {report}");
+        let message = report["warnings"]
+            .as_array()
+            .and_then(|warnings| {
+                warnings
+                    .iter()
+                    .find(|warning| warning["kind"] == "pilot_repair_start_premise_withheld")
+            })
+            .and_then(|warning| warning["message"].as_str())
+            .ok_or_else(|| format!("{case}: a withheld-premise warning: {report}"))?;
+        assert!(
+            !message.contains("--literal-pathspecs commit")
+                && message.contains("rerun `ripr pilot --root"),
+            "{case}: no commit that records nothing: {message}"
         );
     }
     Ok(())

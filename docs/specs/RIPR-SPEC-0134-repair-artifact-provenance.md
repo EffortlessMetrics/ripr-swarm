@@ -92,6 +92,14 @@ artifact bytes after replacing the one `content_sha256` value with the fixed
 zero digest placeholder. The producer emits the resulting digest in the final
 artifact. This rule is stable, bounded-memory, and detects later byte changes.
 
+A rewrite of the artifact's line ends to CRLF is such a byte change and is
+refused like any other. When restoring LF line ends reproduces the declared
+commitment, the `agent verify` refusal says the line ends are the only
+difference and names how to regenerate the file with ripr's bytes kept;
+`agent receipt --verify-json` does the same for a verify document that is
+canonical once its line ends are restored. A document changed in any other way
+gets the plain refusal (#16530).
+
 `ripr agent verify` accepts only repo-exposure artifacts with this envelope. It
 rejects missing or unsupported identity, root mismatch, invalid HEAD,
 malformed or duplicate commitments, content mismatch, and incomparable base or
@@ -231,8 +239,29 @@ after movement succeeds but discloses `historical_noncurrent`.
   inline-test strip of its committed blob. Such an archive is accepted only
   with all of: a dirty Cargo VCS record, the `.ripr-publish-stage` marker
   naming the admitted commit, at least one stripped entry and no strippable
-  entry left unstripped; any other difference is refused (#15204). Archive and installed executable bytes are revalidated before
-  consumption by installed doctor and the authentic chain. Controller-owned
+  entry left unstripped; any other difference is refused (#15204). Exact-version
+  path companions are packaged in the same invocation and validated against the
+  same admitted commit; because they are outside the strip root they carry no
+  marker or strip evidence. The installer retains and revalidates product and
+  companion archives, extracts them outside the checkout, resolves the companion
+  through owned Cargo patch configuration rather than a workspace sibling or
+  public registry version, and requires compiler-artifact evidence from the
+  extracted companion manifest before attributing the installed executable.
+  The companion's committed direct or inherited version must equal the selected
+  release (#16567). Archive bytes, both retained extractions and installed
+  executable bytes are revalidated before consumption by installed doctor and
+  the authentic chain. Retained extractions bind their original canonical roots
+  and exact regular-file sets and bytes; only parent directories required by
+  inventory files are allowed. Unlisted files or empty directories, symbolic
+  links, special entries and relocated roots or ancestors are refused. The
+  real pair control checks both inventory receipt digests against retained tar
+  entries and refuses an added file or relocated companion before frozen
+  execution, then restores the tree and requires useful execution. Owned Cargo
+  configuration pins the intermediate build directory to the same owned target
+  as final compiler outputs, overriding an inherited `CARGO_BUILD_BUILD_DIR`.
+  The selected pair has one unconditional normal companion; future conditional
+  or split-feature dependency graphs are outside this qualification claim and
+  may conservatively refuse the required single-artifact check. Controller-owned
   reports disclose `qualification_mode`, custody and the exclusive evidence
   root. Without the group, the command remains unqualified legacy smoke;
   partial/refused qualification never falls back. These unlocked checks are
@@ -453,3 +482,35 @@ requires native #1609/#2766/#2769 decision observations and the complete
 bindings. Historical registry admission and local corpus results cannot issue
 that handoff. Native owner trust and unlocked snapshot limitations remain
 explicit; this does not add cryptographic signatures or a new provenance system.
+
+### Retained crates transaction preparation
+
+The selected crates writer's read-only preparation (public ripr#1649) derives
+the complete publishable package roster through the existing publish owner
+from offline Cargo workspace metadata. It binds every workspace manifest,
+including non-publishable members, to the same committed source/stage bytes.
+The root identity is canonical; manifest-relative paths retain Cargo's
+consistent spelling. The ordered request uses the existing transaction
+schema, package-set digest and request-id owner. No caller-selected subset or
+normalized archive manifest may replace this source-origin projection.
+Every first-party dependency must carry the exact member directory as its
+observed path and no nonlocal source. Same-name/version Git or registry-only
+dependencies do not establish a local workspace edge.
+
+One closed retained directory supplies exactly the roster's archive names.
+The captured compressed bytes determine the archive identity, closed regular
+member inventory, registry metadata and length-framed upload body. Gzip/tar
+boundaries, duplicate/unsafe/link/colliding members and resource overflows
+refuse; original manifests, Cargo VCS commit/path, package versions and exact
+first-party edges must agree with the roster. Reopening a mutable pathname
+or silently repacking cannot replace the captured bytes.
+
+The preparation receipt discloses the Cargo dirty bit and exact identities;
+it grants no execution, package qualification or attestation authority. The
+existing selected package owner still proves committed ordinary members and
+any admitted stage strip. Current ship inputs, durable authorization,
+per-package attempt history and public registry readback remain later writer
+requirements. Actual unpublished package controls retain a healthy complete
+roster and exact wire-body positive before mutation/refusal/restoration;
+stand-in metadata and raw-archive controls establish the bounded negative
+cases, not live registry publication or hostile filesystem race safety.

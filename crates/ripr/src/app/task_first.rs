@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::agent::artifact::current_git_head;
 use crate::agent::command_specs::repair_start_command_spec;
-use crate::agent::loop_commands::{bound_root, shell_arg};
+use crate::agent::loop_commands::{bound_root, root_path_display, shell_arg};
 use crate::analysis::canonical_gap::{
     canonical_gap_identity, probe_id_names_seam, producer_gap_id_names_seam,
 };
@@ -3302,6 +3302,10 @@ fn gap_bound_route(
         }
         let origin = resolved_dirty_origin(&output.root, output.analyzed_revisions.as_ref())
             .map_err(|reason| GapRouteUnavailable { reason })?;
+        // #16518: the printed commit must record the files as they are.
+        if let Some(refusal) = path_commit_refusal(&output.root, &uncommitted_files, None) {
+            return Err(refusal);
+        }
         return Ok(Some(crate::app::GapRepairRoute {
             finding_id: finding.id.clone(),
             gap_id: record.canonical_gap_id,
@@ -3330,7 +3334,10 @@ pub(crate) fn incomplete_limitation_summary(output: &super::CheckOutput) -> Stri
     };
     let mut summary = limitation.plain_label().to_string();
     if let Some(path) = &limitation.path {
-        summary.push_str(&format!(" (in `{path}`)"));
+        summary.push_str(&format!(
+            " (in `{}`)",
+            crate::output::path::prose_path_text(path)
+        ));
     }
     summary.push_str(&format!(
         "; to proceed: {}",
@@ -3455,6 +3462,27 @@ pub(crate) fn selected_gap_bound_route(
 /// names the state; `ripr repair` itself re-checks admission against the
 /// full inventory before starting any attempt.
 pub(crate) fn check_repair_route(
+    root: &Path,
+    check_config: &crate::config::RiprConfig,
+    output: &super::CheckOutput,
+    seam_index: &mut Option<crate::analysis::FileSeamIndex>,
+) -> crate::app::CheckRepairRoute {
+    use super::navigation::{CheckRepairRoute, RepairRouteRefusal};
+    let route = repair_route_lookup(root, check_config, output, seam_index);
+    // `ripr check` runs this lookup under what is left of its time budget. A
+    // lookup that deadline stopped is named as such, whatever it had read by
+    // then: neither a start nor a refusal built on partial evidence is shown.
+    // A finding that prints no route line at all stays silent.
+    if !matches!(route, CheckRepairRoute::Silent)
+        && crate::analysis::cancellation::current_abort_kind()
+            == Some(crate::analysis::cancellation::AnalysisAbortKind::DeadlineExceeded)
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::LookupBudgetSpent);
+    }
+    route
+}
+
+fn repair_route_lookup(
     root: &Path,
     check_config: &crate::config::RiprConfig,
     output: &super::CheckOutput,
@@ -3693,7 +3721,9 @@ pub(crate) fn check_repair_route(
     // first ... Nothing was started"). Ask its own preflight so the screen
     // names that commit before the start; an unreadable premise offers no
     // start rather than one that may refuse.
-    let Ok(uncommitted_files) = seam_start_uncommitted_files(root) else {
+    let Ok(uncommitted_files) =
+        seam_start_uncommitted_files(root, uncommitted_target.as_deref(), entry)
+    else {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable {
             reason: "could not validate the prerequisites for the repair start",
         });
@@ -3704,12 +3734,54 @@ pub(crate) fn check_repair_route(
     if let Some(refusal) = subdirectory_refusal() {
         return refusal;
     }
+    // #16518: the commit step must record the files as the user has them.
+    if let Some(refusal) =
+        path_commit_refusal(root, &uncommitted_files, uncommitted_target.as_deref())
+    {
+        return CheckRepairRoute::Refused(refusal);
+    }
     CheckRepairRoute::Route(crate::app::RepairRoute {
         finding_id: finding.id.clone(),
         seam_id: entry.seam.id().as_str().to_string(),
         uncommitted_target,
         uncommitted_files,
     })
+}
+
+/// The refusal for a commit step that would not record `uncommitted_files`
+/// (plus a held inline target, the set `RepairRoute::commit_prerequisite`
+/// commits) as the user has them (#16518): the edit cage's
+/// `path_commit_hazards`, the check `ripr pilot` runs over the same files
+/// (#16409). `None` when nothing is dirty or every file commits safely.
+fn path_commit_refusal(
+    root: &Path,
+    uncommitted_files: &[String],
+    held_target: Option<&str>,
+) -> Option<super::navigation::RepairRouteRefusal> {
+    if uncommitted_files.is_empty() {
+        return None;
+    }
+    let mut files = uncommitted_files.to_vec();
+    if let Some(target) = held_target
+        && !files.iter().any(|file| file == target)
+    {
+        files.push(target.to_string());
+    }
+    // The hazard read needs the exact Git top-level, and the attempt refuses
+    // every other root once a commit is due, so such a root is named as pilot
+    // names it (`seam_start_premise`) instead of reading as unverifiable.
+    if let Some(top) = crate::edit_cage::exact_git_top_level_above(root) {
+        return Some(super::navigation::RepairRouteRefusal::SubdirectoryRoot {
+            top_level: root_path_display(&top),
+        });
+    }
+    let hazards = crate::edit_cage::path_commit_hazards(root, &files);
+    if hazards.is_empty() {
+        return None;
+    }
+    Some(super::navigation::RepairRouteRefusal::PathCommitUnsafe(
+        crate::app::path_commit_unsafe(&bound_root(&root_path_display(root)), &hazards),
+    ))
 }
 
 /// Why the seam route cannot print a commit step for `uncommitted_files`, in
@@ -3737,14 +3809,20 @@ fn seam_commit_step_refusal(
     None
 }
 
-/// The dirty production files the seam start refuses today (#13636): every
-/// path the shared before-phase preflight reports, none dropped. The
+/// The dirty files the seam start refuses today (#13636): every path the
+/// shared before-phase preflight reports, none dropped, including deleted
+/// files and dirty inline-test files other than the held target (#16408),
+/// then those its exact surface check names (#16519). The
 /// preflight already spells them relative to the analyzed `root` (paths
 /// outside it as `../...`, #13962), which is where the user runs the printed
 /// commit step. A non-empty list means the start refuses; an empty one means
-/// the preflight found no dirty premise.
-fn seam_start_uncommitted_files(root: &Path) -> Result<Vec<String>, String> {
-    crate::app::repair_attempt::seam_start_dirty_premise(root)
+/// neither check names a file.
+fn seam_start_uncommitted_files(
+    root: &Path,
+    held_target: Option<&str>,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> Result<Vec<String>, String> {
+    crate::app::repair_attempt::seam_start_refused_files(root, held_target, entry)
 }
 
 fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) -> String {
@@ -6112,6 +6190,7 @@ pub(crate) mod tests {
                 seam_id,
                 related_tests: related.into_iter().map(std::sync::Arc::new).collect(),
                 reach: stage(),
+                unresolved_reach_limit: None,
                 activate: stage(),
                 propagate: stage(),
                 observe: stage(),
@@ -7168,7 +7247,7 @@ pub(crate) mod tests {
         entry.evidence.reach = StageEvidence::new(
             StageState::Opaque,
             Confidence::Low,
-            "Reach unresolved (trait dispatch): `fmt` is a trait method of `Comparator`, which operators, formatting and generic calls run without naming it; test `test` (tests/test_autotrait.rs:6) uses `Comparator`. ripr does not trace trait dispatch, so no gap is reported",
+            "Reach unresolved (rust_trait_dispatch_unresolved): `fmt` is a trait method of `Comparator`, which operators, formatting and generic calls run without naming it; test `test` (tests/test_autotrait.rs:6) uses `Comparator`. ripr does not trace trait dispatch, so no gap is reported",
         );
         let refusal = repair_start_refusal_for_entry(root, &entry, policy)
             .ok_or("an opaque seam must be refused")?;

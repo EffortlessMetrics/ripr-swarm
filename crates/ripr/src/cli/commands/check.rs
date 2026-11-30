@@ -2308,19 +2308,35 @@ fn check_inner(
         // reported) these cache entries once; the route passes below are
         // secondary builds that must not repeat that warning.
         let _secondary_pass = crate::analysis::SecondaryPassGuard::enter();
-        let mut seam_index = None;
-        let repair_route = crate::app::task_first::check_repair_route(
-            &limited_check_input.root,
-            &config,
-            &output,
-            &mut seam_index,
-        );
-        let stub_routes = app::test_stub::check_stub_routes(
-            &limited_check_input.root,
-            &config,
-            &output,
-            &mut seam_index,
-        );
+        // Both lookups classify every spot in the finding's file. They spend
+        // only what the analysis left of the check budget (as the last-commit
+        // fallback does, #13644), so a file with thousands of spots cannot
+        // hold a finished check past `--timeout`.
+        let route_budget = check_timeout.map(|budget| {
+            let elapsed = analysis_started.elapsed();
+            #[cfg(test)]
+            let elapsed = route_budget_tests::elapsed(elapsed);
+            budget.saturating_sub(elapsed)
+        });
+        let (repair_route, stub_routes) =
+            super::check_budget::run_routes_within(route_budget, || {
+                #[cfg(test)]
+                route_budget_tests::observe_lookup_entry();
+                let mut seam_index = None;
+                let repair_route = crate::app::task_first::check_repair_route(
+                    &limited_check_input.root,
+                    &config,
+                    &output,
+                    &mut seam_index,
+                );
+                let stub_routes = app::test_stub::check_stub_routes(
+                    &limited_check_input.root,
+                    &config,
+                    &output,
+                    &mut seam_index,
+                );
+                (repair_route, stub_routes)
+            });
         navigation
             .with_stub_routes(stub_routes)
             // #8166 Slice C: the repair line reuses the producer-owned
@@ -2655,6 +2671,10 @@ mod gap_ledger_legend_tests;
 #[cfg(test)]
 #[path = "check_member_selector_tests.rs"]
 mod member_selector_tests;
+
+#[cfg(test)]
+#[path = "check_route_budget_tests.rs"]
+mod route_budget_tests;
 
 #[cfg(test)]
 mod candidate_tree_tests {
@@ -3567,7 +3587,13 @@ mod tests {
     #[test]
     fn project_root_keeps_exact_git_path_bytes() -> Result<(), String> {
         use std::os::unix::ffi::OsStringExt;
-        for name in [b" whitespace \n".to_vec(), b"non-utf8-\xff".to_vec()] {
+        let mut names = vec![b" whitespace \n".to_vec()];
+        // APFS and HFS+ refuse a file name that is not valid UTF-8 (EILSEQ,
+        // #16104), so that stimulus cannot exist on an Apple host.
+        if !cfg!(target_vendor = "apple") {
+            names.push(b"non-utf8-\xff".to_vec());
+        }
+        for name in names {
             let outer = outside_workspace_fixture("project-root-exact-bytes")?;
             let repo = outer.join(std::ffi::OsString::from_vec(name));
             let nested = repo.join("src");

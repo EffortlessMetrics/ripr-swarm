@@ -59,7 +59,7 @@ NOTE ./src/lib.rs:10
 Changed
   before: name: std::string::String::new(),
   expr:   name: std::string::String::new(),
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 10)
 
 Change type
   a change ripr could not classify

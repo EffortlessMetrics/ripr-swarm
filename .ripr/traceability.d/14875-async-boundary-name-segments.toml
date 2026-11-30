@@ -2,5 +2,5 @@
 [[extend]]
 id = "RIPR-SPEC-0411"
 tests = [
-  "crates/ripr/src/analysis/classify/decision.rs::tests::async_boundary_signals_match_whole_name_segments",
+  "crates/ripr/src/analysis/classify/decision/tests.rs::async_boundary_signals_match_whole_name_segments",
 ]

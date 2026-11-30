@@ -13158,7 +13158,9 @@ marker = "libtest_mimic::Trial"
     /// Two files differing only in invalid UTF-8 bytes must not merge in
     /// scope: scoping one leaves its sibling out (#6884). Unix-only:
     /// only Unix admits invalid-byte file names.
-    #[cfg(unix)]
+    // APFS and HFS+ refuse a file name that is not valid UTF-8 (EILSEQ,
+    // #16104), so the stimulus cannot exist on an Apple host.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     #[test]
     fn scoped_sets_keep_invalid_byte_names_distinct() -> Result<(), String> {
         use std::ffi::{OsStr, OsString};
@@ -14497,6 +14499,7 @@ pub fn check_b(x: i32) -> bool { x < 0 }
                     seam_id,
                     related_tests: Vec::new(),
                     reach: stage(StageState::Unknown),
+                    unresolved_reach_limit: None,
                     activate: stage(StageState::Unknown),
                     propagate: stage(StageState::Unknown),
                     observe: stage(StageState::Unknown),
@@ -14582,6 +14585,7 @@ pub fn check_b(x: i32) -> bool { x < 0 }
                     seam_id,
                     related_tests: Vec::new(),
                     reach: stage(StageState::Unknown),
+                    unresolved_reach_limit: None,
                     activate: stage(StageState::Unknown),
                     propagate: stage(StageState::Unknown),
                     observe: stage(StageState::Unknown),

@@ -30,8 +30,8 @@ use super::hover::{
 };
 use super::hover::{
     classified_seam_hover_response, diagnostic_at_position, diagnostic_covers_position,
-    diagnostic_hover_response, finding_hover_response, hover_response_without_evidence,
-    hover_with_analysis_health, is_gap_diagnostic, markdown_hover,
+    diagnostic_hover_response, hover_response_without_evidence, hover_with_analysis_health,
+    is_gap_diagnostic, markdown_hover,
 };
 use super::lens::{LensViewIdentity, code_lens_response, lens_view_identity};
 use super::payload_bounds::{
@@ -66,11 +66,12 @@ use crate::analysis::cancellation::AnalysisAbortKind;
 use crate::config::{
     CONFIG_FILE_NAME, JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, LspDiagnosticProfile,
     PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS, TYPESCRIPT_PROJECT_MARKERS,
-    TYPESCRIPT_SOURCE_DIR_MARKERS, is_detectable_package_source_name,
-    is_detectable_python_source_name, is_detectable_typescript_source_name,
-    is_python_excluded_dir_everywhere, is_typescript_excluded_dir_everywhere,
-    javascript_led_manifest_name, javascript_led_source_dir_marker_name,
-    python_project_marker_name, python_source_dir_marker_name, typescript_project_marker_name,
+    TYPESCRIPT_SOURCE_DIR_MARKERS, TYPESCRIPT_WORKSPACE_CONTAINERS,
+    is_detectable_package_source_name, is_detectable_python_source_name,
+    is_detectable_typescript_source_name, is_python_excluded_dir_everywhere,
+    is_typescript_excluded_dir_everywhere, javascript_led_manifest_name,
+    javascript_led_source_dir_marker_name, python_project_marker_name,
+    python_source_dir_marker_name, typescript_project_marker_name,
     typescript_source_dir_marker_name,
 };
 use crate::domain::{StageEvidence, StageState};
@@ -96,6 +97,11 @@ use std::time::{Duration, Instant};
 /// analysis run instead of canceling and re-queuing on every keystroke.
 /// Explicit refresh and config reload bypass the debounce (#1908).
 const INTERACTIVE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+/// How long an explicit refresh waits for an announced settings change to
+/// apply before it runs under the settings it has (#16548). Long enough for a
+/// busy client to answer `workspace/configuration`; short enough that the
+/// refresh gesture never looks dead (#8733).
+const EXPLICIT_REFRESH_SETTINGS_WAIT: Duration = Duration::from_secs(5);
 
 /// Claims the one in-flight interactive debounce window (#8528).
 ///
@@ -142,8 +148,8 @@ use tower_lsp_server::ls_types::{
     Diagnostic, DidChangeConfigurationParams, DidChangeTextDocumentParams,
     DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
-    DocumentDiagnosticReport, DocumentDiagnosticReportResult, ExecuteCommandParams, FileEvent,
-    Hover, HoverParams, InitializeParams, InitializeResult, InitializedParams, LSPAny,
+    DocumentDiagnosticReport, DocumentDiagnosticReportResult, ExecuteCommandParams, FileChangeType,
+    FileEvent, Hover, HoverParams, InitializeParams, InitializeResult, InitializedParams, LSPAny,
     LogTraceParams, MessageType, PositionEncodingKind, Registration,
     RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
     ShowMessageParams, TraceValue, UnchangedDocumentDiagnosticReport, Unregistration, Uri,
@@ -1981,6 +1987,11 @@ impl Backend {
                 root_uri.as_ref(),
                 absolute.trim_end_matches('/'),
             ));
+            // #15988: the detection inputs of packages below the root.
+            watchers.extend(nested_package_watchers(
+                root_uri.as_ref(),
+                absolute.trim_end_matches('/'),
+            ));
         }
         let registration = Registration {
             id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
@@ -2344,6 +2355,11 @@ impl Backend {
     #[cfg(test)]
     pub(super) fn analysis_attempt_state_for_test(&self) -> AnalysisAttemptState {
         self.analysis_health_snapshot().state
+    }
+
+    #[cfg(test)]
+    pub(super) fn analysis_failure_for_test(&self) -> Option<AnalysisFailure> {
+        self.analysis_health_snapshot().failure
     }
 
     #[cfg(test)]
@@ -3862,6 +3878,21 @@ impl Backend {
         self.config_pull.set_state(state);
     }
 
+    #[cfg(test)]
+    pub(super) fn set_config_pull_state_for_test(&self, state: ConfigPullState) {
+        self.set_config_pull_state(state);
+    }
+
+    /// Put the session where `schedule_configuration_pull` leaves it while
+    /// the client has not answered: the in-flight slot claimed and the state
+    /// `Pending`.
+    #[cfg(test)]
+    pub(super) fn begin_config_pull_for_test(&self) -> bool {
+        let claimed = self.config_pull.begin_or_queue();
+        self.set_config_pull_state(ConfigPullState::Pending);
+        claimed
+    }
+
     /// Schedule one coalesced `workspace/configuration` pull (#2031). At most
     /// one request is in flight; a schedule request arriving while one is
     /// in flight collapses into a single queued re-pull for the latest epoch.
@@ -3970,7 +4001,10 @@ impl Backend {
             return;
         };
         let next = current.with_pulled_options(pulled.as_ref());
-        self.set_config_pull_state(ConfigPullState::Applied);
+        // #16548: the pull is disclosed as applied only once the settings
+        // are committed and the analysis they obsolete is invalidated. An
+        // explicit refresh waiting on this pull then starts from the new
+        // settings and cannot be dropped by this invalidation.
         if next.effective_settings_eq(&current) {
             // Retain the pulled layer (it decides precedence and source
             // disclosure on later reloads) without rescheduling analysis:
@@ -3978,6 +4012,7 @@ impl Backend {
             if next != current {
                 self.set_analysis_config(next);
             }
+            self.set_config_pull_state(ConfigPullState::Applied);
             self.publish_analysis_status().await;
             return;
         }
@@ -3986,13 +4021,15 @@ impl Backend {
             // Mirror the session-change path: the pulled layer is retained
             // and re-applied once the repository configuration recovers; it
             // cannot authorize a refresh on its own.
+            self.set_config_pull_state(ConfigPullState::Applied);
             self.publish_analysis_status().await;
             return;
         }
-        self.invalidate_analysis_input_and_end_queued_progress(
-            RefreshReason::ConfigReload.as_str(),
-        )
-        .await;
+        self.invalidate_analysis_input(RefreshReason::ConfigReload.as_str());
+        self.set_config_pull_state(ConfigPullState::Applied);
+        self.progress
+            .end_queued(AnalysisProgressEnd::Superseded)
+            .await;
         self.publish_analysis_status().await;
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
             .await;
@@ -4060,6 +4097,15 @@ impl Backend {
             kinds.diagnostics_input_changed |= kind == WorkspaceInputKind::DiagnosticsInput;
         }
         kinds.diagnostics_input_changed |= self.watched_events_drift_committed_sources(changes);
+        if !kinds.config_changed
+            && let Some(root) = self.effective_root()
+        {
+            kinds.config_changed = changes.iter().any(|event| {
+                path_from_file_uri(&event.uri).is_some_and(|path| {
+                    event_may_change_detection_unclassified(&root, &path, event.typ)
+                })
+            });
+        }
         kinds
     }
 
@@ -4980,8 +5026,15 @@ impl Backend {
             }
             for diagnostic in &overlapping {
                 if let Some(finding) = snapshot.finding_for_diagnostic(diagnostic) {
+                    // #15335: removed lines of one run share this position;
+                    // the hover lists the others with their old-file lines.
+                    let others: Vec<&crate::domain::Finding> = overlapping
+                        .iter()
+                        .filter_map(|other| snapshot.finding_for_diagnostic(other))
+                        .filter(|other| other.id != finding.id)
+                        .collect();
                     return Some(with_status(
-                        finding_hover_response(finding, diagnostic),
+                        super::hover::finding_hover_response_among(finding, diagnostic, &others),
                         &snapshot,
                     ));
                 }
@@ -5157,8 +5210,33 @@ fn workspace_input_kind(root: &Path, path: &Path) -> Option<WorkspaceInputKind> 
     {
         return Some(WorkspaceInputKind::JavascriptPackagePresence);
     }
-    path_is_detectable_package_source(root, path)
-        .then_some(WorkspaceInputKind::JavascriptPackagePresence)
+    if path_is_detectable_package_source(root, path) {
+        return Some(WorkspaceInputKind::JavascriptPackagePresence);
+    }
+    nested_package_input_kind(root, path)
+}
+
+/// The TypeScript/JavaScript detection inputs of a package below the root
+/// (#15988). The detector's own path form decides, so the watcher and
+/// `detect_nested_typescript_package` cannot drift.
+#[cfg(feature = "lang-typescript")]
+fn nested_package_input_kind(root: &Path, path: &Path) -> Option<WorkspaceInputKind> {
+    use crate::config::NestedDetectionInput;
+    let relative = root_relative_components(root, path)?;
+    Some(
+        match crate::config::nested_typescript_detection_input(&relative)? {
+            NestedDetectionInput::ProjectMarker => WorkspaceInputKind::TypescriptProjectMarker,
+            NestedDetectionInput::TypescriptSource => WorkspaceInputKind::TypescriptSourcePresence,
+            NestedDetectionInput::PackageLedPresence => {
+                WorkspaceInputKind::JavascriptPackagePresence
+            }
+        },
+    )
+}
+
+#[cfg(not(feature = "lang-typescript"))]
+fn nested_package_input_kind(_root: &Path, _path: &Path) -> Option<WorkspaceInputKind> {
+    None
 }
 
 /// Package-led JavaScript form of [`path_is_detectable_source_dir_typescript`]:
@@ -5342,6 +5420,93 @@ fn workspace_input_watchers() -> Vec<LSPAny> {
         .collect()
 }
 
+/// Globs for the detection inputs of packages below the root (#15988), the
+/// transport for [`nested_package_input_kind`]: TypeScript source in a
+/// directory one level down, and in a workspace container's packages that
+/// plus the package-led JavaScript manifest and source. Project markers are
+/// already watched recursively. Empty when the adapter is compiled out.
+/// Root-relative: [`nested_package_watchers`] anchors them.
+fn nested_package_globs() -> Vec<String> {
+    if TYPESCRIPT_WORKSPACE_CONTAINERS.is_empty() {
+        return Vec::new();
+    }
+    let containers = format!("{{{}}}/*", TYPESCRIPT_WORKSPACE_CONTAINERS.join(","));
+    let typescript = "{ts,tsx,mts,cts}";
+    let package_source = crate::analysis::TYPESCRIPT_SOURCE_EXTENSIONS
+        .iter()
+        .chain(crate::analysis::JAVASCRIPT_SOURCE_EXTENSIONS)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut globs = Vec::new();
+    for dir in TYPESCRIPT_SOURCE_DIR_MARKERS {
+        globs.push(format!("*/{dir}/**/*.{typescript}"));
+        globs.push(format!("{containers}/{dir}/**/*.{typescript}"));
+    }
+    for manifest in JAVASCRIPT_LED_MANIFESTS {
+        globs.push(format!("{containers}/{manifest}"));
+    }
+    globs.push(format!("{containers}/*.{{{package_source}}}"));
+    for dir in JAVASCRIPT_LED_SOURCE_DIRS {
+        globs.push(format!("{containers}/{dir}/**/*.{{{package_source}}}"));
+    }
+    globs
+}
+
+/// [`nested_package_globs`] anchored at the root, registered with the root
+/// diagnostics inputs so they follow root transitions. A client such as VS
+/// Code matches a string glob against the absolute path, so a bare relative
+/// string never reports a created file; `root_uri` anchors a
+/// `RelativePattern`, and without it `absolute_root` (glob-safe, validated by
+/// the caller) prefixes each pattern.
+fn nested_package_watchers(root_uri: Option<&Uri>, absolute_root: &str) -> Vec<LSPAny> {
+    nested_package_globs()
+        .into_iter()
+        .map(|pattern| match root_uri {
+            Some(base) => serde_json::json!({
+                "globPattern": {"baseUri": base.as_str(), "pattern": pattern}
+            }),
+            None => serde_json::json!({"globPattern": format!("{absolute_root}/{pattern}")}),
+        })
+        .collect()
+}
+
+/// Whether a watched event that no input kind names can still change
+/// no-config detection (#15988), so the configuration reload should run and
+/// its comparison decide. Two shapes, both read through
+/// [`workspace_input_kind`] so they follow the detector:
+///
+/// - a `Cargo.toml` created or deleted beside a package-led manifest: with a
+///   Cargo manifest only `src` counts as the package's JavaScript source
+///   (#11418);
+/// - a deleted path that could be a folder holding detection inputs. A folder
+///   removed as one entry is reported as the folder, not as the files it
+///   held, so the test is whether a project marker or a source file directly
+///   inside it would be an input.
+///
+/// A content-only change is never one of these.
+fn event_may_change_detection_unclassified(root: &Path, path: &Path, typ: FileChangeType) -> bool {
+    if typ == FileChangeType::CHANGED || !path_is_within_root(root, path) {
+        return false;
+    }
+    let reloads = |candidate: &Path| {
+        workspace_input_kind(root, candidate)
+            .is_some_and(WorkspaceInputKind::reloads_repository_config)
+    };
+    if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+        return JAVASCRIPT_LED_MANIFESTS
+            .iter()
+            .any(|manifest| reloads(&path.with_file_name(manifest)));
+    }
+    typ == FileChangeType::DELETED
+        && workspace_input_kind(root, path).is_none()
+        && TYPESCRIPT_PROJECT_MARKERS
+            .iter()
+            .copied()
+            .chain(["index.ts", "index.js"])
+            .any(|inside| reloads(&path.join(inside)))
+}
+
 /// Root-scoped globs for the package-led JavaScript source files: direct
 /// children of the root plus each `JAVASCRIPT_LED_SOURCE_DIRS` subtree. Empty
 /// when the adapter is compiled out, like the other detection inputs.
@@ -5495,8 +5660,14 @@ mod workspace_input_tests {
                 Some(WorkspaceInputKind::TypescriptProjectMarker),
                 "root marker {marker}"
             );
+            // One level down is a package root the detector reads (#15988);
+            // two levels down outside a workspace container is not.
             assert_eq!(
                 workspace_input_kind(&root, &root.join("pkg").join(marker)),
+                Some(WorkspaceInputKind::TypescriptProjectMarker)
+            );
+            assert_eq!(
+                workspace_input_kind(&root, &root.join("pkg/deep").join(marker)),
                 None
             );
             assert_eq!(workspace_input_kind(&root, &outside.join(marker)), None);
@@ -5605,6 +5776,197 @@ mod workspace_input_tests {
                     "{source}"
                 );
             }
+        }
+    }
+
+    /// #15988: the nested globs are pinned literally, anchored at the root
+    /// in both client forms, and each matches the path class it is for.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn nested_package_watchers_are_root_anchored_literal_globs() -> Result<(), String> {
+        let expected = [
+            "*/src/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts}",
+            "*/tests/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts}",
+            "{packages,apps,libs,libraries}/*/package.json",
+            "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+            "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+        ];
+        assert_eq!(nested_package_globs(), expected);
+
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let base = file_uri_for_path(&root).map_err(|err| format!("root URI failed: {err}"))?;
+        let anchored = nested_package_watchers(Some(&base), "unused");
+        let expected_anchored = expected
+            .iter()
+            .map(|pattern| {
+                serde_json::json!({
+                    "globPattern": {"baseUri": base.as_str(), "pattern": pattern}
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(anchored, expected_anchored);
+
+        let absolute = nested_package_watchers(None, "/work/repo");
+        let expected_absolute = expected
+            .iter()
+            .map(|pattern| serde_json::json!({"globPattern": format!("/work/repo/{pattern}")}))
+            .collect::<Vec<_>>();
+        assert_eq!(absolute, expected_absolute);
+
+        // The unanchored once-per-session set carries none of them.
+        let unanchored = workspace_input_watchers();
+        for pattern in expected {
+            assert!(
+                !unanchored.iter().any(|watcher| watcher
+                    .get("globPattern")
+                    .and_then(|glob| glob.as_str())
+                    == Some(pattern)),
+                "{pattern}"
+            );
+        }
+        Ok(())
+    }
+
+    /// #15988: events no input kind names that still ask for the reload, and
+    /// their nearest look-alikes that do not.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn unclassified_events_that_can_change_detection_ask_for_the_reload() {
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let asks = |relative: &str, typ| {
+            event_may_change_detection_unclassified(&root, &root.join(relative), typ)
+        };
+
+        // A Cargo manifest beside a package-led manifest, at the root or in a
+        // workspace container's package.
+        for manifest in [
+            "Cargo.toml",
+            "packages/app/Cargo.toml",
+            "libs/core/Cargo.toml",
+        ] {
+            assert!(asks(manifest, FileChangeType::CREATED), "{manifest}");
+            assert!(asks(manifest, FileChangeType::DELETED), "{manifest}");
+            assert!(!asks(manifest, FileChangeType::CHANGED), "{manifest}");
+        }
+        for manifest in ["website/Cargo.toml", "packages/app/src/Cargo.toml"] {
+            assert!(!asks(manifest, FileChangeType::CREATED), "{manifest}");
+        }
+
+        // A deleted folder that could hold detection inputs.
+        for folder in [
+            "library",
+            "packages",
+            "packages/app",
+            "packages/app/src",
+            "packages/app/src/deep",
+            "library/src",
+            "library/tests/deep",
+            "src",
+            "src/deep",
+        ] {
+            assert!(asks(folder, FileChangeType::DELETED), "{folder}");
+            assert!(!asks(folder, FileChangeType::CREATED), "{folder}");
+            assert!(!asks(folder, FileChangeType::CHANGED), "{folder}");
+        }
+        for elsewhere in [
+            "packages/app/docs",
+            "library/docs/deep",
+            "website/lib/deep",
+            "node_modules/pkg",
+            ".cache/pkg",
+            "tools/a/b",
+        ] {
+            assert!(!asks(elsewhere, FileChangeType::DELETED), "{elsewhere}");
+        }
+        // A classified input keeps its own kind and is not counted twice.
+        assert!(!asks("packages/app/tsconfig.json", FileChangeType::DELETED));
+        // Outside the root.
+        assert!(!event_may_change_detection_unclassified(
+            &root,
+            &root.with_file_name("other").join("packages/app"),
+            FileChangeType::DELETED
+        ));
+    }
+
+    /// #15988: the inputs `detect_nested_typescript_package` reads below the
+    /// root. A directory one level down is a TypeScript package root; a
+    /// workspace container's child is that and a package-led JavaScript root.
+    #[cfg(feature = "lang-typescript")]
+    #[test]
+    fn nested_package_inputs_classify_like_the_detector() {
+        let root = std::env::temp_dir().join("ripr-workspace-input-root");
+        let kind = |relative: &str| workspace_input_kind(&root, &root.join(relative));
+
+        for marker in [
+            "library/tsconfig.json",
+            "packages/tsconfig.json",
+            "packages/app/tsconfig.json",
+            "apps/web/jsconfig.json",
+            "src/tsconfig.json",
+        ] {
+            assert_eq!(
+                kind(marker),
+                Some(WorkspaceInputKind::TypescriptProjectMarker),
+                "{marker}"
+            );
+        }
+        for source in [
+            "library/src/index.ts",
+            "library/tests/deep/a.mts",
+            "packages/app/src/index.ts",
+            "libs/core/tests/a.tsx",
+            "libraries/ui/src/deep/view.cts",
+        ] {
+            assert_eq!(
+                kind(source),
+                Some(WorkspaceInputKind::TypescriptSourcePresence),
+                "{source}"
+            );
+        }
+        for input in [
+            "packages/app/package.json",
+            "apps/web/package.json",
+            "packages/app/index.js",
+            "packages/app/src/index.js",
+            "packages/app/src/deep/view.jsx",
+            "libs/core/test/a.mjs",
+            "libraries/ui/tests/a.cjs",
+        ] {
+            assert_eq!(
+                kind(input),
+                Some(WorkspaceInputKind::JavascriptPackagePresence),
+                "{input}"
+            );
+        }
+        for non_input in [
+            // Only a workspace container's packages are package-led roots.
+            "tools/gen/package.json",
+            "website/package.json",
+            "website/index.js",
+            "website/src/app.js",
+            "packages/package.json",
+            // One package level only.
+            "packages/app/nested/package.json",
+            "packages/app/nested/src/index.ts",
+            "packages/scope/app/tsconfig.json",
+            "library/deep/src/index.ts",
+            // Hidden and excluded directories are never package roots.
+            ".github/src/index.ts",
+            "node_modules/pkg/tsconfig.json",
+            "packages/node_modules/package.json",
+            "packages/.cache/package.json",
+            "packages/app/src/node_modules/p/i.js",
+            // The names the root rules refuse stay refused in a package.
+            "packages/app/eslint.config.js",
+            "packages/app/src/types.d.ts",
+            "packages/app/lib/app.js",
+            "library/src/api.generated.ts",
+        ] {
+            assert_eq!(kind(non_input), None, "{non_input}");
         }
     }
 
@@ -8289,6 +8651,16 @@ impl Backend {
                 self.reload_repository_config().await;
                 return Ok(None);
             }
+            // #16548: a settings change the client announced just before
+            // this command may still be awaiting its `workspace/configuration`
+            // answer. Starting now would run the full inventory under the
+            // previous settings, and the pull would then invalidate it and
+            // replace it with a deferred-seam run, so the seam evidence this
+            // command asks for would never be published. Wait for the pull,
+            // bounded; an unanswered pull does not hold the command.
+            self.config_pull
+                .wait_until_settled(EXPLICIT_REFRESH_SETTINGS_WAIT)
+                .await;
             // Explicit refresh: run the full seam inventory (RIPR-SPEC-0105).
             // This is the demand path that transitions a seams_deferred snapshot
             // to full/limited with complete seam evidence.
@@ -12998,6 +13370,72 @@ mod delivery_selection_parity_tests {
         Ok(())
     }
 
+    /// #15335: two statements removed together are projected onto one
+    /// current-file position, so their diagnostics overlap. The hover names
+    /// the old line of the finding it describes and lists the other removed
+    /// statement with its own old line.
+    #[test]
+    fn hover_over_removed_lines_sharing_a_position_names_every_old_line() -> Result<(), String> {
+        let harness = parity_backend()?;
+        let backend = harness.service.inner();
+        let uri = parity_uri("pricing.rs")?;
+        let removed = |id: &str, expression: &str, old_line: usize| {
+            let mut finding = crate::lsp::tests::sample_finding();
+            finding.id = id.to_string();
+            finding.probe.expression = expression.to_string();
+            finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+            finding.base_line = Some(old_line);
+            finding
+        };
+        let diagnostic = |id: &str| tower_lsp_server::ls_types::Diagnostic {
+            message: format!("diagnostic {id}"),
+            data: Some(serde_json::json!({"finding_id": id})),
+            range: tower_lsp_server::ls_types::Range::new(
+                tower_lsp_server::ls_types::Position::new(3, 0),
+                tower_lsp_server::ls_types::Position::new(3, 20),
+            ),
+            ..Default::default()
+        };
+        let mut diagnostics = parity_workspace_diagnostics(vec![(
+            uri.clone(),
+            vec![
+                diagnostic("probe:removed:first"),
+                diagnostic("probe:removed:second"),
+            ],
+        )]);
+        diagnostics.snapshot.findings = vec![
+            removed("probe:removed:first", "log.push(total);", 2),
+            removed("probe:removed:second", "log.push(total * 2);", 3),
+        ];
+        commit(backend, diagnostics)?;
+        let params = HoverParams {
+            text_document_position_params: tower_lsp_server::ls_types::TextDocumentPositionParams {
+                text_document: tower_lsp_server::ls_types::TextDocumentIdentifier::new(uri),
+                position: tower_lsp_server::ls_types::Position::new(3, 1),
+            },
+            work_done_progress_params: tower_lsp_server::ls_types::WorkDoneProgressParams::default(
+            ),
+        };
+        let hover = backend
+            .hover_for_position(&params)
+            .ok_or_else(|| "removed findings should provide a hover".to_string())?;
+        let tower_lsp_server::ls_types::HoverContents::Markup(markup) = hover.contents else {
+            return Err("hover is not markdown".to_string());
+        };
+        let text = markup.value;
+        for expected in [
+            "not a candidate edit target (old line 2)",
+            "## Other removed code at this position",
+            "- old line 3: `log.push(total * 2);` (",
+            "finding `probe:removed:second`",
+        ] {
+            if !text.contains(expected) {
+                return Err(format!("hover lost `{expected}`:\n{text}"));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn omitted_identities_and_reasons_are_shared_by_both_transports() -> Result<(), String> {
         let harness = parity_backend()?;
@@ -13928,11 +14366,8 @@ mod list_actionable_items_tests {
     #[test]
     fn watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot()
     -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-related-test-drift-{}-{}",
-            std::process::id(),
-            line!()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ripr-related-test-drift-{}", std::process::id()));
         std::fs::create_dir_all(root.join("tests")).map_err(|err| err.to_string())?;
         for name in ["tests/listed.rs", "tests/unlisted.rs"] {
             std::fs::write(root.join(name), "fn t() {}\n").map_err(|err| err.to_string())?;

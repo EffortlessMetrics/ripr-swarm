@@ -815,7 +815,192 @@ fn inline_target_copies_at_head(
 /// would resolve from the top-level rather than `root`), HEAD is unborn, or
 /// any git command fails for a reason other than the file being absent.
 pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
-    target_is_uncommitted(root, path, true)
+    inline_target_uncommitted(root, path, false).is_some()
+}
+
+/// An inline target [`inline_target_is_uncommitted`] establishes as differing
+/// from HEAD, with what a path-limited commit of it would do (#16409).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UncommittedInlineTarget {
+    /// Why `git commit -- <path>` cannot record this target as it is, or
+    /// `None` when that commit records it correctly.
+    pub(crate) commit_hazard: Option<PathCommitHazard>,
+}
+
+/// Why `git commit -- <path>` would not record `path` as the user has it
+/// (#16409). The commit records each listed path's worktree copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathCommitHazard {
+    /// The staged copy differs from the worktree copy and from HEAD (`MM`,
+    /// `AM`, or an index-only change whose worktree copy matches HEAD): the
+    /// commit would replace the staged work with the worktree copy, or
+    /// commit nothing for the path.
+    StagedDiffers,
+    /// Neither HEAD nor the index carries the path: the commit fails
+    /// ("pathspec did not match any file(s) known to git").
+    Untracked,
+    /// The path's copies could not be read, so no commit naming it is
+    /// offered as safe.
+    Unverified,
+    /// A merge, cherry-pick, revert or rebase pick is in progress (#16440,
+    /// #16570). Git
+    /// refuses a path commit during a merge or cherry-pick ("cannot do a
+    /// partial commit during a merge"), and during a conflicted revert the
+    /// path commit succeeds but clears `REVERT_HEAD`, dropping the revert
+    /// (both checked with git 2.43). Reported for every path.
+    OperationInProgress(PathCommitOperation),
+}
+
+/// The Git operation whose state a path commit cannot run under (#16440).
+/// A plain rebase stop is not one: Git 2.43 records a path commit at an edit
+/// stop and at a conflicted pick and keeps the rebase state. A merge or a
+/// pick marker beside the rebase state still blocks, as Git's own guard does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathCommitOperation {
+    Merge,
+    CherryPick,
+    Revert,
+    /// A rebase stopped on a pick that left `CHERRY_PICK_HEAD` equal to
+    /// `REBASE_HEAD`, which Git refuses a path commit under ("cannot do a
+    /// partial commit during a rebase", #16440).
+    RebasePick,
+}
+
+impl PathCommitOperation {
+    /// The operation's name and its own finish and abort commands.
+    pub(crate) fn name_and_steps(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Merge => ("merge", "git merge --continue", "git merge --abort"),
+            Self::CherryPick => (
+                "cherry-pick",
+                "git cherry-pick --continue",
+                "git cherry-pick --abort",
+            ),
+            Self::Revert => ("revert", "git revert --continue", "git revert --abort"),
+            Self::RebasePick => ("rebase", "git rebase --continue", "git rebase --abort"),
+        }
+    }
+}
+
+/// The in-progress operation a path commit cannot run under, `Ok(None)` for
+/// none (including a rebase stop with no `CHERRY_PICK_HEAD`), `Err` when Git's operation markers
+/// could not be resolved. Markers are resolved with `rev-parse --git-path`,
+/// so a linked worktree reads its own state. A repository whose refs live in
+/// the reftable backend (`reftable` beside the markers) is an `Err` too
+/// (#16653): there `CHERRY_PICK_HEAD`, `REVERT_HEAD` and `REBASE_HEAD` are
+/// refs inside the table, not files, so their absence as files establishes
+/// nothing.
+fn path_commit_operation(root: &Path) -> Result<Option<PathCommitOperation>, String> {
+    let markers = git_text(
+        root,
+        &[
+            "rev-parse",
+            "--git-path",
+            "rebase-merge",
+            "--git-path",
+            "rebase-apply",
+            "--git-path",
+            "MERGE_HEAD",
+            "--git-path",
+            "CHERRY_PICK_HEAD",
+            "--git-path",
+            "REVERT_HEAD",
+            "--git-path",
+            "REBASE_HEAD",
+            "--git-path",
+            "reftable",
+        ],
+    )?;
+    operation_from_markers(
+        &markers,
+        |path| {
+            root.join(path)
+                .try_exists()
+                .map_err(|err| format!("check {path}: {err}"))
+        },
+        |path| {
+            std::fs::read_to_string(root.join(path)).map_err(|err| format!("read {path}: {err}"))
+        },
+    )
+}
+
+/// [`path_commit_operation`]'s decision over `rev-parse --git-path`'s answer
+/// (one path per marker, in the order asked), a fallible presence test and a
+/// fallible read of a ref file. Any other answer shape, a blank row, or a
+/// presence test or read that cannot answer is an error, so the caller
+/// withholds the commit.
+fn operation_from_markers(
+    markers: &str,
+    exists: impl Fn(&str) -> Result<bool, String>,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Option<PathCommitOperation>, String> {
+    let paths: Vec<&str> = markers.lines().map(str::trim).collect();
+    let present: Vec<bool> = paths
+        .iter()
+        .map(|path| {
+            if path.is_empty() {
+                return Err(format!("blank git-path row: {markers:?}"));
+            }
+            exists(path)
+        })
+        .collect::<Result<_, _>>()?;
+    let [
+        rebase_merge,
+        _rebase_apply,
+        merge,
+        cherry_pick,
+        revert,
+        rebase_head,
+        reftable,
+    ] = present.as_slice()
+    else {
+        return Err(format!(
+            "unexpected git-path answer {markers:?}; run `git status` to check the repository state"
+        ));
+    };
+    // Git's own order (`determine_whence` in the sequencer, which the
+    // partial-commit guard in `builtin/commit.c` reads): a merge first, then
+    // a pick, which is the rebase's own only under `rebase-merge` with an
+    // equal `REBASE_HEAD`. A rebase stop with neither marker allows a path
+    // commit (Git 2.43, measured on #16440). A revert has no guard there, but
+    // a path commit ends it, so it blocks under a rebase too.
+    if *merge {
+        return Ok(Some(PathCommitOperation::Merge));
+    }
+    // #16653: `MERGE_HEAD` stays a file under the reftable backend, but the
+    // pick, revert and rebase heads become refs inside the table, so past
+    // the merge check nothing below can be read as files there.
+    if *reftable {
+        return Err(
+            "the repository stores its refs in reftable, where Git's operation markers are not files; run `git status` to check the repository state"
+                .to_string(),
+        );
+    }
+    if *cherry_pick {
+        let head = |index: usize| read(paths[index]).map(|text| text.trim().to_string());
+        let rebase_pick = *rebase_merge && *rebase_head && head(3)? == head(5)?;
+        return Ok(Some(if rebase_pick {
+            PathCommitOperation::RebasePick
+        } else {
+            PathCommitOperation::CherryPick
+        }));
+    }
+    Ok(revert.then_some(PathCommitOperation::Revert))
+}
+
+/// [`inline_target_is_uncommitted`]'s answer with the
+/// [`UncommittedInlineTarget`] facts, from the same probes. `None` when the
+/// target is at HEAD or the answer is not positively established.
+///
+/// With `with_hazard` false, `commit_hazard` is `None` without being read:
+/// the extra `git config` and `git status` probes run only for a caller that
+/// prints a commit or a start from the answer.
+pub(crate) fn inline_target_uncommitted(
+    root: &Path,
+    path: &str,
+    with_hazard: bool,
+) -> Option<UncommittedInlineTarget> {
+    target_uncommitted(root, path, true, with_hazard)
 }
 
 /// Whether `ripr repair` would refuse `path` as a selected external test
@@ -824,63 +1009,428 @@ pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
 /// carries; a file HEAD does not carry stays with the attempt, which admits a
 /// new external test only when its absence is established.
 pub(crate) fn external_test_target_is_uncommitted(root: &Path, path: &str) -> bool {
-    target_is_uncommitted(root, path, false)
+    target_uncommitted(root, path, false, false).is_some()
 }
 
-fn target_is_uncommitted(root: &Path, path: &str, absent_at_head: bool) -> bool {
-    let Ok(root) = canonical_repository_root(root) else {
-        return false;
-    };
-    let Some(head) = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
-        .ok()
-        .filter(|head| !head.is_empty())
-    else {
-        return false;
-    };
+/// The HEAD, worktree and index copies of one path, as object ids.
+struct PathCopies {
+    committed: Option<String>,
+    worktree: Option<String>,
+    /// `None` for a path the index does not carry; `Err` when `ls-files`
+    /// failed.
+    index: Result<Option<String>, ()>,
+    /// The entry modes a path commit compares, or `Err` when Git could not
+    /// report them (#16409).
+    entry: Result<EntryFacts, ()>,
+}
+
+/// What Git keeps beside a path's blob ids that `git commit -- <path>` also
+/// replaces (#16409, checked with git 2.43): the entry modes, and whether
+/// the index entry is only an intent-to-add placeholder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EntryFacts {
+    /// HEAD's mode for the path (`100644`, `100755`).
+    committed_mode: Option<String>,
+    /// The index entry's mode.
+    index_mode: Option<String>,
+    /// The mode the path commit records: the worktree's executable bit when
+    /// `core.filemode` is true, else HEAD's mode (`100644` for a new path),
+    /// so a staged `--chmod` the worktree lacks is lost either way.
+    recorded_mode: Option<String>,
+    /// `git add -N`: the index carries the path with no staged content
+    /// (status `.A`), so the commit records the worktree copy and loses
+    /// nothing.
+    intent_to_add: bool,
+    /// Status printed no record for the path: Git reports it clean. A
+    /// worktree copy that still differs from the index is then hidden by an
+    /// index flag (checked with git 2.43): for a skip-worktree entry,
+    /// `git commit -- <path>` records nothing ("nothing to commit"); for an
+    /// assume-unchanged entry it records the worktree copy, but status no
+    /// longer vouches for it, so the path is withheld as unverifiable.
+    status_silent: bool,
+    /// The index entry carries `--skip-worktree` (`ls-files -v` tag `S`, or
+    /// `s` when it is also assume-unchanged).
+    /// `git commit -- <path>` skips such an entry (checked with git 2.43:
+    /// "nothing to commit"), so even a staged change whose worktree copy
+    /// matches the index is not recorded.
+    skip_worktree: bool,
+}
+
+/// Read `path`'s copies at the exact top-level `root` and `head`. `None` when
+/// the answer is not comparable: a git failure (other than the index read),
+/// or a HEAD entry that is not a regular-file blob (a symlink, directory or
+/// submodule defers to the attempt).
+///
+/// With `read_entry` false the entry holds only the HEAD and index modes;
+/// [`PathCopies::read_entry`] must complete it before
+/// [`PathCopies::commit_hazard`] or [`PathCopies::differs_from_head`] reads it.
+fn path_copies(root: &Path, head: &str, path: &str, read_entry: bool) -> Option<PathCopies> {
     // `ls-tree` succeeds with empty output for a path HEAD does not carry,
     // so that case stays distinct from a git failure.
-    let Ok(listing) = git_text(
-        &root,
-        &["--literal-pathspecs", "ls-tree", &head, "--", path],
-    ) else {
-        return false;
+    let listing = git_text(root, &["--literal-pathspecs", "ls-tree", head, "--", path]).ok()?;
+    let committed = if listing.is_empty() {
+        None
+    } else {
+        let mut fields = listing.split_ascii_whitespace();
+        let (Some(mode), Some("blob"), Some(committed)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return None;
+        };
+        if mode == "120000" {
+            return None;
+        }
+        Some(committed.to_string())
     };
-    if listing.is_empty() {
+    let worktree = match fs::symlink_metadata(root.join(path)) {
+        // Deleted from the worktree.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+        Ok(_) => Some(git_text(root, &["hash-object", "--", path]).ok()?),
+    };
+    // Empty output means the path is not in the index (a staged deletion or
+    // an untracked file).
+    // `-v` prefixes the entry with its tag (`H`, or `S` for skip-worktree)
+    // in the same read.
+    let stage = git_text(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-v",
+            "--",
+            path,
+        ],
+    )
+    .map_err(|_unreadable| ());
+    let index = stage
+        .clone()
+        .map(|entry| entry.split_ascii_whitespace().nth(2).map(str::to_string));
+    let index_mode = stage
+        .as_ref()
+        .ok()
+        .and_then(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string));
+    let skip_worktree = stage
+        .as_ref()
+        .is_ok_and(|entry| matches!(entry.split_ascii_whitespace().next(), Some("S" | "s")));
+    let committed_mode = (!listing.is_empty())
+        .then(|| listing.split_ascii_whitespace().next().map(str::to_string))
+        .flatten();
+    let entry = if read_entry {
+        entry_facts(root, path, committed_mode, index_mode, skip_worktree)
+    } else {
+        Ok(EntryFacts {
+            committed_mode,
+            index_mode,
+            skip_worktree,
+            ..EntryFacts::default()
+        })
+    };
+    Some(PathCopies {
+        committed,
+        worktree,
+        index,
+        entry,
+    })
+}
+
+/// Read [`EntryFacts`] for `path` from `git status --porcelain=v2` (which
+/// reports the worktree mode under `core.filemode` and marks an
+/// intent-to-add entry `.A`) and `core.filemode`. `--no-optional-locks`
+/// keeps the read from refreshing the index.
+fn entry_facts(
+    root: &Path,
+    path: &str,
+    committed_mode: Option<String>,
+    index_mode: Option<String>,
+    skip_worktree: bool,
+) -> Result<EntryFacts, ()> {
+    let filemode = git_text(
+        root,
+        &[
+            "config",
+            "--type=bool",
+            "--default",
+            "true",
+            "--get",
+            "core.filemode",
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = git_bytes(
+        root,
+        &[
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=no",
+            "--",
+            path,
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = String::from_utf8(status).map_err(|_unreadable| ())?;
+    let mut intent_to_add = false;
+    let mut status_worktree_mode = None;
+    let status_silent = status.split('\0').all(str::is_empty);
+    if let Some(record) = status.split('\0').find(|record| !record.is_empty()) {
+        let fields: Vec<&str> = record.splitn(9, ' ').collect();
+        match fields.first().copied() {
+            Some("1" | "2") => {
+                // `<kind> <XY> <sub> <mH> <mI> <mW> ...`
+                let (Some(xy), Some(mode)) = (fields.get(1), fields.get(5)) else {
+                    return Err(());
+                };
+                intent_to_add = *xy == ".A";
+                status_worktree_mode = Some((*mode).to_string());
+            }
+            Some("?") => {}
+            // Unmerged or unrecognised: no answer.
+            _ => return Err(()),
+        }
+    }
+    let recorded_mode = if filemode == "true" {
+        // No status line: the path is clean, so its worktree mode is the
+        // index mode.
+        status_worktree_mode.or_else(|| index_mode.clone())
+    } else {
+        Some(
+            committed_mode
+                .clone()
+                .unwrap_or_else(|| "100644".to_string()),
+        )
+    };
+    Ok(EntryFacts {
+        committed_mode,
+        index_mode,
+        recorded_mode,
+        intent_to_add,
+        status_silent,
+        skip_worktree,
+    })
+}
+
+impl PathCopies {
+    /// Complete an entry [`path_copies`] read without its status facts.
+    fn read_entry(&mut self, root: &Path, path: &str) {
+        if let Ok(entry) = &self.entry {
+            self.entry = entry_facts(
+                root,
+                path,
+                entry.committed_mode.clone(),
+                entry.index_mode.clone(),
+                entry.skip_worktree,
+            );
+        }
+    }
+
+    /// Why `git commit -- <path>` would not record these copies, if any.
+    fn commit_hazard(&self) -> Option<PathCommitHazard> {
+        let (Ok(index), Ok(entry)) = (self.index.as_ref().map(Option::as_deref), &self.entry)
+        else {
+            return Some(PathCommitHazard::Unverified);
+        };
+        let worktree = self.worktree.as_deref();
+        let committed = self.committed.as_deref();
+        if entry.intent_to_add {
+            // Nothing is staged; the commit records the worktree copy.
+            return worktree.is_none().then_some(PathCommitHazard::Unverified);
+        }
+        if index.is_none() && committed.is_none() {
+            // Untracked: the commit fails. Nowhere at all (a recorded path
+            // since removed): it fails too ("pathspec did not match").
+            return Some(match worktree {
+                Some(_) => PathCommitHazard::Untracked,
+                None => PathCommitHazard::Unverified,
+            });
+        }
+        if entry.skip_worktree && index.is_some() {
+            // The path commit skips the entry, recording none of its change.
+            return Some(PathCommitHazard::Unverified);
+        }
+        if entry.status_silent && index.is_some() && worktree != index {
+            // An index flag hides this worktree change: `--skip-worktree`
+            // makes the path commit record nothing, and `--assume-unchanged`
+            // leaves status unable to vouch for what it records.
+            return Some(PathCommitHazard::Unverified);
+        }
+        // A copy is its mode with its blob: a staged `--chmod` is staged work.
+        path_commit_unsafe(
+            entry_copy(entry.committed_mode.as_deref(), committed),
+            entry_copy(entry.recorded_mode.as_deref(), worktree),
+            entry_copy(entry.index_mode.as_deref(), index),
+        )
+        .then_some(PathCommitHazard::StagedDiffers)
+    }
+}
+
+/// One path copy as Git records it: its mode with its blob.
+fn entry_copy<'a>(
+    mode: Option<&'a str>,
+    blob: Option<&'a str>,
+) -> Option<(Option<&'a str>, &'a str)> {
+    blob.map(|blob| (mode, blob))
+}
+
+fn target_uncommitted(
+    root: &Path,
+    path: &str,
+    absent_at_head: bool,
+    with_hazard: bool,
+) -> Option<UncommittedInlineTarget> {
+    let root = canonical_repository_root(root).ok()?;
+    let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .ok()
+        .filter(|head| !head.is_empty())?;
+    let mut copies = path_copies(&root, &head, path, false)?;
+    // The status facts are read only for a target that differs from HEAD
+    // and a caller that prints from its hazard. An in-progress merge,
+    // cherry-pick or revert blocks the commit before any per-file fact
+    // (#16440), and unreadable operation markers leave it unverified.
+    let hazard = |copies: &mut PathCopies| {
+        with_hazard
+            .then(|| match path_commit_operation(&root) {
+                Ok(Some(operation)) => Some(PathCommitHazard::OperationInProgress(operation)),
+                Err(_) => Some(PathCommitHazard::Unverified),
+                Ok(None) => {
+                    copies.read_entry(&root, path);
+                    copies.commit_hazard()
+                }
+            })
+            .flatten()
+    };
+    if copies.committed.is_none() {
         // HEAD exists but does not carry the file: the attempt refuses an
         // inline target too, and judges a new external test file itself.
-        return absent_at_head;
+        return absent_at_head.then(|| UncommittedInlineTarget {
+            commit_hazard: hazard(&mut copies),
+        });
     }
-    // Only a regular-file blob is comparable with `hash-object`; a symlink,
-    // directory or submodule entry defers to the attempt.
-    let mut fields = listing.split_ascii_whitespace();
-    let (Some(mode), Some("blob"), Some(committed)) = (fields.next(), fields.next(), fields.next())
-    else {
-        return false;
+    let uncommitted = match copies.index.as_ref() {
+        // A worktree deletion differs from HEAD whatever the index says.
+        Err(()) if copies.worktree.is_none() => {
+            return Some(UncommittedInlineTarget {
+                commit_hazard: Some(PathCommitHazard::Unverified),
+            });
+        }
+        // A git failure is not an answer: defer.
+        Err(()) => return None,
+        Ok(index) => !inline_target_copies_at_head(
+            copies.committed.as_deref(),
+            copies.worktree.as_deref(),
+            index.as_deref(),
+        ),
     };
-    if mode == "120000" {
-        return false;
+    uncommitted.then(|| UncommittedInlineTarget {
+        commit_hazard: hazard(&mut copies),
+    })
+}
+
+/// The `paths` entries (relative to the exact Git top-level `root`) that a
+/// path commit would record safely and that still differ from HEAD in the
+/// index or the worktree, by blob or mode, so that `git commit -- <paths>`
+/// has something to record (#16409). Each path's copies are read once and
+/// both answers come from that read, so no path can be judged safe by one
+/// read and pending by another. `None` when the root, HEAD or any path's
+/// copies cannot be read, or any path carries a [`path_commit_hazards`]
+/// hazard; an empty list means every path already equals HEAD (committed or
+/// reverted since).
+pub(crate) fn safe_paths_differing_from_head(root: &Path, paths: &[String]) -> Option<Vec<String>> {
+    let root = canonical_repository_root(root).ok()?;
+    let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .ok()
+        .filter(|head| !head.is_empty())?;
+    // #16440: no path commit runs safely during a merge, cherry-pick or revert.
+    if !paths.is_empty() && path_commit_operation(&root).ok()?.is_some() {
+        return None;
     }
-    let committed = committed.to_string();
-    let worktree = match fs::symlink_metadata(root.join(path)) {
-        // Deleted from the worktree: differs from HEAD, and the attempt
-        // refuses it as well.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-        Ok(_) => match git_text(&root, &["hash-object", "--", path]) {
-            Ok(object) => object,
-            Err(_) => return false,
-        },
-    };
-    // Empty output means the path is not in the index (a staged deletion):
-    // that differs from HEAD. A git failure is not an answer: defer.
-    let Ok(entry) = git_text(
-        &root,
-        &["--literal-pathspecs", "ls-files", "--stage", "--", path],
-    ) else {
-        return false;
-    };
-    let staged = entry.split_ascii_whitespace().nth(1);
-    !inline_target_copies_at_head(Some(&committed), Some(&worktree), staged)
+    let mut differing = Vec::new();
+    for path in paths {
+        let copies = path_copies(&root, &head, path, true)?;
+        if copies.commit_hazard().is_some() {
+            return None;
+        }
+        if copies.differs_from_head()? {
+            differing.push(path.clone());
+        }
+    }
+    Some(differing)
+}
+
+impl PathCopies {
+    /// Whether the index or the worktree copy differs from HEAD's, by blob
+    /// or by mode; `None` when the copies could not be read.
+    fn differs_from_head(&self) -> Option<bool> {
+        let index = self.index.as_ref().ok()?.as_deref();
+        let entry = self.entry.as_ref().ok()?;
+        let committed = entry_copy(entry.committed_mode.as_deref(), self.committed.as_deref());
+        Some(
+            entry_copy(entry.index_mode.as_deref(), index) != committed
+                || entry_copy(entry.recorded_mode.as_deref(), self.worktree.as_deref())
+                    != committed,
+        )
+    }
+}
+
+/// Every `paths` entry (relative to the exact Git top-level `root`) that
+/// `git commit -- <paths>` would not record as the user has it, with why
+/// (#16409): the same copies and law the inline-target probe reads, for a
+/// surface that prints a path commit over dirty files. A root or HEAD that
+/// cannot be read marks every path [`PathCommitHazard::Unverified`].
+pub(crate) fn path_commit_hazards(
+    root: &Path,
+    paths: &[String],
+) -> Vec<(String, PathCommitHazard)> {
+    let head = canonical_repository_root(root).ok().and_then(|root| {
+        git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .ok()
+            .filter(|head| !head.is_empty())
+            .map(|head| (root, head))
+    });
+    // #16440: an operation that refuses or is undone by a path commit marks
+    // every path; unreadable markers mark every path unverified.
+    if let Some((root, _)) = head.as_ref()
+        && !paths.is_empty()
+    {
+        let blocked = match path_commit_operation(root) {
+            Ok(Some(operation)) => Some(PathCommitHazard::OperationInProgress(operation)),
+            Ok(None) => None,
+            Err(_) => Some(PathCommitHazard::Unverified),
+        };
+        if let Some(hazard) = blocked {
+            return paths.iter().map(|path| (path.clone(), hazard)).collect();
+        }
+    }
+    paths
+        .iter()
+        .filter_map(|path| {
+            let hazard = match head.as_ref() {
+                Some((root, head)) => match path_copies(root, head, path, true) {
+                    Some(copies) => copies.commit_hazard()?,
+                    None => PathCommitHazard::Unverified,
+                },
+                None => PathCommitHazard::Unverified,
+            };
+            Some((path.clone(), hazard))
+        })
+        .collect()
+}
+
+/// Whether `git commit -- <path>` would lose or fail to record the staged
+/// copy (#16409): it records the worktree copy, so a staged copy that
+/// differs from the worktree is safe only when it still equals HEAD (there
+/// is no staged work to lose), and a path in neither HEAD nor the index is
+/// unknown to Git.
+fn path_commit_unsafe<T: PartialEq>(
+    committed: Option<T>,
+    worktree: Option<T>,
+    index: Option<T>,
+) -> bool {
+    index != worktree && (index != committed || index.is_none())
 }
 
 /// Observe the confined selected target: the worktree bytes go through the
@@ -3734,6 +4284,172 @@ fn normalize_repo_relative_path(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn operation_markers_decide_the_path_commit_operation() {
+        // #16440: Git's own order. A merge blocks first, then a pick (a
+        // rebase pick only under `rebase-merge` with an equal `REBASE_HEAD`),
+        // then a revert; a plain rebase stop allows a path commit; any other
+        // answer shape is an error the callers treat as unverified.
+        let answer = ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD\n.git/reftable";
+        let heads = |cherry: &'static str, rebase: &'static str| {
+            move |path: &str| -> Result<String, String> {
+                if path.ends_with("CHERRY_PICK_HEAD") {
+                    Ok(format!("{cherry}\n"))
+                } else if path.ends_with("REBASE_HEAD") {
+                    Ok(rebase.to_string())
+                } else {
+                    Err(format!("unexpected read of {path}"))
+                }
+            }
+        };
+        let decide = |present: &'static [&'static str], cherry, rebase| {
+            operation_from_markers(
+                answer,
+                move |path| Ok(present.iter().any(|marker| path.ends_with(marker))),
+                heads(cherry, rebase),
+            )
+        };
+        let with = |present| decide(present, "c1", "r1");
+        assert_eq!(with(&[]), Ok(None));
+        assert_eq!(with(&["MERGE_HEAD"]), Ok(Some(PathCommitOperation::Merge)));
+        assert_eq!(
+            with(&["CHERRY_PICK_HEAD"]),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        assert_eq!(
+            with(&["REVERT_HEAD"]),
+            Ok(Some(PathCommitOperation::Revert))
+        );
+        // A rebase stop with no merge or pick marker keeps the commit.
+        assert_eq!(with(&["rebase-merge", "REBASE_HEAD"]), Ok(None));
+        assert_eq!(with(&["rebase-apply"]), Ok(None));
+        // A merge beside a rebase state (`git rebase -r` stopped on a
+        // conflicted merge) blocks first, as Git checks it first.
+        assert_eq!(
+            with(&[
+                "rebase-merge",
+                "MERGE_HEAD",
+                "CHERRY_PICK_HEAD",
+                "REBASE_HEAD"
+            ]),
+            Ok(Some(PathCommitOperation::Merge))
+        );
+        assert_eq!(
+            with(&["rebase-apply", "MERGE_HEAD"]),
+            Ok(Some(PathCommitOperation::Merge))
+        );
+        // A revert begun at a rebase stop still blocks.
+        assert_eq!(
+            with(&["rebase-merge", "REVERT_HEAD", "REBASE_HEAD"]),
+            Ok(Some(PathCommitOperation::Revert))
+        );
+        // `CHERRY_PICK_HEAD` beside a rebase state: Git refuses the path
+        // commit, naming a rebase only under `rebase-merge` with an equal
+        // `REBASE_HEAD`, and a cherry-pick otherwise. The heads are compared
+        // without their newline.
+        let rebase_pick = &["rebase-merge", "CHERRY_PICK_HEAD", "REBASE_HEAD"];
+        assert_eq!(
+            decide(rebase_pick, "abc", "abc\n"),
+            Ok(Some(PathCommitOperation::RebasePick))
+        );
+        assert_eq!(
+            decide(rebase_pick, "abc", "def\n"),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        assert_eq!(
+            decide(
+                &["rebase-apply", "CHERRY_PICK_HEAD", "REBASE_HEAD"],
+                "abc",
+                "abc"
+            ),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        // A `break` or `exec` stop leaves no `REBASE_HEAD`: a pick there is a
+        // cherry-pick, read without the absent head.
+        assert_eq!(
+            operation_from_markers(
+                answer,
+                |path| Ok(path.ends_with("rebase-merge") || path.ends_with("CHERRY_PICK_HEAD")),
+                |path| Err(format!("unexpected read of {path}")),
+            ),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        // A present head that cannot be read is an error, never "no
+        // operation".
+        assert_eq!(
+            operation_from_markers(
+                answer,
+                |path| {
+                    Ok(path.ends_with("rebase-merge")
+                        || path.ends_with("CHERRY_PICK_HEAD")
+                        || path.ends_with("REBASE_HEAD"))
+                },
+                |path| if path.ends_with("REBASE_HEAD") {
+                    Err("read .git/REBASE_HEAD: permission denied".to_string())
+                } else {
+                    Ok("abc".to_string())
+                },
+            ),
+            Err("read .git/REBASE_HEAD: permission denied".to_string())
+        );
+        let unexpected = |answer: &str| {
+            operation_from_markers(answer, |_| Ok(true), |_| Ok(String::new()))
+                .map_err(|error| error.starts_with("unexpected git-path answer"))
+        };
+        assert_eq!(unexpected(".git/MERGE_HEAD"), Err(true));
+        assert_eq!(unexpected(""), Err(true));
+        // The five-row answer from before `REBASE_HEAD` was asked, and the
+        // six-row one from before `reftable` was asked, are refused.
+        assert_eq!(
+            unexpected(
+                ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD"
+            ),
+            Err(true)
+        );
+        assert_eq!(
+            unexpected(
+                ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD"
+            ),
+            Err(true)
+        );
+        // #16653: under the reftable backend the absence of the pick and
+        // revert markers as files establishes nothing, so an answer with no
+        // pick or revert file present is an error, before any head is read.
+        // `MERGE_HEAD` stays a file there, so a merge is still named.
+        assert_eq!(
+            with(&["reftable"]).map_err(|error| error.contains("reftable")),
+            Err(true)
+        );
+        assert_eq!(
+            with(&["reftable", "rebase-merge"]).map_err(|error| error.contains("reftable")),
+            Err(true)
+        );
+        assert_eq!(
+            with(&["reftable", "MERGE_HEAD"]),
+            Ok(Some(PathCommitOperation::Merge))
+        );
+        // A blank row inside the answer, and a presence test that cannot
+        // answer, are errors too: neither establishes "no operation".
+        let blank = ".git/rebase-merge\n.git/rebase-apply\n\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD\n.git/reftable";
+        assert_eq!(
+            operation_from_markers(blank, |_| Ok(false), |_| Ok(String::new()))
+                .map_err(|error| error.starts_with("blank git-path row")),
+            Err(true)
+        );
+        assert_eq!(
+            operation_from_markers(
+                answer,
+                |path| if path.ends_with("MERGE_HEAD") {
+                    Err("permission denied".to_string())
+                } else {
+                    Ok(false)
+                },
+                |_| Ok(String::new()),
+            ),
+            Err("permission denied".to_string())
+        );
+    }
     use super::*;
     use crate::testing::fixture_git::fixture_git_ok as git_ok;
     use serde::de::DeserializeOwned;
@@ -4435,9 +5151,8 @@ mod tests {
             HeadMovement::RequireBaselineHead,
         )?;
         let digest = format!("{:x}", Sha256::digest(b"prior"));
-        let executable = is_executable(
-            &fs::metadata(fixture.root.join(path)).map_err(|error| error.to_string())?,
-        );
+        let metadata = fs::metadata(fixture.root.join(path)).map_err(|error| error.to_string())?;
+        let executable = is_executable(&metadata);
         let mut wrong = delta.clone();
         omit_owned_workflow_backups(
             &mut wrong,
@@ -4545,6 +5260,180 @@ mod tests {
             "{verdict:?}"
         );
         Ok(())
+    }
+
+    /// #16409: a path commit records the worktree copy, so it is unsafe for
+    /// a staged copy that differs from the worktree and from HEAD (the
+    /// staged work would be replaced, or an index-only change not
+    /// committed), and safe when the staged copy equals the worktree or
+    /// still equals HEAD.
+    #[test]
+    fn path_commit_is_unsafe_only_over_staged_work_the_worktree_lacks() {
+        let (head, edit, staged) = (Some("h"), Some("w"), Some("s"));
+        assert!(!path_commit_unsafe(head, edit, edit), "staged == worktree");
+        assert!(!path_commit_unsafe(head, edit, head), "unstaged edit only");
+        assert!(path_commit_unsafe(head, edit, staged), "staged apart (MM)");
+        assert!(path_commit_unsafe(head, head, staged), "index-only change");
+        assert!(path_commit_unsafe(head, edit, None), "staged deletion");
+        assert!(
+            !path_commit_unsafe(head, None, head),
+            "worktree deletion only"
+        );
+        assert!(path_commit_unsafe(None, edit, None), "untracked file");
+    }
+
+    /// #16409 (checked with git): `git commit -- <new>` records an added
+    /// file whose index equals its worktree, fails for an untracked file,
+    /// and replaces an `AM` file's staged copy with its worktree copy.
+    #[test]
+    fn a_new_file_path_commit_hazard_names_what_git_does() {
+        let copies = |worktree: Option<&str>, index: Option<&str>| PathCopies {
+            committed: None,
+            worktree: worktree.map(str::to_string),
+            index: Ok(index.map(str::to_string)),
+            entry: Ok(EntryFacts::default()),
+        };
+        assert_eq!(copies(Some("w"), Some("w")).commit_hazard(), None, "A");
+        assert_eq!(
+            copies(Some("w"), None).commit_hazard(),
+            Some(PathCommitHazard::Untracked),
+            "untracked"
+        );
+        assert_eq!(
+            copies(Some("w"), Some("s")).commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "AM"
+        );
+        let unread = PathCopies {
+            committed: Some("h".to_string()),
+            worktree: Some("w".to_string()),
+            index: Err(()),
+            entry: Ok(EntryFacts::default()),
+        };
+        assert_eq!(unread.commit_hazard(), Some(PathCommitHazard::Unverified));
+    }
+
+    /// #16409 (checked with git 2.43): a path commit records the mode Git
+    /// derives for the worktree, so a staged `--chmod` over the same bytes is
+    /// lost; an intent-to-add entry stages nothing, so its commit is safe.
+    #[test]
+    fn a_path_commit_hazard_reads_entry_modes_and_intent_to_add() {
+        let mode = |value: &str| Some(value.to_string());
+        let copies = |committed: Option<&str>, index: Option<&str>, entry: EntryFacts| PathCopies {
+            committed: committed.map(str::to_string),
+            worktree: Some("w".to_string()),
+            index: Ok(index.map(str::to_string)),
+            entry: Ok(entry),
+        };
+        let staged_chmod = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100755"),
+            recorded_mode: mode("100644"),
+            intent_to_add: false,
+            status_silent: false,
+            skip_worktree: false,
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), staged_chmod.clone()).commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "staged +x over the worktree's bytes"
+        );
+        let recorded = EntryFacts {
+            recorded_mode: mode("100755"),
+            ..staged_chmod
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), recorded).commit_hazard(),
+            None,
+            "the worktree carries the staged mode"
+        );
+        let worktree_chmod = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100644"),
+            recorded_mode: mode("100755"),
+            intent_to_add: false,
+            status_silent: false,
+            skip_worktree: false,
+        };
+        assert_eq!(
+            copies(Some("h"), Some("h"), worktree_chmod).commit_hazard(),
+            None,
+            "an unstaged chmod loses nothing staged"
+        );
+        let ita = EntryFacts {
+            index_mode: mode("100644"),
+            recorded_mode: mode("100644"),
+            intent_to_add: true,
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(None, Some("e69de"), ita.clone()).commit_hazard(),
+            None,
+            "intent-to-add"
+        );
+        assert_eq!(
+            copies(
+                None,
+                Some("e69de"),
+                EntryFacts {
+                    intent_to_add: false,
+                    ..ita
+                }
+            )
+            .commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "a staged empty file since edited (AM)"
+        );
+        // Status silent while the worktree differs from the index: a
+        // skip-worktree entry the path commit would not record.
+        let hidden = EntryFacts {
+            status_silent: true,
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(Some("h"), Some("h"), hidden.clone()).commit_hazard(),
+            Some(PathCommitHazard::Unverified),
+            "skip-worktree edit"
+        );
+        let clean = PathCopies {
+            worktree: Some("h".to_string()),
+            ..copies(Some("h"), Some("h"), hidden)
+        };
+        assert_eq!(clean.commit_hazard(), None, "a clean path");
+        // A staged change whose worktree copy matches the index: status
+        // reports it, yet a skip-worktree flag makes the path commit skip it.
+        let staged = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100644"),
+            recorded_mode: mode("100644"),
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), staged.clone()).commit_hazard(),
+            None,
+            "control: a staged change the worktree carries commits"
+        );
+        assert_eq!(
+            copies(
+                Some("h"),
+                Some("w"),
+                EntryFacts {
+                    skip_worktree: true,
+                    ..staged
+                }
+            )
+            .commit_hazard(),
+            Some(PathCommitHazard::Unverified),
+            "a skip-worktree staged change"
+        );
+        let unread_entry = PathCopies {
+            entry: Err(()),
+            ..copies(Some("h"), Some("w"), EntryFacts::default())
+        };
+        assert_eq!(
+            unread_entry.commit_hazard(),
+            Some(PathCommitHazard::Unverified)
+        );
     }
 
     #[test]
@@ -4879,9 +5768,8 @@ mod tests {
                 fs::read(&path).map_err(|err| format!("read ignored fixture before: {err}"))?,
             );
             let write = fs::OpenOptions::new().write(true).open(&path);
-            let error = write.err().ok_or_else(|| {
-                "unknown ignored file remained writable during attempt".to_string()
-            })?;
+            let writable = "unknown ignored file remained writable during attempt";
+            let error = write.err().ok_or_else(|| writable.to_string())?;
             if error.kind() != std::io::ErrorKind::PermissionDenied
                 && error.raw_os_error() != Some(32)
             {
@@ -5044,12 +5932,8 @@ mod tests {
         Ok(())
     }
 
-    fn write_fixture_file(
-        fixture: &GitFixture,
-        relative: &str,
-        contents: &str,
-    ) -> Result<(), String> {
-        let path = fixture.root.join(relative);
+    fn write_fixture_file(fixture: &GitFixture, rel: &str, contents: &str) -> Result<(), String> {
+        let path = fixture.root.join(rel);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("create fixture parent {}: {err}", parent.display()))?;
@@ -7245,10 +8129,9 @@ mod tests {
 
     #[test]
     fn deserialized_path_rules_reuse_the_repository_path_validator() -> Result<(), String> {
-        let normalized = serde_json::from_str::<CagePathRule>(
-            r#"{"path":"./tests/pricing.rs","scope":"exact"}"#,
-        )
-        .map_err(|error| error.to_string())?;
+        let rule = r#"{"path":"./tests/pricing.rs","scope":"exact"}"#;
+        let normalized =
+            serde_json::from_str::<CagePathRule>(rule).map_err(|error| error.to_string())?;
         assert_eq!(normalized.path, "tests/pricing.rs");
         assert_eq!(normalized.scope, CagePathScope::Exact);
         // A backslash is a separator on Windows and a file-name byte on Unix

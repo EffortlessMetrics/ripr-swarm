@@ -605,6 +605,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -657,6 +658,7 @@ mod tests {
                 seam_id: seam.id().clone(),
                 related_tests: Vec::new(),
                 reach: stage(StageState::Yes),
+                unresolved_reach_limit: None,
                 activate: stage(StageState::Yes),
                 propagate: stage(StageState::Yes),
                 observe: stage(StageState::Yes),
@@ -740,6 +742,7 @@ mod tests {
                 seam_id: seam.id().clone(),
                 related_tests: Vec::new(),
                 reach: stage(StageState::Yes),
+                unresolved_reach_limit: None,
                 activate: stage(StageState::Yes),
                 propagate: stage(StageState::Yes),
                 observe: stage(StageState::Yes),

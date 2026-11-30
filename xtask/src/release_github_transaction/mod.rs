@@ -1,17 +1,25 @@
-//! Exact, no-clobber, resumable GitHub tag/release publication (ripr#1644).
+//! Exact, no-clobber, resumable GitHub release publication (ripr#1644).
 //!
 //! A typed request, classification of observed remote state, and the single
 //! next step. `release-github-transaction-plan` evaluates supplied files.
 //! `release-github-transaction-observe` only reads GitHub (GET requests and
 //! `gh attestation verify`) and prints the inventory the plan consumes.
-//! Nothing here mutates remote state; the write side is a later slice.
+//! `release-github-transaction-rehearse` drives the whole transaction against
+//! an in-memory remote. Nothing here mutates remote state; the transport that
+//! writes to GitHub is a later slice.
+//! The exact annotated tag is reserved by ripr#1652 before this transaction;
+//! no decision or rehearsal step creates or replaces it.
 
+mod driver;
+#[cfg(test)]
+mod driver_tests;
 mod inventory;
 pub(crate) mod model;
 mod observe;
 #[cfg(test)]
 mod observe_tests;
 mod plan;
+mod simulate;
 #[cfg(test)]
 mod tests;
 
@@ -87,4 +95,46 @@ pub(crate) fn observe_command(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("render inventory: {error}"))?;
     println!("{rendered}");
     Ok(())
+}
+
+/// `release-github-transaction-rehearse`: drive the whole transaction against
+/// an in-memory remote and print the receipt. It reads and writes nothing
+/// outside the process. Exit is nonzero unless the rehearsal completes with
+/// the simulated release public.
+pub(crate) fn rehearse_command(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]";
+    let (request, authorization, option) = match args {
+        [r, request, a, authorization, option @ ..]
+            if r == "--request" && a == "--authorization" =>
+        {
+            (request, authorization, option)
+        }
+        _ => return Err(USAGE.to_string()),
+    };
+    let request: model::GitHubReleaseTransactionRequest = read_json(request, "request")?;
+    let authorization: plan::VerifiedAuthorization = read_json(authorization, "authorization")?;
+    let mut remote = match option {
+        [] => simulate::SimulatedRemote::new(&authorization, simulate::Fault::None),
+        [flag, fault] if flag == "--fault" => {
+            simulate::SimulatedRemote::new(&authorization, simulate::Fault::parse(fault)?)
+        }
+        [flag, uploads] if flag == "--resume-after" => {
+            let uploads = uploads
+                .parse()
+                .map_err(|error| format!("--resume-after {uploads}: {error}"))?;
+            simulate::SimulatedRemote::interrupted(&request, &authorization, uploads)?
+        }
+        _ => return Err(USAGE.to_string()),
+    };
+    let receipt = driver::run(&request, &authorization, &mut remote);
+    let rendered = serde_json::to_string_pretty(&receipt)
+        .map_err(|error| format!("render receipt: {error}"))?;
+    println!("{rendered}");
+    match receipt.outcome {
+        driver::Outcome::Complete if remote.is_public() => Ok(()),
+        outcome => Err(format!(
+            "release-github-transaction-rehearse: {outcome:?}: {}",
+            receipt.detail
+        )),
+    }
 }

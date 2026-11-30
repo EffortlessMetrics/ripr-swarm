@@ -1,5 +1,98 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.231 for bare-name return tails (#13037)
+
+A bare owner parameter or `let`-bound local returned as the changed tail now
+reaches the return-value sink, and the matching owner-scoped name alone no
+longer confirms observation, which bumps the analyzer cache schema to 1.231.
+Move the portable unchanged-attempt snapshots to 1.231, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain the same. No other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.230 for qualified pins and peeled bool payloads (#16400)
+
+A path-qualified pin such as `mycrate::fee(4)` is now read as unpinned, and a
+bool payload peeled from `Some`, `Ok` or `Err` is now compared, which changes
+classified output for those shapes and bumps the analyzer cache schema to
+1.230. Move the portable unchanged-attempt snapshots to 1.230, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.229 for manifest-named crate roots in macro visibility (#10298)
+
+Macro visibility now reads a target a manifest names with `path`
+(`[[test]]`, `[[bin]]`, `[[bench]]`, `[[example]]`, `[lib]`) as a crate
+root, so a test-table generator such a root imports with
+`#[macro_use] mod common;` reaches its rows, which bumps the analyzer cache
+schema to 1.229 (1.227 is claimed in flight). Move the portable
+unchanged-attempt snapshots to 1.229, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.228 for whole-value repo field grip (#7894)
+
+Repo field discrimination now reuses the bounded whole-value field pin beside
+legacy token matching, which bumps the analyzer cache schema to 1.228. Move the
+portable unchanged-attempt snapshots to 1.228, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain the same. No other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.226 for binary crate roots in macro visibility (#10298)
+
+Macro visibility now reads a file directly in `src/bin/` as a binary crate
+root, so a test-table generator that `src/bin/<name>.rs` imports with
+`#[macro_use] mod common;` from `src/bin/common/mod.rs` reaches its rows,
+which bumps the analyzer cache schema to 1.226. Move the portable
+unchanged-attempt snapshots to 1.226, recompute
+the `raw_json_placeholder_v1` artifact content commitment, then the
+dependent verify commitments and receipt byte hashes. Weak grip, unchanged
+movement, historical currentness, incomplete receipt status and
+fail-closed first-action routing remain the same. No other fixture output
+is regenerated.
+
+## Pending — corpus cache generation 1.225 for the producer-owned reach limit (#5492)
+
+Repo-seam reach stages now carry a producer-owned typed
+`unresolved_reach_limit` through classified-seam cache round trips, which
+bumps the analyzer cache schema to 1.225. Move the portable
+unchanged-attempt snapshots to 1.225, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.224 for expect-test fallback receivers (#7878)
+
+Expect-test fallback comparisons now require their macro receiver, which bumps
+the analyzer cache schema to 1.224. Move the portable unchanged-attempt
+snapshots to 1.224, recompute the `raw_json_placeholder_v1` artifact content
+commitment, then the dependent verify commitments and receipt byte hashes. Weak
+grip, unchanged movement, historical currentness, incomplete receipt status and
+fail-closed first-action routing remain unchanged. No other fixture output is
+regenerated.
+
+## Pending — corpus cache generation 1.220 for unselected match arms (#15359)
+
+A match arm whose selecting input no visible test passes now reads activation
+unknown instead of strongly gripped, which bumps the analyzer cache schema to
+1.220. Move the portable
+unchanged-attempt snapshots to 1.220, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain unchanged. No other fixture output is regenerated.
+
 ## Pending — corpus cache generation 1.219 for verified calls outside the rebinding query (#16462)
 
 The transparent-macro rebinding scan now reads a call of any transparent

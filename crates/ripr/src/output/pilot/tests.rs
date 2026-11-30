@@ -206,6 +206,7 @@ fn classified_with(
             seam_id: seam.id().clone(),
             related_tests: related_tests.into_iter().map(std::sync::Arc::new).collect(),
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2288,6 +2289,7 @@ fn why_line_uses_static_discriminator_summary_when_no_missing_discriminator() {
             seam_id: seam.id().clone(),
             related_tests: vec![std::sync::Arc::new(related_test())],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2318,6 +2320,7 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             seam_id: seam.id().clone(),
             related_tests: Vec::new(),
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2820,7 +2823,7 @@ fn pilot_premise_probe_runs_only_when_a_repair_start_is_printed() -> Result<(), 
     let probe = with - without;
     let single = {
         let before = crate::git::test_process_spawns();
-        let _ = crate::app::seam_start_premise(context.root);
+        let _ = crate::app::seam_start_premise(context.root, None, &eligible);
         crate::git::test_process_spawns() - before
     };
     assert_eq!(probe, single, "both surfaces share one probe");
@@ -5857,7 +5860,11 @@ fn pilot_not_scanned_block_omits_python_pilot_analyzed() {
 
 /// #15297: every blocker withholds the check command, so no rendered route
 /// sends the reader into a `ripr check` that refuses at this root, and each
-/// names the route that does work there.
+/// names the route that does work there. The fixture is a Python route, so
+/// the test needs the Python adapter (#16322): a Rust-only build reports that
+/// language as not available in this build, so the `needs_git_work_tree`
+/// route asserted here does not exist there.
+#[cfg(feature = "lang-python")]
 #[test]
 fn check_blockers_withhold_the_refused_check_and_name_a_working_route() {
     use crate::domain::LanguageId;
