@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 )]
 pub(crate) mod inline_test_region;
 
+/// Pure-insertion content cage for external Rust test-surface files (#8710).
+pub(crate) mod external_test_file_region;
+
 #[cfg(test)]
 mod binding_omission_tests;
 
@@ -197,6 +200,10 @@ pub(crate) struct AttemptDelta {
     /// for every other attempt, which keeps their serialized deltas unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) inline_test_region: Option<inline_test_region::InlineTestRegionObservation>,
+    /// Pure-insertion observation for an external Rust test file (#8710).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) external_test_file_region:
+        Option<external_test_file_region::ExternalTestFileObservation>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -210,6 +217,8 @@ pub(crate) struct AttemptBaseline {
     /// test module, captured only when the policy confines the target to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inline_test_region: Option<inline_test_region::InlineTestRegionBaseline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_test_file_region: Option<external_test_file_region::ExternalTestFileBaseline>,
     #[cfg(windows)]
     #[serde(skip, default)]
     _unknown_ignored_write_guards: Vec<fs::File>,
@@ -235,6 +244,14 @@ impl AttemptBaseline {
         self.inline_test_region
             .as_ref()
             .map(|region| region.module_name.as_str())
+    }
+
+    /// The selected file's text when the attempt began, for the inline region
+    /// the baseline captured (#13203 C's baseline test set).
+    pub(crate) fn inline_test_region_source(&self) -> Option<&str> {
+        self.inline_test_region
+            .as_ref()
+            .map(|region| region.source.as_str())
     }
 
     /// The new-test proposal the attempt follows, when its policy records one
@@ -342,7 +359,20 @@ pub(crate) fn capture_attempt_baseline(
     } else {
         None
     };
-    let mut baseline = capture_repository_state(root, policy.clone(), CaptureTraceLabel::Baseline)?;
+    let mut baseline =
+        capture_repository_state(root.clone(), policy.clone(), CaptureTraceLabel::Baseline)?;
+    let external_target_absent = policy.external_test_file_target
+        && !baseline.ambiguous
+        && external_target_is_absent(&baseline, &policy.selected_target.path)?;
+    let external_test_file_region = if policy.external_test_file_target && !baseline.ambiguous {
+        Some(external_test_file_region::capture_attempt_external_region(
+            &root,
+            &policy.selected_target.path,
+            external_target_absent,
+        )?)
+    } else {
+        None
+    };
     // The proposal is stale at the moment it is bound when its premise is
     // already false: an integration proposal names a file that must not
     // exist yet, an inline proposal an existing production file.
@@ -373,10 +403,23 @@ pub(crate) fn capture_attempt_baseline(
         // capture; the retained before text would not be the baseline's.
         baseline.ambiguous = true;
     }
+    if let Some(region) = &external_test_file_region
+        && !external_target_absent
+        && baseline.worktree_digest(&region.path)
+            != Some(inline_test_region::digest_bytes(region.source.as_bytes()).as_str())
+    {
+        baseline.ambiguous = true;
+    }
     if let Some(region) = &inline_test_region {
         require_inline_target_at_head(&baseline, &region.path)?;
     }
+    if let Some(region) = &external_test_file_region
+        && !external_target_absent
+    {
+        require_inline_target_at_head(&baseline, &region.path)?;
+    }
     baseline.inline_test_region = inline_test_region;
+    baseline.external_test_file_region = external_test_file_region;
     Ok(baseline)
 }
 
@@ -411,18 +454,20 @@ pub(crate) fn evaluate_repository_edit_cage_with_head_movement(
     baseline: &AttemptBaseline,
     movement: HeadMovement,
 ) -> Result<(AttemptDelta, EditCageVerdict), String> {
-    let (delta, verdict, _) =
+    let (delta, verdict, _, _) =
         evaluate_repository_edit_cage_with_captured_digest(baseline, movement, None)?;
     Ok((delta, verdict))
 }
 
 /// Return the selected path's exact identity from the same capture that owns
-/// the verdict. A missing or non-regular file has no digest.
+/// the verdict. A missing or non-regular file has no digest. The last element
+/// lists the paths left out of the delta as git-invisible line-ending flips
+/// (#13833), so the caller can say why a rewritten file is not listed.
 pub(crate) fn evaluate_repository_edit_cage_with_captured_digest(
     baseline: &AttemptBaseline,
     movement: HeadMovement,
     selected_path: Option<&str>,
-) -> Result<(AttemptDelta, EditCageVerdict, Option<String>), String> {
+) -> Result<(AttemptDelta, EditCageVerdict, Option<String>, Vec<String>), String> {
     let after = reevaluation_capture(baseline)?;
     let selected_digest = selected_path
         .and_then(|path| after.worktree_digest(path))
@@ -433,7 +478,8 @@ pub(crate) fn evaluate_repository_edit_cage_with_captured_digest(
             committed_changes(&baseline.root, &baseline.head, &after.head)?
         }
     };
-    let mut delta = delta_from_repository_states(baseline, &after, committed.as_deref());
+    let (mut delta, line_ending_only_paths) =
+        delta_and_line_ending_only_paths(baseline, &after, committed.as_deref(), &BTreeMap::new());
     if let Some(region) = &baseline.inline_test_region
         && delta.changes.iter().any(|change| {
             normalize_repo_relative_path(&change.path).is_ok_and(|path| path == region.path)
@@ -441,8 +487,15 @@ pub(crate) fn evaluate_repository_edit_cage_with_captured_digest(
     {
         delta.inline_test_region = Some(observe_inline_target(baseline, &after, region)?);
     }
+    if let Some(region) = &baseline.external_test_file_region
+        && delta.changes.iter().any(|change| {
+            normalize_repo_relative_path(&change.path).is_ok_and(|path| path == region.path)
+        })
+    {
+        delta.external_test_file_region = Some(observe_external_target(baseline, &after, region)?);
+    }
     let verdict = evaluate_edit_cage(&baseline.policy, &delta);
-    Ok((delta, verdict, selected_digest))
+    Ok((delta, verdict, selected_digest, line_ending_only_paths))
 }
 
 /// Retained, independently validated producer bytes for one absent workflow
@@ -562,6 +615,14 @@ pub(crate) fn visit_reconstructed_workflow_deltas(
             })
         {
             delta.inline_test_region = Some(observe_inline_target(baseline, &after, region)?);
+        }
+        if let Some(region) = &baseline.external_test_file_region
+            && delta.changes.iter().any(|change| {
+                normalize_repo_relative_path(&change.path).is_ok_and(|path| path == region.path)
+            })
+        {
+            delta.external_test_file_region =
+                Some(observe_external_target(baseline, &after, region)?);
         }
         visit(delta)?;
     }
@@ -691,9 +752,44 @@ fn require_inline_target_at_head(baseline: &AttemptBaseline, path: &str) -> Resu
         .map(str::to_string);
     if inline_target_copies_at_head(committed.as_deref(), worktree.as_deref(), index.as_deref()) {
         Ok(())
+    } else if baseline.policy().external_test_file_target
+        && baseline.policy().selected_target.matches(path)
+    {
+        Err(external_test_file_region::uncommitted_target_refusal(path))
     } else {
         Err(inline_test_region::uncommitted_target_refusal(path))
     }
+}
+
+/// A new external test has no protected before text only when the trusted
+/// repository snapshot, recorded commit and current safe filesystem path all
+/// establish absence. A deleted tracked file or failed Git read is not absence.
+fn external_target_is_absent(baseline: &AttemptBaseline, path: &str) -> Result<bool, String> {
+    if !baseline.paths.get(path).is_some_and(|state| {
+        state.index_entry.is_none() && matches!(state.worktree_identity, WorktreeIdentity::Missing)
+    }) {
+        return Ok(false);
+    }
+    let committed = git_text(
+        &baseline.root,
+        &["--literal-pathspecs", "ls-tree", &baseline.head, "--", path],
+    )?;
+    if !committed.is_empty() || !writable_path_components_are_safe(&baseline.root, path)? {
+        return Ok(false);
+    }
+    let mut remaining_file_bytes = MAX_CAPTURE_FILE_BYTES;
+    let mut remaining_work_bytes = MAX_CAPTURE_FILE_BYTES;
+    Ok(matches!(
+        worktree_identity(
+            &baseline.root,
+            path,
+            &mut remaining_file_bytes,
+            &mut remaining_work_bytes,
+            false,
+            true,
+        )?,
+        WorktreeIdentity::Missing
+    ))
 }
 
 /// The one law for "the inline target is at HEAD": a committed object exists
@@ -719,58 +815,622 @@ fn inline_target_copies_at_head(
 /// would resolve from the top-level rather than `root`), HEAD is unborn, or
 /// any git command fails for a reason other than the file being absent.
 pub(crate) fn inline_target_is_uncommitted(root: &Path, path: &str) -> bool {
-    let Ok(root) = canonical_repository_root(root) else {
-        return false;
-    };
-    let Some(head) = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
-        .ok()
-        .filter(|head| !head.is_empty())
+    inline_target_uncommitted(root, path, false).is_some()
+}
+
+/// An inline target [`inline_target_is_uncommitted`] establishes as differing
+/// from HEAD, with what a path-limited commit of it would do (#16409).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UncommittedInlineTarget {
+    /// Why `git commit -- <path>` cannot record this target as it is, or
+    /// `None` when that commit records it correctly.
+    pub(crate) commit_hazard: Option<PathCommitHazard>,
+}
+
+/// Why `git commit -- <path>` would not record `path` as the user has it
+/// (#16409). The commit records each listed path's worktree copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathCommitHazard {
+    /// The staged copy differs from the worktree copy and from HEAD (`MM`,
+    /// `AM`, or an index-only change whose worktree copy matches HEAD): the
+    /// commit would replace the staged work with the worktree copy, or
+    /// commit nothing for the path.
+    StagedDiffers,
+    /// Neither HEAD nor the index carries the path: the commit fails
+    /// ("pathspec did not match any file(s) known to git").
+    Untracked,
+    /// The path's copies could not be read, so no commit naming it is
+    /// offered as safe.
+    Unverified,
+    /// A merge, cherry-pick, revert or rebase pick is in progress (#16440,
+    /// #16570). Git
+    /// refuses a path commit during a merge or cherry-pick ("cannot do a
+    /// partial commit during a merge"), and during a conflicted revert the
+    /// path commit succeeds but clears `REVERT_HEAD`, dropping the revert
+    /// (both checked with git 2.43). Reported for every path.
+    OperationInProgress(PathCommitOperation),
+}
+
+/// The Git operation whose state a path commit cannot run under (#16440).
+/// A plain rebase stop is not one: Git 2.43 records a path commit at an edit
+/// stop and at a conflicted pick and keeps the rebase state. A merge or a
+/// pick marker beside the rebase state still blocks, as Git's own guard does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathCommitOperation {
+    Merge,
+    CherryPick,
+    Revert,
+    /// A rebase stopped on a pick that left `CHERRY_PICK_HEAD` equal to
+    /// `REBASE_HEAD`, which Git refuses a path commit under ("cannot do a
+    /// partial commit during a rebase", #16440).
+    RebasePick,
+}
+
+impl PathCommitOperation {
+    /// The operation's name and its own finish and abort commands.
+    pub(crate) fn name_and_steps(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Merge => ("merge", "git merge --continue", "git merge --abort"),
+            Self::CherryPick => (
+                "cherry-pick",
+                "git cherry-pick --continue",
+                "git cherry-pick --abort",
+            ),
+            Self::Revert => ("revert", "git revert --continue", "git revert --abort"),
+            Self::RebasePick => ("rebase", "git rebase --continue", "git rebase --abort"),
+        }
+    }
+}
+
+/// The in-progress operation a path commit cannot run under, `Ok(None)` for
+/// none (including a rebase stop with no `CHERRY_PICK_HEAD`), `Err` when Git's operation markers
+/// could not be resolved. Markers are resolved with `rev-parse --git-path`,
+/// so a linked worktree reads its own state. A repository whose refs live in
+/// the reftable backend (`reftable` beside the markers) is an `Err` too
+/// (#16653): there `CHERRY_PICK_HEAD`, `REVERT_HEAD` and `REBASE_HEAD` are
+/// refs inside the table, not files, so their absence as files establishes
+/// nothing.
+fn path_commit_operation(root: &Path) -> Result<Option<PathCommitOperation>, String> {
+    let markers = git_text(
+        root,
+        &[
+            "rev-parse",
+            "--git-path",
+            "rebase-merge",
+            "--git-path",
+            "rebase-apply",
+            "--git-path",
+            "MERGE_HEAD",
+            "--git-path",
+            "CHERRY_PICK_HEAD",
+            "--git-path",
+            "REVERT_HEAD",
+            "--git-path",
+            "REBASE_HEAD",
+            "--git-path",
+            "reftable",
+        ],
+    )?;
+    operation_from_markers(
+        &markers,
+        |path| {
+            root.join(path)
+                .try_exists()
+                .map_err(|err| format!("check {path}: {err}"))
+        },
+        |path| {
+            std::fs::read_to_string(root.join(path)).map_err(|err| format!("read {path}: {err}"))
+        },
+    )
+}
+
+/// [`path_commit_operation`]'s decision over `rev-parse --git-path`'s answer
+/// (one path per marker, in the order asked), a fallible presence test and a
+/// fallible read of a ref file. Any other answer shape, a blank row, or a
+/// presence test or read that cannot answer is an error, so the caller
+/// withholds the commit.
+fn operation_from_markers(
+    markers: &str,
+    exists: impl Fn(&str) -> Result<bool, String>,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Option<PathCommitOperation>, String> {
+    let paths: Vec<&str> = markers.lines().map(str::trim).collect();
+    let present: Vec<bool> = paths
+        .iter()
+        .map(|path| {
+            if path.is_empty() {
+                return Err(format!("blank git-path row: {markers:?}"));
+            }
+            exists(path)
+        })
+        .collect::<Result<_, _>>()?;
+    let [
+        rebase_merge,
+        _rebase_apply,
+        merge,
+        cherry_pick,
+        revert,
+        rebase_head,
+        reftable,
+    ] = present.as_slice()
     else {
-        return false;
+        return Err(format!(
+            "unexpected git-path answer {markers:?}; run `git status` to check the repository state"
+        ));
     };
+    // Git's own order (`determine_whence` in the sequencer, which the
+    // partial-commit guard in `builtin/commit.c` reads): a merge first, then
+    // a pick, which is the rebase's own only under `rebase-merge` with an
+    // equal `REBASE_HEAD`. A rebase stop with neither marker allows a path
+    // commit (Git 2.43, measured on #16440). A revert has no guard there, but
+    // a path commit ends it, so it blocks under a rebase too.
+    if *merge {
+        return Ok(Some(PathCommitOperation::Merge));
+    }
+    // #16653: `MERGE_HEAD` stays a file under the reftable backend, but the
+    // pick, revert and rebase heads become refs inside the table, so past
+    // the merge check nothing below can be read as files there.
+    if *reftable {
+        return Err(
+            "the repository stores its refs in reftable, where Git's operation markers are not files; run `git status` to check the repository state"
+                .to_string(),
+        );
+    }
+    if *cherry_pick {
+        let head = |index: usize| read(paths[index]).map(|text| text.trim().to_string());
+        let rebase_pick = *rebase_merge && *rebase_head && head(3)? == head(5)?;
+        return Ok(Some(if rebase_pick {
+            PathCommitOperation::RebasePick
+        } else {
+            PathCommitOperation::CherryPick
+        }));
+    }
+    Ok(revert.then_some(PathCommitOperation::Revert))
+}
+
+/// [`inline_target_is_uncommitted`]'s answer with the
+/// [`UncommittedInlineTarget`] facts, from the same probes. `None` when the
+/// target is at HEAD or the answer is not positively established.
+///
+/// With `with_hazard` false, `commit_hazard` is `None` without being read:
+/// the extra `git config` and `git status` probes run only for a caller that
+/// prints a commit or a start from the answer.
+pub(crate) fn inline_target_uncommitted(
+    root: &Path,
+    path: &str,
+    with_hazard: bool,
+) -> Option<UncommittedInlineTarget> {
+    target_uncommitted(root, path, true, with_hazard)
+}
+
+/// Whether `ripr repair` would refuse `path` as a selected external test
+/// file because its tracked worktree or index copy differs from HEAD (#15265).
+/// The same predicate as [`inline_target_is_uncommitted`] for a file HEAD
+/// carries; a file HEAD does not carry stays with the attempt, which admits a
+/// new external test only when its absence is established.
+pub(crate) fn external_test_target_is_uncommitted(root: &Path, path: &str) -> bool {
+    target_uncommitted(root, path, false, false).is_some()
+}
+
+/// The HEAD, worktree and index copies of one path, as object ids.
+struct PathCopies {
+    committed: Option<String>,
+    worktree: Option<String>,
+    /// `None` for a path the index does not carry; `Err` when `ls-files`
+    /// failed.
+    index: Result<Option<String>, ()>,
+    /// The entry modes a path commit compares, or `Err` when Git could not
+    /// report them (#16409).
+    entry: Result<EntryFacts, ()>,
+}
+
+/// What Git keeps beside a path's blob ids that `git commit -- <path>` also
+/// replaces (#16409, checked with git 2.43): the entry modes, and whether
+/// the index entry is only an intent-to-add placeholder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EntryFacts {
+    /// HEAD's mode for the path (`100644`, `100755`).
+    committed_mode: Option<String>,
+    /// The index entry's mode.
+    index_mode: Option<String>,
+    /// The mode the path commit records: the worktree's executable bit when
+    /// `core.filemode` is true, else HEAD's mode (`100644` for a new path),
+    /// so a staged `--chmod` the worktree lacks is lost either way.
+    recorded_mode: Option<String>,
+    /// `git add -N`: the index carries the path with no staged content
+    /// (status `.A`), so the commit records the worktree copy and loses
+    /// nothing.
+    intent_to_add: bool,
+    /// Status printed no record for the path: Git reports it clean. A
+    /// worktree copy that still differs from the index is then hidden by an
+    /// index flag (checked with git 2.43): for a skip-worktree entry,
+    /// `git commit -- <path>` records nothing ("nothing to commit"); for an
+    /// assume-unchanged entry it records the worktree copy, but status no
+    /// longer vouches for it, so the path is withheld as unverifiable.
+    status_silent: bool,
+    /// The index entry carries `--skip-worktree` (`ls-files -v` tag `S`, or
+    /// `s` when it is also assume-unchanged).
+    /// `git commit -- <path>` skips such an entry (checked with git 2.43:
+    /// "nothing to commit"), so even a staged change whose worktree copy
+    /// matches the index is not recorded.
+    skip_worktree: bool,
+}
+
+/// Read `path`'s copies at the exact top-level `root` and `head`. `None` when
+/// the answer is not comparable: a git failure (other than the index read),
+/// or a HEAD entry that is not a regular-file blob (a symlink, directory or
+/// submodule defers to the attempt).
+///
+/// With `read_entry` false the entry holds only the HEAD and index modes;
+/// [`PathCopies::read_entry`] must complete it before
+/// [`PathCopies::commit_hazard`] or [`PathCopies::differs_from_head`] reads it.
+fn path_copies(root: &Path, head: &str, path: &str, read_entry: bool) -> Option<PathCopies> {
     // `ls-tree` succeeds with empty output for a path HEAD does not carry,
     // so that case stays distinct from a git failure.
-    let Ok(listing) = git_text(
-        &root,
-        &["--literal-pathspecs", "ls-tree", &head, "--", path],
-    ) else {
-        return false;
+    let listing = git_text(root, &["--literal-pathspecs", "ls-tree", head, "--", path]).ok()?;
+    let committed = if listing.is_empty() {
+        None
+    } else {
+        let mut fields = listing.split_ascii_whitespace();
+        let (Some(mode), Some("blob"), Some(committed)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return None;
+        };
+        if mode == "120000" {
+            return None;
+        }
+        Some(committed.to_string())
     };
-    if listing.is_empty() {
-        // HEAD exists but does not carry the file: the attempt refuses it too.
-        return true;
-    }
-    // Only a regular-file blob is comparable with `hash-object`; a symlink,
-    // directory or submodule entry defers to the attempt.
-    let mut fields = listing.split_ascii_whitespace();
-    let (Some(mode), Some("blob"), Some(committed)) = (fields.next(), fields.next(), fields.next())
-    else {
-        return false;
-    };
-    if mode == "120000" {
-        return false;
-    }
-    let committed = committed.to_string();
     let worktree = match fs::symlink_metadata(root.join(path)) {
-        // Deleted from the worktree: differs from HEAD, and the attempt
-        // refuses it as well.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-        Ok(_) => match git_text(&root, &["hash-object", "--", path]) {
-            Ok(object) => object,
-            Err(_) => return false,
-        },
+        // Deleted from the worktree.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+        Ok(_) => Some(git_text(root, &["hash-object", "--", path]).ok()?),
     };
-    // Empty output means the path is not in the index (a staged deletion):
-    // that differs from HEAD. A git failure is not an answer: defer.
-    let Ok(entry) = git_text(
-        &root,
-        &["--literal-pathspecs", "ls-files", "--stage", "--", path],
-    ) else {
-        return false;
+    // Empty output means the path is not in the index (a staged deletion or
+    // an untracked file).
+    // `-v` prefixes the entry with its tag (`H`, or `S` for skip-worktree)
+    // in the same read.
+    let stage = git_text(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-v",
+            "--",
+            path,
+        ],
+    )
+    .map_err(|_unreadable| ());
+    let index = stage
+        .clone()
+        .map(|entry| entry.split_ascii_whitespace().nth(2).map(str::to_string));
+    let index_mode = stage
+        .as_ref()
+        .ok()
+        .and_then(|entry| entry.split_ascii_whitespace().nth(1).map(str::to_string));
+    let skip_worktree = stage
+        .as_ref()
+        .is_ok_and(|entry| matches!(entry.split_ascii_whitespace().next(), Some("S" | "s")));
+    let committed_mode = (!listing.is_empty())
+        .then(|| listing.split_ascii_whitespace().next().map(str::to_string))
+        .flatten();
+    let entry = if read_entry {
+        entry_facts(root, path, committed_mode, index_mode, skip_worktree)
+    } else {
+        Ok(EntryFacts {
+            committed_mode,
+            index_mode,
+            skip_worktree,
+            ..EntryFacts::default()
+        })
     };
-    let staged = entry.split_ascii_whitespace().nth(1);
-    !inline_target_copies_at_head(Some(&committed), Some(&worktree), staged)
+    Some(PathCopies {
+        committed,
+        worktree,
+        index,
+        entry,
+    })
+}
+
+/// Read [`EntryFacts`] for `path` from `git status --porcelain=v2` (which
+/// reports the worktree mode under `core.filemode` and marks an
+/// intent-to-add entry `.A`) and `core.filemode`. `--no-optional-locks`
+/// keeps the read from refreshing the index.
+fn entry_facts(
+    root: &Path,
+    path: &str,
+    committed_mode: Option<String>,
+    index_mode: Option<String>,
+    skip_worktree: bool,
+) -> Result<EntryFacts, ()> {
+    let filemode = git_text(
+        root,
+        &[
+            "config",
+            "--type=bool",
+            "--default",
+            "true",
+            "--get",
+            "core.filemode",
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = git_bytes(
+        root,
+        &[
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=no",
+            "--",
+            path,
+        ],
+    )
+    .map_err(|_unreadable| ())?;
+    let status = String::from_utf8(status).map_err(|_unreadable| ())?;
+    let mut intent_to_add = false;
+    let mut status_worktree_mode = None;
+    let status_silent = status.split('\0').all(str::is_empty);
+    if let Some(record) = status.split('\0').find(|record| !record.is_empty()) {
+        let fields: Vec<&str> = record.splitn(9, ' ').collect();
+        match fields.first().copied() {
+            Some("1" | "2") => {
+                // `<kind> <XY> <sub> <mH> <mI> <mW> ...`
+                let (Some(xy), Some(mode)) = (fields.get(1), fields.get(5)) else {
+                    return Err(());
+                };
+                intent_to_add = *xy == ".A";
+                status_worktree_mode = Some((*mode).to_string());
+            }
+            Some("?") => {}
+            // Unmerged or unrecognised: no answer.
+            _ => return Err(()),
+        }
+    }
+    let recorded_mode = if filemode == "true" {
+        // No status line: the path is clean, so its worktree mode is the
+        // index mode.
+        status_worktree_mode.or_else(|| index_mode.clone())
+    } else {
+        Some(
+            committed_mode
+                .clone()
+                .unwrap_or_else(|| "100644".to_string()),
+        )
+    };
+    Ok(EntryFacts {
+        committed_mode,
+        index_mode,
+        recorded_mode,
+        intent_to_add,
+        status_silent,
+        skip_worktree,
+    })
+}
+
+impl PathCopies {
+    /// Complete an entry [`path_copies`] read without its status facts.
+    fn read_entry(&mut self, root: &Path, path: &str) {
+        if let Ok(entry) = &self.entry {
+            self.entry = entry_facts(
+                root,
+                path,
+                entry.committed_mode.clone(),
+                entry.index_mode.clone(),
+                entry.skip_worktree,
+            );
+        }
+    }
+
+    /// Why `git commit -- <path>` would not record these copies, if any.
+    fn commit_hazard(&self) -> Option<PathCommitHazard> {
+        let (Ok(index), Ok(entry)) = (self.index.as_ref().map(Option::as_deref), &self.entry)
+        else {
+            return Some(PathCommitHazard::Unverified);
+        };
+        let worktree = self.worktree.as_deref();
+        let committed = self.committed.as_deref();
+        if entry.intent_to_add {
+            // Nothing is staged; the commit records the worktree copy.
+            return worktree.is_none().then_some(PathCommitHazard::Unverified);
+        }
+        if index.is_none() && committed.is_none() {
+            // Untracked: the commit fails. Nowhere at all (a recorded path
+            // since removed): it fails too ("pathspec did not match").
+            return Some(match worktree {
+                Some(_) => PathCommitHazard::Untracked,
+                None => PathCommitHazard::Unverified,
+            });
+        }
+        if entry.skip_worktree && index.is_some() {
+            // The path commit skips the entry, recording none of its change.
+            return Some(PathCommitHazard::Unverified);
+        }
+        if entry.status_silent && index.is_some() && worktree != index {
+            // An index flag hides this worktree change: `--skip-worktree`
+            // makes the path commit record nothing, and `--assume-unchanged`
+            // leaves status unable to vouch for what it records.
+            return Some(PathCommitHazard::Unverified);
+        }
+        // A copy is its mode with its blob: a staged `--chmod` is staged work.
+        path_commit_unsafe(
+            entry_copy(entry.committed_mode.as_deref(), committed),
+            entry_copy(entry.recorded_mode.as_deref(), worktree),
+            entry_copy(entry.index_mode.as_deref(), index),
+        )
+        .then_some(PathCommitHazard::StagedDiffers)
+    }
+}
+
+/// One path copy as Git records it: its mode with its blob.
+fn entry_copy<'a>(
+    mode: Option<&'a str>,
+    blob: Option<&'a str>,
+) -> Option<(Option<&'a str>, &'a str)> {
+    blob.map(|blob| (mode, blob))
+}
+
+fn target_uncommitted(
+    root: &Path,
+    path: &str,
+    absent_at_head: bool,
+    with_hazard: bool,
+) -> Option<UncommittedInlineTarget> {
+    let root = canonical_repository_root(root).ok()?;
+    let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .ok()
+        .filter(|head| !head.is_empty())?;
+    let mut copies = path_copies(&root, &head, path, false)?;
+    // The status facts are read only for a target that differs from HEAD
+    // and a caller that prints from its hazard. An in-progress merge,
+    // cherry-pick or revert blocks the commit before any per-file fact
+    // (#16440), and unreadable operation markers leave it unverified.
+    let hazard = |copies: &mut PathCopies| {
+        with_hazard
+            .then(|| match path_commit_operation(&root) {
+                Ok(Some(operation)) => Some(PathCommitHazard::OperationInProgress(operation)),
+                Err(_) => Some(PathCommitHazard::Unverified),
+                Ok(None) => {
+                    copies.read_entry(&root, path);
+                    copies.commit_hazard()
+                }
+            })
+            .flatten()
+    };
+    if copies.committed.is_none() {
+        // HEAD exists but does not carry the file: the attempt refuses an
+        // inline target too, and judges a new external test file itself.
+        return absent_at_head.then(|| UncommittedInlineTarget {
+            commit_hazard: hazard(&mut copies),
+        });
+    }
+    let uncommitted = match copies.index.as_ref() {
+        // A worktree deletion differs from HEAD whatever the index says.
+        Err(()) if copies.worktree.is_none() => {
+            return Some(UncommittedInlineTarget {
+                commit_hazard: Some(PathCommitHazard::Unverified),
+            });
+        }
+        // A git failure is not an answer: defer.
+        Err(()) => return None,
+        Ok(index) => !inline_target_copies_at_head(
+            copies.committed.as_deref(),
+            copies.worktree.as_deref(),
+            index.as_deref(),
+        ),
+    };
+    uncommitted.then(|| UncommittedInlineTarget {
+        commit_hazard: hazard(&mut copies),
+    })
+}
+
+/// The `paths` entries (relative to the exact Git top-level `root`) that a
+/// path commit would record safely and that still differ from HEAD in the
+/// index or the worktree, by blob or mode, so that `git commit -- <paths>`
+/// has something to record (#16409). Each path's copies are read once and
+/// both answers come from that read, so no path can be judged safe by one
+/// read and pending by another. `None` when the root, HEAD or any path's
+/// copies cannot be read, or any path carries a [`path_commit_hazards`]
+/// hazard; an empty list means every path already equals HEAD (committed or
+/// reverted since).
+pub(crate) fn safe_paths_differing_from_head(root: &Path, paths: &[String]) -> Option<Vec<String>> {
+    let root = canonical_repository_root(root).ok()?;
+    let head = git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .ok()
+        .filter(|head| !head.is_empty())?;
+    // #16440: no path commit runs safely during a merge, cherry-pick or revert.
+    if !paths.is_empty() && path_commit_operation(&root).ok()?.is_some() {
+        return None;
+    }
+    let mut differing = Vec::new();
+    for path in paths {
+        let copies = path_copies(&root, &head, path, true)?;
+        if copies.commit_hazard().is_some() {
+            return None;
+        }
+        if copies.differs_from_head()? {
+            differing.push(path.clone());
+        }
+    }
+    Some(differing)
+}
+
+impl PathCopies {
+    /// Whether the index or the worktree copy differs from HEAD's, by blob
+    /// or by mode; `None` when the copies could not be read.
+    fn differs_from_head(&self) -> Option<bool> {
+        let index = self.index.as_ref().ok()?.as_deref();
+        let entry = self.entry.as_ref().ok()?;
+        let committed = entry_copy(entry.committed_mode.as_deref(), self.committed.as_deref());
+        Some(
+            entry_copy(entry.index_mode.as_deref(), index) != committed
+                || entry_copy(entry.recorded_mode.as_deref(), self.worktree.as_deref())
+                    != committed,
+        )
+    }
+}
+
+/// Every `paths` entry (relative to the exact Git top-level `root`) that
+/// `git commit -- <paths>` would not record as the user has it, with why
+/// (#16409): the same copies and law the inline-target probe reads, for a
+/// surface that prints a path commit over dirty files. A root or HEAD that
+/// cannot be read marks every path [`PathCommitHazard::Unverified`].
+pub(crate) fn path_commit_hazards(
+    root: &Path,
+    paths: &[String],
+) -> Vec<(String, PathCommitHazard)> {
+    let head = canonical_repository_root(root).ok().and_then(|root| {
+        git_text(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .ok()
+            .filter(|head| !head.is_empty())
+            .map(|head| (root, head))
+    });
+    // #16440: an operation that refuses or is undone by a path commit marks
+    // every path; unreadable markers mark every path unverified.
+    if let Some((root, _)) = head.as_ref()
+        && !paths.is_empty()
+    {
+        let blocked = match path_commit_operation(root) {
+            Ok(Some(operation)) => Some(PathCommitHazard::OperationInProgress(operation)),
+            Ok(None) => None,
+            Err(_) => Some(PathCommitHazard::Unverified),
+        };
+        if let Some(hazard) = blocked {
+            return paths.iter().map(|path| (path.clone(), hazard)).collect();
+        }
+    }
+    paths
+        .iter()
+        .filter_map(|path| {
+            let hazard = match head.as_ref() {
+                Some((root, head)) => match path_copies(root, head, path, true) {
+                    Some(copies) => copies.commit_hazard()?,
+                    None => PathCommitHazard::Unverified,
+                },
+                None => PathCommitHazard::Unverified,
+            };
+            Some((path.clone(), hazard))
+        })
+        .collect()
+}
+
+/// Whether `git commit -- <path>` would lose or fail to record the staged
+/// copy (#16409): it records the worktree copy, so a staged copy that
+/// differs from the worktree is safe only when it still equals HEAD (there
+/// is no staged work to lose), and a path in neither HEAD nor the index is
+/// unknown to Git.
+fn path_commit_unsafe<T: PartialEq>(
+    committed: Option<T>,
+    worktree: Option<T>,
+    index: Option<T>,
+) -> bool {
+    index != worktree && (index != committed || index.is_none())
 }
 
 /// Observe the confined selected target: the worktree bytes go through the
@@ -850,6 +1510,69 @@ fn observe_inline_target(
     ))
 }
 
+fn observe_external_target(
+    baseline: &AttemptBaseline,
+    after: &AttemptBaseline,
+    region: &external_test_file_region::ExternalTestFileBaseline,
+) -> Result<external_test_file_region::ExternalTestFileObservation, String> {
+    let root = &baseline.root;
+    let worktree =
+        inline_test_region::read_attempt_inline_target(root, &region.path).and_then(|bytes| {
+            let digest = inline_test_region::digest_bytes(bytes.as_bytes());
+            if after.worktree_digest(&region.path) == Some(digest.as_str()) {
+                Ok(bytes)
+            } else {
+                Err("the file changed while the after phase observed it".to_string())
+            }
+        });
+    let (worktree_object, object_unreadable) = if worktree.is_ok() {
+        match git_text(root, &["hash-object", "--no-filters", "--", &region.path]) {
+            Ok(object) => (Some(object), None),
+            Err(error) => (None, Some(error)),
+        }
+    } else {
+        (None, None)
+    };
+    let index_object = |state: &AttemptBaseline| {
+        state
+            .index_entry(&region.path)
+            .and_then(|entry| entry.split_ascii_whitespace().nth(1))
+            .map(str::to_string)
+    };
+    let before_index = index_object(baseline);
+    let after_index = index_object(after);
+    let index_matches =
+        after_index == before_index || (after_index.is_some() && after_index == worktree_object);
+    let head_matches = if after.head == baseline.head {
+        true
+    } else {
+        let committed = |head: &str| {
+            git_text(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{head}:{}", region.path),
+                ],
+            )
+            .ok()
+        };
+        let before_commit = committed(&baseline.head);
+        let after_commit = committed(&after.head);
+        after_commit == before_commit || (after_commit.is_some() && after_commit == worktree_object)
+    };
+    Ok(external_test_file_region::observe_attempt_external_region(
+        external_test_file_region::ExternalTargetCopies {
+            worktree,
+            index_matches,
+            head_matches,
+            object_unreadable,
+            baseline: region,
+        },
+    ))
+}
+
 /// The path changes committed between the baseline head and the current
 /// head, or `None` when the current head does not descend from the baseline
 /// head or HEAD moved while the range was read. Equal heads commit nothing.
@@ -887,7 +1610,7 @@ fn committed_changes(
             "--no-textconv",
             // Ambient `diff.ignoreSubmodules=all` would hide a committed
             // gitlink change from the attempt's changed-path set.
-            "--ignore-submodules=none",
+            crate::git::SUBMODULE_POINTERS_ONLY,
             "--name-status",
             "-z",
             baseline_head,
@@ -931,7 +1654,7 @@ fn capture_repository_state(
     let ignored = ignored_inventory(&root, &policy)?;
 
     let python_tool_caches = policy.expects_python_tool_caches();
-    let (inventory, mut ambiguous) =
+    let (mut inventory, mut ambiguous) =
         inventory_paths(&tracked, &untracked, &ignored, MAX_CAPTURE_PATHS, |path| {
             python_tool_caches && is_python_tool_cache(path)
         })?;
@@ -942,6 +1665,22 @@ fn capture_repository_state(
         );
     }
 
+    // Git inventories omit a genuinely new target. Retain its Missing identity
+    // through the same bounded capture and stability check as existing paths.
+    if policy.external_test_file_target && !inventory.contains_key(&policy.selected_target.path) {
+        let selected = &policy.selected_target.path;
+        let key = crate::output::path::path_identity_key_on(Path::new(selected), false, true);
+        if inventory.len() >= MAX_CAPTURE_PATHS
+            || inventory.keys().any(|path| {
+                crate::output::path::path_identity_key_on(Path::new(path), false, true) == key
+            })
+        {
+            ambiguous = true;
+        } else {
+            inventory.insert(selected.clone(), false);
+        }
+    }
+
     let mut paths = BTreeMap::new();
     let mut remaining_file_bytes = MAX_CAPTURE_TOTAL_FILE_BYTES;
     let mut remaining_work_bytes = MAX_CAPTURE_TOTAL_WORK_BYTES;
@@ -949,6 +1688,7 @@ fn capture_repository_state(
     let mut unknown_ignored_write_guards = Vec::new();
     #[cfg(windows)]
     let mut expected_write_authorities = Vec::new();
+    let explicit_store_scopes = explicit_store_pair_scopes(&policy);
     let identity_started = Instant::now();
     for (path, ignored_path) in inventory {
         // The before-phase serialization lock is an authority artifact, not
@@ -977,7 +1717,9 @@ fn capture_repository_state(
                 .forbidden_paths
                 .iter()
                 .any(|rule| rule.matches(&path));
-        if writable_surface && !writable_path_components_are_safe(&root, &path)? {
+        if writable_surface
+            && !writable_path_components_are_safe_in(&root, &path, &explicit_store_scopes)?
+        {
             ambiguous = true;
         }
         #[cfg(windows)]
@@ -1114,6 +1856,7 @@ fn capture_repository_state(
         paths,
         ambiguous,
         inline_test_region: None,
+        external_test_file_region: None,
         #[cfg(windows)]
         _unknown_ignored_write_guards: unknown_ignored_write_guards,
         #[cfg(windows)]
@@ -1188,7 +1931,7 @@ pub(crate) fn check_build_output_precondition(
     match output.status.code() {
         Some(0) => Ok(()),
         Some(1) => Err(NotIgnored(format!(
-            "Rust repair requires Cargo's build directory `{directory}` to be Git-ignored before the test edit. Add `/{directory}` to the repository's .gitignore (or an equivalent Git exclude rule), then rerun --phase before. A rule for only a child directory is insufficient: Cargo also writes files at the build-directory root."
+            "Rust repair requires Cargo's build directory `{directory}` to be Git-ignored before the test edit. Add `/{directory}` to the repository's .gitignore (or an equivalent Git exclude rule). A rule for only a child directory is insufficient: Cargo also writes files at the build-directory root."
         ))),
         _ => Err(Inspection(format!(
             "check build-output ignore precondition failed in {}: git {args:?}: {}",
@@ -1460,7 +2203,7 @@ fn eol_only_line_ending_flip(old: &RepositoryPathState, new: &RepositoryPathStat
 /// Whether Git itself would EOL-normalize `path` in `root`'s repository: the
 /// `text` attribute decides when set or unset (`-text`), and `core.autocrlf`
 /// decides when the attribute is unspecified (#7377 review). The EOL-only
-/// skip in [`delta_from_repository_states`] is only sound for paths Git
+/// skip in [`delta_from_repository_states_with_overrides`] is only sound for paths Git
 /// rewrites: for every other path a byte flip stays visible to `git status`
 /// and must keep naming an author in the delta. A probe failure fails
 /// closed — the change stays in the delta.
@@ -1524,21 +2267,26 @@ fn git_applies_eol_normalization(root: &Path, path: &str) -> bool {
 /// `committed` is the tree diff from the baseline head to the after head
 /// when that movement is admitted (empty when HEAD did not move), and `None`
 /// when HEAD movement makes the delta incomparable.
-fn delta_from_repository_states(
-    before: &AttemptBaseline,
-    after: &AttemptBaseline,
-    committed: Option<&[AttemptPathChange]>,
-) -> AttemptDelta {
-    delta_from_repository_states_with_overrides(before, after, committed, &BTreeMap::new())
-}
-
 fn delta_from_repository_states_with_overrides(
     before: &AttemptBaseline,
     after: &AttemptBaseline,
     committed: Option<&[AttemptPathChange]>,
     overrides: &BTreeMap<String, RepositoryPathState>,
 ) -> AttemptDelta {
+    delta_and_line_ending_only_paths(before, after, committed, overrides).0
+}
+
+/// The attempt delta, plus the paths it leaves out as git-invisible
+/// line-ending flips (#13833). The list stays outside the delta so the bound
+/// delta digest and every receipt binding are unchanged by reporting it.
+fn delta_and_line_ending_only_paths(
+    before: &AttemptBaseline,
+    after: &AttemptBaseline,
+    committed: Option<&[AttemptPathChange]>,
+    overrides: &BTreeMap<String, RepositoryPathState>,
+) -> (AttemptDelta, Vec<String>) {
     let mut changes = Vec::new();
+    let mut line_ending_only_paths = Vec::new();
     let paths = before
         .paths
         .keys()
@@ -1548,8 +2296,18 @@ fn delta_from_repository_states_with_overrides(
         .collect::<BTreeSet<_>>();
     let mut changed_symlink = false;
     for path in paths {
-        let old = before.paths.get(&path);
-        let new = overrides.get(&path).or_else(|| after.paths.get(&path));
+        // A retained `Missing` identity with no index entry (an absent external
+        // test target kept in the capture) is absence, so a file created there
+        // reads as Added, not Modified.
+        let is_present = |state: &&RepositoryPathState| {
+            state.index_entry.is_some()
+                || !matches!(state.worktree_identity, WorktreeIdentity::Missing)
+        };
+        let old = before.paths.get(&path).filter(is_present);
+        let new = overrides
+            .get(&path)
+            .or_else(|| after.paths.get(&path))
+            .filter(is_present);
         if old == new {
             continue;
         }
@@ -1570,6 +2328,7 @@ fn delta_from_repository_states_with_overrides(
             && eol_only_line_ending_flip(old, new)
             && git_applies_eol_normalization(&before.root, &path)
         {
+            line_ending_only_paths.push(path);
             continue;
         }
         let untracked = |state: Option<&RepositoryPathState>| {
@@ -1628,7 +2387,7 @@ fn delta_from_repository_states_with_overrides(
                 .cloned();
         }
     }
-    AttemptDelta {
+    let delta = AttemptDelta {
         comparable: before.root == after.root
             && committed.is_some()
             && !before.ambiguous
@@ -1636,7 +2395,12 @@ fn delta_from_repository_states_with_overrides(
             && !changed_symlink,
         changes,
         inline_test_region: None,
-    }
+        external_test_file_region: None,
+    };
+    // A committed change to the same path (admitted descendant commits) is
+    // still in the delta, so it is not reported as a line-ending-only skip.
+    line_ending_only_paths.retain(|path| !delta.changes.iter().any(|change| &change.path == path));
+    (delta, line_ending_only_paths)
 }
 
 /// The selected attempt manifest contains the delta digest itself, so its
@@ -1721,6 +2485,71 @@ pub(crate) fn omit_owned_workflow_backups(
         });
     }
     Ok(())
+}
+
+/// The module-tree scan bundle is the one fixed-name analysis cache file:
+/// every Rust check, the after phase included, rewrites it in place with
+/// derived data. Binding its bytes would make an ordinary re-check after a
+/// finished repair read as drift (#15060). Content-keyed cache entries get
+/// new names, so the later-write filter already drops them; this exception is
+/// that single file, not the cache directory. It never applies to a tracked,
+/// selected, authored or forbidden path, nor to a staged copy, so staging the
+/// bundle after the finish still moves the recomputed delta. With
+/// `RIPR_CACHE_DIR` set, checks write the bundle elsewhere, so the default
+/// path is an ordinary file and keeps its binding.
+pub(crate) fn derived_cache_bundle_path(baseline: &AttemptBaseline) -> Option<String> {
+    derived_cache_bundle_path_with(
+        baseline,
+        crate::analysis::seam_cache::cache_base_is_relocated(),
+    )
+}
+
+fn derived_cache_bundle_path_with(baseline: &AttemptBaseline, relocated: bool) -> Option<String> {
+    if relocated {
+        return None;
+    }
+    let path = crate::analysis::seam_cache::module_tree_scan_bundle_default_relative_path();
+    let policy = baseline.policy();
+    if baseline.index_entry(&path).is_some()
+        || policy.selected_target.matches(&path)
+        || policy
+            .allowed_edit_surface
+            .iter()
+            .any(|rule| rule.matches(&path))
+        || policy
+            .forbidden_paths
+            .iter()
+            .any(|rule| rule.matches(&path))
+        || !policy
+            .expected_operational_writes
+            .iter()
+            .any(|rule| rule.matches(&path))
+    {
+        return None;
+    }
+    Some(path)
+}
+
+/// Remove the unstaged derived cache bundle change (see
+/// [`derived_cache_bundle_path`]) from `delta`. A staged or renamed change of
+/// that path stays, so it still breaks the binding.
+pub(crate) fn omit_derived_cache_bundle(delta: &mut AttemptDelta, baseline: &AttemptBaseline) {
+    if let Some(path) = derived_cache_bundle_path(baseline) {
+        omit_unstaged_change_at(delta, &path);
+    }
+}
+
+fn omit_unstaged_change_at(delta: &mut AttemptDelta, path: &str) {
+    delta.changes.retain(|change| {
+        let derived = change.kind != AttemptPathChangeKind::Renamed
+            && change.previous_path.is_none()
+            && normalize_repo_relative_path(&change.path).is_ok_and(|name| name == path)
+            && change
+                .after_state
+                .as_ref()
+                .is_none_or(|state| state.index_entry.is_none());
+        !derived
+    });
 }
 
 /// The compatibility receipt is a single fixed producer output, not a
@@ -1865,6 +2694,7 @@ pub(crate) fn without_later_operational_writes_protecting(
     AttemptDelta {
         comparable: delta.comparable,
         inline_test_region: delta.inline_test_region.clone(),
+        external_test_file_region: delta.external_test_file_region.clone(),
         changes: delta
             .changes
             .iter()
@@ -1890,13 +2720,153 @@ fn canonical_repository_root(root: &Path) -> Result<PathBuf, String> {
     let top =
         fs::canonicalize(&top).map_err(|err| format!("canonicalize Git top-level {top}: {err}"))?;
     if requested != top {
-        return Err(format!(
-            "attempt root {} is not the exact Git top-level {}",
-            requested.display(),
-            top.display()
-        ));
+        return Err(not_exact_top_level_message(&requested, &top));
     }
     Ok(requested)
+}
+
+fn not_exact_top_level_message(requested: &Path, top: &Path) -> String {
+    format!(
+        "attempt root {} is not the exact Git top-level {}; repair attempts run from the top-level, so rerun `ripr check --root {}` and use the repair command it prints",
+        requested.display(),
+        top.display(),
+        crate::agent::loop_commands::shell_arg(&top.display().to_string())
+    )
+}
+
+/// The Git top-level a repair attempt would need when `root` is a proper
+/// subdirectory of its work tree, `None` for the exact top-level, for a root
+/// that is its own Cargo project outside the enclosing workspace, or when Git
+/// cannot say (those cases keep the attempt's own refusals). The before-phase
+/// entry uses it to refuse a subdirectory `--root` before writing anything;
+/// surfaces that print a repair start should share it too (#15488). It asks Git exactly as
+/// [`canonical_repository_root`] does (same command, environment and deadline),
+/// so check never withholds a start the cage would accept, for example under
+/// an exported `GIT_DIR`.
+pub(crate) fn enclosing_git_top_level_above(root: &Path) -> Option<PathBuf> {
+    let top = exact_git_top_level_above(root)?;
+    let requested = fs::canonicalize(root).ok()?;
+    // A root that is its own Cargo project nested inside another Cargo
+    // project is a standalone repository for repair-start purposes, not a
+    // subdirectory of the enclosing work tree (#15488). Requiring the
+    // enclosing top-level to be a Cargo project too keeps a bare Git repo's
+    // `crate/` subdirectory (no root Cargo.toml) refused, and the monorepo
+    // Python `backend/` (no Cargo.toml) refused, while a fixture `input/`
+    // keeps its start without the harness faking a Git top-level.
+    //
+    // A workspace member is the exception: the enclosing workspace claims it,
+    // so it is still a subdirectory of the work tree the attempt refuses, and
+    // printing its start would offer a command that refuses at the before
+    // phase. Only a project the enclosing workspace does not claim is its own
+    // root.
+    if requested.join("Cargo.toml").is_file()
+        && top.join("Cargo.toml").is_file()
+        && !enclosing_workspace_claims(&top, &requested)
+    {
+        return None;
+    }
+    Some(top)
+}
+
+/// The Git top-level above `root` when `root` is not exactly it, asked as
+/// [`canonical_repository_root`] asks (the attempt's own refusal, with no
+/// standalone-Cargo-project exception). `None` at the top-level, or when Git
+/// cannot say.
+pub(crate) fn exact_git_top_level_above(root: &Path) -> Option<PathBuf> {
+    let requested = fs::canonicalize(root).ok()?;
+    let top = git_text(&requested, &["rev-parse", "--show-toplevel"]).ok()?;
+    let top = fs::canonicalize(&top).ok()?;
+    (requested != top).then_some(top)
+}
+
+/// Whether the Cargo workspace rooted at `top` claims `root` as one of its
+/// packages. A nested Cargo project the enclosing workspace does not claim is
+/// a standalone project; one it claims is a member, and a member root is still
+/// a subdirectory of the work tree the attempt refuses (#15488).
+///
+/// Fails closed (`true`) whenever the answer is not positively established: an
+/// unreadable or unparsable manifest, a root outside `top`, or a member
+/// pattern this matcher cannot decide keeps the root a subdirectory root, so
+/// no start is printed that the attempt would refuse.
+fn enclosing_workspace_claims(top: &Path, root: &Path) -> bool {
+    let Ok(manifest) = fs::read_to_string(top.join("Cargo.toml")) else {
+        return true;
+    };
+    let Ok(parsed) = toml::from_str::<toml::Value>(&manifest) else {
+        return true;
+    };
+    let Some(workspace) = parsed.get("workspace") else {
+        // No `[workspace]` table: the enclosing manifest is a single package,
+        // so a nested Cargo project is not part of it.
+        return false;
+    };
+    // A package that names this workspace explicitly joins it even when no
+    // member pattern matches.
+    if let Ok(package) = fs::read_to_string(root.join("Cargo.toml"))
+        && let Ok(package) = toml::from_str::<toml::Value>(&package)
+        && package
+            .get("package")
+            .and_then(|package| package.get("workspace"))
+            .is_some()
+    {
+        return true;
+    }
+    let Ok(relative) = root.strip_prefix(top) else {
+        return true;
+    };
+    let relative = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let patterns = |key: &str| -> Vec<String> {
+        workspace
+            .get(key)
+            .and_then(|value| value.as_array())
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if patterns("exclude")
+        .iter()
+        .any(|pattern| member_pattern_covers(pattern, &relative))
+    {
+        return false;
+    }
+    patterns("members")
+        .iter()
+        .any(|pattern| member_pattern_covers(pattern, &relative))
+}
+
+/// Whether a Cargo `[workspace] members`/`exclude` pattern covers the
+/// workspace-relative `relative` path. Cargo patterns are globs; this matcher
+/// decides the literal and single-trailing-glob shapes the repository uses and
+/// treats any other glob as covering, so an undecidable pattern keeps the root
+/// a subdirectory root rather than printing a start the attempt would refuse.
+fn member_pattern_covers(pattern: &str, relative: &str) -> bool {
+    let pattern = pattern.trim_end_matches('/');
+    if let Some(prefix) = pattern
+        .strip_suffix("/**")
+        .or_else(|| pattern.strip_suffix("/*"))
+    {
+        return relative == prefix || relative.starts_with(&format!("{prefix}/"));
+    }
+    if pattern.contains(['*', '?', '[']) {
+        return true;
+    }
+    relative == pattern
+}
+
+/// The cage's refusal text for a non-top-level attempt root, produced before
+/// any attempt state is written.
+pub(crate) fn subdirectory_attempt_root_refusal(root: &Path) -> Option<String> {
+    let top = enclosing_git_top_level_above(root)?;
+    let requested = fs::canonicalize(root).ok()?;
+    Some(not_exact_top_level_message(&requested, &top))
 }
 
 /// Repository-relative prefix of the repair-attempt store, the only place
@@ -1905,6 +2875,32 @@ fn canonical_repository_root(root: &Path) -> Result<PathBuf, String> {
 const ATTEMPT_STORE_PREFIX: &str = "target/ripr/repair-attempts/";
 
 fn writable_path_components_are_safe(root: &Path, relative: &str) -> Result<bool, String> {
+    writable_path_components_are_safe_in(root, relative, &[])
+}
+
+/// The explicit attempt store's retained subtree, when the policy carries one.
+/// The only operational write the product declares besides the `target/ripr`
+/// subtree is an explicit `--store` outside `target/ripr`
+/// (`include_explicit_store_operational_write`), so a subtree operational rule
+/// outside `target/ripr` is that store's `<store>/<attempt>` directory. Exact
+/// rules and anything under `target/ripr` never qualify (#13553).
+fn explicit_store_pair_scopes(policy: &EditCagePolicy) -> Vec<&CagePathRule> {
+    policy
+        .expected_operational_writes
+        .iter()
+        .filter(|rule| {
+            rule.scope == CagePathScope::Subtree
+                && rule.path != "target/ripr"
+                && !rule.path.starts_with("target/ripr/")
+        })
+        .collect()
+}
+
+fn writable_path_components_are_safe_in(
+    root: &Path,
+    relative: &str,
+    explicit_store_scopes: &[&CagePathRule],
+) -> Result<bool, String> {
     let mut current = root.to_path_buf();
     for component in relative.split('/') {
         current.push(component);
@@ -1921,6 +2917,9 @@ fn writable_path_components_are_safe(root: &Path, relative: &str) -> Result<bool
         if metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
             return Ok(false);
         }
+        // Only the Unix hard-link check below reads the explicit store scopes.
+        #[cfg(not(unix))]
+        let _ = explicit_store_scopes;
         #[cfg(unix)]
         if metadata.is_file() {
             use std::os::unix::fs::MetadataExt as _;
@@ -1929,7 +2928,10 @@ fn writable_path_components_are_safe(root: &Path, relative: &str) -> Result<bool
             // `<stem>.tmp-<digits>-<digits>` twin is an unaccounted second name
             // and stays refused (#12847).
             if metadata.nlink() != 1
-                && !(relative.starts_with(ATTEMPT_STORE_PREFIX)
+                && !((relative.starts_with(ATTEMPT_STORE_PREFIX)
+                    || explicit_store_scopes
+                        .iter()
+                        .any(|rule| rule.matches(relative)))
                     && links_are_staged_publication_pair(&current, &metadata)?)
             {
                 return Ok(false);
@@ -2012,20 +3014,12 @@ fn links_are_staged_publication_pair(path: &Path, metadata: &fs::Metadata) -> Re
 /// directory that cannot be read counts as having residue: currentness fails
 /// closed.
 pub(crate) fn directory_has_staged_publication_residue(directory: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        match fs::read_dir(directory) {
-            Ok(entries) => entries.into_iter().any(|entry| match entry {
-                Ok(entry) => entry.file_name().to_str().is_none_or(is_staging_name),
-                Err(_) => true,
-            }),
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = directory;
-        false
+    match fs::read_dir(directory) {
+        Ok(entries) => entries.into_iter().any(|entry| match entry {
+            Ok(entry) => entry.file_name().to_str().is_none_or(is_staging_name),
+            Err(_) => true,
+        }),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
@@ -2033,34 +3027,24 @@ pub(crate) fn directory_has_staged_publication_residue(directory: &Path) -> bool
 /// refusal can name the file whose removal restores currentness. A directory
 /// that cannot be read yields none: the caller already failed closed on it.
 pub(crate) fn staged_publication_residue_names(directory: &Path) -> Vec<String> {
-    #[cfg(unix)]
-    {
-        let Ok(entries) = fs::read_dir(directory) else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-            .filter(|name| is_staging_name(name))
-            .collect();
-        names.sort();
-        names
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = directory;
-        Vec::new()
-    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| is_staging_name(name))
+        .collect();
+    names.sort();
+    names
 }
 
-#[cfg(unix)]
 fn is_staging_name(name: &str) -> bool {
     name.rsplit_once(".tmp-")
         .is_some_and(|(_, tail)| is_staging_suffix(&format!(".tmp-{tail}")))
 }
 
 /// `.tmp-<pid>-<nonce>` with decimal digits only.
-#[cfg(unix)]
 fn is_staging_suffix(rest: &str) -> bool {
     rest.strip_prefix(".tmp-")
         .and_then(|tail| tail.split_once('-'))
@@ -2143,6 +3127,66 @@ fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
     String::from_utf8(bytes)
         .map(|value| value.trim().to_string())
         .map_err(|err| format!("git {args:?} emitted non-UTF-8 output: {err}"))
+}
+
+/// Name the likely cause of an ambiguous baseline when untracked files that
+/// `.gitignore` does not cover exceed the exact-capture budget (#15902).
+///
+/// The cage snapshots untracked, unignored files exactly, bounded by
+/// [`MAX_CAPTURE_FILE_BYTES`] per file and [`MAX_CAPTURE_TOTAL_FILE_BYTES`] in
+/// total. An installed dependency tree such as `node_modules/` that the
+/// repository forgot to ignore runs past that budget, and the attempt can then
+/// never be scored. This is diagnostic text only: it reads sizes after the
+/// baseline was captured, changes no verdict, and returns `None` whenever the
+/// untracked files alone do not explain the ambiguity or Git cannot answer.
+pub(crate) fn oversized_untracked_cause(root: &Path) -> Option<String> {
+    let untracked = git_bytes(root, &["ls-files", "--others", "--exclude-standard", "-z"]).ok()?;
+    let mut total_bytes = 0u64;
+    let mut files = 0usize;
+    // Top-level entry (`dir/` or a root-level file) -> (bytes, largest file).
+    let mut by_entry: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for record in nul_records(&untracked).take(MAX_CAPTURE_PATHS) {
+        let path = record.ok()?;
+        let Ok(metadata) = std::fs::symlink_metadata(root.join(path)) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        files += 1;
+        total_bytes = total_bytes.saturating_add(metadata.len());
+        let entry = match path.split_once('/') {
+            Some((directory, _)) => format!("{directory}/"),
+            None => path.to_string(),
+        };
+        let (bytes, largest_file) = by_entry.entry(entry).or_default();
+        *bytes = bytes.saturating_add(metadata.len());
+        *largest_file = (*largest_file).max(metadata.len());
+    }
+    // Over the total budget, the entry holding the most bytes is the one to
+    // ignore. Within it, only a single file past the per-file limit can be
+    // the cause, so name the entry that holds that file: ignoring a larger
+    // but harmless directory would leave the baseline ambiguous.
+    let over_total = total_bytes > MAX_CAPTURE_TOTAL_FILE_BYTES;
+    let (entry, _) = by_entry
+        .into_iter()
+        .map(|(entry, (bytes, largest_file))| {
+            (entry, if over_total { bytes } else { largest_file })
+        })
+        .filter(|(_, weight)| over_total || *weight > MAX_CAPTURE_FILE_BYTES)
+        .max_by(|left, right| left.1.cmp(&right.1).then_with(|| right.0.cmp(&left.0)))?;
+    const MIB: u64 = 1024 * 1024;
+    let size = format!("{} MiB", total_bytes.div_ceil(MIB));
+    let budget = MAX_CAPTURE_TOTAL_FILE_BYTES / MIB;
+    let per_file = MAX_CAPTURE_FILE_BYTES / MIB;
+    let place = if over_total {
+        format!(", the largest share under `{entry}`")
+    } else {
+        format!(", and `{entry}` holds a file over the per-file limit")
+    };
+    Some(format!(
+        "likely cause of the ambiguous baseline: {files} untracked file(s) that .gitignore does not cover hold {size}{place}. ripr snapshots tracked and untracked files exactly, up to {budget} MiB in total and {per_file} MiB per file, so committing them does not help. To get a scorable attempt, make Git ignore `{entry}`: add it to .git/info/exclude, or commit a .gitignore rule for it (an uncommitted .gitignore edit would itself be refused as a change outside the test). Then run the same --phase before command again."
+    ))
 }
 
 fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -2596,6 +3640,18 @@ pub(crate) struct EditCagePolicy {
     /// other policy, which keeps their serialized form unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) inline_test_module_target: bool,
+    /// The selected target is an external Rust test-surface file whose authored
+    /// edit must be a pure insertion of new test functions (#8710).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) external_test_file_target: bool,
+    /// The external test-file target is the entry file of a Cargo `[[test]]`
+    /// target the package manifest declares outside the test layouts
+    /// (`[[test]] path = "spec/pricing.rs"`, #15910). The policy constructor
+    /// read the manifest; the baseline capture reads it again. Only ever set
+    /// together with `external_test_file_target`. Absent (false) in every
+    /// other policy, which keeps their serialized form unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) declared_cargo_test_target: bool,
     /// The producer-owned new-test proposal this attempt follows (#13203),
     /// recorded in the retained baseline policy. Absent for an existing-test
     /// repair, which keeps every other policy's serialized form unchanged.
@@ -2779,6 +3835,33 @@ pub(crate) fn evaluate_edit_cage(policy: &EditCagePolicy, delta: &AttemptDelta) 
                 path: policy.selected_target.path.clone(),
                 reason: format!(
                     "the edit is not a pure insertion of test functions into the selected file's inline test module ({detail}); production code, the module declaration, and existing tests must stay byte-identical"
+                ),
+            });
+        }
+    } else if policy.external_test_file_target {
+        let admitted = delta
+            .external_test_file_region
+            .as_ref()
+            .is_some_and(|observation| {
+                observation.admitted && observation.path == policy.selected_target.path
+            });
+        if !admitted {
+            let detail = delta
+                .external_test_file_region
+                .as_ref()
+                .map(|observation| {
+                    observation
+                        .reason
+                        .as_deref()
+                        .unwrap_or("not admitted")
+                        .to_string()
+                })
+                .unwrap_or_else(|| "the external test file was not observed".to_string());
+            violations.push(EditCageViolation {
+                kind: EditCageViolationKind::OutsideInlineTestRegion,
+                path: policy.selected_target.path.clone(),
+                reason: format!(
+                    "the edit is not a pure insertion of test functions into the selected external test file ({detail}); existing tests must stay byte-identical"
                 ),
             });
         }
@@ -3040,6 +4123,37 @@ fn validate_policy(policy: &EditCagePolicy) -> Vec<EditCageViolation> {
             "an inline test-module target must be a Rust source file",
         ));
     }
+    if policy.declared_cargo_test_target
+        && (!policy.external_test_file_target
+            || crate::analysis::is_test_surface_path(&selected_path))
+    {
+        violations.push(invalid_policy_violation(
+            &selected_path,
+            "a manifest-declared test target must be an external test file outside the test layouts",
+        ));
+    }
+    if policy.external_test_file_target {
+        if !crate::analysis::is_test_surface_path(&selected_path)
+            && !policy.declared_cargo_test_target
+        {
+            violations.push(invalid_policy_violation(
+                &selected_path,
+                "an external test-file target must be a test-surface path",
+            ));
+        }
+        if Path::new(&selected_path).extension() != Some(std::ffi::OsStr::new("rs")) {
+            violations.push(invalid_policy_violation(
+                &selected_path,
+                "an external test-file target must be a Rust source file",
+            ));
+        }
+        if policy.inline_test_module_target {
+            violations.push(invalid_policy_violation(
+                &selected_path,
+                "a target cannot be both an inline test-module file and an external test file",
+            ));
+        }
+    }
     if let Some(build_output) = &policy.ignored_build_output {
         if build_output.scope != CagePathScope::Subtree {
             violations.push(invalid_policy_violation(
@@ -3114,15 +4228,28 @@ fn path_change_kind_name(kind: AttemptPathChangeKind) -> &'static str {
     }
 }
 
+/// The repository-relative spelling the cage compares. A backslash is a
+/// separator only where the platform reads it as one: on Unix it is a
+/// file-name byte, and folding it to `/` made the capture look for
+/// `src/a/b.rs` when Git tracked `src/a\b.rs`, so an edit to that file was
+/// never observed (#15908).
 fn normalize_repo_relative_path(path: &Path) -> Result<String, String> {
     let raw = path
         .to_str()
-        .ok_or_else(|| "path is not valid UTF-8".to_string())?
-        .replace('\\', "/");
+        .ok_or_else(|| "path is not valid UTF-8".to_string())?;
+    #[cfg(not(unix))]
+    let raw = raw.replace('\\', "/");
     if raw.trim().is_empty() {
         return Err("path is empty".to_string());
     }
-    if raw.starts_with('/')
+    // Fail closed on Windows-shaped roots and traversal on every host: a
+    // name like `\\server\share\x.rs` or `..\x.rs` is a legal Unix file
+    // name, but no repair needs one, and admitting it would let the same
+    // text escape the repository on Windows.
+    if raw.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err("path contains parent traversal".to_string());
+    }
+    if raw.starts_with(['/', '\\'])
         || raw
             .as_bytes()
             .get(1)
@@ -3157,6 +4284,172 @@ fn normalize_repo_relative_path(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn operation_markers_decide_the_path_commit_operation() {
+        // #16440: Git's own order. A merge blocks first, then a pick (a
+        // rebase pick only under `rebase-merge` with an equal `REBASE_HEAD`),
+        // then a revert; a plain rebase stop allows a path commit; any other
+        // answer shape is an error the callers treat as unverified.
+        let answer = ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD\n.git/reftable";
+        let heads = |cherry: &'static str, rebase: &'static str| {
+            move |path: &str| -> Result<String, String> {
+                if path.ends_with("CHERRY_PICK_HEAD") {
+                    Ok(format!("{cherry}\n"))
+                } else if path.ends_with("REBASE_HEAD") {
+                    Ok(rebase.to_string())
+                } else {
+                    Err(format!("unexpected read of {path}"))
+                }
+            }
+        };
+        let decide = |present: &'static [&'static str], cherry, rebase| {
+            operation_from_markers(
+                answer,
+                move |path| Ok(present.iter().any(|marker| path.ends_with(marker))),
+                heads(cherry, rebase),
+            )
+        };
+        let with = |present| decide(present, "c1", "r1");
+        assert_eq!(with(&[]), Ok(None));
+        assert_eq!(with(&["MERGE_HEAD"]), Ok(Some(PathCommitOperation::Merge)));
+        assert_eq!(
+            with(&["CHERRY_PICK_HEAD"]),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        assert_eq!(
+            with(&["REVERT_HEAD"]),
+            Ok(Some(PathCommitOperation::Revert))
+        );
+        // A rebase stop with no merge or pick marker keeps the commit.
+        assert_eq!(with(&["rebase-merge", "REBASE_HEAD"]), Ok(None));
+        assert_eq!(with(&["rebase-apply"]), Ok(None));
+        // A merge beside a rebase state (`git rebase -r` stopped on a
+        // conflicted merge) blocks first, as Git checks it first.
+        assert_eq!(
+            with(&[
+                "rebase-merge",
+                "MERGE_HEAD",
+                "CHERRY_PICK_HEAD",
+                "REBASE_HEAD"
+            ]),
+            Ok(Some(PathCommitOperation::Merge))
+        );
+        assert_eq!(
+            with(&["rebase-apply", "MERGE_HEAD"]),
+            Ok(Some(PathCommitOperation::Merge))
+        );
+        // A revert begun at a rebase stop still blocks.
+        assert_eq!(
+            with(&["rebase-merge", "REVERT_HEAD", "REBASE_HEAD"]),
+            Ok(Some(PathCommitOperation::Revert))
+        );
+        // `CHERRY_PICK_HEAD` beside a rebase state: Git refuses the path
+        // commit, naming a rebase only under `rebase-merge` with an equal
+        // `REBASE_HEAD`, and a cherry-pick otherwise. The heads are compared
+        // without their newline.
+        let rebase_pick = &["rebase-merge", "CHERRY_PICK_HEAD", "REBASE_HEAD"];
+        assert_eq!(
+            decide(rebase_pick, "abc", "abc\n"),
+            Ok(Some(PathCommitOperation::RebasePick))
+        );
+        assert_eq!(
+            decide(rebase_pick, "abc", "def\n"),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        assert_eq!(
+            decide(
+                &["rebase-apply", "CHERRY_PICK_HEAD", "REBASE_HEAD"],
+                "abc",
+                "abc"
+            ),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        // A `break` or `exec` stop leaves no `REBASE_HEAD`: a pick there is a
+        // cherry-pick, read without the absent head.
+        assert_eq!(
+            operation_from_markers(
+                answer,
+                |path| Ok(path.ends_with("rebase-merge") || path.ends_with("CHERRY_PICK_HEAD")),
+                |path| Err(format!("unexpected read of {path}")),
+            ),
+            Ok(Some(PathCommitOperation::CherryPick))
+        );
+        // A present head that cannot be read is an error, never "no
+        // operation".
+        assert_eq!(
+            operation_from_markers(
+                answer,
+                |path| {
+                    Ok(path.ends_with("rebase-merge")
+                        || path.ends_with("CHERRY_PICK_HEAD")
+                        || path.ends_with("REBASE_HEAD"))
+                },
+                |path| if path.ends_with("REBASE_HEAD") {
+                    Err("read .git/REBASE_HEAD: permission denied".to_string())
+                } else {
+                    Ok("abc".to_string())
+                },
+            ),
+            Err("read .git/REBASE_HEAD: permission denied".to_string())
+        );
+        let unexpected = |answer: &str| {
+            operation_from_markers(answer, |_| Ok(true), |_| Ok(String::new()))
+                .map_err(|error| error.starts_with("unexpected git-path answer"))
+        };
+        assert_eq!(unexpected(".git/MERGE_HEAD"), Err(true));
+        assert_eq!(unexpected(""), Err(true));
+        // The five-row answer from before `REBASE_HEAD` was asked, and the
+        // six-row one from before `reftable` was asked, are refused.
+        assert_eq!(
+            unexpected(
+                ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD"
+            ),
+            Err(true)
+        );
+        assert_eq!(
+            unexpected(
+                ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD"
+            ),
+            Err(true)
+        );
+        // #16653: under the reftable backend the absence of the pick and
+        // revert markers as files establishes nothing, so an answer with no
+        // pick or revert file present is an error, before any head is read.
+        // `MERGE_HEAD` stays a file there, so a merge is still named.
+        assert_eq!(
+            with(&["reftable"]).map_err(|error| error.contains("reftable")),
+            Err(true)
+        );
+        assert_eq!(
+            with(&["reftable", "rebase-merge"]).map_err(|error| error.contains("reftable")),
+            Err(true)
+        );
+        assert_eq!(
+            with(&["reftable", "MERGE_HEAD"]),
+            Ok(Some(PathCommitOperation::Merge))
+        );
+        // A blank row inside the answer, and a presence test that cannot
+        // answer, are errors too: neither establishes "no operation".
+        let blank = ".git/rebase-merge\n.git/rebase-apply\n\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD\n.git/reftable";
+        assert_eq!(
+            operation_from_markers(blank, |_| Ok(false), |_| Ok(String::new()))
+                .map_err(|error| error.starts_with("blank git-path row")),
+            Err(true)
+        );
+        assert_eq!(
+            operation_from_markers(
+                answer,
+                |path| if path.ends_with("MERGE_HEAD") {
+                    Err("permission denied".to_string())
+                } else {
+                    Ok(false)
+                },
+                |_| Ok(String::new()),
+            ),
+            Err("permission denied".to_string())
+        );
+    }
     use super::*;
     use crate::testing::fixture_git::fixture_git_ok as git_ok;
     use serde::de::DeserializeOwned;
@@ -3327,6 +4620,18 @@ mod tests {
                 "the EOL flip moved the verdict beside a real test edit: {verdict:?}"
             ));
         }
+        // #13833: the skip is reported beside the verdict, naming exactly the
+        // flipped file and not the real test edit.
+        let (_, _, _, line_ending_only) = evaluate_repository_edit_cage_with_captured_digest(
+            &baseline,
+            HeadMovement::RequireBaselineHead,
+            None,
+        )?;
+        if line_ending_only != vec!["src/pricing.rs".to_string()] {
+            return Err(format!(
+                "the EOL flip must be reported as line-ending-only: {line_ending_only:?}"
+            ));
+        }
         // Control: a real content change to the same file still enters the
         // delta and still refuses as a forbidden path.
         fs::write(
@@ -3341,6 +4646,16 @@ mod tests {
             .any(|change| change.path.as_path() == std::path::Path::new("src/pricing.rs"))
         {
             return Err("a real edit to the flipped file must enter the delta".to_string());
+        }
+        let (_, _, _, line_ending_only) = evaluate_repository_edit_cage_with_captured_digest(
+            &baseline,
+            HeadMovement::RequireBaselineHead,
+            None,
+        )?;
+        if !line_ending_only.is_empty() {
+            return Err(format!(
+                "a real edit must not be reported as line-ending-only: {line_ending_only:?}"
+            ));
         }
         if verdict.status != EditCageVerdictStatus::Violated
             || !verdict
@@ -3375,6 +4690,16 @@ mod tests {
             .any(|change| change.path.as_path() == std::path::Path::new("src/pricing.rs"))
         {
             return Err(format!("a git-visible EOL flip left the delta: {delta:?}"));
+        }
+        let (_, _, _, line_ending_only) = evaluate_repository_edit_cage_with_captured_digest(
+            &baseline,
+            HeadMovement::RequireBaselineHead,
+            None,
+        )?;
+        if !line_ending_only.is_empty() {
+            return Err(format!(
+                "a git-visible EOL flip must not be reported as skipped: {line_ending_only:?}"
+            ));
         }
         if verdict.status != EditCageVerdictStatus::Violated
             || !verdict
@@ -3604,8 +4929,30 @@ mod tests {
             ignored_build_output: None,
             untracked_build_lockfile: None,
             inline_test_module_target: false,
+            external_test_file_target: true,
+            declared_cargo_test_target: false,
             new_test_proposal: None,
         })
+    }
+
+    const SELECTED_TEST_COMPLIANT_EDIT: &str = "fn boundary() {}\n\n#[test]\nfn added() {}\n";
+
+    fn admitted_external_test_observation() -> external_test_file_region::ExternalTestFileObservation
+    {
+        external_test_file_region::ExternalTestFileObservation {
+            path: "tests/pricing.rs".to_string(),
+            admitted: true,
+            reason: None,
+        }
+    }
+
+    fn delta_with_admitted_external_test(changes: Vec<AttemptPathChange>) -> AttemptDelta {
+        AttemptDelta {
+            comparable: true,
+            inline_test_region: None,
+            external_test_file_region: Some(admitted_external_test_observation()),
+            changes,
+        }
     }
 
     fn integration_proposal_policy() -> Result<EditCagePolicy, String> {
@@ -3675,6 +5022,7 @@ mod tests {
             comparable: true,
             changes: vec![AttemptPathChange::modified("tests/price.rs")],
             inline_test_region: None,
+            external_test_file_region: None,
         };
         let verdict = evaluate_edit_cage(&policy, &delta);
         if verdict.status != EditCageVerdictStatus::Violated
@@ -3696,6 +5044,7 @@ mod tests {
         policy.allowed_edit_surface = vec![CagePathRule::exact(file)?];
         policy.forbidden_paths = vec![CagePathRule::exact("Cargo.toml")?];
         policy.inline_test_module_target = confined;
+        policy.external_test_file_target = false;
         policy.new_test_proposal = Some(FollowedNewTestProposal {
             kind: crate::analysis::new_test_target::NewTestKind::InlineUnit,
             file: file.to_string(),
@@ -3729,6 +5078,7 @@ mod tests {
             comparable: true,
             changes: vec![AttemptPathChange::added("src/pricing.rs")],
             inline_test_region: None,
+            external_test_file_region: None,
         };
         let verdict = evaluate_edit_cage(&policy, &delta);
         if verdict.status != EditCageVerdictStatus::Violated
@@ -3775,6 +5125,7 @@ mod tests {
             comparable: true,
             changes: vec![AttemptPathChange::added("tests/price.rs")],
             inline_test_region: None,
+            external_test_file_region: None,
         };
         for policy in [inline_without_confinement, other_file] {
             let verdict = evaluate_edit_cage(&policy, &delta);
@@ -3800,9 +5151,8 @@ mod tests {
             HeadMovement::RequireBaselineHead,
         )?;
         let digest = format!("{:x}", Sha256::digest(b"prior"));
-        let executable = is_executable(
-            &fs::metadata(fixture.root.join(path)).map_err(|error| error.to_string())?,
-        );
+        let metadata = fs::metadata(fixture.root.join(path)).map_err(|error| error.to_string())?;
+        let executable = is_executable(&metadata);
         let mut wrong = delta.clone();
         omit_owned_workflow_backups(
             &mut wrong,
@@ -3865,6 +5215,7 @@ mod tests {
         policy.allowed_edit_surface = vec![CagePathRule::exact("src/pricing.rs")?];
         policy.forbidden_paths = vec![CagePathRule::exact("Cargo.toml")?];
         policy.inline_test_module_target = true;
+        policy.external_test_file_target = false;
         let verdict_for = |after: &str| {
             let observation = inline_test_region::observe_attempt_inline_region(
                 inline_test_region::InlineTargetCopies {
@@ -3880,6 +5231,7 @@ mod tests {
                 &AttemptDelta {
                     comparable: true,
                     inline_test_region: Some(observation),
+                    external_test_file_region: None,
                     changes: vec![AttemptPathChange::modified("src/pricing.rs")],
                 },
             )
@@ -3910,6 +5262,180 @@ mod tests {
         Ok(())
     }
 
+    /// #16409: a path commit records the worktree copy, so it is unsafe for
+    /// a staged copy that differs from the worktree and from HEAD (the
+    /// staged work would be replaced, or an index-only change not
+    /// committed), and safe when the staged copy equals the worktree or
+    /// still equals HEAD.
+    #[test]
+    fn path_commit_is_unsafe_only_over_staged_work_the_worktree_lacks() {
+        let (head, edit, staged) = (Some("h"), Some("w"), Some("s"));
+        assert!(!path_commit_unsafe(head, edit, edit), "staged == worktree");
+        assert!(!path_commit_unsafe(head, edit, head), "unstaged edit only");
+        assert!(path_commit_unsafe(head, edit, staged), "staged apart (MM)");
+        assert!(path_commit_unsafe(head, head, staged), "index-only change");
+        assert!(path_commit_unsafe(head, edit, None), "staged deletion");
+        assert!(
+            !path_commit_unsafe(head, None, head),
+            "worktree deletion only"
+        );
+        assert!(path_commit_unsafe(None, edit, None), "untracked file");
+    }
+
+    /// #16409 (checked with git): `git commit -- <new>` records an added
+    /// file whose index equals its worktree, fails for an untracked file,
+    /// and replaces an `AM` file's staged copy with its worktree copy.
+    #[test]
+    fn a_new_file_path_commit_hazard_names_what_git_does() {
+        let copies = |worktree: Option<&str>, index: Option<&str>| PathCopies {
+            committed: None,
+            worktree: worktree.map(str::to_string),
+            index: Ok(index.map(str::to_string)),
+            entry: Ok(EntryFacts::default()),
+        };
+        assert_eq!(copies(Some("w"), Some("w")).commit_hazard(), None, "A");
+        assert_eq!(
+            copies(Some("w"), None).commit_hazard(),
+            Some(PathCommitHazard::Untracked),
+            "untracked"
+        );
+        assert_eq!(
+            copies(Some("w"), Some("s")).commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "AM"
+        );
+        let unread = PathCopies {
+            committed: Some("h".to_string()),
+            worktree: Some("w".to_string()),
+            index: Err(()),
+            entry: Ok(EntryFacts::default()),
+        };
+        assert_eq!(unread.commit_hazard(), Some(PathCommitHazard::Unverified));
+    }
+
+    /// #16409 (checked with git 2.43): a path commit records the mode Git
+    /// derives for the worktree, so a staged `--chmod` over the same bytes is
+    /// lost; an intent-to-add entry stages nothing, so its commit is safe.
+    #[test]
+    fn a_path_commit_hazard_reads_entry_modes_and_intent_to_add() {
+        let mode = |value: &str| Some(value.to_string());
+        let copies = |committed: Option<&str>, index: Option<&str>, entry: EntryFacts| PathCopies {
+            committed: committed.map(str::to_string),
+            worktree: Some("w".to_string()),
+            index: Ok(index.map(str::to_string)),
+            entry: Ok(entry),
+        };
+        let staged_chmod = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100755"),
+            recorded_mode: mode("100644"),
+            intent_to_add: false,
+            status_silent: false,
+            skip_worktree: false,
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), staged_chmod.clone()).commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "staged +x over the worktree's bytes"
+        );
+        let recorded = EntryFacts {
+            recorded_mode: mode("100755"),
+            ..staged_chmod
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), recorded).commit_hazard(),
+            None,
+            "the worktree carries the staged mode"
+        );
+        let worktree_chmod = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100644"),
+            recorded_mode: mode("100755"),
+            intent_to_add: false,
+            status_silent: false,
+            skip_worktree: false,
+        };
+        assert_eq!(
+            copies(Some("h"), Some("h"), worktree_chmod).commit_hazard(),
+            None,
+            "an unstaged chmod loses nothing staged"
+        );
+        let ita = EntryFacts {
+            index_mode: mode("100644"),
+            recorded_mode: mode("100644"),
+            intent_to_add: true,
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(None, Some("e69de"), ita.clone()).commit_hazard(),
+            None,
+            "intent-to-add"
+        );
+        assert_eq!(
+            copies(
+                None,
+                Some("e69de"),
+                EntryFacts {
+                    intent_to_add: false,
+                    ..ita
+                }
+            )
+            .commit_hazard(),
+            Some(PathCommitHazard::StagedDiffers),
+            "a staged empty file since edited (AM)"
+        );
+        // Status silent while the worktree differs from the index: a
+        // skip-worktree entry the path commit would not record.
+        let hidden = EntryFacts {
+            status_silent: true,
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(Some("h"), Some("h"), hidden.clone()).commit_hazard(),
+            Some(PathCommitHazard::Unverified),
+            "skip-worktree edit"
+        );
+        let clean = PathCopies {
+            worktree: Some("h".to_string()),
+            ..copies(Some("h"), Some("h"), hidden)
+        };
+        assert_eq!(clean.commit_hazard(), None, "a clean path");
+        // A staged change whose worktree copy matches the index: status
+        // reports it, yet a skip-worktree flag makes the path commit skip it.
+        let staged = EntryFacts {
+            committed_mode: mode("100644"),
+            index_mode: mode("100644"),
+            recorded_mode: mode("100644"),
+            ..EntryFacts::default()
+        };
+        assert_eq!(
+            copies(Some("h"), Some("w"), staged.clone()).commit_hazard(),
+            None,
+            "control: a staged change the worktree carries commits"
+        );
+        assert_eq!(
+            copies(
+                Some("h"),
+                Some("w"),
+                EntryFacts {
+                    skip_worktree: true,
+                    ..staged
+                }
+            )
+            .commit_hazard(),
+            Some(PathCommitHazard::Unverified),
+            "a skip-worktree staged change"
+        );
+        let unread_entry = PathCopies {
+            entry: Err(()),
+            ..copies(Some("h"), Some("w"), EntryFacts::default())
+        };
+        assert_eq!(
+            unread_entry.commit_hazard(),
+            Some(PathCommitHazard::Unverified)
+        );
+    }
+
     #[test]
     fn inline_target_uncommitted_predicate_agrees_with_the_attempt_refusal() -> Result<(), String> {
         let fixture = git_fixture("inline-uncommitted-predicate")?;
@@ -3924,6 +5450,7 @@ mod tests {
         policy.allowed_edit_surface = vec![CagePathRule::exact("src/pricing.rs")?];
         policy.forbidden_paths = vec![CagePathRule::exact("Cargo.toml")?];
         policy.inline_test_module_target = true;
+        policy.external_test_file_target = false;
 
         // Clean: the predicate and the attempt both admit.
         assert!(!inline_target_is_uncommitted(
@@ -4004,6 +5531,42 @@ mod tests {
         Ok(())
     }
 
+    /// #15265: the external test predicate shares the inline one for a file
+    /// HEAD carries, but leaves a file HEAD lacks to the attempt, which may
+    /// create a new external test file there.
+    #[test]
+    fn external_test_uncommitted_predicate_leaves_new_files_to_the_attempt() -> Result<(), String> {
+        let fixture = git_fixture("external-test-uncommitted-predicate")?;
+        fs::create_dir_all(fixture.root.join("tests"))
+            .map_err(|err| format!("create tests dir: {err}"))?;
+        let committed = "#[test]\nfn a() {}\n";
+        fs::write(fixture.root.join("tests/pricing.rs"), committed)
+            .map_err(|err| format!("write external test: {err}"))?;
+        git_ok(&fixture.root, &["add", "."])?;
+        git_ok(&fixture.root, &["commit", "-qm", "external test"])?;
+
+        assert!(!external_test_target_is_uncommitted(
+            &fixture.root,
+            "tests/pricing.rs"
+        ));
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            format!("{committed}\n#[test]\nfn b() {{}}\n"),
+        )
+        .map_err(|err| format!("dirty external test: {err}"))?;
+        assert!(external_test_target_is_uncommitted(
+            &fixture.root,
+            "tests/pricing.rs"
+        ));
+        // Absent from HEAD: the inline predicate refuses, the external one defers.
+        assert!(inline_target_is_uncommitted(&fixture.root, "tests/new.rs"));
+        assert!(!external_test_target_is_uncommitted(
+            &fixture.root,
+            "tests/new.rs"
+        ));
+        Ok(())
+    }
+
     fn commit_target_ignore(fixture: &GitFixture) -> Result<(), String> {
         fs::write(fixture.root.join(".gitignore"), "target/\n")
             .map_err(|err| format!("write target ignore: {err}"))?;
@@ -4061,10 +5624,12 @@ mod tests {
                 "fn boundary() { /* pre-existing selected-test edit */ }\n",
             )
             .map_err(|err| format!("write pre-existing dirty selected test: {err}"))?;
+            git_ok(&fixture.root, &["add", "tests/pricing.rs"])?;
+            git_ok(&fixture.root, &["commit", "-qm", "pre-existing test edit"])?;
             let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
             fs::write(
                 fixture.root.join("tests/pricing.rs"),
-                "fn boundary() { assert_eq!(2 + 2, 4); }\n",
+                "fn boundary() { /* pre-existing selected-test edit */ }\n\n#[test]\nfn focused() {}\n",
             )
             .map_err(|err| format!("write selected test edit: {err}"))?;
             if staged {
@@ -4094,8 +5659,11 @@ mod tests {
         )
         .map_err(|err| format!("write baseline ignored output: {err}"))?;
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         fs::write(
             fixture.root.join("target/ripr/reports/agent-receipt.json"),
             "after\n",
@@ -4122,8 +5690,11 @@ mod tests {
         create_oversized_ignored_file(&fixture, "target/cache/preexisting.bin")?;
 
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
 
         let verdict = evaluate_repository_edit_cage(&baseline)?;
         assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
@@ -4138,8 +5709,11 @@ mod tests {
         create_oversized_ignored_file(&fixture, "target/cache/preexisting.bin")?;
 
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         fs::write(fixture.root.join("src/pricing.rs"), "pub fn changed() {}\n")
             .map_err(|err| format!("write forbidden source: {err}"))?;
         fs::write(fixture.root.join("Cargo.toml"), "[workspace]\nmembers=[]\n")
@@ -4173,8 +5747,11 @@ mod tests {
         create_oversized_ignored_file(&fixture, "target/cache/unknown.bin")?;
 
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
 
         #[cfg(windows)]
         {
@@ -4191,9 +5768,8 @@ mod tests {
                 fs::read(&path).map_err(|err| format!("read ignored fixture before: {err}"))?,
             );
             let write = fs::OpenOptions::new().write(true).open(&path);
-            let error = write.err().ok_or_else(|| {
-                "unknown ignored file remained writable during attempt".to_string()
-            })?;
+            let writable = "unknown ignored file remained writable during attempt";
+            let error = write.err().ok_or_else(|| writable.to_string())?;
             if error.kind() != std::io::ErrorKind::PermissionDenied
                 && error.raw_os_error() != Some(32)
             {
@@ -4339,7 +5915,13 @@ mod tests {
             match check_build_output_precondition(&fixture.root, &build_output_policy()?) {
                 Ok(()) => return Err(format!("child wildcard unexpectedly admitted for {rule:?}")),
                 // The hold is its own variant: callers never match wording.
-                Err(BuildOutputPreconditionError::NotIgnored(_)) => {}
+                // Each caller appends its own rerun (#14394), so the detail
+                // names no phase flag the `ripr repair` façade never takes.
+                Err(BuildOutputPreconditionError::NotIgnored(detail)) => {
+                    if detail.contains("--phase") || detail.contains("rerun") {
+                        return Err(format!("detail names a rerun: {detail}"));
+                    }
+                }
                 Err(error) => {
                     return Err(format!(
                         "unexpected precondition failure for {rule:?}: {error:?}"
@@ -4350,12 +5932,8 @@ mod tests {
         Ok(())
     }
 
-    fn write_fixture_file(
-        fixture: &GitFixture,
-        relative: &str,
-        contents: &str,
-    ) -> Result<(), String> {
-        let path = fixture.root.join(relative);
+    fn write_fixture_file(fixture: &GitFixture, rel: &str, contents: &str) -> Result<(), String> {
+        let path = fixture.root.join(rel);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("create fixture parent {}: {err}", parent.display()))?;
@@ -4409,6 +5987,8 @@ mod tests {
             ignored_build_output: None,
             untracked_build_lockfile: None,
             inline_test_module_target: false,
+            external_test_file_target: false,
+            declared_cargo_test_target: false,
             new_test_proposal: None,
         };
         Ok((fixture, policy))
@@ -4473,6 +6053,7 @@ mod tests {
                 &AttemptDelta {
                     comparable: true,
                     inline_test_region: None,
+                    external_test_file_region: None,
                     changes,
                 },
                 bound_paths,
@@ -4881,8 +6462,11 @@ mod tests {
         write_cargo_build_output(&fixture, "baseline build")?;
 
         let declared = capture_attempt_baseline(&fixture.root, &build_output_policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         write_cargo_build_output(&fixture, "rebuilt by cargo test")?;
         write_fixture_file(&fixture, "target/debug/deps/pricing-2", "new test binary")?;
         write_fixture_file(&fixture, "target/ripr/reports/agent-receipt.json", "{}")?;
@@ -4909,6 +6493,9 @@ mod tests {
         // undeclared baseline refuses the rebuild's writes while it is held.
         drop(declared);
         write_cargo_build_output(&fixture, "baseline build")?;
+        fs::write(fixture.root.join("tests/pricing.rs"), "fn boundary() {}\n")
+            .map_err(|err| format!("reset selected test before undeclared capture: {err}"))?;
+        git_ok(&fixture.root, &["checkout", "--", "tests/pricing.rs"])?;
         let undeclared = capture_attempt_baseline(&fixture.root, &policy()?)?;
         #[cfg(windows)]
         for relative in CARGO_BUILD_OUTPUT {
@@ -4962,8 +6549,11 @@ mod tests {
             .push(CagePathRule::subtree("target/debug/forbidden")?);
 
         let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         write_cargo_build_output(&fixture, "rebuilt by cargo test")?;
         write_fixture_file(&fixture, "notes.log", "ignored but not build output")?;
         write_fixture_file(&fixture, "target/notes.rs", "untracked, not ignored")?;
@@ -5054,6 +6644,7 @@ mod tests {
                 &AttemptDelta {
                     comparable: true,
                     inline_test_region: None,
+                    external_test_file_region: None,
                     changes: vec![AttemptPathChange::modified("tests/pricing.rs")],
                 },
             );
@@ -5101,8 +6692,11 @@ mod tests {
         // Cargo creates the lockfile between the phases; Git never tracks it.
         let fixture = git_fixture("untracked-lockfile-created")?;
         let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected edit: {err}"))?;
         fs::write(fixture.root.join("Cargo.lock"), "version = 4\n")
             .map_err(|err| format!("write generated lockfile: {err}"))?;
         let verdict = evaluate_repository_edit_cage(&baseline)?;
@@ -5123,8 +6717,11 @@ mod tests {
         let mut undeclared = lockfile_policy()?;
         undeclared.untracked_build_lockfile = None;
         let baseline = capture_attempt_baseline(&fixture.root, &undeclared)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected edit: {err}"))?;
         fs::write(fixture.root.join("Cargo.lock"), "version = 4\n")
             .map_err(|err| format!("write generated lockfile: {err}"))?;
         let verdict = evaluate_repository_edit_cage(&baseline)?;
@@ -5138,8 +6735,11 @@ mod tests {
         // Staging the generated lockfile makes it tracked: an edit again.
         let fixture = git_fixture("untracked-lockfile-staged")?;
         let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected edit: {err}"))?;
         fs::write(fixture.root.join("Cargo.lock"), "version = 4\n")
             .map_err(|err| format!("write generated lockfile: {err}"))?;
         git_ok(&fixture.root, &["add", "Cargo.lock"])?;
@@ -5158,8 +6758,11 @@ mod tests {
         git_ok(&fixture.root, &["add", "Cargo.lock"])?;
         git_ok(&fixture.root, &["commit", "-qm", "track lockfile"])?;
         let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected edit: {err}"))?;
         fs::write(fixture.root.join("Cargo.lock"), "version = 4\n# updated\n")
             .map_err(|err| format!("modify tracked lockfile: {err}"))?;
         let verdict = evaluate_repository_edit_cage(&baseline)?;
@@ -5181,14 +6784,10 @@ mod tests {
         policy
             .allowed_edit_surface
             .push(CagePathRule::exact("target/ripr/authored.json")?);
-        let bound = AttemptDelta {
-            comparable: true,
-            inline_test_region: None,
-            changes: vec![
-                AttemptPathChange::modified("tests/pricing.rs"),
-                AttemptPathChange::added("target/ripr/workflow/agent-verify.json"),
-            ],
-        };
+        let bound = delta_with_admitted_external_test(vec![
+            AttemptPathChange::modified("tests/pricing.rs"),
+            AttemptPathChange::added("target/ripr/workflow/agent-verify.json"),
+        ]);
         let bound_verdict = evaluate_edit_cage(&policy, &bound);
         assert_eq!(bound_verdict.status, EditCageVerdictStatus::Compliant);
         assert_eq!(
@@ -5201,6 +6800,7 @@ mod tests {
                 &AttemptDelta {
                     comparable: true,
                     inline_test_region: None,
+                    external_test_file_region: bound.external_test_file_region.clone(),
                     changes,
                 },
                 &bound_verdict.changed_paths,
@@ -5250,6 +6850,7 @@ mod tests {
             &AttemptDelta {
                 comparable: false,
                 inline_test_region: None,
+                external_test_file_region: None,
                 changes: bound.changes.clone(),
             },
             &bound_verdict.changed_paths,
@@ -5270,6 +6871,7 @@ mod tests {
                 &AttemptDelta {
                     comparable: true,
                     inline_test_region: None,
+                    external_test_file_region: None,
                     changes: vec![AttemptPathChange::modified("tests/pricing.rs")],
                 },
             );
@@ -5298,8 +6900,11 @@ mod tests {
         // compliant (with the committed path observed) when admitted.
         let fixture = git_fixture("committed-test")?;
         let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected edit: {err}"))?;
         git_ok(&fixture.root, &["commit", "-qam", "focused test"])?;
         let (exact, _) = evaluate_repository_edit_cage_with_head_movement(
             &baseline,
@@ -5324,8 +6929,11 @@ mod tests {
         let fixture = git_fixture("committed-production")?;
         let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
         let base_head = git_text(&fixture.root, &["rev-parse", "HEAD"])?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected edit: {err}"))?;
         fs::write(
             fixture.root.join("src/pricing.rs"),
             "pub fn price() { todo() }\n",
@@ -5352,8 +6960,11 @@ mod tests {
         // descends from the baseline head.
         let fixture = git_fixture("amended-baseline")?;
         let baseline = capture_attempt_baseline(&fixture.root, &lockfile_policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected edit: {err}"))?;
         git_ok(&fixture.root, &["commit", "-qa", "--amend", "--no-edit"])?;
         let (delta, verdict) = evaluate_repository_edit_cage_with_head_movement(
             &baseline,
@@ -5389,8 +7000,11 @@ mod tests {
             .map_err(|err| format!("read expected cache timestamp: {err}"))?;
 
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         mutate_oversized_file(&fixture, "target/ripr/cache.bin")?;
         let file = fs::OpenOptions::new()
             .write(true)
@@ -5417,8 +7031,11 @@ mod tests {
         commit_target_ignore(&fixture)?;
         create_oversized_ignored_file(&fixture, "target/ripr/cache.bin")?;
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         assert_eq!(
             evaluate_repository_edit_cage(&baseline)?.status,
             EditCageVerdictStatus::Incomparable
@@ -5444,8 +7061,11 @@ mod tests {
             .map_err(|err| format!("create escaping hardlink: {err}"))?;
 
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         fs::write(&link, "outside-after\n")
             .map_err(|err| format!("write through escaping hardlink: {err}"))?;
         assert_eq!(
@@ -5483,8 +7103,11 @@ mod tests {
             !baseline.is_ambiguous(),
             "retained attempt artifacts beyond the exact-capture budget must not make the baseline ambiguous"
         );
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         assert_eq!(
             evaluate_repository_edit_cage(&baseline)?.status,
             EditCageVerdictStatus::Compliant
@@ -5566,6 +7189,127 @@ mod tests {
         Ok(())
     }
 
+    /// A plain file spelled exactly like the store directory is not the store
+    /// (#13553): the prefix carries its trailing separator, so a staging-shaped
+    /// twin of that file stays refused.
+    #[cfg(unix)]
+    #[test]
+    fn staged_pair_on_a_file_named_like_the_attempt_store_stays_unsafe() -> Result<(), String> {
+        let fixture = git_fixture("staged-pair-store-named-file")?;
+        commit_target_ignore(&fixture)?;
+        let parent = fixture.root.join("target/ripr");
+        fs::create_dir_all(&parent).map_err(|err| format!("create target/ripr: {err}"))?;
+        let file = parent.join("repair-attempts");
+        fs::write(&file, "{}\n").map_err(|err| format!("write store-named file: {err}"))?;
+        fs::hard_link(&file, parent.join("repair-attempts.tmp-1-1"))
+            .map_err(|err| format!("link staging name: {err}"))?;
+        assert!(
+            !writable_path_components_are_safe(&fixture.root, "target/ripr/repair-attempts")?,
+            "a file named like the store must not borrow the store's pair exemption"
+        );
+        Ok(())
+    }
+
+    /// An explicit store outside `target/ripr` accepts the same interrupted
+    /// pair, bound to its own `<store>/<attempt>` subtree and nothing else
+    /// (#13553).
+    #[cfg(unix)]
+    #[test]
+    fn explicit_store_staged_pair_is_scoped_to_its_attempt_subtree() -> Result<(), String> {
+        let fixture = git_fixture("staged-pair-explicit-store")?;
+        commit_target_ignore(&fixture)?;
+        let mut policy = policy()?;
+        policy.expected_operational_writes = vec![
+            CagePathRule::subtree("target/ripr")?,
+            CagePathRule::subtree("stores/one/attempt-1")?,
+            CagePathRule::exact("notes/exact.rs")?,
+        ];
+        let scopes = explicit_store_pair_scopes(&policy);
+        assert_eq!(
+            scopes.iter().map(|rule| rule.path()).collect::<Vec<_>>(),
+            vec!["stores/one/attempt-1"],
+            "only the subtree outside target/ripr is the explicit store"
+        );
+        for (dir_relative, safe) in [
+            ("stores/one/attempt-1/artifacts", true),
+            ("stores/one/attempt-10/artifacts", false),
+            ("stores/one/attempt-1-old", false),
+            ("stores/two/attempt-1/artifacts", false),
+            ("notes", false),
+        ] {
+            let dir = fixture.root.join(dir_relative);
+            fs::create_dir_all(&dir).map_err(|err| format!("create {dir_relative}: {err}"))?;
+            let file_name = if dir_relative == "notes" {
+                "exact.rs"
+            } else {
+                "lib.rs"
+            };
+            let destination = dir.join(file_name);
+            fs::write(&destination, "{}\n")
+                .map_err(|err| format!("write {dir_relative}: {err}"))?;
+            let staging = dir.join(format!("{}.tmp-1-1", file_name.trim_end_matches(".rs")));
+            fs::hard_link(&destination, &staging)
+                .map_err(|err| format!("link staging name in {dir_relative}: {err}"))?;
+            assert_eq!(
+                writable_path_components_are_safe_in(
+                    &fixture.root,
+                    &format!("{dir_relative}/{file_name}"),
+                    &scopes
+                )?,
+                safe,
+                "{dir_relative}: staged pair acceptance"
+            );
+            // Without the explicit-store scope no spelling outside the default
+            // store is accepted.
+            assert!(
+                !writable_path_components_are_safe(
+                    &fixture.root,
+                    &format!("{dir_relative}/{file_name}")
+                )?,
+                "{dir_relative}: default policy must keep refusing"
+            );
+        }
+        Ok(())
+    }
+
+    /// The capture path carries the explicit store's scope into the pair rule
+    /// (#13553): an interrupted pair in the store leaves the baseline
+    /// comparable, while the same pair elsewhere under an operational write
+    /// still marks it ambiguous.
+    #[cfg(unix)]
+    #[test]
+    fn capture_accepts_an_explicit_store_pair_and_still_flags_other_pairs() -> Result<(), String> {
+        let mut outcomes = Vec::new();
+        for dir_relative in ["stores/one/attempt-1/artifacts", "target/ripr/artifacts"] {
+            let fixture = git_fixture("capture-explicit-store-pair")?;
+            commit_target_ignore(&fixture)?;
+            let dir = fixture.root.join(dir_relative);
+            fs::create_dir_all(&dir).map_err(|err| format!("create {dir_relative}: {err}"))?;
+            let destination = dir.join("lib.rs");
+            fs::write(&destination, "{}\n")
+                .map_err(|err| format!("write {dir_relative}: {err}"))?;
+            fs::hard_link(&destination, dir.join("lib.tmp-1-1"))
+                .map_err(|err| format!("link staging name in {dir_relative}: {err}"))?;
+            let mut policy = policy()?;
+            policy
+                .expected_operational_writes
+                .push(CagePathRule::subtree("stores/one/attempt-1")?);
+            let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
+            // The after phase re-captures through the same inventory path.
+            let after = reevaluation_capture(&baseline)?;
+            outcomes.push((dir_relative, baseline.is_ambiguous(), after.is_ambiguous()));
+        }
+        assert_eq!(
+            outcomes,
+            vec![
+                ("stores/one/attempt-1/artifacts", false, false),
+                ("target/ripr/artifacts", true, true)
+            ],
+            "the explicit store's pair is comparable; a pair outside any store is ambiguous"
+        );
+        Ok(())
+    }
+
     /// A live publisher removes its staging name between the caller's `nlink`
     /// read and the directory listing (#12848). The stale two-link metadata
     /// must resolve to the single remaining link, not a transient refusal; a
@@ -5600,6 +7344,27 @@ mod tests {
         assert!(
             !links_are_staged_publication_pair(&destination, &stale)?,
             "an external second link must stay refused"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn staged_publication_residue_is_detected_by_name_on_every_platform() -> Result<(), String> {
+        assert!(is_staging_name("after.check-findings.tmp-441-3"));
+        assert!(!is_staging_name("notes.tmp-x-1"));
+        assert!(!is_staging_name("after.check-findings.json"));
+        let fixture = git_fixture("staged-residue-by-name")?;
+        let dir = fixture.root.join("artifacts");
+        fs::create_dir_all(&dir).map_err(|err| format!("create dir: {err}"))?;
+        fs::write(dir.join("after.check-findings.json"), "{}\n")
+            .map_err(|err| format!("write destination: {err}"))?;
+        assert!(!directory_has_staged_publication_residue(&dir));
+        fs::write(dir.join("after.check-findings.tmp-441-3"), "{}\n")
+            .map_err(|err| format!("write staging: {err}"))?;
+        assert!(directory_has_staged_publication_residue(&dir));
+        assert_eq!(
+            staged_publication_residue_names(&dir),
+            vec!["after.check-findings.tmp-441-3".to_string()]
         );
         Ok(())
     }
@@ -5694,8 +7459,11 @@ mod tests {
             .map_err(|err| format!("create escaping expected symlink: {err}"))?;
 
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         fs::write(link.join("outside.bin"), "outside-after\n")
             .map_err(|err| format!("write through escaping symlink: {err}"))?;
         assert_eq!(
@@ -5719,8 +7487,11 @@ mod tests {
         file.set_len(MAX_CAPTURE_FILE_BYTES + 1)
             .map_err(|err| format!("size oversized fixture: {err}"))?;
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
 
         assert_eq!(
             evaluate_repository_edit_cage(&baseline)?.status,
@@ -5772,8 +7543,11 @@ mod tests {
         )?;
 
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
 
         let verdict = evaluate_repository_edit_cage(&baseline)?;
         assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
@@ -5785,8 +7559,11 @@ mod tests {
     fn repository_delta_retains_every_forbidden_attempt_edit() -> Result<(), String> {
         let fixture = git_fixture("forbidden")?;
         let baseline = capture_attempt_baseline(&fixture.root, &policy()?)?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write selected test: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write selected test: {err}"))?;
         fs::write(fixture.root.join("src/pricing.rs"), "pub fn changed() {}\n")
             .map_err(|err| format!("write production edit: {err}"))?;
         fs::write(fixture.root.join("Cargo.toml"), "[workspace]\nmembers=[]\n")
@@ -6058,10 +7835,13 @@ mod tests {
         fs::remove_file(&link).map_err(|err| format!("remove baseline symlink: {err}"))?;
         symlink("../Cargo.toml", &link)
             .map_err(|err| format!("retarget tracked symlink: {err}"))?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
 
-        let after = capture_attempt_baseline(&fixture.root, &policy()?)?;
+        let after = super::reevaluation_capture(&baseline)?;
         let before_link = baseline
             .paths
             .get("tests/tracked-link")
@@ -6075,7 +7855,12 @@ mod tests {
         }
         let verdict = evaluate_edit_cage(
             &baseline.policy,
-            &delta_from_repository_states(&baseline, &after, Some(&[])),
+            &delta_from_repository_states_with_overrides(
+                &baseline,
+                &after,
+                Some(&[]),
+                &BTreeMap::new(),
+            ),
         );
         if verdict.status != EditCageVerdictStatus::Incomparable {
             return Err(format!(
@@ -6100,8 +7885,11 @@ mod tests {
         permissions.set_mode(0o755);
         fs::set_permissions(&production, permissions)
             .map_err(|err| format!("chmod production fixture: {err}"))?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
         let verdict = evaluate_repository_edit_cage(&baseline)?;
         if verdict.status != EditCageVerdictStatus::Violated {
             return Err(format!(
@@ -6128,8 +7916,11 @@ mod tests {
         fs::remove_file(&link).map_err(|err| format!("remove first symlink: {err}"))?;
         symlink(std::ffi::OsString::from_vec(vec![b'a', 0x81]), &link)
             .map_err(|err| format!("create second non-UTF8 symlink: {err}"))?;
-        fs::write(fixture.root.join("tests/pricing.rs"), "fn repaired() {}\n")
-            .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
+        fs::write(
+            fixture.root.join("tests/pricing.rs"),
+            SELECTED_TEST_COMPLIANT_EDIT,
+        )
+        .map_err(|err| format!("write simultaneous selected edit: {err}"))?;
         let verdict = evaluate_repository_edit_cage(&baseline)?;
         if verdict.status != EditCageVerdictStatus::Incomparable {
             return Err(format!(
@@ -6144,14 +7935,10 @@ mod tests {
     fn selected_test_plus_expected_receipt_write_is_compliant() -> Result<(), String> {
         let verdict = evaluate_edit_cage(
             &policy()?,
-            &AttemptDelta {
-                comparable: true,
-                inline_test_region: None,
-                changes: vec![
-                    AttemptPathChange::modified("tests\\pricing.rs"),
-                    AttemptPathChange::added("target/ripr/reports/agent-receipt.json"),
-                ],
-            },
+            &delta_with_admitted_external_test(vec![
+                AttemptPathChange::modified("./tests/pricing.rs"),
+                AttemptPathChange::added("target/ripr/reports/agent-receipt.json"),
+            ]),
         );
         assert_eq!(verdict.status, EditCageVerdictStatus::Compliant);
         assert!(verdict.violations.is_empty());
@@ -6172,6 +7959,7 @@ mod tests {
             &AttemptDelta {
                 comparable: true,
                 inline_test_region: None,
+                external_test_file_region: None,
                 changes: vec![
                     AttemptPathChange::modified("tests/pricing.rs"),
                     AttemptPathChange::modified("src/pricing.rs"),
@@ -6193,6 +7981,7 @@ mod tests {
             &AttemptDelta {
                 comparable: true,
                 inline_test_region: None,
+                external_test_file_region: None,
                 changes: vec![AttemptPathChange::added(
                     "target/ripr/reports/agent-receipt.json",
                 )],
@@ -6216,6 +8005,7 @@ mod tests {
                 &AttemptDelta {
                     comparable: true,
                     inline_test_region: None,
+                    external_test_file_region: None,
                     changes: vec![change],
                 },
             );
@@ -6237,6 +8027,7 @@ mod tests {
             &AttemptDelta {
                 comparable: true,
                 inline_test_region: None,
+                external_test_file_region: None,
                 changes: vec![AttemptPathChange::renamed(
                     "tests/other.rs",
                     "tests/pricing.rs",
@@ -6269,6 +8060,8 @@ mod tests {
             ignored_build_output: None,
             untracked_build_lockfile: None,
             inline_test_module_target: false,
+            external_test_file_target: false,
+            declared_cargo_test_target: false,
             new_test_proposal: None,
         };
         let verdict = evaluate_edit_cage(
@@ -6276,6 +8069,7 @@ mod tests {
             &AttemptDelta {
                 comparable: true,
                 inline_test_region: None,
+                external_test_file_region: None,
                 changes: vec![AttemptPathChange::modified("tests/pricing/boundary.rs")],
             },
         );
@@ -6317,6 +8111,7 @@ mod tests {
                 &AttemptDelta {
                     comparable: true,
                     inline_test_region: None,
+                    external_test_file_region: None,
                     changes: vec![AttemptPathChange::modified("tests/pricing.rs")],
                 },
             );
@@ -6334,11 +8129,24 @@ mod tests {
 
     #[test]
     fn deserialized_path_rules_reuse_the_repository_path_validator() -> Result<(), String> {
+        let rule = r#"{"path":"./tests/pricing.rs","scope":"exact"}"#;
         let normalized =
-            serde_json::from_str::<CagePathRule>(r#"{"path":"tests\\pricing.rs","scope":"exact"}"#)
-                .map_err(|error| error.to_string())?;
+            serde_json::from_str::<CagePathRule>(rule).map_err(|error| error.to_string())?;
         assert_eq!(normalized.path, "tests/pricing.rs");
         assert_eq!(normalized.scope, CagePathScope::Exact);
+        // A backslash is a separator on Windows and a file-name byte on Unix
+        // (#15908): the rule names the path Git reports on this platform.
+        let backslash =
+            serde_json::from_str::<CagePathRule>(r#"{"path":"tests\\pricing.rs","scope":"exact"}"#)
+                .map_err(|error| error.to_string())?;
+        assert_eq!(
+            backslash.path,
+            if cfg!(unix) {
+                "tests\\pricing.rs"
+            } else {
+                "tests/pricing.rs"
+            }
+        );
 
         for invalid in [
             r#"{"path":"../tests/pricing.rs","scope":"exact"}"#,
@@ -6389,6 +8197,7 @@ mod tests {
             &AttemptDelta {
                 comparable: true,
                 inline_test_region: None,
+                external_test_file_region: None,
                 changes: vec![malformed_change],
             },
         );
@@ -6409,12 +8218,21 @@ mod tests {
     fn parent_drive_and_unc_paths_fail_closed() -> Result<(), String> {
         let drive_path = format!("{}:\\tests\\pricing.rs", 'C');
         let unc_path = ["", "", "server", "share", "test.rs"].join("\\");
-        for path in ["../tests/pricing.rs".to_string(), drive_path, unc_path] {
+        // `..\` and a leading `\` fail closed on every host, including Unix
+        // where they are legal file-name bytes (#15908).
+        let backslash_parent = ["..", "tests", "pricing.rs"].join("\\");
+        for path in [
+            "../tests/pricing.rs".to_string(),
+            backslash_parent,
+            drive_path,
+            unc_path,
+        ] {
             let verdict = evaluate_edit_cage(
                 &policy()?,
                 &AttemptDelta {
                     comparable: true,
                     inline_test_region: None,
+                    external_test_file_region: None,
                     changes: vec![AttemptPathChange::modified(path)],
                 },
             );
@@ -6433,6 +8251,7 @@ mod tests {
             &AttemptDelta {
                 comparable: false,
                 inline_test_region: None,
+                external_test_file_region: None,
                 changes: vec![AttemptPathChange::modified("tests/pricing.rs")],
             },
         );
@@ -6487,5 +8306,75 @@ mod tests {
             .collect();
         assert_eq!(paths, vec![PathBuf::from("vendor/lib")]);
         Ok(())
+    }
+
+    /// #15488: a Cargo workspace member is still a subdirectory of the work
+    /// tree the attempt refuses, so its printed start must stay withheld. A
+    /// nested Cargo project the enclosing workspace does not claim is a
+    /// standalone project and keeps its start.
+    #[test]
+    fn a_workspace_member_root_is_still_a_subdirectory_but_an_unclaimed_project_is_not()
+    -> Result<(), String> {
+        let fixture = git_fixture("workspace-member")?;
+        let top = fs::canonicalize(&fixture.root)
+            .map_err(|err| format!("canonicalize fixture: {err}"))?;
+        fs::write(
+            top.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/member\"]\n",
+        )
+        .map_err(|err| format!("write workspace manifest: {err}"))?;
+        let member = top.join("crates/member");
+        fs::create_dir_all(member.join("src")).map_err(|err| format!("create member: {err}"))?;
+        fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"member\"\nversion = \"0.0.0\"\n",
+        )
+        .map_err(|err| format!("write member manifest: {err}"))?;
+        fs::write(member.join("src/lib.rs"), "pub fn price() {}\n")
+            .map_err(|err| format!("write member source: {err}"))?;
+        let standalone = top.join("fixtures/standalone/input");
+        fs::create_dir_all(standalone.join("src"))
+            .map_err(|err| format!("create standalone: {err}"))?;
+        fs::write(
+            standalone.join("Cargo.toml"),
+            "[package]\nname = \"standalone\"\nversion = \"0.0.0\"\n",
+        )
+        .map_err(|err| format!("write standalone manifest: {err}"))?;
+        fs::write(standalone.join("src/lib.rs"), "pub fn price() {}\n")
+            .map_err(|err| format!("write standalone source: {err}"))?;
+        git_ok(&top, &["add", "."])?;
+        git_ok(&top, &["commit", "-qm", "workspace"])?;
+
+        assert_eq!(
+            enclosing_git_top_level_above(&member),
+            Some(top.clone()),
+            "a workspace member root must stay a subdirectory root"
+        );
+        assert_eq!(
+            enclosing_git_top_level_above(&standalone),
+            None,
+            "an unclaimed nested Cargo project is its own root"
+        );
+        Ok(())
+    }
+
+    /// The member matcher decides the literal and single-trailing-glob shapes
+    /// Cargo manifests use, and treats any other glob as covering so an
+    /// undecidable pattern keeps the root a subdirectory root.
+    #[test]
+    fn member_patterns_decide_literals_and_trailing_globs() {
+        assert!(member_pattern_covers("crates/ripr", "crates/ripr"));
+        assert!(!member_pattern_covers(
+            "crates/ripr",
+            "crates/ripr-contract"
+        ));
+        assert!(!member_pattern_covers("crates/ripr", "fixtures/x/input"));
+        assert!(member_pattern_covers("crates/*", "crates/ripr"));
+        assert!(!member_pattern_covers("crates/*", "fixtures/x/input"));
+        assert!(member_pattern_covers("tools/**", "tools/repo-policy"));
+        assert!(!member_pattern_covers("tools/**", "fixtures/x/input"));
+        // An undecidable glob covers, so the root stays a subdirectory root.
+        assert!(member_pattern_covers("crates/*/nested", "crates/a/nested"));
+        assert!(member_pattern_covers("*", "fixtures/x/input"));
     }
 }

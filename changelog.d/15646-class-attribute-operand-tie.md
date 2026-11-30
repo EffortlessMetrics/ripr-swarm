@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A changed Python class-attribute message no longer reads `exposed` because a related test compares some unrelated value with the old text. `label = "old text"` followed by `assert label == "old text"` used to clear the gap. The compared value must now read the changed attribute, name the class, or come from the error the test catches; otherwise the finding stays `weakly_exposed` and the reason names the value ripr could not tie to the class (#15646).

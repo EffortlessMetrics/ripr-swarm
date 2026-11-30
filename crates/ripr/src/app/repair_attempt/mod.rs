@@ -6,6 +6,7 @@
 //! that exact attempt. Store location is owned by [`store`]: before, status,
 //! and after resolve one store identity instead of joining a hardcoded path.
 
+pub(crate) mod retained_run;
 mod store;
 
 use crate::agent::loop_commands::{bound_root, display_path, root_path_display, shell_arg};
@@ -46,6 +47,7 @@ const CARGO_DEFAULT_BUILD_OUTPUT_DIR: &str = "target";
 /// dependencies.
 const CARGO_WORKSPACE_LOCKFILE: &str = "Cargo.lock";
 
+pub(crate) use store::path_escapes_root;
 pub(crate) use store::{
     RepairAttemptStoreAccess, RepairAttemptStoreCurrentness, RepairAttemptStoreIdentity,
     RepairAttemptStoreLocationClass, RepairAttemptStoreRef, quoted_store_flag,
@@ -327,6 +329,13 @@ pub(crate) struct RepairAttemptAfter {
     pub(crate) focused_result: Option<PendingFocusedResult>,
     pub(crate) current: bool,
     pub(crate) verdict: EditCageVerdict,
+    /// Paths whose only change was a git-invisible line-ending flip on a path
+    /// Git normalizes (`core.autocrlf` or a `text` attribute), so the cage
+    /// did not count them as edits (#7377, #13833). Recorded beside the
+    /// verdict, not in it, so the receipt binding's verdict comparison is
+    /// unchanged. Absent when there were none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) line_ending_only_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -412,7 +421,7 @@ pub(crate) fn receipt_binding_from(
     seam_id: &str,
     packet_path: &Path,
     attempt_id: Option<&str>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, ReceiptBindingError> {
     // Refusals name the root the caller typed, bound lexically against the
     // working directory so a pasted command runs from anywhere (#3999), never
     // the canonicalized verbatim path the store resolver hands back below
@@ -432,11 +441,11 @@ pub(crate) fn receipt_binding_from(
         let attempt_id = RepairAttemptId::parse(attempt_id.to_string())?;
         let loaded = load_repair_attempt_by_id(&store, &attempt_id)?;
         if loaded.1.seam_id != seam_id {
-            return Err(format!(
+            return Err(ReceiptBindingError::Other(format!(
                 "repair attempt {} belongs to seam `{}`, not `{seam_id}`",
                 attempt_id.as_str(),
                 loaded.1.seam_id
-            ));
+            )));
         }
         loaded
     } else {
@@ -476,15 +485,16 @@ pub(crate) fn receipt_binding_from(
                     matches.len()
                 )
             };
-            return Err(format!(
+            return Err(ReceiptBindingError::Other(format!(
                 "receipt requires exactly one repair attempt for seam `{seam_id}`: {detail} (`ripr agent status` lists the attempts)"
-            ));
+            )));
         }
         matches.pop().ok_or_else(|| {
             "missing attempt; start one with `ripr agent repair`, then rerun".to_string()
         })?
     };
-    let mut policy = edit_cage_policy_from_packet(
+    let mut policy = edit_cage_policy_from_packet_in(
+        &root,
         std::str::from_utf8(&packet)
             .map_err(|error| format!("repair packet is not UTF-8: {error}; pass the JSON packet that `ripr agent repair` wrote"))?,
         seam_id,
@@ -512,14 +522,14 @@ pub(crate) fn receipt_binding_from(
         } else {
             " (repository HEAD moved since the after phase recorded its verdict; `ripr agent status` reads which head)".to_string()
         };
-        return Err(format!(
+        return Err(ReceiptBindingError::Other(format!(
             "repair attempt {} is not receipt-ready: state `{}`, current {}{}, verdict `{}`; run `ripr agent status` to see why, then start a new attempt with `ripr agent repair`",
             manifest.repair_attempt_id.as_str(),
             repair_attempt_state_label(&manifest.state),
             after.current,
             current_gloss,
             after.verdict.status.as_label(),
-        ));
+        )));
     }
     // The receipt names the after head the finish recorded. That head is the
     // prepared head, or a descendant reached only by commits the edit cage
@@ -533,7 +543,7 @@ pub(crate) fn receipt_binding_from(
                 &current_head,
             )?)
     {
-        return Err("repair attempt receipt is stale relative to repository HEAD; start a new attempt with `ripr agent repair` on the current HEAD".to_string());
+        return Err(ReceiptBindingError::Other("repair attempt receipt is stale relative to repository HEAD; start a new attempt with `ripr agent repair` on the current HEAD".to_string()));
     }
     let packet_artifact = find_manifest_artifact(&manifest, "agent_packet")?;
     let packet_artifact_bytes = std::fs::read(root.join(&packet_artifact.path))
@@ -542,7 +552,9 @@ pub(crate) fn receipt_binding_from(
         || packet_artifact.sha256 != packet_sha256
         || after.packet_sha256 != packet_sha256
     {
-        return Err("repair attempt packet binding is tampered or replayed".to_string());
+        return Err(ReceiptBindingError::Other(
+            "repair attempt packet binding is tampered or replayed".to_string(),
+        ));
     }
     let (verdict, binding_holds) = recompute_after_verdict_binding(&root, &manifest, after)?;
     if !binding_holds {
@@ -566,7 +578,7 @@ pub(crate) fn receipt_binding_from(
         // A staging name an interrupted writer left beside a retained artifact
         // is the one cause with a one-step fix, so name it first.
         let residue = staged_residue_cause(&root, &manifest);
-        return Err(format!(
+        return Err(ReceiptBindingError::Other(format!(
             "repair attempt after verdict binding is tampered or stale: the recorded binding no longer matches the attempt.\n\
              {residue}Causes: command output redirected into a repository file during the run (stdout or stderr, including under `target/ripr`), or a path outside `target/ripr` that changed after the after phase bound it.\n\
              Next: `{status}` reads the attempt's state.\n\
@@ -578,7 +590,7 @@ pub(crate) fn receipt_binding_from(
              3. Run `{restart}`; if it fails, put your copy back.\n\
              4. Re-apply your edit and run the new --attempt command it prints.\n\
              Write command output outside the repository."
-        ));
+        )));
     }
     validate_trusted_head_surface(
         &root,
@@ -709,17 +721,28 @@ fn recompute_after_verdict_binding_of_delta(
     // status` write command-owned files under `target/ripr` after the finish
     // bound its verdict. Those later operational writes are not part of the
     // attempt; any other movement still breaks the binding.
-    let protected = if manifest.gap_binding.is_some() {
-        GAP_WORKFLOW_PROJECTIONS.as_slice()
+    let mut protected: Vec<&str> = if manifest.gap_binding.is_some() {
+        GAP_WORKFLOW_PROJECTIONS.to_vec()
     } else {
-        &[]
+        Vec::new()
     };
+    // A finish since #15060 leaves the derived scan bundle out of its bound
+    // delta, so a later re-check's rewrite of it is ignored here too. A staged
+    // copy is kept and protected from the later-write filter, so it still
+    // breaks the binding. A receipt whose bound verdict lists the bundle was
+    // finished before that rule and keeps its original reading.
+    let bundle = crate::edit_cage::derived_cache_bundle_path(&baseline)
+        .filter(|path| !after.verdict.changed_paths.contains(path));
+    if let Some(bundle) = &bundle {
+        crate::edit_cage::omit_derived_cache_bundle(&mut delta, &baseline);
+        protected.push(bundle.as_str());
+    }
     let normalize = |delta: &crate::edit_cage::AttemptDelta| {
         crate::edit_cage::without_later_operational_writes_protecting(
             baseline.policy(),
             delta,
             &after.verdict.changed_paths,
-            protected,
+            &protected,
         )
     };
     let matches = |delta: &crate::edit_cage::AttemptDelta| -> Result<_, String> {
@@ -818,6 +841,9 @@ fn recompute_after_verdict_binding_of_delta(
                 &baseline,
                 &manifest_relative_path(manifest),
             )?;
+            if bundle.is_some() {
+                crate::edit_cage::omit_derived_cache_bundle(&mut candidate, &baseline);
+            }
             let candidate = normalize(&candidate);
             // The absent gap projection and present A-to-B receipt slot
             // are disjoint identities; both may need reconstruction before
@@ -1146,8 +1172,19 @@ pub(crate) fn validate_issued_receipt_evidence(
     receipt: &serde_json::Value,
     verify_bytes: &[u8],
 ) -> Result<(), String> {
-    let verify: serde_json::Value = serde_json::from_slice(verify_bytes)
-        .map_err(|error| format!("repair attempt verify document is not JSON: {error}; regenerate it with `ripr agent verify --json`"))?;
+    let verify: serde_json::Value = serde_json::from_slice(verify_bytes).map_err(|error| {
+        // The attempt store keeps the verify document's exact bytes, so a
+        // re-encoded copy (#15936) is refused here; say why instead of
+        // reporting a JSON syntax error at column 1.
+        if verify_bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+            || verify_bytes.starts_with(&[0xFF, 0xFE])
+            || verify_bytes.starts_with(&[0xFE, 0xFF])
+        {
+            "repair attempt verify document starts with a byte-order mark, but a repair attempt binds the exact UTF-8 bytes `ripr agent verify --json` printed; write it without re-encoding (in Windows PowerShell 5.1, `cmd /c \"ripr agent verify ... --json > verify.json\"`)".to_string()
+        } else {
+            format!("repair attempt verify document is not JSON: {error}; regenerate it with `ripr agent verify --json`")
+        }
+    })?;
     let schema_version = verify
         .get("schema_version")
         .and_then(serde_json::Value::as_str);
@@ -1808,15 +1845,13 @@ pub(crate) struct BeforeRepairAttemptIdentity {
 impl BeforeRepairAttemptIdentity {
     pub(crate) fn prepare(root: &Path, seam_id: &str) -> Result<Self, String> {
         if seam_id.trim().is_empty() {
-            return Err("repair attempt requires a non-empty seam ID".to_string());
+            return Err("repair attempt requires a non-empty seam ID; pass --seam-id with an ID from `ripr agent status` or `ripr pilot --root .`".to_string());
         }
         let canonical_root = root
             .canonicalize()
             .map_err(|error| format!("canonicalize repair attempt root failed: {error}"))?;
-        let repository_head =
-            crate::agent::artifact::current_git_head(&canonical_root).map_err(|error| {
-                format!("repair attempt requires a concrete repository HEAD: {error}")
-            })?;
+        let repository_head = crate::agent::artifact::current_git_head(&canonical_root)
+            .map_err(|error| concrete_head_refusal(&canonical_root, &error))?;
         let created_unix_ms = current_unix_ms()?;
         let nonce = ATTEMPT_NONCE.fetch_add(1, Ordering::Relaxed);
         let repair_attempt_id = repair_attempt_id_from_parts(
@@ -1846,7 +1881,7 @@ pub(crate) fn begin_repair_attempt_with(
     options: BeginRepairAttemptOptions<'_>,
 ) -> Result<BeginRepairAttemptResult, String> {
     if options.seam_id.trim().is_empty() {
-        return Err("repair attempt requires a non-empty seam ID".to_string());
+        return Err("repair attempt requires a non-empty seam ID; pass --seam-id with an ID from `ripr agent status` or `ripr pilot --root .`".to_string());
     }
     if options.sources.is_empty() {
         return Err("repair attempt requires at least one before-phase artifact".to_string());
@@ -1888,7 +1923,7 @@ fn begin_repair_attempt_inner(
         store,
     } = options;
     if seam_id.trim().is_empty() {
-        return Err("repair attempt requires a non-empty seam ID".to_string());
+        return Err("repair attempt requires a non-empty seam ID; pass --seam-id with an ID from `ripr agent status` or `ripr pilot --root .`".to_string());
     }
     if sources.is_empty() {
         return Err("repair attempt requires at least one before-phase artifact".to_string());
@@ -1905,7 +1940,7 @@ fn begin_repair_attempt_inner(
     // path re-verifies after staging, and an A-B-A swap inside that window
     // is undetectable by commit comparison alone (#6822).
     let repository_identity = crate::agent::artifact::current_git_head_identity(canonical_root)
-        .map_err(|error| format!("repair attempt requires a concrete repository HEAD: {error}"))?;
+        .map_err(|error| concrete_head_refusal(canonical_root, &error))?;
     let repository_head = repository_identity.head.clone();
     // Pre-publication head gate: compare the caller's verified pin against
     // the repository HEAD this publication would record, before the attempt
@@ -2410,7 +2445,7 @@ fn read_bound_terminal_receipt(
     Ok((artifact.path.clone(), value))
 }
 
-fn read_terminal_artifact_bytes(
+pub(crate) fn read_terminal_artifact_bytes(
     root: &Path,
     manifest: &RepairAttemptManifest,
     artifact: &RepairAttemptArtifact,
@@ -2513,6 +2548,29 @@ pub(crate) fn retain_terminal_evidence_from(
 pub(crate) struct TerminalRetentionCustody {
     attempt_id: RepairAttemptId,
     committed_manifest: Vec<u8>,
+}
+
+/// Run a read-and-publish recovery against the same terminal manifest while
+/// its commit lock is held. The callback must not invoke a manifest writer.
+pub(crate) fn with_locked_terminal_manifest_from<T>(
+    root: &Path,
+    store: Option<&Path>,
+    attempt_id: &RepairAttemptId,
+    expected: &RepairAttemptManifest,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let (_, path, _, _) = open_attempt_with_bytes(root, store, attempt_id)?;
+    let attempt_dir = path
+        .parent()
+        .ok_or("repair attempt manifest path has no parent")?;
+    let _lock = lock_manifest_for_commit(attempt_dir, attempt_id)?;
+    let (_, _, _, current) = open_attempt_with_bytes(root, store, attempt_id)?;
+    if current != *expected {
+        return Err(
+            "repair attempt terminal evidence changed before apply-record recovery".to_string(),
+        );
+    }
+    action()
 }
 
 pub(crate) fn retain_terminal_evidence_with_custody_from(
@@ -2811,6 +2869,76 @@ pub(crate) fn complete_pending_terminal_retention_from(
     store: Option<&Path>,
     attempt_id: &str,
 ) -> Result<bool, String> {
+    complete_pending_terminal_retention_authorized_from(root, store, attempt_id, false)
+}
+
+/// Whether the compatibility receipt and verify files an accepted focused
+/// receipt decision named are present with exactly the accepted digests: the
+/// precondition pending retention needs to promote that decision. Status uses
+/// it to offer the same-result retry only when that retry can recover.
+pub(crate) fn focused_accepted_projection_present(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+) -> bool {
+    let Some(FocusedReceiptEvaluation::Accepted {
+        receipt_sha256,
+        verify_sha256,
+    }) = &manifest.focused_receipt_evaluation
+    else {
+        return false;
+    };
+    let matches = |relative: &str, expected: &str| {
+        crate::bounded_input::read(root.join(relative))
+            .is_ok_and(|bytes| sha256_bytes(&bytes) == expected)
+    };
+    matches(
+        crate::agent::loop_commands::WORKFLOW_AGENT_RECEIPT_ARTIFACT,
+        receipt_sha256,
+    ) && matches(
+        crate::agent::loop_commands::WORKFLOW_AGENT_VERIFY_ARTIFACT,
+        verify_sha256,
+    )
+}
+
+/// Whether a trust-bound attempt's accepted focused finish is blocked from
+/// recovery by the apply-record compatibility path: the after phase promotes
+/// such a finish only while nothing exists at that path and its components
+/// are safe, so any entry there (an earlier attempt's record included), an
+/// unsafe component or an unreadable path leaves it unrecoverable. Attempts
+/// without a trust binding are never blocked by it.
+pub(crate) fn trust_apply_record_blocks_focused_recovery(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+) -> bool {
+    if find_manifest_artifact_by_role(
+        manifest,
+        crate::app::python_repair_binding::BINDING_ARTIFACT_ROLE,
+    )
+    .is_none()
+    {
+        return false;
+    }
+    let relative = Path::new(crate::app::python_repair_binding::APPLY_RECORD_COMPAT_PATH);
+    if !crate::edit_cage::workflow_path_components_are_safe(root, relative).unwrap_or(false) {
+        return true;
+    }
+    !matches!(
+        std::fs::symlink_metadata(root.join(relative)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+/// `focused_claim_rechecked` means the caller re-validated the same
+/// caller-reported focused result (current HEAD, attempt and test file, and
+/// record-equal to the pending claim) and, for a trust-bound attempt, its
+/// authority and missing apply projection. Without it, no focused finish is
+/// promoted.
+pub(crate) fn complete_pending_terminal_retention_authorized_from(
+    root: &Path,
+    store: Option<&Path>,
+    attempt_id: &str,
+    focused_claim_rechecked: bool,
+) -> Result<bool, String> {
     let attempt_id = RepairAttemptId::parse(attempt_id.to_string())?;
     let locator = store;
     let Ok((store, _, manifest)) = open_attempt(root, locator, &attempt_id) else {
@@ -2822,14 +2950,15 @@ pub(crate) fn complete_pending_terminal_retention_from(
     {
         return Ok(false);
     }
-    // A focused finish carries a pending caller-reported claim that this
-    // generic promotion cannot retain or verify, so it never promotes one.
-    // An interrupted focused finish is inspected and restarted as a new
-    // attempt; recovering it with the original claim is a later change.
-    if manifest
-        .after
-        .as_ref()
-        .is_some_and(|after| after.focused_result.is_some())
+    // A focused finish is promoted only after the after command re-validated
+    // the same caller-reported claim (and, for a trust-bound attempt, its
+    // authority and missing apply projection). A receipt alone must not turn
+    // an interrupted focused finish into a completed evidence set.
+    if !focused_claim_rechecked
+        && manifest
+            .after
+            .as_ref()
+            .is_some_and(|after| after.focused_result.is_some())
     {
         return Ok(false);
     }
@@ -2847,6 +2976,13 @@ pub(crate) fn complete_pending_terminal_retention_from(
     let Some(after) = manifest.after.as_ref() else {
         return Ok(false);
     };
+    if after.focused_result.is_some() {
+        match &manifest.focused_receipt_evaluation {
+            Some(FocusedReceiptEvaluation::Accepted { receipt_sha256, .. })
+                if *receipt_sha256 == sha256_bytes(receipt_text.as_bytes()) => {}
+            _ => return Ok(false),
+        }
+    }
     let bound = |pointer: &str, expected: &str| {
         receipt.pointer(pointer).and_then(serde_json::Value::as_str) == Some(expected)
     };
@@ -2859,6 +2995,12 @@ pub(crate) fn complete_pending_terminal_retention_from(
     }
     let verify_bytes = std::fs::read(&verify_path)
         .map_err(|error| format!("read {} failed: {error}", verify_path.display()))?;
+    if let Some(FocusedReceiptEvaluation::Accepted { verify_sha256, .. }) =
+        &manifest.focused_receipt_evaluation
+        && *verify_sha256 != sha256_bytes(&verify_bytes)
+    {
+        return Ok(false);
+    }
     let Some(expected_verify) = receipt
         .pointer("/provenance/verify_artifact/sha256")
         .and_then(serde_json::Value::as_str)
@@ -2899,6 +3041,18 @@ pub(crate) fn complete_pending_terminal_retention_from(
         sources.push(BeforeArtifactSource {
             role: TERMINAL_GAP_AFTER_ROLE,
             path: &gap_after_path,
+        });
+    }
+    let focused_path = root
+        .join("target/ripr/workflow/focused-results")
+        .join(attempt_id.as_str())
+        .join(crate::app::focused_run::FOCUSED_RUN_ARTIFACT_FILE);
+    if let Some(pending) = after.focused_result.as_ref() {
+        crate::output::file_write::write(&focused_path, pending.record.as_bytes())
+            .map_err(|error| format!("publish {} failed: {error}", focused_path.display()))?;
+        sources.push(BeforeArtifactSource {
+            role: TERMINAL_FOCUSED_RUN_ROLE,
+            path: &focused_path,
         });
     }
     retain_terminal_evidence_from(&root, locator, &attempt_id, &sources)?;
@@ -3095,10 +3249,38 @@ fn test_surface_requirement() -> &'static str {
 /// recognition itself is the producer-owned typed fact
 /// (`analysis::workspace::is_test_surface_path`); this layer owns only the
 /// policy decision and its diagnostic.
+#[cfg(test)]
 pub(crate) fn edit_cage_policy_from_packet(
     packet: &str,
     seam_id: &str,
 ) -> Result<EditCagePolicy, String> {
+    edit_cage_policy_from_packet_with(packet, seam_id, &|_| false)
+}
+
+/// [`edit_cage_policy_from_packet`] with the workspace's manifest authority
+/// (#15910): the selected target may also be the entry file of a Cargo
+/// `[[test]]` target the package manifest declares outside the test layouts
+/// (`crate::analysis::is_declared_cargo_test_surface`). The manifest is read
+/// here, at the gate, so the packet's own text never widens the surface; the
+/// policy records the answer (`declared_cargo_test_target`) and the baseline
+/// capture asks the manifest again.
+pub(crate) fn edit_cage_policy_from_packet_in(
+    root: &Path,
+    packet: &str,
+    seam_id: &str,
+) -> Result<EditCagePolicy, String> {
+    edit_cage_policy_from_packet_with(packet, seam_id, &|path| {
+        crate::analysis::is_declared_cargo_test_surface(root, path)
+    })
+}
+
+pub(crate) fn edit_cage_policy_from_packet_with(
+    packet: &str,
+    seam_id: &str,
+    declared_test_target: &dyn Fn(&str) -> bool,
+) -> Result<EditCagePolicy, String> {
+    // A path-shaped test surface, or a manifest-declared `[[test]]` entry.
+    let is_test_surface = |path: &str| is_test_surface_path(path) || declared_test_target(path);
     let value: serde_json::Value = serde_json::from_str(packet).map_err(|error| {
         format!("decode repair packet for the allowed-files check failed: {error}")
     })?;
@@ -3109,6 +3291,7 @@ pub(crate) fn edit_cage_policy_from_packet(
             "repair packet seam does not match requested seam `{seam_id}`"
         ));
     }
+    let ledger_envelope = is_gap_ledger_packet(&value);
     // `agent packet` emits a repo packet containing a `packets` list, while
     // language adapters may emit a single packet. Select the only actionable
     // packet without treating the report envelope as edit-cage authority.
@@ -3165,14 +3348,26 @@ pub(crate) fn edit_cage_policy_from_packet(
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| "repair packet is missing allowed edit target".to_string())?,
     };
+    // Seam packets spell paths as stable path text. A gap-ledger packet
+    // keeps its record's spelling: native for TypeScript and Python (read as
+    // written), stable path text for a Rust record (decoded).
+    let stable_paths = !(ledger_envelope || is_gap_ledger_packet(value))
+        || value.get("language").and_then(serde_json::Value::as_str) == Some("rust");
+    let packet_path = |text: &str| packet_path_text(text, stable_paths);
+    let selected_target_text = packet_path(selected_target_text)?;
+    let selected_target_text = selected_target_text.as_str();
     // The one exception (#5210): a production Rust file may be the selected
     // target only as its one governed inline `#[cfg(test)]` module. The
     // policy then confines the edit to that module; the baseline capture
     // refuses a file without exactly one such module, and the after-phase
     // verdict admits only a pure insertion of test functions into it.
-    let inline_test_module_target = !is_test_surface_path(selected_target_text)
+    let inline_test_module_target = !is_test_surface(selected_target_text)
         && is_inline_test_module_candidate(selected_target_text);
-    if !is_test_surface_path(selected_target_text) && !inline_test_module_target {
+    let external_test_file_target = is_test_surface(selected_target_text)
+        && Path::new(selected_target_text).extension() == Some(std::ffi::OsStr::new("rs"));
+    let declared_cargo_test_target =
+        external_test_file_target && !is_test_surface_path(selected_target_text);
+    if !is_test_surface(selected_target_text) && !inline_test_module_target {
         return Err(format!(
             "repair packet selected edit target `{selected_target_text}` is not a test surface ({}); a source file is never the test to edit, so no allowed-files list is built",
             test_surface_requirement()
@@ -3188,6 +3383,7 @@ pub(crate) fn edit_cage_policy_from_packet(
             .map(|path| {
                 path.as_str()
                     .ok_or_else(|| format!("repair packet {name} contains a non-string path"))
+                    .and_then(|text| forbidden_packet_path_text(text, stable_paths))
                     .and_then(crate::edit_cage::CagePathRule::exact)
             })
             .collect()
@@ -3199,13 +3395,14 @@ pub(crate) fn edit_cage_policy_from_packet(
                 .ok_or_else(|| "repair packet allowed_edit_surface must be an array".to_string())?;
             let mut allowed = Vec::new();
             for (index, entry) in entries.iter().enumerate() {
-                let path = entry.as_str().ok_or_else(|| {
+                let path = packet_path(entry.as_str().ok_or_else(|| {
                     "repair packet allowed_edit_surface contains a non-string path".to_string()
-                })?;
+                })?)?;
+                let path = path.as_str();
                 // Only the selected target itself may be the confined inline
                 // module file; every other allowed path is a test surface.
                 let confined_selected_target = index == 0 && inline_test_module_target;
-                if !is_test_surface_path(path) && !confined_selected_target {
+                if !is_test_surface(path) && !confined_selected_target {
                     return Err(format!(
                         "repair packet allowed edit surface `{path}` is not a test surface; a production file is never an allowed edit path"
                     ));
@@ -3220,7 +3417,9 @@ pub(crate) fn edit_cage_policy_from_packet(
                 .and_then(|test| test.get("file"))
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "repair packet is missing allowed edit target".to_string())?;
-            if !is_test_surface_path(file) && !inline_test_module_target {
+            let file = packet_path(file)?;
+            let file = file.as_str();
+            if !is_test_surface(file) && !inline_test_module_target {
                 return Err(format!(
                     "repair packet recommended test `{file}` is not a test surface"
                 ));
@@ -3280,8 +3479,10 @@ pub(crate) fn edit_cage_policy_from_packet(
             let proposed_file = value
                 .get("recommended_test")
                 .and_then(|test| test.get("file"))
-                .and_then(serde_json::Value::as_str);
-            if proposed_file != Some(selected_target.path()) {
+                .and_then(serde_json::Value::as_str)
+                .map(packet_path)
+                .transpose()?;
+            if proposed_file.as_deref() != Some(selected_target.path()) {
                 return Err(format!(
                     "repair packet new-test proposal file {proposed_file:?} does not match the selected edit target `{}`",
                     selected_target.path()
@@ -3305,8 +3506,69 @@ pub(crate) fn edit_cage_policy_from_packet(
         ignored_build_output,
         untracked_build_lockfile,
         inline_test_module_target,
+        external_test_file_target,
+        declared_cargo_test_target,
         new_test_proposal,
     })
+}
+
+/// A packet's path text in its native spelling. Seam packets render every
+/// file through the shared stable-path encoder, which escapes a literal `%` as
+/// `%25` so the text stays lossless; the edit cage compares rules with the
+/// paths Git reports and the baseline capture opens the file, so both need
+/// the decoded name. Without this, `src/a%b.rs` became the rule
+/// `src/a%25b.rs`, a file that does not exist.
+///
+/// A decoded backslash refuses: on Unix it is a literal file-name byte
+/// (`%5C`), and the test-surface classifier reads it as a separator, so
+/// `tests/a%5Cb.rs` would be admitted as if it were a different file,
+/// `tests/a/b.rs`.
+fn packet_path_text(text: &str, stable_path_text: bool) -> Result<String, String> {
+    if !stable_path_text {
+        return Ok(text.to_string());
+    }
+    let decoded = crate::analysis::decode_stable_path_text(text);
+    let decoded = decoded
+        .to_str()
+        .ok_or_else(|| {
+            format!(
+                "repair packet path `{text}` does not name a UTF-8 path; rename the file to a UTF-8 name, then regenerate the packet"
+            )
+        })?;
+    if decoded.contains('\\') && !text.contains('\\') {
+        return Err(format!(
+            "repair packet path `{text}` names a file with a backslash in its name, which the edit cage cannot confine; rename the file to remove the backslash, then regenerate the packet"
+        ));
+    }
+    Ok(decoded.to_string())
+}
+
+/// A forbidden packet path in its native spelling. Unlike an allowed path, a
+/// literal Unix backslash (`%5C`) is accepted here (#15908): the cage compares
+/// the rule with the path Git reports, byte for byte on Unix, so the rule for
+/// `src/a%5Cb.rs` forbids exactly `src/a\b.rs`. The refusal above stays for
+/// paths that may be edited, because the test-surface classifier still reads
+/// a backslash as a separator. A production file with such a name no longer
+/// refuses the whole attempt.
+fn forbidden_packet_path_text(text: &str, stable_path_text: bool) -> Result<String, String> {
+    if !stable_path_text {
+        return Ok(text.to_string());
+    }
+    crate::analysis::decode_stable_path_text(text)
+        .to_str()
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!(
+                "repair packet path `{text}` does not name a UTF-8 path; rename the file to a UTF-8 name, then regenerate the packet"
+            )
+        })
+}
+
+/// A packet the gap decision ledger rendered. Its paths come from the
+/// record's own spelling: the TypeScript and Python adapters write native
+/// paths, while Rust records carry stable path text from their evidence.
+fn is_gap_ledger_packet(value: &serde_json::Value) -> bool {
+    value.get("source").and_then(serde_json::Value::as_str) == Some("gap_decision_ledger")
 }
 
 /// A non-test-surface selected target that may still be routed as its inline
@@ -3417,7 +3679,13 @@ fn explicit_store_locator(
         return Ok(None);
     };
     let scoped = format!("{relative}/{}", attempt_id.as_str());
-    Ok(Some(crate::edit_cage::CagePathRule::subtree(&scoped)?))
+    let rule = crate::edit_cage::CagePathRule::subtree(&scoped).map_err(|reason| {
+        format!(
+            "--store {} is refused: {reason}; pass --store naming a directory inside --root, for example `--store target/ripr/repair-attempts`",
+            display_path(Path::new(&relative))
+        )
+    })?;
+    Ok(Some(rule))
 }
 
 /// Captures the edit-cage baseline and writes it to a workflow compatibility
@@ -3497,7 +3765,7 @@ pub(crate) fn resolve_awaiting_repair_attempt_from(
             );
         }
         (None, None) => {
-            return Err("repair after selection requires an attempt ID or seam ID".to_string());
+            return Err("repair after selection requires an attempt ID or seam ID; pass --attempt ID, or --seam-id ID to select the one repair awaiting that gap".to_string());
         }
     };
     if manifest.state != RepairAttemptState::AwaitingEdit {
@@ -3935,13 +4203,13 @@ pub(crate) fn finish_repair_attempt_with_workflow_backups_from(
     let baseline: AttemptBaseline = serde_json::from_slice(&baseline_bytes)
         .map_err(|error| format!("decode edit-cage baseline failed: {error}; the staged baseline is damaged, so start a new attempt with `ripr agent repair`"))?;
     if baseline.root() != root {
-        return Err("edit-cage baseline root does not match selected repository".to_string());
+        return Err("edit-cage baseline root does not match selected repository; run from the repository the attempt was started in, or select that repository as the root".to_string());
     }
     // Head identity (not just HEAD) brackets the evaluation: an A-B-A
     // swap inside the window is undetectable by commit comparison alone,
     // so the reflog fingerprint makes `current` robust to it (#5930).
     let before = crate::agent::artifact::current_git_head_identity(&root)?;
-    let (mut delta, _, captured_digest) =
+    let (mut delta, _, captured_digest, line_ending_only_paths) =
         crate::edit_cage::evaluate_repository_edit_cage_with_captured_digest(
             &baseline,
             movement,
@@ -3953,6 +4221,9 @@ pub(crate) fn finish_repair_attempt_with_workflow_backups_from(
         &manifest_relative_path(&manifest),
     )?;
     crate::edit_cage::omit_owned_workflow_backups(&mut delta, &baseline, backups)?;
+    // The derived module-tree scan bundle is rewritten by every check; it is
+    // not attempt evidence, so the finish does not bind its bytes (#15060).
+    crate::edit_cage::omit_derived_cache_bundle(&mut delta, &baseline);
     let mut verdict = crate::edit_cage::evaluate_edit_cage(baseline.policy(), &delta);
     let (current, current_head) =
         after_phase_window_is_current(&root, &before, &manifest.repository_head, movement)?;
@@ -3966,6 +4237,51 @@ pub(crate) fn finish_repair_attempt_with_workflow_backups_from(
             "repair attempt {} {REPAIR_ATTEMPT_FOCUSED_IDENTITY_TAIL}",
             attempt_id.as_str()
         ));
+    }
+    // #13203 slice C at the finish authority: the after-phase gate skips a
+    // proposal whose file is absent, leaving it to the cage. If the file
+    // appears after that check, the cage evaluated here can be compliant
+    // with no focused run, so refuse from this same evaluated state.
+    // The same holds for a result whose file the gate did not see: the
+    // gate's passing-run check is skipped with it, so the finish re-applies
+    // that check to the record it would retain (#15033).
+    if verdict.status == crate::edit_cage::EditCageVerdictStatus::Compliant
+        && let Some(proposal) = &baseline.policy().new_test_proposal
+    {
+        let Some(focused) = focused else {
+            return Err(format!(
+                "repair attempt {} {REPAIR_ATTEMPT_PROPOSAL_FOCUSED_REQUIRED_TAIL}",
+                attempt_id.as_str()
+            ));
+        };
+        let inline_baseline = if proposal.kind
+            == crate::analysis::new_test_target::NewTestKind::InlineUnit
+        {
+            let source = baseline.inline_test_region_source().ok_or_else(|| {
+                    format!(
+                        "attempt `{}` follows an inline proposal but retains no baseline text of `{}`; start a new attempt",
+                        attempt_id.as_str(),
+                        proposal.file
+                    )
+                })?;
+            Some(crate::app::focused_run::baseline_test_names(
+                &proposal.file,
+                source,
+            )?)
+        } else {
+            None
+        };
+        crate::app::focused_run::require_passing_recorded_run(
+            &focused.record,
+            attempt_id.as_str(),
+            inline_baseline.as_ref(),
+        )
+        .map_err(|error| {
+            format!(
+                "repair attempt {} {REPAIR_ATTEMPT_PROPOSAL_RUN_REFUSED_PREFIX}{error}",
+                attempt_id.as_str()
+            )
+        })?;
     }
     if !current {
         verdict.status = crate::edit_cage::EditCageVerdictStatus::Incomparable;
@@ -4003,6 +4319,7 @@ pub(crate) fn finish_repair_attempt_with_workflow_backups_from(
         focused_result: pending_focused,
         current,
         verdict,
+        line_ending_only_paths,
     };
     manifest.after = Some(after.clone());
     // This after phase reached the durable finish, so an earlier refusal no
@@ -4564,14 +4881,14 @@ fn select_awaiting_repair_attempt_by_seam(
     seam_id: &str,
 ) -> Result<(PathBuf, RepairAttemptManifest), String> {
     if seam_id.trim().is_empty() {
-        return Err("repair after selection requires a non-empty seam ID".to_string());
+        return Err("repair after selection requires a non-empty seam ID; pass the gap's --seam-id, or select the attempt with --attempt ID".to_string());
     }
     let manifests_root = store.resolved_path();
     let mut matches = Vec::new();
     // A fresh workspace has no attempts directory at all: that is zero
     // matches, not an operational error (#4332), so the refusal still names
     // the start command.
-    let entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(manifests_root) {
+    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(manifests_root) {
         Ok(entries) => {
             // A failed directory entry is an operational error, not a silent
             // skip: a partial listing must never masquerade as a complete one
@@ -4588,6 +4905,10 @@ fn select_awaiting_repair_attempt_by_seam(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(format!("read {} failed: {error}", manifests_root.display())),
     };
+    // `read_dir` order is filesystem-defined. Visit attempts in directory-name
+    // order so the same store always names the same ids in the same order,
+    // and always reports the same unreadable manifest first.
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let path = entry.path().join(REPAIR_ATTEMPT_MANIFEST);
         if !path.is_file() {
@@ -4627,6 +4948,32 @@ fn select_awaiting_repair_attempt_by_seam(
     matches.pop().ok_or_else(|| "missing attempt".to_string())
 }
 
+/// A missing manifest names what to check. The CLI selection boundary
+/// (`repair_attempt_input_error`) appends the read-only status command bound to
+/// the same `--root` and `--store`; naming an unscoped command here would
+/// suppress that follow-up and list a different store (#16345 review).
+fn missing_manifest_refusal(attempt_id: &RepairAttemptId, path: &Path) -> String {
+    format!(
+        "repair attempt manifest not found for {} at {}; check the --attempt ID and --store",
+        attempt_id.as_str(),
+        crate::output::path::human_path(path)
+    )
+}
+
+/// First-commit advice only when Git establishes an unborn HEAD; a committed
+/// checkout whose HEAD ripr cannot use (for example a SHA-256 object ID) keeps
+/// the underlying diagnosis without being told to commit again (#16345 review).
+fn concrete_head_refusal(root: &Path, error: &str) -> String {
+    match crate::analysis::probe_head_ref_state(root, None) {
+        crate::analysis::HeadRefState::Unborn => format!(
+            "repair attempt requires a concrete repository HEAD: {error}; commit the repository at least once, then rerun"
+        ),
+        _ => format!(
+            "repair attempt requires a concrete repository HEAD: {error}; fix the Git problem it names, then rerun"
+        ),
+    }
+}
+
 fn load_repair_attempt_by_id(
     store: &RepairAttemptStoreRef,
     attempt_id: &RepairAttemptId,
@@ -4635,11 +4982,7 @@ fn load_repair_attempt_by_id(
         .attempt_directory(attempt_id)
         .join(REPAIR_ATTEMPT_MANIFEST);
     if !path.is_file() {
-        return Err(format!(
-            "repair attempt manifest not found for {} at {}",
-            attempt_id.as_str(),
-            crate::output::path::human_path(&path)
-        ));
+        return Err(missing_manifest_refusal(attempt_id, &path));
     }
     let manifest = read_repair_attempt_manifest_at(store, &path)?;
     if manifest.repair_attempt_id != *attempt_id {
@@ -4661,11 +5004,7 @@ fn load_repair_attempt_snapshot_by_id(
         .attempt_directory(attempt_id)
         .join(REPAIR_ATTEMPT_MANIFEST);
     if !path.is_file() {
-        return Err(format!(
-            "repair attempt manifest not found for {} at {}",
-            attempt_id.as_str(),
-            crate::output::path::human_path(&path)
-        ));
+        return Err(missing_manifest_refusal(attempt_id, &path));
     }
     let raw =
         std::fs::read(&path).map_err(|error| format!("read {} failed: {error}", path.display()))?;
@@ -4736,6 +5075,31 @@ pub(crate) const REPAIR_ATTEMPT_CHANGED_UNDERFOOT_TAIL: &str =
 /// The result was checked against another HEAD or test-file snapshot than the
 /// one the cage captured. No after verdict has been committed.
 pub(crate) const REPAIR_ATTEMPT_FOCUSED_IDENTITY_TAIL: &str = "focused test result no longer matches the captured HEAD or test file; rerun the focused test and retry the after phase with --test-result FILE";
+
+/// The finish authority's own refusal for an attempt that follows a new-test
+/// proposal but reached the finish without a focused result (#13203 slice C).
+/// No after verdict has been committed.
+pub(crate) const REPAIR_ATTEMPT_PROPOSAL_FOCUSED_REQUIRED_TAIL: &str = "follows a new-test proposal, so it cannot finish without a focused test result; rerun the after phase with `--test-result FILE`";
+
+/// The finish authority's refusal of a proposal attempt's focused result that
+/// is not a counted passing run of a new test (#15033). The checked reason
+/// follows this prefix. No after verdict has been committed.
+pub(crate) const REPAIR_ATTEMPT_PROPOSAL_RUN_REFUSED_PREFIX: &str =
+    "cannot finish its new-test proposal: ";
+
+pub(crate) fn repair_attempt_proposal_focused_required_is_refusal(error: &str) -> bool {
+    let Some((id, tail)) = error
+        .strip_prefix("repair attempt ")
+        .and_then(|sentence| sentence.split_once(' '))
+    else {
+        return false;
+    };
+    RepairAttemptId::parse(id).is_ok()
+        && (tail == REPAIR_ATTEMPT_PROPOSAL_FOCUSED_REQUIRED_TAIL
+            || tail
+                .strip_prefix(REPAIR_ATTEMPT_PROPOSAL_RUN_REFUSED_PREFIX)
+                .is_some_and(|reason| !reason.is_empty()))
+}
 
 pub(crate) fn repair_attempt_focused_identity_is_retry_refusal(error: &str) -> bool {
     let Some((id, tail)) = error
@@ -5275,7 +5639,7 @@ fn validate_manifest_at(
         .canonicalize()
         .map_err(|error| format!("canonicalize declared manifest root failed: {error}"))?;
     if declared_root != root {
-        return Err("repair attempt manifest root does not match selected repository".to_string());
+        return Err("repair attempt manifest root does not match selected repository; run from the repository the attempt was started in, or select that repository as the root".to_string());
     }
     let expected_manifest = store
         .attempt_directory(&manifest.repair_attempt_id)
@@ -5339,24 +5703,72 @@ fn validate_manifest_at(
 /// phase (for example a `Cargo.lock` an earlier build generated) is not an
 /// attempt write, and the cage's compliant verdict already reported it as
 /// unchanged, so refusing it here would contradict the cage's own delta.
+/// Typed refusal class for repair-receipt admission (#12102): which record
+/// authority a refusal narrates into, whether the focused evaluation restores,
+/// and whether the refusal maps to the decision exit code are all read from
+/// this type at the call sites, never re-derived from message text. The
+/// rendered messages stay byte-identical to the historical strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReceiptBindingError {
+    /// The repository differs from the attempt's trusted edit surface
+    /// (#5262); carries the first refusing path. This is the deliberate named
+    /// refusal: the attempt is terminal and the recovery is to commit or
+    /// remove the observed change first.
+    TrustedSurfaceUntrusted {
+        /// The repository-relative path outside the allowed edit surface.
+        path: String,
+    },
+    /// Every other admission refusal (stale or tampered binding, wrong seam,
+    /// not receipt-ready, ambiguous attempt selection). The message text is
+    /// the full contract for these.
+    Other(String),
+}
+
+impl ReceiptBindingError {
+    /// The refusal message exactly as the historical `String` errors rendered
+    /// it, so consumers that log or persist the text see unchanged bytes.
+    pub(crate) fn message(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl std::fmt::Display for ReceiptBindingError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TrustedSurfaceUntrusted { path } => write!(
+                formatter,
+                "repair receipt observed repository path {TRUSTED_SURFACE_REFUSAL_TAIL}: {path}"
+            ),
+            Self::Other(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ReceiptBindingError {}
+
+impl From<String> for ReceiptBindingError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 fn validate_trusted_head_surface(
     root: &Path,
     policy: &EditCagePolicy,
     observed_changes: &[String],
     before_head: &str,
-) -> Result<(), String> {
+) -> Result<(), ReceiptBindingError> {
     match trusted_head_surface_violations(root, policy, observed_changes, before_head)?.as_slice() {
         [] => Ok(()),
-        [path, ..] => Err(format!(
-            "repair receipt observed repository path {TRUSTED_SURFACE_REFUSAL_TAIL}: {path}"
-        )),
+        [path, ..] => Err(ReceiptBindingError::TrustedSurfaceUntrusted { path: path.clone() }),
     }
 }
 
 /// The stable tail of the receipt's trusted-surface admission refusal. The
-/// after phase matches it to narrate the commit-first recovery when the
-/// refusal still fires mid-loop, so the shared vocabulary cannot drift
-/// between the refusing validator and its narration (#5262).
+/// after phase's narration names this same vocabulary (through
+/// [`ReceiptBindingError::message`]) when the refusal still fires mid-loop, so
+/// the shared vocabulary cannot drift between the refusing validator and its
+/// narration (#5262).
 pub(crate) const TRUSTED_SURFACE_REFUSAL_TAIL: &str = "outside trusted edit surface";
 
 /// The repository paths a receipt would refuse for this head: tracked paths
@@ -5369,18 +5781,62 @@ pub(crate) const TRUSTED_SURFACE_REFUSAL_TAIL: &str = "outside trusted edit surf
 /// (#5262), where a dirty allowed-surface test file stays allowed because the
 /// loop expects the focused test edit.
 fn tracked_dirty_paths(root: &Path, head: &str) -> Result<Vec<String>, String> {
-    git_paths(
+    let repo_top_paths = git_paths(
         root,
         &[
             "diff",
             "--no-renames",
             "--no-ext-diff",
+            // A user's `diff.relative=true` would otherwise spell paths from
+            // the working directory and drop changes outside it.
+            "--no-relative",
             "--name-only",
             "-z",
             head,
             "--",
         ],
-    )
+    )?;
+    // `git diff --name-only` spells paths from the repository top, while every
+    // rule they meet (packet surface, operational subtrees) and the untracked
+    // inventory are relative to `root` (#13947). Translate once here.
+    let prefix = git_paths_prefix(root)?;
+    Ok(repo_top_paths
+        .into_iter()
+        .map(|path| root_relative_dirty_path(&prefix, &path))
+        .collect())
+}
+
+/// `git rev-parse --show-prefix`: the root's own path below the repository
+/// top, with a trailing `/`, or empty when the root is the repository top.
+fn git_paths_prefix(root: &Path) -> Result<String, String> {
+    let args = ["rev-parse", "--show-prefix"];
+    let output = crate::git::run_git_output_with_deadline(root, &args, Some(GIT_PATHS_DEADLINE))
+        .map_err(|error| format!("run git {} failed: {error}", args.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|_error| "git rev-parse --show-prefix output is not valid UTF-8".to_string())?;
+    Ok(text.trim_end_matches(['\n', '\r']).to_string())
+}
+
+/// Respells one repository-top path relative to the root. A path below the
+/// root loses the prefix; a path outside the root climbs out with `../`, so no
+/// root-relative rule can match a namesake and the refusal pathspec still
+/// resolves from inside the root.
+fn root_relative_dirty_path(prefix: &str, repo_top_path: &str) -> String {
+    if prefix.is_empty() {
+        return repo_top_path.to_string();
+    }
+    if let Some(inside) = repo_top_path.strip_prefix(prefix) {
+        return inside.to_string();
+    }
+    let depth = prefix.split('/').filter(|part| !part.is_empty()).count();
+    format!("{}{repo_top_path}", "../".repeat(depth))
 }
 
 /// Policy-free early subset of [`trusted_head_surface_violations`] (#11458):
@@ -5401,14 +5857,227 @@ pub(crate) fn conservative_dirty_premise_violations(
     store: Option<&Path>,
     attempt_id: Option<&RepairAttemptId>,
 ) -> Result<Vec<String>, String> {
+    dirty_premise_paths(root, head, store, attempt_id, |path| {
+        dirty_path_cannot_be_repair_target(root, path)
+    })
+}
+
+/// Tracked dirty paths at `head`, outside the operational write subtrees,
+/// that `keep` holds: the one inventory both the before phase's early
+/// preflight and the printed-start premise read.
+fn dirty_premise_paths(
+    root: &Path,
+    head: &str,
+    store: Option<&Path>,
+    attempt_id: Option<&RepairAttemptId>,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     let operational = operational_write_rules(root, store, attempt_id)?;
     Ok(tracked_dirty_paths(root, head)?
         .into_iter()
-        .filter(|path| {
-            !operational.iter().any(|rule| rule.matches(path))
-                && dirty_path_cannot_be_repair_target(root, path)
-        })
+        .filter(|path| !operational.iter().any(|rule| rule.matches(path)) && keep(path))
         .collect())
+}
+
+/// The dirty production premise a seam start refuses over right now
+/// (#13636, #16408), for a surface that prints a commit step before the
+/// start (`ripr check`, `ripr pilot`, the editor): the same tracked inventory
+/// and operational subtrees as [`conservative_dirty_premise_violations`] at
+/// the current HEAD with the default store, plus two kinds of path that
+/// preflight defers to the exact check so it never pre-empts that check's
+/// more specific refusal:
+///
+/// - a deleted tracked file outside the test surface: no confined target can
+///   be absent, so the exact check refuses it as a dirty premise;
+/// - a dirty file carrying an inline `#[cfg(test)]` module, other than
+///   `held_target`. Only the seam's own confined target may pass the exact
+///   check, and a dirty confined target is refused as well
+///   (`require_inline_target_at_head`), so every such file must be committed
+///   before the start begins. The caller passes its seam's held inline
+///   target, which it reports and merges into the commit itself; `None`
+///   counts every such file, which only widens the commit step.
+///
+/// Symlinks, other non-regular entries, oversized and unreadable files still
+/// defer. Paths are relative to `root` (outside it as `../...`, #13962). A
+/// non-empty answer means the start refuses; an empty one does not promise
+/// it starts (a dirty test file outside the packet's surface can still
+/// refuse; [`seam_start_refused_files`] adds those files, #16519).
+pub(crate) fn seam_start_dirty_premise(
+    root: &Path,
+    held_target: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let head = crate::agent::artifact::current_git_head(root)?;
+    refuse_line_break_paths(dirty_premise_paths(root, &head, None, None, |path| {
+        match dirty_path_sniff(root, path) {
+            DirtyPathSniff::Production | DirtyPathSniff::Deleted => true,
+            DirtyPathSniff::InlineTestModule => held_target != Some(path),
+            DirtyPathSniff::MayBeTestSurface | DirtyPathSniff::Deferred => false,
+        }
+    })?)
+}
+
+/// Every file a seam start of `entry` refuses over until it is committed,
+/// for a surface that prints a commit step before the start (`ripr check`,
+/// `ripr pilot`): the dirty production premise
+/// ([`seam_start_dirty_premise`]), then the exact surface check's own files
+/// ([`seam_start_surface_refusals`]) that the premise does not already name
+/// (#16519). Empty means neither check names a file. An error from either
+/// check is returned, so no start is offered on a premise that was only half
+/// read.
+pub(crate) fn seam_start_refused_files(
+    root: &Path,
+    held_target: Option<&str>,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> Result<Vec<String>, String> {
+    let mut files = seam_start_dirty_premise(root, held_target)?;
+    for file in seam_start_surface_refusals(root, entry)? {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    Ok(files)
+}
+
+/// The files the before phase's exact surface check refuses a start of
+/// `entry` over (#16519), which [`seam_start_dirty_premise`] defers so it
+/// never pre-empts that check. These are the same calls, in the same order,
+/// that `ripr agent repair --phase before` makes after it renders the packet:
+///
+/// - the selected external test file when it differs from HEAD
+///   (`held_external_test_start_file`, "The test file ... has uncommitted
+///   changes");
+/// - every tracked path that differs from HEAD and that the packet's own
+///   edit-cage policy does not allow (`trusted_head_surface_violations` over
+///   `edit_cage_policy_from_packet_in` with the default store). These are
+///   dirty test files outside the packet's surface, symlinks, and oversized
+///   or unreadable files ("Uncommitted: ...").
+///
+/// A commit of the named files clears both refusals, so a surface that
+/// prints a start folds them into its commit step. An error means the check
+/// could not run (no head, a packet with no edit target, a git failure, a
+/// line-breaking name), and callers then offer no start.
+pub(crate) fn seam_start_surface_refusals(
+    root: &Path,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> Result<Vec<String>, String> {
+    let seam_id = entry.seam.id().as_str();
+    let mut files = Vec::new();
+    if let Some(file) = crate::app::task_first::held_external_test_start_file(
+        root,
+        seam_id,
+        std::slice::from_ref(entry),
+    ) {
+        files.push(file);
+    }
+    let packet = crate::output::agent_seam_packets::render_agent_seam_packet_json_with_context(
+        entry,
+        crate::output::agent_seam_packets::PacketCommandContext::Portable,
+    );
+    let mut policy = edit_cage_policy_from_packet_in(root, &packet, seam_id)?;
+    include_resolved_explicit_store_operational_write(
+        &mut policy,
+        root,
+        None,
+        None,
+        RepairAttemptStoreAccess::Open,
+    )?;
+    let head = crate::agent::artifact::current_git_head(root)?;
+    for path in trusted_head_surface_violations(root, &policy, &[], &head)? {
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    refuse_line_break_paths(files)
+}
+
+/// A dirty-premise answer a screen can print a commit step from: an error
+/// when any path holds a line break (#16381). The shell quoting keeps a
+/// newline literal, so a commit naming such a path would span lines and could
+/// close a Markdown command fence, presenting the rest of the name as a
+/// separate command; a carriage return ends a Markdown line the same way.
+/// Callers treat the error as an unreadable premise and withhold the start,
+/// so no surface offers a start that would refuse without its commit.
+pub(crate) fn refuse_line_break_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
+    if paths.iter().any(|path| breaks_line(path)) {
+        return Err(LINE_BREAK_PREMISE.to_string());
+    }
+    Ok(paths)
+}
+
+/// The error [`refuse_line_break_paths`] returns, so a caller that can show
+/// an inert start (the editor) tells it from an unreadable premise.
+pub(crate) const LINE_BREAK_PREMISE: &str =
+    "a dirty file name holds a line break, so no commit step can be printed";
+
+/// Whether a path would split a printed line (#16381): a newline, which the
+/// shell quoting keeps literal, or a carriage return, which ends a Markdown
+/// line.
+pub(crate) fn breaks_line(path: &str) -> bool {
+    path.contains(['\n', '\r'])
+}
+
+/// The before-phase refusal for a dirty production premise (#5262), for a
+/// seam-bound start: names the paths, states the production-vs-test boundary,
+/// and gives the commit-first route. Called by the CLI before phase
+/// (`ripr repair` / `ripr agent repair --phase before`), which has written
+/// nothing yet, so the tail says so. A start through the `ripr repair <item>`
+/// façade is told to rerun that command, not the advanced `ripr agent repair`
+/// route it never typed (#14394).
+pub(crate) fn seam_dirty_premise_refusal(
+    seam_id: &str,
+    root: &Path,
+    store: Option<&Path>,
+    facade_start: bool,
+    violations: &[String],
+) -> String {
+    let restart = seam_start_command(seam_id, root, store, facade_start);
+    dirty_premise_refusal(root, &restart, violations)
+}
+
+/// The command a not-started seam refusal tells the user to rerun: the
+/// `ripr repair <item>` façade keeps its short spelling, and an advanced
+/// start or one with an explicit `--store` keeps that store, so the retried
+/// attempt lands where the original command would have put it (#15265).
+pub(crate) fn seam_start_command(
+    seam_id: &str,
+    root: &Path,
+    store: Option<&Path>,
+    facade_start: bool,
+) -> String {
+    let root_arg = shell_arg(&bound_root(&root.to_string_lossy()));
+    let seam_arg = shell_arg(seam_id);
+    let store_flag = quoted_store_flag(store);
+    if facade_start && store.is_none() {
+        format!("ripr repair {seam_arg} --root {root_arg}")
+    } else {
+        format!(
+            "ripr agent repair --root {root_arg}{store_flag} --seam-id {seam_arg} --phase before"
+        )
+    }
+}
+
+/// [`seam_dirty_premise_refusal`] for any start spelling: the seam and
+/// gap-bound (#9103) starts differ only in the command they name. A direct
+/// start can bypass Check/Pilot/editor guidance, so it must use the same
+/// path-commit hazard owner before suggesting a commit (#16518).
+pub(crate) fn dirty_premise_refusal(root: &Path, restart: &str, violations: &[String]) -> String {
+    let hazards = crate::edit_cage::path_commit_hazards(root, violations);
+    if !hazards.is_empty() {
+        let root_display = bound_root(&root.to_string_lossy());
+        let unsafe_commit = crate::app::path_commit_unsafe(&root_display, &hazards);
+        return format!(
+            "ripr repair needs your source changes committed first, so it can tell your new test apart from them. Uncommitted: {}. No commit ripr can print records your files as they are: {}. Inspect them with `{}`, then {} before retrying this repair. Nothing was started.",
+            violations.join(", "),
+            unsafe_commit.reasons,
+            unsafe_commit.inspect,
+            unsafe_commit.remedy,
+        );
+    }
+    let first = violations.first().map(String::as_str).unwrap_or_default();
+    format!(
+        "ripr repair needs your source changes committed first, so it can tell your new test apart from them. Uncommitted: {}. Commit them (for example `git commit -- {first}`) or restore them, then rerun `{restart}`. A test file you are still editing is fine. Nothing was started.",
+        violations.join(", "),
+    )
 }
 
 /// The tracked subtrees the exact policy check always allows as operational
@@ -5432,15 +6101,73 @@ fn operational_write_rules(
     Ok(rules)
 }
 
+/// Whether file content carries the governed inline `#[cfg(test)]` module
+/// marker. The preflight must treat multiline attribute spellings the same as
+/// one-line gates (#11808); the cfg owner already parses both when given the
+/// full attribute text.
+fn file_content_contains_plain_test_gate(content: &str) -> bool {
+    if content
+        .lines()
+        .any(|line| crate::analysis::attribute_is_plain_test_gate(line.trim()))
+    {
+        return true;
+    }
+    let mut index = 0usize;
+    while index < content.len() {
+        let Some(relative) = content[index..].find("#[") else {
+            break;
+        };
+        index += relative;
+        let Some(end) = crate::analysis::outer_attribute_end(&content[index..]) else {
+            // Ambiguous text must fall through to the exact policy; do not
+            // rescan each nested opener in an unterminated attribute.
+            return true;
+        };
+        let attribute = content[index..index + end].trim();
+        if crate::analysis::attribute_is_plain_test_gate(attribute) {
+            return true;
+        }
+        // An apparent opener can itself be inside a literal or comment. If
+        // its extent contains another opener, it may have swallowed a real
+        // gate; defer rather than refusing or rescanning overlapping suffixes.
+        if attribute[2..].contains("#[") {
+            return true;
+        }
+        index += end;
+    }
+    false
+}
+
 fn dirty_path_cannot_be_repair_target(root: &Path, path: &str) -> bool {
+    dirty_path_sniff(root, path) == DirtyPathSniff::Production
+}
+
+/// What the dirty-premise content sniff learned about one dirty path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirtyPathSniff {
+    /// Test-surface or test-routing naming: a packet may target it.
+    MayBeTestSurface,
+    /// Absent from the working tree: a deleted tracked file (#16408).
+    Deleted,
+    /// Carries the governed inline `#[cfg(test)]` marker, or text too
+    /// ambiguous to rule it out: it may be a seam's confined target.
+    InlineTestModule,
+    /// A symlink or other non-regular entry, an oversized or unreadable
+    /// file, or a name that is not UTF-8: left to the exact check.
+    Deferred,
+    /// A readable production file no repair can target.
+    Production,
+}
+
+fn dirty_path_sniff(root: &Path, path: &str) -> DirtyPathSniff {
     // Canonical test-surface recognition first: the policy constructor
     // admits only `is_test_surface_path` targets (or the confined #5210
     // target below), so anything the analyzer calls test surface can be a
     // repair target. This also carries every TypeScript adapter convention
     // (`*.test.*`, `*.spec.*`, `test-*`, `*.test-d.*`, `*.cy.*`, `__tests__`)
     // without forking that taxonomy here.
-    if is_test_surface_path(path) {
-        return false;
+    if crate::analysis::is_test_surface(root, path) {
+        return DirtyPathSniff::MayBeTestSurface;
     }
     let candidate = Path::new(path);
     if candidate.components().any(|part| {
@@ -5449,10 +6176,10 @@ fn dirty_path_cannot_be_repair_target(root: &Path, path: &str) -> bool {
             Some("tests" | "test" | "__tests__")
         )
     }) {
-        return false;
+        return DirtyPathSniff::MayBeTestSurface;
     }
     let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
-        return false;
+        return DirtyPathSniff::Deferred;
     };
     let lower = name.to_ascii_lowercase();
     let stem = lower.split('.').next().unwrap_or(&lower);
@@ -5460,7 +6187,7 @@ fn dirty_path_cannot_be_repair_target(root: &Path, path: &str) -> bool {
         // pytest fixture support is test routing, never a production seam
         // target; matching the stem keeps every `conftest.*` spelling on the
         // same fall-through path.
-        return false;
+        return DirtyPathSniff::MayBeTestSurface;
     }
     // #5210 confined target: a production Rust file carrying the governed
     // inline test module is the allowed edit region, so any file containing
@@ -5470,20 +6197,27 @@ fn dirty_path_cannot_be_repair_target(root: &Path, path: &str) -> bool {
     // follow: defer it to the later checks, which can name the more specific
     // cause (for example unavailable analysis context) instead of reporting
     // it as a dirty production edit. `symlink_metadata` does not follow links.
-    if std::fs::symlink_metadata(&candidate_path)
-        .map(|metadata| {
-            !metadata.file_type().is_file()
-                || metadata.len() > DIRTY_PREMISE_PREFLIGHT_MAX_SNIFF_BYTES
-        })
-        .unwrap_or(true)
-    {
-        return false;
+    // An absent tracked path is a deleted file (#16408); any other metadata
+    // error defers.
+    match std::fs::symlink_metadata(&candidate_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return DirtyPathSniff::Deleted;
+        }
+        Err(_) => return DirtyPathSniff::Deferred,
+        Ok(metadata)
+            if !metadata.file_type().is_file()
+                || metadata.len() > DIRTY_PREMISE_PREFLIGHT_MAX_SNIFF_BYTES =>
+        {
+            return DirtyPathSniff::Deferred;
+        }
+        Ok(_) => {}
     }
     match std::fs::read_to_string(&candidate_path) {
-        Ok(content) => !content
-            .lines()
-            .any(|line| crate::analysis::attribute_is_plain_test_gate(line.trim())),
-        Err(_) => false,
+        Ok(content) if file_content_contains_plain_test_gate(&content) => {
+            DirtyPathSniff::InlineTestModule
+        }
+        Ok(_) => DirtyPathSniff::Production,
+        Err(_) => DirtyPathSniff::Deferred,
     }
 }
 
@@ -5672,6 +6406,18 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_store_traversal_refusal_names_the_flag() -> Result<(), String> {
+        let id = RepairAttemptId::parse("repair-attempt-aaaaaaaaaaaaaaaaaaaaaaaa".to_string())?;
+        let refused = explicit_store_locator(Path::new("."), Some(Path::new("../x")), Some(&id));
+        let Err(message) = refused else {
+            return Err("a traversing --store must be refused".to_string());
+        };
+        assert!(message.contains("--store ../x is refused"), "{message}");
+        assert!(message.contains("pass --store naming"), "{message}");
+        Ok(())
+    }
     use crate::testing::fixture_git::fixture_git_ok as run_git;
     use crate::testing::verify_fixture::{mint_bound_receipt, mint_bound_receipt_pair};
 
@@ -6047,6 +6793,149 @@ mod tests {
         Ok(())
     }
 
+    /// A forbidden production file named `a\b.rs` on Unix no longer refuses
+    /// the whole policy: its rule is the path Git reports for that file. A
+    /// path that may be edited keeps refusing (#15908).
+    #[cfg(unix)]
+    #[test]
+    fn cage_policy_forbids_a_backslash_named_file_by_its_own_path() -> Result<(), String> {
+        let packet = serde_json::json!({
+            "seam_id": "seam:sample",
+            "allowed_edit_surface": ["tests/pricing.rs"],
+            "forbidden_files": ["src/a%5Cb.rs"]
+        });
+        let rendered = serde_json::to_string(&packet).map_err(|error| error.to_string())?;
+        let policy = edit_cage_policy_from_packet(&rendered, "seam:sample")?;
+        let forbidden = policy.forbidden_paths.first().map(|rule| rule.path());
+        if forbidden != Some("src/a\\b.rs") {
+            return Err(format!("forbidden rule names another file: {forbidden:?}"));
+        }
+        let rule = policy
+            .forbidden_paths
+            .first()
+            .ok_or_else(|| "no forbidden rule".to_string())?;
+        if !rule.matches("src/a\\b.rs") || rule.matches("src/a/b.rs") {
+            return Err("the rule must match its own file only".to_string());
+        }
+        Ok(())
+    }
+
+    /// A packet spells paths in stable path text, so a literal `%` in a file
+    /// name arrives as `%25`. The cage rules and the baseline capture need
+    /// the native name: `src/a%25b.rs` names no file on disk.
+    #[test]
+    fn cage_policy_decodes_a_percent_escaped_packet_path() -> Result<(), String> {
+        let packet = serde_json::json!({
+            "seam_id": "seam:sample",
+            "allowed_edit_surface": ["src/a%25b.rs"],
+            "forbidden_files": ["src/c%25d.rs"],
+            "recommended_test": { "file": "src/a%25b.rs", "target_kind": "new_inline_test_module" }
+        });
+        let rendered = serde_json::to_string(&packet).map_err(|error| error.to_string())?;
+        let policy = edit_cage_policy_from_packet(&rendered, "seam:sample")?;
+        if policy.selected_target.path() != "src/a%b.rs"
+            || !policy.inline_test_module_target
+            || policy.allowed_edit_surface.first().map(|rule| rule.path()) != Some("src/a%b.rs")
+            || policy.forbidden_paths.first().map(|rule| rule.path()) != Some("src/c%d.rs")
+            || policy
+                .new_test_proposal
+                .as_ref()
+                .map(|proposal| proposal.file.as_str())
+                != Some("src/a%b.rs")
+        {
+            return Err(format!("packet path was not decoded: {policy:?}"));
+        }
+        // An escaped backslash is a literal file-name byte, not a separator:
+        // it refuses instead of naming `tests/a/b.rs`.
+        let packet = serde_json::json!({
+            "seam_id": "seam:sample",
+            "allowed_edit_surface": ["tests/a%5Cb.rs"],
+            "forbidden_files": []
+        });
+        let rendered = serde_json::to_string(&packet).map_err(|error| error.to_string())?;
+        match edit_cage_policy_from_packet(&rendered, "seam:sample") {
+            Err(error)
+                if error.contains("backslash")
+                    && error.contains(
+                        "rename the file to remove the backslash, then regenerate the packet",
+                    ) => {}
+            other => return Err(format!("escaped backslash was not refused: {other:?}")),
+        }
+        // A name that is not UTF-8 (only Unix can spell one) refuses with the
+        // same recovery: rename, then regenerate the packet.
+        #[cfg(unix)]
+        {
+            let packet = serde_json::json!({
+                "seam_id": "seam:sample",
+                "allowed_edit_surface": ["tests/a%FFb.rs"],
+                "forbidden_files": []
+            });
+            let rendered = serde_json::to_string(&packet).map_err(|error| error.to_string())?;
+            match edit_cage_policy_from_packet(&rendered, "seam:sample") {
+                Err(error)
+                    if error.contains("does not name a UTF-8 path")
+                        && error.contains(
+                            "rename the file to a UTF-8 name, then regenerate the packet",
+                        ) => {}
+                other => return Err(format!("non-UTF-8 packet path was not refused: {other:?}")),
+            }
+        }
+        // A gap-ledger packet (TypeScript, Python) carries native spellings:
+        // a literal `%25` in its test file name stays as written.
+        let packet = serde_json::json!({
+            "seam_id": "seam:sample",
+            "source": "gap_decision_ledger",
+            "allowed_edit_surface": ["tests/a%25.test.ts"],
+            "forbidden_files": []
+        });
+        let rendered = serde_json::to_string(&packet).map_err(|error| error.to_string())?;
+        let policy = edit_cage_policy_from_packet(&rendered, "seam:sample")?;
+        if policy.selected_target.path() != "tests/a%25.test.ts" {
+            return Err(format!("gap-ledger packet path was decoded: {policy:?}"));
+        }
+        // The envelope's marker alone keeps the inner packet's spelling.
+        let inner = serde_json::json!({
+            "seam_id": "seam:sample",
+            "allowed_edit_surface": ["tests/a%25.test.ts"],
+            "forbidden_files": []
+        });
+        let envelope = serde_json::json!({
+            "source": "gap_decision_ledger",
+            "packets": [inner],
+        });
+        let rendered = serde_json::to_string(&envelope).map_err(|error| error.to_string())?;
+        let policy = edit_cage_policy_from_packet(&rendered, "seam:sample")?;
+        if policy.selected_target.path() != "tests/a%25.test.ts" {
+            return Err(format!("gap-ledger envelope path was decoded: {policy:?}"));
+        }
+        // A Rust gap-ledger record carries stable path text, so it decodes.
+        let packet = serde_json::json!({
+            "seam_id": "seam:sample",
+            "source": "gap_decision_ledger",
+            "language": "rust",
+            "allowed_edit_surface": ["tests/100%25.rs"],
+            "forbidden_files": []
+        });
+        let rendered = serde_json::to_string(&packet).map_err(|error| error.to_string())?;
+        let policy = edit_cage_policy_from_packet(&rendered, "seam:sample")?;
+        if policy.selected_target.path() != "tests/100%.rs" {
+            return Err(format!(
+                "Rust gap-ledger packet path was not decoded: {policy:?}"
+            ));
+        }
+        // A test-surface path in the recommended-test form decodes too.
+        let packet = serde_json::json!({
+            "seam_id": "seam:sample",
+            "recommended_test": { "file": "tests/100%25.rs" }
+        });
+        let rendered = serde_json::to_string(&packet).map_err(|error| error.to_string())?;
+        let policy = edit_cage_policy_from_packet(&rendered, "seam:sample")?;
+        if policy.selected_target.path() != "tests/100%.rs" || policy.inline_test_module_target {
+            return Err(format!("recommended test path was not decoded: {policy:?}"));
+        }
+        Ok(())
+    }
+
     /// #5210: a production Rust file may be the selected target only as an
     /// inline-module-confined target, which the baseline capture and the
     /// after-phase region validator then enforce. It never widens to a second
@@ -6250,6 +7139,7 @@ mod tests {
             packet_sha256:
                 "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                     .to_string(),
+            line_ending_only_paths: Vec::new(),
             current: true,
             verdict: crate::edit_cage::EditCageVerdict {
                 status: crate::edit_cage::EditCageVerdictStatus::Compliant,
@@ -6597,146 +7487,156 @@ mod tests {
     #[test]
     fn focused_restore_refuses_another_finish_or_committed_evidence() -> Result<(), String> {
         let root = test_repo_root("focused-restore-custody")?;
-        let prepared = prepare_sample_attempt(&root, "seam:sample", "focused-restore")?;
-        let attempt_id = prepared.manifest.repair_attempt_id.clone();
-        let resolved = resolve_awaiting_repair_attempt(&root, Some(attempt_id.as_str()), None)?;
-        let source = "#[test]\nfn focused() {}\n";
-        std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
-        std::fs::write(root.join("tests/target.rs"), source).map_err(|error| error.to_string())?;
-        let focused = FocusedResultIdentity {
-            head: crate::agent::artifact::current_git_head(&root)?,
-            file: "tests/target.rs".to_string(),
-            worktree_digest: crate::edit_cage::inline_test_region::digest_bytes(source.as_bytes()),
-            record: "validated focused record\n".to_string(),
-        };
-        let after = finish_repair_attempt_with_workflow_backups_from(
-            &root,
-            None,
-            &attempt_id,
-            &resolved.packet_path,
-            HeadMovement::AdmitDescendantCommits,
-            &[],
-            Some(&focused),
-        )?;
-        let mut other = after.clone();
-        other
-            .focused_result
-            .as_mut()
-            .ok_or("missing focused custody")?
-            .custody
-            .push_str("-other");
-        if restore_focused_finish_from(&root, None, &attempt_id, &other).is_ok() {
-            return Err("restored a different finish".to_string());
-        }
-        let receipt = root.join("agent-receipt.json");
-        let verify = root.join("agent-verify.json");
-        let result = root.join("focused-test-result.json");
-        std::fs::write(&receipt, b"receipt").map_err(|error| error.to_string())?;
-        std::fs::write(&verify, b"verify").map_err(|error| error.to_string())?;
-        std::fs::write(&result, focused.record.as_bytes()).map_err(|error| error.to_string())?;
-        // This isolated custody unit supplies synthetic receipt bytes; seed an
-        // accepted outcome solely to exercise retention ownership independently
-        // of the real receipt producer's validation.
-        let (_, path, mut staged) = open_attempt(&root, None, &attempt_id)?;
-        staged.focused_receipt_evaluation = Some(FocusedReceiptEvaluation::Accepted {
-            receipt_sha256: sha256_bytes(b"receipt"),
-            verify_sha256: sha256_bytes(b"verify"),
-        });
-        let mut staged_bytes =
-            serde_json::to_vec_pretty(&staged).map_err(|error| error.to_string())?;
-        staged_bytes.push(b'\n');
-        replace_manifest_bytes(&path, &staged_bytes)?;
-        let sources = [
-            BeforeArtifactSource {
-                role: TERMINAL_RECEIPT_ROLE,
-                path: &receipt,
-            },
-            BeforeArtifactSource {
-                role: TERMINAL_VERIFY_ROLE,
-                path: &verify,
-            },
-            BeforeArtifactSource {
-                role: TERMINAL_FOCUSED_RUN_ROLE,
-                path: &result,
-            },
-        ];
-        let (_, first_custody) = retain_terminal_evidence_with_custody_from(
-            &root,
-            None,
-            &attempt_id,
-            &sources,
-            Some(&after),
-        )?;
-        let first_custody = first_custody.ok_or("first retention granted no custody")?;
-        let (_, reused_custody) = retain_terminal_evidence_with_custody_from(
-            &root,
-            None,
-            &attempt_id,
-            &sources,
-            Some(&after),
-        )?;
-        if reused_custody.is_some() {
-            return Err("an idempotent second retainer acquired rollback custody".to_string());
-        }
-        let before = open_attempt(&root, None, &attempt_id)?.2;
-        if restore_focused_finish_from(&root, None, &attempt_id, &after).is_ok() {
-            return Err("restored over committed terminal evidence".to_string());
-        }
-        let actual = open_attempt(&root, None, &attempt_id)?.2;
-        if actual != before {
-            return Err("restore altered the winner's manifest".to_string());
-        }
-        // Even the original writer loses rollback custody if any other
-        // manifest commit lands after its terminal retention.
-        let mut changed = actual.clone();
-        changed.after_refusal_count = changed.after_refusal_count.saturating_add(1);
-        let (_, path, _) = open_attempt(&root, None, &attempt_id)?;
-        let mut bytes = serde_json::to_vec_pretty(&changed).map_err(|error| error.to_string())?;
-        bytes.push(b'\n');
-        replace_manifest_bytes(&path, &bytes)?;
-        if restore_owned_focused_retention_from(&root, None, &attempt_id, &after, first_custody)
-            .is_ok()
-        {
-            return Err("restored a changed terminal manifest".to_string());
-        }
-        if open_attempt(&root, None, &attempt_id)?.2 != changed {
-            return Err("changed terminal evidence was overwritten".to_string());
-        }
-        // A finish retained by an older producer has no pending field. Its
-        // committed focused artifact remains idempotent, but different bytes
-        // must not be substituted on that legacy route either.
-        let mut legacy = changed;
-        legacy.focused_receipt_evaluation = None;
-        legacy
-            .after
-            .as_mut()
-            .ok_or("missing finish")?
-            .focused_result = None;
-        let (_, path, _) = open_attempt(&root, None, &attempt_id)?;
-        let mut bytes = serde_json::to_vec_pretty(&legacy).map_err(|error| error.to_string())?;
-        bytes.push(b'\n');
-        replace_manifest_bytes(&path, &bytes)?;
-        let sources = [
-            BeforeArtifactSource {
-                role: TERMINAL_RECEIPT_ROLE,
-                path: &receipt,
-            },
-            BeforeArtifactSource {
-                role: TERMINAL_VERIFY_ROLE,
-                path: &verify,
-            },
-            BeforeArtifactSource {
-                role: TERMINAL_FOCUSED_RUN_ROLE,
-                path: &result,
-            },
-        ];
-        retain_terminal_evidence_from(&root, None, &attempt_id, &sources)?;
-        std::fs::write(&result, "foreign bytes\n").map_err(|error| error.to_string())?;
-        if retain_terminal_evidence_from(&root, None, &attempt_id, &sources).is_ok() {
-            return Err("legacy re-retention accepted different focused bytes".to_string());
-        }
-        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        Ok(())
+        let outcome = (|| -> Result<(), String> {
+            let prepared = prepare_sample_attempt(&root, "seam:sample", "focused-restore")?;
+            let attempt_id = prepared.manifest.repair_attempt_id.clone();
+            let resolved = resolve_awaiting_repair_attempt(&root, Some(attempt_id.as_str()), None)?;
+            let source = "#[test]\nfn focused() {}\n";
+            std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+            std::fs::write(root.join("tests/target.rs"), source)
+                .map_err(|error| error.to_string())?;
+            let focused = FocusedResultIdentity {
+                head: crate::agent::artifact::current_git_head(&root)?,
+                file: "tests/target.rs".to_string(),
+                worktree_digest: crate::edit_cage::inline_test_region::digest_bytes(
+                    source.as_bytes(),
+                ),
+                record: "validated focused record\n".to_string(),
+            };
+            let after = finish_repair_attempt_with_workflow_backups_from(
+                &root,
+                None,
+                &attempt_id,
+                &resolved.packet_path,
+                HeadMovement::AdmitDescendantCommits,
+                &[],
+                Some(&focused),
+            )?;
+            let mut other = after.clone();
+            other
+                .focused_result
+                .as_mut()
+                .ok_or("missing focused custody")?
+                .custody
+                .push_str("-other");
+            if restore_focused_finish_from(&root, None, &attempt_id, &other).is_ok() {
+                return Err("restored a different finish".to_string());
+            }
+            let receipt = root.join("agent-receipt.json");
+            let verify = root.join("agent-verify.json");
+            let result = root.join("focused-test-result.json");
+            std::fs::write(&receipt, b"receipt").map_err(|error| error.to_string())?;
+            std::fs::write(&verify, b"verify").map_err(|error| error.to_string())?;
+            std::fs::write(&result, focused.record.as_bytes())
+                .map_err(|error| error.to_string())?;
+            // This isolated custody unit supplies synthetic receipt bytes; seed an
+            // accepted outcome solely to exercise retention ownership independently
+            // of the real receipt producer's validation.
+            let (_, path, mut staged) = open_attempt(&root, None, &attempt_id)?;
+            staged.focused_receipt_evaluation = Some(FocusedReceiptEvaluation::Accepted {
+                receipt_sha256: sha256_bytes(b"receipt"),
+                verify_sha256: sha256_bytes(b"verify"),
+            });
+            let mut staged_bytes =
+                serde_json::to_vec_pretty(&staged).map_err(|error| error.to_string())?;
+            staged_bytes.push(b'\n');
+            replace_manifest_bytes(&path, &staged_bytes)?;
+            let sources = [
+                BeforeArtifactSource {
+                    role: TERMINAL_RECEIPT_ROLE,
+                    path: &receipt,
+                },
+                BeforeArtifactSource {
+                    role: TERMINAL_VERIFY_ROLE,
+                    path: &verify,
+                },
+                BeforeArtifactSource {
+                    role: TERMINAL_FOCUSED_RUN_ROLE,
+                    path: &result,
+                },
+            ];
+            let (_, first_custody) = retain_terminal_evidence_with_custody_from(
+                &root,
+                None,
+                &attempt_id,
+                &sources,
+                Some(&after),
+            )?;
+            let first_custody = first_custody.ok_or("first retention granted no custody")?;
+            let (_, reused_custody) = retain_terminal_evidence_with_custody_from(
+                &root,
+                None,
+                &attempt_id,
+                &sources,
+                Some(&after),
+            )?;
+            if reused_custody.is_some() {
+                return Err("an idempotent second retainer acquired rollback custody".to_string());
+            }
+            let before = open_attempt(&root, None, &attempt_id)?.2;
+            if restore_focused_finish_from(&root, None, &attempt_id, &after).is_ok() {
+                return Err("restored over committed terminal evidence".to_string());
+            }
+            let actual = open_attempt(&root, None, &attempt_id)?.2;
+            if actual != before {
+                return Err("restore altered the winner's manifest".to_string());
+            }
+            // Even the original writer loses rollback custody if any other
+            // manifest commit lands after its terminal retention.
+            let mut changed = actual.clone();
+            changed.after_refusal_count = changed.after_refusal_count.saturating_add(1);
+            let (_, path, _) = open_attempt(&root, None, &attempt_id)?;
+            let mut bytes =
+                serde_json::to_vec_pretty(&changed).map_err(|error| error.to_string())?;
+            bytes.push(b'\n');
+            replace_manifest_bytes(&path, &bytes)?;
+            if restore_owned_focused_retention_from(&root, None, &attempt_id, &after, first_custody)
+                .is_ok()
+            {
+                return Err("restored a changed terminal manifest".to_string());
+            }
+            if open_attempt(&root, None, &attempt_id)?.2 != changed {
+                return Err("changed terminal evidence was overwritten".to_string());
+            }
+            // A finish retained by an older producer has no pending field. Its
+            // committed focused artifact remains idempotent, but different bytes
+            // must not be substituted on that legacy route either.
+            let mut legacy = changed;
+            legacy.focused_receipt_evaluation = None;
+            legacy
+                .after
+                .as_mut()
+                .ok_or("missing finish")?
+                .focused_result = None;
+            let (_, path, _) = open_attempt(&root, None, &attempt_id)?;
+            let mut bytes =
+                serde_json::to_vec_pretty(&legacy).map_err(|error| error.to_string())?;
+            bytes.push(b'\n');
+            replace_manifest_bytes(&path, &bytes)?;
+            let sources = [
+                BeforeArtifactSource {
+                    role: TERMINAL_RECEIPT_ROLE,
+                    path: &receipt,
+                },
+                BeforeArtifactSource {
+                    role: TERMINAL_VERIFY_ROLE,
+                    path: &verify,
+                },
+                BeforeArtifactSource {
+                    role: TERMINAL_FOCUSED_RUN_ROLE,
+                    path: &result,
+                },
+            ];
+            retain_terminal_evidence_from(&root, None, &attempt_id, &sources)?;
+            std::fs::write(&result, "foreign bytes\n").map_err(|error| error.to_string())?;
+            if retain_terminal_evidence_from(&root, None, &attempt_id, &sources).is_ok() {
+                return Err("legacy re-retention accepted different focused bytes".to_string());
+            }
+            Ok(())
+        })();
+        let removed = std::fs::remove_dir_all(&root).map_err(|error| error.to_string());
+        outcome?;
+        removed
     }
 
     #[test]
@@ -7224,10 +8124,51 @@ mod tests {
             if dirty_path_cannot_be_repair_target(&root, "src/inline.rs") {
                 return Err("preflight must not name src/inline.rs".to_string());
             }
+            // Multiline `#[cfg(test)]` must defer the same way (#11808).
+            std::fs::write(
+                root.join("src/multiline_inline.rs"),
+                "#[cfg(\n    test\n)]\nmod t {}\n",
+            )
+            .map_err(|e| e.to_string())?;
+            if dirty_path_cannot_be_repair_target(&root, "src/multiline_inline.rs") {
+                return Err("preflight must not name src/multiline_inline.rs".to_string());
+            }
             Ok(())
         })();
         let _ = std::fs::remove_dir_all(&root);
         result
+    }
+
+    #[test]
+    fn file_content_plain_test_gate_recognises_multiline_cfg_test() {
+        assert!(file_content_contains_plain_test_gate(
+            "#[cfg(test)]\nmod t {}\n"
+        ));
+        assert!(file_content_contains_plain_test_gate(
+            "#[cfg(\n    test\n)]\nmod t {}\n"
+        ));
+        assert!(!file_content_contains_plain_test_gate(
+            "#[cfg(\n    feature = \"slow\"\n)]\nmod t {}\n"
+        ));
+    }
+
+    #[test]
+    fn multiline_gate_ignores_brackets_in_comments_and_literals() {
+        for source in [
+            "#[cfg(/* ] */\n test)]\nmod tests {}",
+            "#[cfg(/* [ /* ] */ ] */\n test)]\nmod tests {}",
+            "#[doc = r#\"[ ]\"#]\n#[cfg(\n test)]\nmod tests {}",
+            "é\n#[cfg(// ]\n test)]\nmod tests {}",
+        ] {
+            assert!(file_content_contains_plain_test_gate(source), "{source}");
+        }
+        assert!(!file_content_contains_plain_test_gate(
+            "#[cfg(\nfeature = \"slow]\"\n)]"
+        ));
+        assert!(file_content_contains_plain_test_gate("#[cfg(\n test"));
+        assert!(file_content_contains_plain_test_gate(
+            "const X: &str = \"#[\";\n#[cfg(\n test)]\nmod tests {}\nconst Y: &str = \"]\";"
+        ));
     }
 
     /// #11458: TypeScript adapter test conventions (`*.spec.*`, `test-*`,
@@ -7346,7 +8287,8 @@ mod tests {
                 .map_err(|error| format!("write test: {error}"))?;
             run_git(&root, &["add", "tests/target.rs"])?;
             run_git(&root, &["commit", "--no-gpg-sign", "-qm", "focused test"])?;
-            validate_trusted_head_surface(&root, &policy, &[], &prepared_head)?;
+            validate_trusted_head_surface(&root, &policy, &[], &prepared_head)
+                .map_err(|error| error.message())?;
 
             std::fs::write(root.join("src.rs"), "pub fn moved() {}\n")
                 .map_err(|error| format!("write production file: {error}"))?;
@@ -7358,7 +8300,9 @@ mod tests {
                 return Err("the production change must be committed".to_string());
             }
             match validate_trusted_head_surface(&root, &policy, &[], &prepared_head) {
-                Err(error) if error.contains("outside trusted edit surface: src.rs") => Ok(()),
+                Err(ReceiptBindingError::TrustedSurfaceUntrusted { path }) if path == "src.rs" => {
+                    Ok(())
+                }
                 other => Err(format!(
                     "a committed production change must block the receipt: {other:?}"
                 )),
@@ -7430,6 +8374,110 @@ mod tests {
         result
     }
 
+    /// Builds a repository whose `--root` is the `crate/` subdirectory, with a
+    /// committed production file at both `crate/src/plain.rs` and the
+    /// repository-level `src/plain.rs`, then dirties both and one operational
+    /// file under `crate/target/ripr`.
+    fn subdir_root_fixture(name: &str) -> Result<(PathBuf, PathBuf), String> {
+        let top = test_repo_root(name)?;
+        let sub = top.join("crate");
+        for file in [
+            "crate/src/plain.rs",
+            "src/plain.rs",
+            "crate/target/ripr/workflow/snap.json",
+        ] {
+            let path = top.join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, "pub fn f() {}\n").map_err(|e| e.to_string())?;
+        }
+        run_git(&top, &["add", "-A"])?;
+        run_git(&top, &["commit", "--no-gpg-sign", "-qm", "subdir"])?;
+        for file in [
+            "crate/src/plain.rs",
+            "src/plain.rs",
+            "crate/target/ripr/workflow/snap.json",
+        ] {
+            std::fs::write(top.join(file), "pub fn g() {}\n").map_err(|e| e.to_string())?;
+        }
+        Ok((top, sub))
+    }
+
+    /// #13947: under a subdirectory `--root`, tracked dirty paths are spelled
+    /// relative to the root. The tracked operational file is exempted (positive),
+    /// the root's own production file is named root-relative, and the
+    /// repository-level namesake is named outside the root rather than
+    /// collapsing onto the same spelling (discriminating negative).
+    #[test]
+    fn dirty_premise_preflight_matches_root_relative_rules_under_a_subdirectory_root()
+    -> Result<(), String> {
+        let (top, sub) = subdir_root_fixture("dirty-preflight-subdir")?;
+        let result = (|| -> Result<(), String> {
+            let head = crate::agent::artifact::current_git_head(&sub)?;
+            let violations = conservative_dirty_premise_violations(&sub, &head, None, None)?;
+            if violations != vec!["src/plain.rs".to_string(), "../src/plain.rs".to_string()] {
+                return Err(format!(
+                    "expected the namesake outside the root and the root's file root-relative, never the operational file: {violations:?}"
+                ));
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&top);
+        result
+    }
+
+    /// #13947: a user's `diff.relative=true` must not change which dirty paths
+    /// the preflight names or how they are spelled under a subdirectory root.
+    #[test]
+    fn dirty_premise_preflight_ignores_a_diff_relative_setting_under_a_subdirectory_root()
+    -> Result<(), String> {
+        let (top, sub) = subdir_root_fixture("dirty-preflight-diff-relative")?;
+        let result = (|| -> Result<(), String> {
+            run_git(&top, &["config", "diff.relative", "true"])?;
+            let head = crate::agent::artifact::current_git_head(&sub)?;
+            let violations = conservative_dirty_premise_violations(&sub, &head, None, None)?;
+            if violations != vec!["src/plain.rs".to_string(), "../src/plain.rs".to_string()] {
+                return Err(format!(
+                    "diff.relative must not change the inventory: {violations:?}"
+                ));
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&top);
+        result
+    }
+
+    /// #13947: the exact check admits the confined target only for the root's
+    /// own file. The repository-level namesake `src/plain.rs` is refused even
+    /// though the packet allows the root-relative `src/plain.rs`.
+    #[test]
+    fn trusted_surface_does_not_admit_a_repository_level_namesake_under_a_subdirectory_root()
+    -> Result<(), String> {
+        let (top, sub) = subdir_root_fixture("trusted-surface-subdir")?;
+        let result = (|| -> Result<(), String> {
+            let packet = serde_json::json!({
+                "seam_id": "seam:sample",
+                "allowed_edit_surface": ["src/plain.rs"],
+                "forbidden_files": []
+            });
+            let policy = edit_cage_policy_from_packet(
+                &serde_json::to_string(&packet).map_err(|error| error.to_string())?,
+                "seam:sample",
+            )?;
+            let head = crate::agent::artifact::current_git_head(&sub)?;
+            let violations = trusted_head_surface_violations(&sub, &policy, &[], &head)?;
+            if violations != vec!["../src/plain.rs".to_string()] {
+                return Err(format!(
+                    "only the repository-level namesake may violate: {violations:?}"
+                ));
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&top);
+        result
+    }
+
     /// The terminal receipt-refusal authority records the narration beside a
     /// committed after verdict (#5262 review): the late trusted-surface
     /// refusal fires only after `finish_repair_attempt`, so the resumable
@@ -7477,6 +8525,7 @@ mod tests {
             }
             // The terminal authority refuses an attempt that never finished:
             // its observation belongs to the resumable authority.
+            run_git(&root, &["checkout", "--", "tests/target.rs"])?;
             let awaiting = prepare_sample_attempt(&root, "seam:sample", "b")?;
             match record_repair_attempt_terminal_receipt_refusal_from(
                 &root,
@@ -7528,6 +8577,7 @@ mod tests {
 
             // The terminal authority refuses an attempt that never finished:
             // its observation belongs to the resumable authority.
+            run_git(&root, &["checkout", "--", "tests/target.rs"])?;
             let awaiting = prepare_sample_attempt(&root, "seam:sample", "b")?;
             match record_repair_attempt_terminal_after_refusal_from(
                 &root,
@@ -8461,14 +9511,17 @@ mod tests {
             let packet = root.join(&find_manifest_artifact(&finished, "agent_packet")?.path);
             let attempt = finished.repair_attempt_id.as_str();
             match receipt_binding_from(&root, None, "seam:sample", &packet, Some(attempt)) {
-                Err(error) if error.contains("no post-change path identity binding") => {}
+                Err(error)
+                    if error
+                        .message()
+                        .contains("no post-change path identity binding") => {}
                 other => return Err(format!("legacy receipt must be unavailable: {other:?}")),
             }
             std::fs::write(&prepared.manifest_path, manifest_bytes)
                 .map_err(|error| error.to_string())?;
 
             // The selected path already appears in the finished delta. A
-            // second edit keeps its kind (Added) but changes its identity.
+            // second edit keeps its kind (Modified) but changes its identity.
             let selected = root.join("tests/target.rs");
             let original = std::fs::read(&selected).map_err(|error| error.to_string())?;
             std::fs::write(&selected, b"#[test]\nfn focused() { assert!(false); }\n")
@@ -8478,7 +9531,7 @@ mod tests {
                 return Err("second edit to bound selected path remained current".to_string());
             }
             match receipt_binding_from(&root, None, "seam:sample", &packet, Some(attempt)) {
-                Err(error) if error.contains("tampered or stale") => {}
+                Err(error) if error.message().contains("tampered or stale") => {}
                 other => return Err(format!("receipt must refuse changed test bytes: {other:?}")),
             }
             std::fs::write(&selected, original).map_err(|error| error.to_string())?;
@@ -8541,7 +9594,7 @@ mod tests {
             // The authority path refuses the same state, and issues the
             // receipt before the drift.
             match receipt_binding_from(&root, None, "seam:sample", &packet, Some(attempt)) {
-                Err(error) if error.contains("tampered or stale") => {}
+                Err(error) if error.message().contains("tampered or stale") => {}
                 other => return Err(format!("receipt must refuse drift: {other:?}")),
             }
             std::fs::remove_file(&production)
@@ -8552,7 +9605,8 @@ mod tests {
                     "reverting the drift must restore current: {restored:?}"
                 ));
             }
-            receipt_binding_from(&root, None, "seam:sample", &packet, Some(attempt))?;
+            receipt_binding_from(&root, None, "seam:sample", &packet, Some(attempt))
+                .map_err(|error| error.message())?;
             Ok(())
         })();
         let _ = std::fs::remove_dir_all(&root);
@@ -8563,20 +9617,38 @@ mod tests {
     fn ignored_selected_test_uses_content_identity_for_currentness() -> Result<(), String> {
         let root = test_repo_root("ignored-bound-test")?;
         let result = (|| -> Result<(), String> {
-            std::fs::write(root.join(".gitignore"), "tests/target.rs\n")
+            std::fs::write(root.join(".gitignore"), "tests/target.py\n")
                 .map_err(|error| error.to_string())?;
             run_git(&root, &["add", ".gitignore"])?;
             run_git(&root, &["commit", "-q", "-m", "ignore selected test"])?;
-            let prepared = prepare_sample_attempt(&root, "seam:sample", "ignored")?;
-            let finished = finish_sample_attempt(&root, &prepared)?;
+            // Rust external targets must already be committed; an ignored
+            // Python test retains the path-only content-identity control.
+            let prepared = prepare_sample_attempt_for_target(
+                &root,
+                "seam:sample",
+                "ignored",
+                "tests/target.py",
+            )?;
+            std::fs::write(root.join("tests/target.py"), "def test_focused(): pass\n")
+                .map_err(|error| error.to_string())?;
+            let packet =
+                root.join(&find_manifest_artifact(&prepared.manifest, "agent_packet")?.path);
+            finish_repair_attempt(
+                &root,
+                &prepared.manifest.repair_attempt_id,
+                &packet,
+                HeadMovement::AdmitDescendantCommits,
+            )?;
+            let finished =
+                load_repair_attempt_manifest(&root, &prepared.manifest.repair_attempt_id)?;
             let head = crate::agent::artifact::current_git_head(&root)?;
             if repair_attempt_head_reading(&root, &finished, Some(&head)).head_current != Some(true)
             {
                 return Err("ignored selected test was not initially current".to_string());
             }
-            let selected = root.join("tests/target.rs");
+            let selected = root.join("tests/target.py");
             let original = std::fs::read(&selected).map_err(|error| error.to_string())?;
-            std::fs::write(&selected, b"#[test]\nfn changed() {}\n")
+            std::fs::write(&selected, b"def test_changed(): pass\n")
                 .map_err(|error| error.to_string())?;
             if repair_attempt_head_reading(&root, &finished, Some(&head)).head_current == Some(true)
             {
@@ -8654,6 +9726,15 @@ mod tests {
         seam_id: &str,
         label: &str,
     ) -> Result<BeginRepairAttemptResult, String> {
+        prepare_sample_attempt_for_target(root, seam_id, label, "tests/target.rs")
+    }
+
+    fn prepare_sample_attempt_for_target(
+        root: &Path,
+        seam_id: &str,
+        label: &str,
+        target: &str,
+    ) -> Result<BeginRepairAttemptResult, String> {
         let workflow = root.join("target/ripr/workflow");
         std::fs::create_dir_all(&workflow)
             .map_err(|error| format!("create {} failed: {error}", workflow.display()))?;
@@ -8677,7 +9758,7 @@ mod tests {
             .map_err(|error| format!("write {} failed: {error}", before.display()))?;
         let packet_value = serde_json::json!({
             "seam_id": seam_id,
-            "allowed_edit_surface": ["tests/target.rs"],
+            "allowed_edit_surface": [target],
             "forbidden_files": []
         });
         let packet_text = serde_json::to_string_pretty(&packet_value)
@@ -8721,6 +9802,13 @@ mod tests {
         let readme = root.join("README.md");
         std::fs::write(&readme, "# test\n")
             .map_err(|error| format!("write {} failed: {error}", readme.display()))?;
+        // The external Rust cage requires a committed selected target at
+        // before-time. An empty Rust file is a clean insertion surface for
+        // the lifecycle fixtures that add focused() after preparing an attempt.
+        std::fs::create_dir_all(root.join("tests"))
+            .map_err(|error| format!("create tests dir failed: {error}"))?;
+        std::fs::write(root.join("tests/target.rs"), "")
+            .map_err(|error| format!("write baseline target failed: {error}"))?;
         run_git(&root, &["add", "."])?;
         run_git(&root, &["commit", "--no-gpg-sign", "-m", "initial"])?;
         Ok(root)
@@ -10589,6 +11677,7 @@ mod tests {
             receipt_projection_predecessor: None,
             focused_result: None,
             packet_sha256: String::new(),
+            line_ending_only_paths: Vec::new(),
             current,
             verdict: crate::edit_cage::EditCageVerdict {
                 status,

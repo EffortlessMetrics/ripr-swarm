@@ -181,6 +181,7 @@ mod tests {
             id: "probe:pkg_mod_py:7:predicate".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:pkg_mod_py:7:predicate".to_string()),
                 location: SourceLocation::new("pkg/mod.py", 7, 1),
                 owner: None,
@@ -220,6 +221,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -241,9 +243,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         }
     }

@@ -12,6 +12,9 @@ use crate::domain::{
 const SCRIPT_OBSERVATION_UNCONFIRMED: &str =
     "the preview adapter could not confirm that this assertion observes the changed behavior";
 
+/// Why a weak row whose assertion compares a value with its own copy misses.
+const SELF_COMPARISON_NOT_ESTABLISHED: &str = "compares a value with its own copy; static analysis did not establish that this discriminates the changed behavior";
+
 /// Strength-only row pick kept for non-script callers and legacy tests.
 ///
 /// TypeScript/JavaScript preview surfaces must use
@@ -35,7 +38,9 @@ pub(crate) fn headline_related_test_for_finding(finding: &Finding) -> Option<&Re
     ) {
         return typescript_script_preview_related_test(finding);
     }
-    finding.related_tests.first()
+    // #14027: a Python finding prefers a same-strength row in a test file the
+    // diff changed over a later-sorting untouched file; otherwise first row.
+    crate::domain::python_headline_related_test(finding)
 }
 
 /// Legacy entry point for table tests that only hold related-test rows.
@@ -87,13 +92,32 @@ pub(crate) fn related_test_miss_reason(test: &RelatedTest, family: &ProbeFamily)
             "assertion not credited: ripr could not establish that this assertion counts here"
                 .to_string()
         }
-        RelatedTestMiss::AssertionInert => {
-            "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
-                .to_string()
-        }
+        // #15337: the Rust producer names the construct the assertion sits
+        // in when every refusal of the row agrees on it.
+        RelatedTestMiss::AssertionInert => match &test.miss_support {
+            Some(support) => format!(
+                "assertion inert: this test's assertion is inside {}",
+                one_line(&support.value)
+            ),
+            None => "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+                .to_string(),
+        },
         RelatedTestMiss::AssertionAdmissionUnproven => {
             "assertion admission unproven: ripr could not establish that this assertion counts here"
                 .to_string()
+        }
+        // #13037 review: an equality between a value and its own copy is
+        // capped by the analyzer because ripr did not establish that it
+        // discriminates, not because the assertion was shown to be too
+        // weak. A NaN payload can make it fail (#16227), so say only what
+        // static analysis did not establish. Wording only: the grade stands.
+        RelatedTestMiss::WeakAssertion
+            if test
+                .oracle
+                .as_deref()
+                .is_some_and(crate::analysis::compares_value_with_its_own_copy) =>
+        {
+            SELF_COMPARISON_NOT_ESTABLISHED.to_string()
         }
         RelatedTestMiss::WeakAssertion => {
             "assertion too weak to tell the old behavior from the new".to_string()
@@ -374,6 +398,7 @@ mod tests {
 
         fn stage(state: StageState) -> StageEvidence {
             StageEvidence {
+                static_limit_kind: None,
                 state,
                 confidence: Confidence::Low,
                 summary: String::new(),
@@ -387,6 +412,7 @@ mod tests {
                 id: "probe:src/a.ts:typescript_preview:deadbeef".to_string(),
                 canonical_gap: None,
                 probe: Probe {
+                    before_condition: None,
                     id: ProbeId("probe:src/a.ts:typescript_preview:deadbeef".to_string()),
                     family,
                     delta: DeltaKind::Control,
@@ -421,6 +447,7 @@ mod tests {
                 flow_sinks: Vec::new(),
                 owner_kind: None,
                 source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+                base_line: None,
                 static_limit_kind: None,
                 changed_sink: None,
                 observed_sink: None,
@@ -504,6 +531,7 @@ mod tests {
 
         fn stage(state: StageState) -> StageEvidence {
             StageEvidence {
+                static_limit_kind: None,
                 state,
                 confidence: Confidence::Low,
                 summary: String::new(),
@@ -525,6 +553,7 @@ mod tests {
             id: "probe:src/discount.ts:typescript_preview:2396aec1".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId(
                     "probe:src/discount.ts:typescript_preview:2396aec1".to_string(),
                 ),
@@ -575,6 +604,7 @@ mod tests {
             flow_sinks: Vec::new(),
             owner_kind: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
             static_limit_kind: None,
             changed_sink: None,
             observed_sink: None,
@@ -648,6 +678,156 @@ mod tests {
         }
     }
 
+    fn python_finding(rows: Vec<RelatedTest>, evidence: Vec<String>) -> Finding {
+        // The shared sample is a Perl finding; only the fields the Python
+        // headline reads are replaced.
+        let mut finding = sample_finding();
+        finding.language = Some(LanguageId::Python);
+        finding.related_tests = rows;
+        finding.evidence = evidence;
+        finding
+    }
+
+    fn python_row(file: &str, name: &str, line: usize) -> RelatedTest {
+        let mut row = test_with(None, None);
+        row.file = PathBuf::from(file);
+        row.name = name.to_string();
+        row.line = line;
+        row
+    }
+
+    fn changed_stamp(file: &str, line: usize) -> String {
+        format!(
+            "{}{file}:{line}",
+            crate::domain::RELATED_TEST_CHANGED_IN_DIFF_PREFIX
+        )
+    }
+
+    /// #14027: a same-strength row in a test file the diff changed leads the
+    /// Python headline over an untouched first row.
+    #[test]
+    fn python_headline_prefers_a_row_in_a_changed_test_file() {
+        let rows = vec![
+            python_row("tests/test_i18n.py", "test_naturaldelta", 135),
+            python_row("tests/test_time.py", "test_naturaldelta", 140),
+        ];
+        let finding = python_finding(rows, vec![changed_stamp("tests/test_time.py", 140)]);
+        let pick = headline_related_test_for_finding(&finding);
+        assert_eq!(
+            pick.map(|t| t.file.display().to_string()),
+            Some("tests/test_time.py".to_string())
+        );
+        assert_eq!(pick.map(|t| t.line), Some(140));
+    }
+
+    /// #14027 negative: no changed row (or a stamp that names no row) keeps
+    /// the first row.
+    #[test]
+    fn python_headline_keeps_the_first_row_without_a_changed_row() {
+        let rows = vec![
+            python_row("tests/test_i18n.py", "test_naturaldelta", 135),
+            python_row("tests/test_time.py", "test_naturaldelta", 140),
+        ];
+        let plain = python_finding(rows.clone(), Vec::new());
+        assert_eq!(
+            headline_related_test_for_finding(&plain).map(|t| t.line),
+            Some(135)
+        );
+        let stale = python_finding(rows, vec![changed_stamp("tests/test_time.py", 999)]);
+        assert_eq!(
+            headline_related_test_for_finding(&stale).map(|t| t.line),
+            Some(135)
+        );
+    }
+
+    /// #14027 tie: several changed rows resolve to the first of them in row
+    /// order, and a changed row of another strength never displaces the first
+    /// row's tier.
+    #[test]
+    fn python_headline_ties_and_strength_tiers_stay_deterministic() {
+        let rows = vec![
+            python_row("tests/test_a.py", "a", 1),
+            python_row("tests/test_b.py", "b", 2),
+            python_row("tests/test_c.py", "c", 3),
+        ];
+        let both = vec![
+            changed_stamp("tests/test_c.py", 3),
+            changed_stamp("tests/test_b.py", 2),
+        ];
+        let finding = python_finding(rows.clone(), both);
+        assert_eq!(
+            headline_related_test_for_finding(&finding).map(|t| t.name.as_str()),
+            Some("b")
+        );
+        let mut weaker = rows;
+        weaker[1].oracle_strength = OracleStrength::Weak;
+        let finding = python_finding(weaker, vec![changed_stamp("tests/test_b.py", 2)]);
+        assert_eq!(
+            headline_related_test_for_finding(&finding).map(|t| t.name.as_str()),
+            Some("a")
+        );
+    }
+
+    /// #14483: the headline anchor is the first row of the best observation
+    /// tier. A listed-first row that cannot observe the change gives way to
+    /// one that can, a `no_call_path` row ranks below both, and a Python
+    /// changed-file stamp never pulls the headline back to a row of a worse
+    /// tier.
+    #[test]
+    fn headline_anchors_on_the_first_row_that_can_observe_the_change() {
+        let mut rows = vec![
+            python_row("tests/test_a.py", "a", 1),
+            python_row("tests/test_b.py", "b", 2),
+            python_row("tests/test_c.py", "c", 3),
+        ];
+        rows[0].miss = Some(RelatedTestMiss::NoCallPath);
+        rows[1].miss = Some(RelatedTestMiss::AssertionNotObserving);
+        let mut rust = python_finding(rows.clone(), Vec::new());
+        rust.language = Some(LanguageId::Rust);
+        assert_eq!(
+            headline_related_test_for_finding(&rust).map(|t| t.name.as_str()),
+            Some("c")
+        );
+        // The tier reads only the recorded miss, never the relation: a row
+        // linked by file location may still reach the owner through a helper.
+        // `no_assertion` ranks with the observing rows (a reaching test is
+        // where the missing assertion goes), ahead of `assertion_not_observing`.
+        let mut located = rust.clone();
+        located.related_tests[1].relation_reason = Some(RelationReason::SameTestFile);
+        located.related_tests[1].miss = Some(RelatedTestMiss::NoAssertion);
+        located.related_tests[2].miss = Some(RelatedTestMiss::AssertionNotObserving);
+        assert_eq!(
+            headline_related_test_for_finding(&located).map(|t| t.name.as_str()),
+            Some("b")
+        );
+        // An unknown-edge miss ranks with the observing rows too.
+        let mut unknown = rust.clone();
+        unknown.related_tests[2].miss = Some(RelatedTestMiss::ObservationUnconfirmed);
+        assert_eq!(
+            headline_related_test_for_finding(&unknown).map(|t| t.name.as_str()),
+            Some("c")
+        );
+        rust.related_tests.truncate(2);
+        assert_eq!(
+            headline_related_test_for_finding(&rust).map(|t| t.name.as_str()),
+            Some("b")
+        );
+        let stamped = python_finding(rows.clone(), vec![changed_stamp("tests/test_b.py", 2)]);
+        assert_eq!(
+            headline_related_test_for_finding(&stamped).map(|t| t.name.as_str()),
+            Some("c")
+        );
+        // Control: with no recorded miss the listed-first row leads again.
+        for row in &mut rows {
+            row.miss = None;
+        }
+        rust.related_tests = rows;
+        assert_eq!(
+            headline_related_test_for_finding(&rust).map(|t| t.name.as_str()),
+            Some("a")
+        );
+    }
+
     fn support(value: &str) -> RelatedTestMissSupport {
         RelatedTestMissSupport {
             value: value.to_string(),
@@ -669,6 +849,55 @@ mod tests {
 
     fn reason(test: &RelatedTest, family: &ProbeFamily) -> Option<String> {
         related_test_miss_reason(test, family)
+    }
+
+    // #13037 review: a weak row whose assertion compares a value with its
+    // own copy says what static analysis did not establish, not that the
+    // assertion is too weak; another weak row keeps the generic sentence.
+    #[test]
+    fn self_comparison_weak_row_says_not_established() {
+        let mut copy = test_with(Some(RelatedTestMiss::WeakAssertion), None);
+        copy.oracle = Some("assert_eq!(b.0, b.0.clone());".to_string());
+        let text = reason(&copy, &ProbeFamily::CallDeletion).unwrap_or_default();
+        assert_eq!(text, SELF_COMPARISON_NOT_ESTABLISHED);
+        assert!(!text.contains("too weak"), "{text}");
+
+        let mut is_ok = test_with(Some(RelatedTestMiss::WeakAssertion), None);
+        is_ok.oracle = Some("assert!(add(&mut v, 1).is_ok());".to_string());
+        assert_eq!(
+            reason(&is_ok, &ProbeFamily::CallDeletion).as_deref(),
+            Some("assertion too weak to tell the old behavior from the new")
+        );
+    }
+
+    #[test]
+    fn an_inert_row_names_its_construct_only_from_its_own_support() {
+        let family = ProbeFamily::ReturnValue;
+        assert_eq!(
+            reason(
+                &row_named(
+                    "loops",
+                    RelatedTestMiss::AssertionInert,
+                    Some(support("a `for` loop, which may run zero times")),
+                ),
+                &family,
+            )
+            .as_deref(),
+            Some(
+                "assertion inert: this test's assertion is inside a `for` loop, which may run zero times"
+            )
+        );
+        // Without row-owned support the generic sentence stays.
+        assert_eq!(
+            reason(
+                &row_named("loops", RelatedTestMiss::AssertionInert, None),
+                &family
+            )
+            .as_deref(),
+            Some(
+                "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+            )
+        );
     }
 
     #[test]
@@ -1109,6 +1338,8 @@ mod tests {
                 analysis_outcome: None,
                 partial_scope: None,
                 unlinked_python_tests: None,
+                file_fact_cache: None,
+                owner_opt_outs: Vec::new(),
                 analyzed_revisions: None,
             }
         }
@@ -1363,6 +1594,8 @@ mod tests {
                 analysis_outcome: None,
                 partial_scope: None,
                 unlinked_python_tests: None,
+                file_fact_cache: None,
+                owner_opt_outs: Vec::new(),
                 analyzed_revisions: None,
             }
         }

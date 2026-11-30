@@ -111,6 +111,23 @@ fn state(pid: u32) -> Result<State, String> {
     }
 }
 
+/// Descendants are terminated by the group signal but exit asynchronously, so a
+/// single probe straight after cleanup can still read the dying process as
+/// Live. Poll until it leaves Live; a genuinely leaked descendant stays Live
+/// through the whole deadline and is still reported.
+const SETTLE: Duration = Duration::from_secs(5);
+
+fn settled_state(pid: u32) -> Result<State, String> {
+    let start = Instant::now();
+    loop {
+        let actual = state(pid)?;
+        if actual != State::Live || start.elapsed() >= SETTLE {
+            return Ok(actual);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn marker(root: &Path, role: &str) -> Option<u32> {
     std::fs::read_to_string(root.join(format!("{role}.pid")))
         .ok()?
@@ -137,7 +154,7 @@ fn observe(root: &Path, roles: &[&str]) -> Result<Vec<u32>, String> {
             }
             return Ok(pids);
         }
-        if start.elapsed() >= Duration::from_secs(5) {
+        if start.elapsed() >= SETTLE {
             return Err("fixture readiness deadline exceeded".into());
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -225,7 +242,12 @@ fn timeout_control(
             ));
         }
         for (index, pid) in pids.iter().enumerate() {
-            let actual = state(*pid)?;
+            let actual = if index == 0 {
+                // The primary is waited by cleanup itself: it must be Absent now.
+                state(*pid)?
+            } else {
+                settled_state(*pid)?
+            };
             if actual == State::Live || (index == 0 && actual != State::Absent) {
                 return Err(format!(
                     "owned PID {pid} persisted after cleanup: {actual:?}"
@@ -305,5 +327,350 @@ fn missing_command_names_spawn_boundary_without_environment() -> Result<(), Stri
             "spawn setup invoked cleanup observer or exposed environment: {error}"
         ));
     }
+    Ok(())
+}
+
+fn guide_file(root: &Path, relative: &str, contents: &str) -> Result<PathBuf, String> {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().ok_or("guide fixture file has no parent")?)
+        .map_err(|error| error.to_string())?;
+    std::fs::write(&path, contents).map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+fn prepared_guide_path(root: &Path) -> PathBuf {
+    root.join("target/guide-candidate/debug")
+        .join(format!("ripr{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[test]
+fn guide_routes_preserve_cargo_arguments_and_validate_each_consumer() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("guide-candidate-routes")?;
+    let prepared = prepared_guide_path(&scratch.0);
+    guide_file(
+        &scratch.0,
+        &format!(
+            "target/guide-candidate/debug/ripr{}",
+            std::env::consts::EXE_SUFFIX
+        ),
+        "path identity is not freshness evidence",
+    )?;
+    let alias = prepared
+        .parent()
+        .ok_or("prepared fixture has no parent")?
+        .join("../debug")
+        .join(prepared.file_name().ok_or("prepared fixture has no name")?);
+    for supplied in [None, Some(prepared.as_os_str()), Some(alias.as_os_str())] {
+        let mut expected: Vec<std::ffi::OsString> = [
+            "build",
+            "-p",
+            "ripr",
+            "--bin",
+            "ripr",
+            "--locked",
+            "--offline",
+            "--jobs",
+            "1",
+            "--message-format=json",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        if supplied.is_some() {
+            expected.push("--target-dir".into());
+            expected.push(scratch.0.join("target/guide-candidate").into_os_string());
+        }
+        // Re-enter without the process-local OnceLock, as independent nextest
+        // consumers do. Neither a valid path nor a prior call can skip Cargo.
+        for _ in 0..2 {
+            let mut calls = 0;
+            let result = ripr_help::build_candidate(&scratch.0, supplied, |command| {
+                calls += 1;
+                assert_eq!(command.get_program(), std::ffi::OsStr::new(env!("CARGO")));
+                assert_eq!(command.get_current_dir(), Some(scratch.0.as_path()));
+                assert_eq!(
+                    command
+                        .get_args()
+                        .map(std::ffi::OsStr::to_os_string)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(command.get_envs().any(|(key, value)| {
+                    key == "RUSTUP_AUTO_INSTALL" && value == Some(std::ffi::OsStr::new("0"))
+                }));
+                Err("observed required Cargo validation".into())
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(result, Err("observed required Cargo validation".into()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn guide_candidate_refuses_missing_or_foreign_prepared_paths_before_cargo() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("guide-candidate-identity")?;
+    let missing = scratch.0.join("missing-ripr");
+    let foreign = guide_file(&scratch.0, "other-checkout/ripr", "foreign candidate")?;
+    for (path, diagnostic) in [
+        (&missing, "but that file does not exist"),
+        (&foreign, "but the expected candidate binary"),
+    ] {
+        let mut cargo_calls = 0;
+        let error = ripr_help::build_candidate(&scratch.0, Some(path.as_os_str()), |_| {
+            cargo_calls += 1;
+            Err("unexpected Cargo execution in invalid-path control".to_string())
+        })
+        .err()
+        .ok_or("invalid prepared identity was accepted")?;
+        assert_eq!(cargo_calls, 0, "invalid prepared identity reached Cargo");
+        assert!(error.contains(diagnostic), "{error}");
+    }
+    guide_file(
+        &scratch.0,
+        &format!(
+            "target/guide-candidate/debug/ripr{}",
+            std::env::consts::EXE_SUFFIX
+        ),
+        "this checkout's candidate",
+    )?;
+    let mut cargo_calls = 0;
+    let error = ripr_help::build_candidate(&scratch.0, Some(foreign.as_os_str()), |_| {
+        cargo_calls += 1;
+        Err("unexpected Cargo execution in foreign-path control".to_string())
+    })
+    .err()
+    .ok_or("foreign prepared identity was accepted")?;
+    assert_eq!(cargo_calls, 0, "foreign prepared identity reached Cargo");
+    assert!(error.contains("binary for this workspace is"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn guide_candidate_requires_one_cargo_artifact_matching_the_prepared_path() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("guide-candidate-artifacts")?;
+    let expected = guide_file(&scratch.0, "expected-ripr", "candidate")?
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let foreign = guide_file(&scratch.0, "foreign-ripr", "other candidate")?
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let artifact = |path: &Path| {
+        serde_json::json!({
+            "reason": "compiler-artifact",
+            "target": {"name": "ripr", "kind": ["bin"]},
+            "executable": path,
+        })
+        .to_string()
+    };
+    let selected = artifact(&expected);
+    assert_eq!(
+        ripr_help::cargo_selected_executable(selected.as_bytes(), Some(&expected))?,
+        expected
+    );
+    let wrong = artifact(&foreign);
+    let error = ripr_help::cargo_selected_executable(wrong.as_bytes(), Some(&expected))
+        .err()
+        .ok_or("Cargo's foreign artifact replaced the prepared candidate")?;
+    assert!(
+        error.contains("instead of the prepared guide candidate"),
+        "{error}"
+    );
+    for (output, count) in [
+        (String::new(), 0),
+        (format!("{selected}\n{wrong}\n"), 2),
+        ("{\"reason\":\"build-finished\",\"success\":true}".into(), 0),
+    ] {
+        let error = ripr_help::cargo_selected_executable(output.as_bytes(), Some(&expected))
+            .err()
+            .ok_or("missing or ambiguous Cargo candidate was accepted")?;
+        assert!(
+            error.contains(&format!("Cargo selected {count} ripr executables")),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+fn guide_cargo_fixture() -> Result<ripr_help::Scratch, String> {
+    let scratch = ripr_help::Scratch::new("guide-candidate-cargo")?;
+    guide_file(
+        &scratch.0,
+        "Cargo.toml",
+        concat!(
+            "[workspace]\n[package]\nname = \"ripr\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+            "[features]\ndefault = [\"default-marker\"]\ndefault-marker = []\noptional-marker = []\n",
+        ),
+    )?;
+    guide_file(
+        &scratch.0,
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"ripr\"\nversion = \"0.0.0\"\n",
+    )?;
+    guide_source(&scratch.0, "before")?;
+    Ok(scratch)
+}
+
+fn guide_source(root: &Path, marker: &str) -> Result<(), String> {
+    guide_file(
+        root,
+        "src/main.rs",
+        &format!(
+            concat!(
+                "#[cfg(not(feature = \"default-marker\"))]\ncompile_error!(\"default feature missing\");\n",
+                "#[cfg(feature = \"optional-marker\")]\ncompile_error!(\"all-features changed the candidate\");\n",
+                "fn main() {{ println!({marker:?}); }}\n",
+            ),
+            marker = marker,
+        ),
+    )?;
+    Ok(())
+}
+
+fn run_guide_cargo(root: &Path, mut command: Command) -> Result<std::process::Output, String> {
+    // Only this owned, dependency-free fixture overrides its Cargo environment.
+    // The ordinary route must honor Cargo's target choice, while an explicit
+    // prepared route must select its private target even with this ambient one.
+    command
+        .env("CARGO_TARGET_DIR", root.join("ordinary-target"))
+        .env("CARGO_BUILD_BUILD_DIR", root.join("build"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .env_remove("CARGO_BUILD_TARGET")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+    ripr_help::run(command)
+}
+
+fn guide_marker(binary: &Path) -> Result<String, String> {
+    let command = Command::new(binary);
+    let output = ripr_help::require_success(ripr_help::run(command)?, "guide fixture binary")?;
+    String::from_utf8(output.stdout).map_err(|error| error.to_string())
+}
+
+#[test]
+fn ordinary_guide_candidate_retains_cargo_target_selection() -> Result<(), String> {
+    let scratch = guide_cargo_fixture()?;
+    let candidate = ripr_help::build_candidate(&scratch.0, None, |command| {
+        run_guide_cargo(&scratch.0, command)
+    })?;
+    let expected = scratch
+        .0
+        .join("ordinary-target/debug")
+        .join(format!("ripr{}", std::env::consts::EXE_SUFFIX))
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    assert_eq!(candidate, expected);
+    assert_eq!(guide_marker(&candidate)?, "before\n");
+    assert!(!scratch.0.join("target/guide-candidate").exists());
+    Ok(())
+}
+
+#[test]
+fn prepared_guide_consumers_refresh_source_and_refuse_a_failed_rebuild() -> Result<(), String> {
+    let scratch = guide_cargo_fixture()?;
+    let prepared = guide_file(
+        &scratch.0,
+        &format!(
+            "target/guide-candidate/debug/ripr{}",
+            std::env::consts::EXE_SUFFIX
+        ),
+        "an existing path must never bypass Cargo",
+    )?;
+    let mut freshness = Vec::new();
+    for marker in ["before", "before", "after source change"] {
+        if marker != "before" {
+            guide_source(&scratch.0, marker)?;
+        }
+        let mut calls = 0;
+        let candidate =
+            ripr_help::build_candidate(&scratch.0, Some(prepared.as_os_str()), |command| {
+                calls += 1;
+                let output = run_guide_cargo(&scratch.0, command)?;
+                for line in output
+                    .stdout
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                {
+                    let value: serde_json::Value =
+                        serde_json::from_slice(line).map_err(|error| error.to_string())?;
+                    if value["reason"] == "compiler-artifact" && value["target"]["name"] == "ripr" {
+                        freshness.push(
+                            value["fresh"]
+                                .as_bool()
+                                .ok_or("Cargo artifact omitted freshness")?,
+                        );
+                    }
+                }
+                Ok(output)
+            })?;
+        assert_eq!(calls, 1);
+        assert_eq!(
+            candidate,
+            prepared.canonicalize().map_err(|error| error.to_string())?
+        );
+        assert_eq!(guide_marker(&candidate)?, format!("{marker}\n"));
+    }
+    assert_eq!(freshness, [false, true, false]);
+    assert!(!scratch.0.join("ordinary-target").exists());
+    guide_file(
+        &scratch.0,
+        "src/main.rs",
+        "compile_error!(\"guide rebuild must fail\");\n",
+    )?;
+    let error = ripr_help::build_candidate(&scratch.0, Some(prepared.as_os_str()), |command| {
+        run_guide_cargo(&scratch.0, command)
+    })
+    .err()
+    .ok_or("stale same-path binary was accepted after Cargo failed")?;
+    assert!(prepared.is_file(), "the stale-path witness disappeared");
+    assert!(error.contains("candidate ripr build failed"), "{error}");
+    assert!(error.contains("guide rebuild must fail"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn guide_prepared_help_scope_excludes_product_actions_and_extra_arguments() {
+    for args in [
+        &[][..],
+        &["--help"][..],
+        &["doctor", "--help"][..],
+        &["calibrate", "cargo-mutants", "--help"][..],
+        &["check", "--help", "--all"][..],
+        &["cache", "clear", "--help"][..],
+    ] {
+        assert!(ripr_help::prepared_help_arguments(args), "{args:?}");
+    }
+    for args in [
+        &["agent", "repair"][..],
+        &["agent", "repair", "--help", "--apply"][..],
+        &["check", "--base", "main", "--help"][..],
+        &["cache", "clear"][..],
+        &["--", "--help"][..],
+        &["lsp"][..],
+        &["unknown", "--help"][..],
+        &["help", "check"][..],
+    ] {
+        assert!(!ripr_help::prepared_help_arguments(args), "{args:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn guide_prepared_help_handoff_requires_fresh_source_and_product() -> Result<(), String> {
+    let root = ripr_help::workspace();
+    let mut command = Command::new("python3");
+    command
+        .arg("-B")
+        .arg(root.join("tools/ci/test_guide_help.py"))
+        .current_dir(&root)
+        .env("GUIDE_TEST_CARGO", env!("CARGO"))
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    let output = ripr_help::require_success(
+        ripr_help::run(command)?,
+        "prepared guide help native fixture controls",
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Ran 19 tests in"), "{stderr}");
+    assert!(stderr.contains("\nOK\n"), "{stderr}");
     Ok(())
 }

@@ -21,8 +21,6 @@ const BEGIN_PREFIX: &str = "<!-- ripr:agents:begin";
 const BEGIN_LINE: &str = "<!-- ripr:agents:begin (written by `ripr init --agents`; `--force` refreshes this section, keep your own notes outside the markers) -->";
 const END_LINE: &str = "<!-- ripr:agents:end -->";
 
-pub(super) const FOLLOW_UP: &str = "Commit the agent instruction file(s) so every session sees them. Register the MCP server only if your agent prefers tools over the CLI: see docs/AGENT_QUICKSTART.md.";
-
 /// The instruction block. `docs/AGENT_QUICKSTART.md` carries the identical
 /// text; a unit test keeps the two equal.
 pub(super) const AGENT_BLOCK: &str = r#"## ripr: static test-gap finder (Rust). Run it after you change behavior.
@@ -34,26 +32,28 @@ Only edit tests. Never change production code to make a gap go away.
 Keep the same --base and source options for every check below.
 
 Loop (max 3 rounds per gap):
-1. FIND    `ripr check --quiet --format agent` (add `--base <branch>` if no origin/main|master).
+1. FIND    `ripr check --quiet --format agent` (no default branch: add `--base <branch>`;
+           committed on it yourself: `--base <sha of HEAD~N>`, N = your commits; a sha stays fixed).
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
-2. DETAIL  Follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
+2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
+           Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
            only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
-           Follow `ripr context ...` as-is (JSON). Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
-3. WRITE   One focused test next to the related test. Use assert_eq! on exact changed
-           values: every changed field, branch and boundary (below, equal, above). Not
-           `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
+           If it prints `next=ripr context ...`, follow that as-is (JSON). Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
+3. WRITE   One focused test next to the related test. Pin what the changed code does now:
+           assert_eq! on exact values for every changed field, branch and boundary (below,
+           equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
 4. VERIFY  `cargo test <your_test_name>` must pass. Then run `ripr check --quiet --format agent`
            once more on the same root, base and saved source (new files need `git add -N PATH`).
            Check its exit status before reading it; do not change inputs before DONE.
-5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...`.
-           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP.
-           `done=` or an empty gap list alone is never enough.
+5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
+           `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
+           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP; `done=` or an empty gap list alone is never enough.
            If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
+- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
@@ -61,7 +61,7 @@ Optional guided repair (Rust seams ripr can bind to one test file):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
-Do not read target/ripr/pilot/*.json (2-4 MB) or docs/OUTPUT_SCHEMA.md (1 MB).
+Do not read target/ripr/pilot/*.json (2-4 MB).
 MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
 "#;
 
@@ -181,7 +181,7 @@ impl AgentLanguages {
         }
         if self.rust {
             return format!(
-                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Step 5 still\nneeds `summary.findings` = `summary.exposed` for those files too. Write the test by\nhand next to the related test with exact values, and verify it with {}.\n",
+                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Write the\ntest by hand next to the related test with exact values, and verify it with {}.\n",
                 self.verify_command()
             );
         }
@@ -196,37 +196,38 @@ Only edit tests. Never change production code to make a gap go away.
 Keep the same --base and source options for every check below.
 
 Loop (max 3 rounds per gap):
-1. FIND    `ripr check --quiet --format agent` (add `--base <branch>` if no origin/main|master).
+1. FIND    `ripr check --quiet --format agent` (no default branch: add `--base <branch>`;
+           committed on it yourself: `--base <sha of HEAD~N>`, N = your commits; a sha stays fixed).
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
-           A `stop=` line about preview evidence is expected; it is not an error.
-2. DETAIL  Follow the printed `ripr explain ...` command as printed, then the `ripr context ...`
-           it names (JSON).
-3. WRITE   One focused test next to the related test. Assert exact changed values: every
+           An `open=`, `stop=` or `done=` line saying preview evidence is advisory is expected.
+2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
+           Otherwise follow the printed `ripr explain ...` command as printed, then the
+           `ripr context ...` it names, if any (JSON).
+3. WRITE   One focused test next to the related test. Pin what the changed code does now
+           (an input whose behavior did not change keeps its value). Assert exact values: every
            changed field, branch and boundary (below, equal, above). {advice}
 4. VERIFY  Run {verify}; it must pass.
-           Then run `ripr check --quiet --format json-compact` once on the same root, base and
+           Then run `ripr check --quiet --format agent` once on the same root, base and
            saved source (new files need `git add -N PATH`). The new test must be in the
            analyzed source: commit it, or pass `--worktree` to both FIND and VERIFY. Check that
-           run's exit status before reading the JSON; do not change inputs before DONE.
-5. DONE    Use that same report; require exit 0 and these fields:
-           `analysis_outcome.outcome.kind`: `complete_no_findings` or `complete_with_findings`;
-           `analysis_outcome.analysis_complete`: true; `summary.findings` = `summary.exposed`.
-           Missing required fields, `analysis_outcome.document_complete: false`, or
-           `unanalyzed_working_tree: true` mean STOP.
-           `gaps=0` in the agent header is not enough: `no_static_path`, `reachable_unrevealed`
-           and `*_unknown` findings are not exposed. If findings remain, return to FIND.
+           run's exit status before reading it; do not change inputs before DONE.
+5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
+           `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
+           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP.
+           `done=` or an empty gap list alone is never enough.
+           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
+- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
 `ripr repair` and `--seam-id` are Rust only. If `ripr check` prints a
 `ripr agent repair --gap-id ...` start, run that exact command; otherwise use the manual loop.
 
-Do not read target/ripr/pilot/*.json (2-4 MB) or docs/OUTPUT_SCHEMA.md (1 MB).
+Do not read target/ripr/pilot/*.json (2-4 MB).
 MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
 "#,
             label = self.preview_label(),
@@ -393,7 +394,9 @@ pub(super) fn plan_agent_target(
     // The atomic write swaps the directory entry, which would replace a
     // symlinked (shared or dotfiles-managed) file with a plain copy.
     if std::fs::symlink_metadata(&path)
-        .map_err(|err| format!("cannot inspect {shown}: {err}"))?
+        .map_err(|err| {
+            format!("cannot inspect {shown}: {err}; check permissions on that path, then rerun")
+        })?
         .file_type()
         .is_symlink()
     {
@@ -507,6 +510,7 @@ mod tests {
             "DONE",
             "STOP and report",
             "Analyzer limit",
+            "verify is refused and the top finding says \"Analyzer limit\"",
             "exits 2 or 3",
             "ripr repair",
         ] {
@@ -538,6 +542,7 @@ mod tests {
         for condition in [
             "same report",
             "last line `verify=complete|...`",
+            "`verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`)",
             "`verify=refused`",
             "a missing `verify=` line",
             "cut-off report",
@@ -654,6 +659,101 @@ mod tests {
     const ALL_ENABLED: [LanguageId; 3] =
         [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
 
+    fn assert_compact_verification(block: &str) {
+        let (before_verify, verify) = block.split_once("4. VERIFY").unwrap_or(("", ""));
+        let (verify, done) = verify.split_once("5. DONE").unwrap_or(("", ""));
+        let done = done.split("STOP and report").next().unwrap_or("");
+        assert!(before_verify.contains("ripr check --quiet --format agent"));
+        assert_eq!(
+            verify.matches("ripr check --quiet --format agent").count(),
+            1,
+            "VERIFY must request one compact post-edit check:\n{block}"
+        );
+        assert!(
+            !done.contains("ripr check"),
+            "DONE must reuse VERIFY:\n{block}"
+        );
+        for condition in [
+            "same report",
+            "require exit 0",
+            "last line `verify=complete|...`",
+            "`verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`)",
+            "`verify=refused`",
+            "a missing `verify=` line",
+            "cut-off report",
+            "`done=` or an empty gap list alone is never enough",
+            "if inputs change, repeat VERIFY",
+            "does not establish runtime bug detection",
+        ] {
+            assert!(
+                done.contains(condition),
+                "block lost {condition:?}:\n{block}"
+            );
+        }
+        for obsolete in ["--format json", "summary.findings", "summary.exposed"] {
+            assert!(
+                !block.contains(obsolete),
+                "ordinary completion must not require JSON drilldown ({obsolete}):\n{block}"
+            );
+        }
+    }
+
+    #[test]
+    fn preview_blocks_verify_from_the_same_compact_report() {
+        for languages in [
+            PYTHON,
+            TYPESCRIPT,
+            AgentLanguages {
+                python: true,
+                ..TYPESCRIPT
+            },
+        ] {
+            let block = languages.block();
+            assert_compact_verification(&block);
+            assert!(block.contains(languages.verify_command()), "{block}");
+            assert!(
+                block.contains("preview, so results are advisory"),
+                "{block}"
+            );
+            assert!(
+                block.contains("commit it, or pass `--worktree` to both FIND and VERIFY"),
+                "{block}"
+            );
+            assert!(
+                block.contains("new files need `git add -N PATH`"),
+                "{block}"
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_language_blocks_do_not_reintroduce_json_completion_fields() {
+        for languages in [
+            AgentLanguages::RUST,
+            AgentLanguages {
+                python: true,
+                ..AgentLanguages::RUST
+            },
+            AgentLanguages {
+                typescript: true,
+                ..AgentLanguages::RUST
+            },
+            AgentLanguages {
+                python: true,
+                typescript: true,
+                ..AgentLanguages::RUST
+            },
+        ] {
+            let block = languages.block();
+            assert!(block.starts_with(AGENT_BLOCK), "{block}");
+            assert_compact_verification(&block);
+            if languages.python || languages.typescript {
+                assert!(block.contains(languages.verify_command()), "{block}");
+                assert!(block.contains("results are advisory"), "{block}");
+            }
+        }
+    }
+
     #[test]
     fn rust_root_keeps_the_rust_text_and_globs() {
         assert_eq!(AgentLanguages::RUST.block(), AGENT_BLOCK);
@@ -689,14 +789,15 @@ mod tests {
             "weak DONE rule came back"
         );
         for needle in [
-            "`summary.findings` = `summary.exposed`",
-            "analysis_outcome.analysis_complete",
-            "complete_no_findings",
+            "last line `verify=complete|...`",
+            "`verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`)",
+            "`verify=refused`",
+            "a missing `verify=` line",
             "empty scope, no changed behavior, partial analysis",
             "Analyzer limit",
+            "verify is refused and the top finding says \"Analyzer limit\"",
             "after 3 exact-assert tests",
             "exits 2 or 3",
-            "`unanalyzed_working_tree: true` mean STOP",
             "commit it, or pass `--worktree` to both FIND and VERIFY",
         ] {
             assert!(block.contains(needle), "python block lost {needle:?}");
@@ -751,7 +852,7 @@ mod tests {
         assert!(block.contains("`ripr repair` and `ripr agent stub` are Rust only"));
         assert!(block.contains("pytest -k"));
         assert!(block.contains("advisory"));
-        assert!(block.contains("`summary.findings` = `summary.exposed`"));
+        assert_compact_verification(&block);
         let front = mixed.cursor_frontmatter();
         assert!(front.contains("Rust/Python behavior"), "{front}");
         assert!(front.contains("\"**/*.rs\", \"**/*.py\""), "{front}");
