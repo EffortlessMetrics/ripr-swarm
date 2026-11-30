@@ -452,7 +452,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/ripr-agent-capability.schema.json",
         pointer: None,
         corpus: Corpus::Exempt(
-            "narrower authority: capability_output_matches_the_published_schema in crates/ripr/src/lsp/agent_protocol.rs; the schema's cross-file `$ref` is outside this validator",
+            "narrower authority: capability_output_matches_the_published_schema in crates/ripr/src/lsp/agent_protocol/tests.rs; the schema's cross-file `$ref` is outside this validator",
         ),
         edge_fixtures: &[],
         excluded: &[],
@@ -2418,7 +2418,7 @@ mod tests {
             (
                 "capability_output_matches_the_published_schema",
                 true,
-                include_str!("../../crates/ripr/src/lsp/agent_protocol.rs"),
+                include_str!("../../crates/ripr/src/lsp/agent_protocol/tests.rs"),
             ),
         ];
         for (name, is_test, source) in pins {
