@@ -20,6 +20,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -43,6 +44,7 @@ ZIP_DIRECTORY_LIMIT = 4096
 EXPANDED_LIMIT = 1536 * 1024 * 1024
 MANIFEST_LIMIT = 4 * 1024 * 1024
 MEMBER_LIMIT = 20000
+CARGO_MESSAGES_LIMIT = 16 * 1024 * 1024
 PRODUCER_SECONDS = 120  # Freeze budget; the upload has a separate one-minute cap.
 READER_SECONDS = 90
 PAX_LIMIT = 2048
@@ -235,10 +237,64 @@ def registry_packages(metadata, target, cargo_home):
     return selected
 
 
+def capture_cargo_messages(path, source=None, mirror=None):
+    """Drain the native pipe through EOF even if optional storage becomes unusable."""
+    source = sys.stdin.buffer if source is None else source
+    mirror = sys.stdout.buffer if mirror is None else mirror
+    output, reason, total = None, "", 0
+    try:
+        output = path.open("wb")
+    except OSError:
+        reason = "capture_open_failed"
+    try:
+        while chunk := source.read(65536):
+            total += len(chunk)
+            if mirror is not None:
+                try:
+                    if mirror.write(chunk) != len(chunk):
+                        reason = reason or "capture_log_unavailable"
+                        mirror = None
+                except OSError:
+                    reason = reason or "capture_log_unavailable"
+                    mirror = None
+            if output is not None and not reason:
+                if total > CARGO_MESSAGES_LIMIT:
+                    reason = "capture_byte_limit"
+                else:
+                    try:
+                        if output.write(chunk) != len(chunk):
+                            reason = "capture_short_write"
+                    except OSError:
+                        reason = "capture_write_failed"
+        if output is not None:
+            try:
+                output.flush()
+            except OSError:
+                reason = reason or "capture_flush_failed"
+    finally:
+        if output is not None:
+            try:
+                output.close()
+            except OSError:
+                reason = reason or "capture_close_failed"
+    if mirror is not None:
+        try:
+            mirror.flush()
+        except OSError:
+            reason = reason or "capture_log_unavailable"
+    if reason:
+        try:
+            print(f"::warning::Cargo artifact messages unavailable: {reason}", file=sys.stderr)
+        except OSError:
+            pass
+    return 1 if reason else 0
+
+
 def cargo_messages(paths):
     messages = []
     for path in paths:
-        require(path.stat().st_size <= 16 * 1024 * 1024, "cargo_messages_too_large")
+        require(path.is_file(), "missing_completed_native_capture")
+        require(path.stat().st_size <= CARGO_MESSAGES_LIMIT, "cargo_messages_too_large")
         rows = []
         for line in path.read_bytes().splitlines():
             if line.startswith(b"{"):
@@ -769,12 +825,19 @@ def write_receipt(path, receipt):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("restore", "snapshot", "report"))
+    parser.add_argument("operation", choices=("restore", "snapshot", "report", "capture"))
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--receipt", required=True, type=Path)
+    parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--capture-output", type=Path)
     parser.add_argument("--read-receipt", type=Path)
     parser.add_argument("--messages", nargs="+", type=Path)
     args = parser.parse_args()
+    if args.operation == "capture":
+        if args.capture_output is None:
+            parser.error("capture requires --capture-output")
+        return capture_cargo_messages(args.capture_output)
+    if args.receipt is None:
+        parser.error("restore, snapshot and report require --receipt")
     started = time.monotonic()
     receipt = {"schema": SCHEMA, "operation": args.operation, "status": "miss", "reason": "not_attempted"}
     if args.operation == "report":

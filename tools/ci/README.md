@@ -166,6 +166,16 @@ land, then a distinct compatible full group to restore that same validated seed
 in both the shards and gates before claiming continuity or gate reuse. Retain
 both groups' full proof, Cargo freshness and complete raw job costs.
 
+Cargo stdout passes through a fixed-chunk draining capture helper. Each capture
+stores at most 16 MiB and keeps reading through EOF after open, write, flush or
+close failure; native output continues to the job log. The shell retains both
+pipeline statuses immediately and returns the original Cargo status. Only native
+success plus a completely written capture publishes its path as a current step
+output. Snapshot and report consume those outputs without a fixed-path fallback,
+so stale or partial files cannot gain credit even if they cannot be removed.
+Unavailable observation never changes a successful native command to failure,
+and an actual native failure still fails the required step.
+
 The two gate observations cover the initial `repo-policy` compilation and the
 outer `xtask ci-policy` compilation. They expand the existing aliases with
 Cargo's JSON message option and preserve the original command exits even when

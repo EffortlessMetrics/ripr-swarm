@@ -979,8 +979,11 @@ const OPTIONAL_GATE_DEPENDENCY_SEED_STEPS: &[&str] = &[
         if: ${{ !cancelled() && !inputs.use-scratch }}
         continue-on-error: true
         timeout-minutes: 1
+        env:
+          CAPTURE_POLICY: ${{ steps.agent_skills.outputs.capture }}
+          CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl" "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$CAPTURE_POLICY" "$CAPTURE_XTASK"
           mkdir -p target/ripr/reports/dependency-seed/
           for receipt in "$RUNNER_TEMP"/ripr-gate-deps-*.json "$RUNNER_TEMP"/ripr-gate-*.artifacts.jsonl; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/ripr/reports/dependency-seed/; fi
@@ -1046,10 +1049,14 @@ fn measured_gate_exits_are_native(workflow: &str) -> bool {
                 "{",
                 command,
                 &format!(
-                    "}} | tee --output-error=warn \"$RUNNER_TEMP/ripr-gate-{phase}.artifacts.jsonl\""
+                    "}} | python3 -I tools/ci/dependency-seed.py capture --capture-output \"$RUNNER_TEMP/ripr-gate-{phase}.artifacts.jsonl\""
                 ),
-                "native_exit=${PIPESTATUS[0]}",
+                "outcomes=(\"${PIPESTATUS[@]}\")",
+                "native_exit=${outcomes[0]}",
                 "set -e",
+                &format!(
+                    "if [ \"$native_exit:${{outcomes[1]}}\" = 0:0 ]; then printf 'capture=%s\\n' \"$RUNNER_TEMP/ripr-gate-{phase}.artifacts.jsonl\" >> \"$GITHUB_OUTPUT\" || echo \"::warning::completed Cargo capture could not be published\"; fi"
+                ),
                 "exit \"$native_exit\"",
             ]
         {
@@ -1084,13 +1091,14 @@ fn gate_dependency_reader_and_observation_have_closed_optional_scope() {
         assert!(!contract_violations(&changed).is_empty());
     }
     for (before, after) in [
-        (
-            "native_exit=${PIPESTATUS[0]}",
-            "native_exit=${PIPESTATUS[1]}",
-        ),
-        ("native_exit=${PIPESTATUS[0]}", "native_exit=0"),
+        ("native_exit=${outcomes[0]}", "native_exit=${outcomes[1]}"),
+        ("native_exit=${outcomes[0]}", "native_exit=0"),
         ("exit \"$native_exit\"", "exit 0"),
-        ("tee --output-error=warn", "tee"),
+        (
+            "\"$native_exit:${outcomes[1]}\" = 0:0",
+            "\"$native_exit\" = 0",
+        ),
+        ("outcomes=(\"${PIPESTATUS[@]}\")", "outcomes=(0 0)"),
     ] {
         let changed = WORKFLOW.replace(before, after);
         assert_ne!(changed, WORKFLOW);
@@ -1118,17 +1126,22 @@ const OPTIONAL_DEPENDENCY_SEED_STEPS: &[&str] = &[
           GH_TOKEN: ${{ github.token }}
           CARGO_BUILD_JOBS: "3"
           RIPR_SEED_SHARD: ${{ matrix.shard }}
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: >-
           python3 -I tools/ci/dependency-seed.py snapshot
           --read-receipt "$RUNNER_TEMP/ripr-deps-read.json"
           --receipt "$RUNNER_TEMP/ripr-deps-snapshot.json"
-          --messages target/nextest/ci/build-metrics/without-xtask.artifacts.jsonl target/nextest/ci/build-metrics/workspace.artifacts.jsonl"#,
+          --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE""#,
     r#"name: Retain dependency seed observations
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 1
+        env:
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages target/nextest/ci/build-metrics/without-xtask.artifacts.jsonl target/nextest/ci/build-metrics/workspace.artifacts.jsonl
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
@@ -1700,6 +1713,10 @@ fn hosted_build_metrics_keep_commands_and_the_existing_artifact_root() -> Result
         "sampled_min_available_mb=",
         "sampled_max_swap_used_mb=",
         "measurement=unavailable",
+        "python3 -I tools/ci/dependency-seed.py capture --capture-output",
+        "outcomes=(\"${PIPESTATUS[@]}\")",
+        "native_exit=\"${outcomes[0]}\"",
+        "\"$native_exit:${outcomes[1]}\" = 0:0",
     ] {
         assert!(
             script.contains(required),
@@ -1807,6 +1824,16 @@ exit "$status"
             let scratch = Scratch(path);
             let bin = scratch.0.join("bin");
             fs::create_dir(&bin)?;
+            let helpers = scratch.0.join("tools/ci");
+            fs::create_dir_all(&helpers)?;
+            for helper in ["dependency-seed.py", "main-qualification.py"] {
+                fs::copy(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../tools/ci")
+                        .join(helper),
+                    helpers.join(helper),
+                )?;
+            }
             for (binary, source) in [
                 ("cargo", CARGO),
                 ("time", TIMER),
@@ -1847,6 +1874,7 @@ exit "$status"
                 .env("GITHUB_REPOSITORY", "fixture/repo")
                 .env("GITHUB_RUN_ID", "123")
                 .env("GITHUB_RUN_ATTEMPT", "4")
+                .env("GITHUB_OUTPUT", scratch.0.join("step-outputs"))
                 .output()?;
             let expected_exit = if first != 0 { first } else { second };
             assert_eq!(
