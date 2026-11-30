@@ -156,7 +156,6 @@ crates/ripr/src/app/test_stub.rs|1
 crates/ripr/src/app/timeout_refusal.rs|1
 crates/ripr/src/app/verbose_trace.rs|1
 crates/ripr/src/app/verification_execution.rs|1
-crates/ripr/src/atomic_file.rs|1
 crates/ripr/src/bounded_input.rs|1
 crates/ripr/src/build_commit_record.rs|1
 crates/ripr/src/build_identity.rs|1
@@ -239,7 +238,6 @@ crates/ripr/src/domain/verification_result.rs|1
 crates/ripr/src/edit_cage/mod.rs|1
 crates/ripr/src/lsp/action_contract.rs|1
 crates/ripr/src/lsp/actions.rs|2
-crates/ripr/src/lsp/agent_protocol.rs|1
 crates/ripr/src/lsp/analysis_thread.rs|1
 crates/ripr/src/lsp/backend.rs|15
 crates/ripr/src/lsp/capabilities.rs|1
@@ -307,7 +305,6 @@ crates/ripr/src/output/evidence_health.rs|1
 crates/ripr/src/output/evidence_health/markdown.rs|1
 crates/ripr/src/output/executed_control.rs|1
 crates/ripr/src/output/feedback.rs|1
-crates/ripr/src/output/file_write.rs|2
 crates/ripr/src/output/first_pr/freshness.rs|1
 crates/ripr/src/output/first_pr/preflight.rs|1
 crates/ripr/src/output/first_pr/rendering.rs|1

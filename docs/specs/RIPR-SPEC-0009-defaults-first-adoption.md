@@ -281,6 +281,19 @@ nearest Cargo package or JavaScript/Python workspace declaration, then a
 verified Git work-tree root. `ripr cache` shares this resolver. Explicit
 `--root` remains authoritative.
 
+`ripr pilot` preserves an explicit narrow root too (#16556). When its current
+Rust change has limited or unavailable package attribution, the shared scope
+producer's typed limitation makes the ranking incomplete across terminal,
+Markdown and JSON output. Any count remains a lower bound, and no snapshot
+comparison is offered as the missing-scope remedy. A verified, lossless Cargo
+ancestor may be offered as a quoted recovery command with its output directory
+bound to that root. Agent Status reconstructs this command from the structured
+root fact only while it remains a strict Cargo ancestor within the selected
+root's current Git work tree; saved command text is not command authority.
+Without a verified ancestor, it preserves the incomplete warning and offers
+no next command. A correct-root gap or genuinely clean result keeps its
+existing behavior.
+
 Structural-marker hardening (#8126) narrows the former field-presence rule:
 `package.json` marks a workspace only when its top-level `workspaces` value is
 an array or object, including Yarn object forms. String, number, Boolean, and
