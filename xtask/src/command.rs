@@ -2420,7 +2420,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/agent-skills.{md,json}",
             false,
             true,
-            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, and required architecture-map module tokens in AGENTS.md, CLAUDE.md, and docs/ARCHITECTURE.md; it does not enforce prose symmetry or model choices.",
+            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, required architecture-map module tokens, required precommit inventories against the canonical source table, and equality of the marked shared evidence block; it does not establish semantic correctness, full prose symmetry, runtime loading or model compliance.",
         ),
         command_entry(
             "check-admission-incident-route",

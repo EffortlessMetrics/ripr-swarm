@@ -261,6 +261,26 @@ as does switching the otherwise valid pointer between LF and CRLF.
 This is a checkout-level structural check. Gemini CLI activation and behavior
 require their own runtime evidence under [#14255](https://github.com/EffortlessMetrics/ripr-swarm/issues/14255).
 
+### Required agent-root policy inventories
+
+Both complete provider roots retain a marked required-precommit command inventory.
+`check-agent-skills` reads the existing literal `PRECOMMIT_GATE_COMMANDS` owner in
+`xtask/src/main.rs` and requires each inventory to name exactly those commands,
+once each, inside its declared Bash block. A missing, empty, duplicate, computed
+or unsupported owner shape refuses; it cannot select zero obligations. Commands
+mentioned outside the block, including comments, do not satisfy membership.
+The existing xtask tests continue to bind that source owner to the report and
+actual precommit execution path. This check does not add or remove executed gates.
+
+The roots also retain identical marked copies of the bounded product-evidence
+contract, including static evidence vocabulary and evidence-promotion invariants.
+The check compares only that shared block, normalizing line endings. Other prose
+and provider routes stay independently authored. Missing, empty, repeated or
+reversed blocks refuse. Byte agreement does not establish semantic correctness,
+loaded-rule equivalence or runtime obedience; those remain separate #3785/#3926
+acceptance. The policy preflight input identity already covers both roots and
+`xtask/src`, so changing the gate owner invalidates an earlier preflight receipt.
+
 ## Non-Goals
 
 - No runtime analyzer behavior.

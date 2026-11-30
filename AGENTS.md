@@ -177,9 +177,10 @@ admin merge. Native Explore can inspect read-only; general-purpose tasks can
 implement or verify self-contained claims. Do not add a provider-specific role
 conveyor, provider-crossing wrapper or Kiro lifecycle route.
 
-`check-agent-skills` checks declarations, routes and architecture tokens, not
-semantic truth, actual loading or obedience. A fresh runtime observation records
-version, loaded files, working directory, remote/HEAD, parent goal and a real
+`check-agent-skills` checks declarations, routes, architecture tokens, the
+required precommit inventories and equality of the marked shared evidence block.
+Semantic truth, actual loading and obedience require separate evidence. A fresh
+runtime observation records version, loaded files, working directory, remote/HEAD, parent goal and a real
 PR transition. Keep that receipt with the issue; a structural pass is not it.
 
 ## Selected-candidate pre-merge flow
@@ -259,11 +260,6 @@ Do not turn it into a full mutation engine, coverage dashboard, proof system,
 second rust-analyzer or generic test generator. Real mutation testing remains
 a later independent authority.
 
-Static findings use `exposed`, `weakly_exposed`, `reachable_unrevealed`,
-`no_static_path`, `infection_unknown`, `propagation_unknown` and `static_unknown`.
-Do not promote static evidence to `killed`, `survived`, `untested`, `proven` or
-`adequate`. RIPR supplies draft exposure evidence and targeted test intent.
-
 ## Architecture and implementation
 
 Keep one user-facing published package/library/binary `ripr`, plus unpublished
@@ -325,6 +321,13 @@ are broken.
 
 ### Evidence-promotion invariants
 
+<!-- shared-evidence-contract:start -->
+
+Static findings use `exposed`, `weakly_exposed`, `reachable_unrevealed`,
+`no_static_path`, `infection_unknown`, `propagation_unknown` and `static_unknown`.
+Do not promote static evidence to `killed`, `survived`, `untested`, `proven` or
+`adequate`. RIPR supplies draft exposure evidence and targeted test intent.
+
 - Changed behavior first; evidence paths before scores; unknown is valid.
   Human output must be actionable, JSON versioned, agent context explicit
   about the missing discriminator.
@@ -353,6 +356,8 @@ are broken.
 - Performance is part of honesty. Slow/deferred analysis must disclose its
   state, for example `seams_deferred` (RIPR-SPEC-0105); fast partial work cannot
   present itself as complete.
+
+<!-- shared-evidence-contract:end -->
 
 ## Validation and environment
 
@@ -434,49 +439,70 @@ cargo doc --workspace --no-deps
 cargo package -p ripr --list
 cargo xtask check-packaged-readme
 cargo xtask publish-dry-run # packages from the publish stage; not plain cargo package/publish
-cargo xtask check-static-language
 cargo xtask check-policy-all
+cargo xtask check-evidence-promotion-honesty
+cargo xtask check-ci-lane-whitelist
+cargo xtask check-support-tiers
+cargo xtask check-agent-skills
+```
+
+The required precommit inventory below is checked against
+`PRECOMMIT_GATE_COMMANDS` in `xtask/src/main.rs`, whose tests bind the table to
+the report and execution path. It is a command lookup; `precommit` owns their
+execution order. Other focused and hosted checks retain their own contracts.
+
+<!-- required-precommit-gates:start -->
+
+```bash
+cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-allow-attributes
 cargo xtask check-local-context
 cargo xtask check-file-policy
 cargo xtask check-covered-by
 cargo xtask check-executable-files
+cargo xtask check-text-encoding
 cargo xtask check-workflows
 cargo xtask check-droid-review-config
 cargo xtask check-spec-format
 cargo xtask check-spec-numbering
 cargo xtask check-generation-pins
 cargo xtask check-fixture-contracts
-cargo xtask check-evidence-promotion-honesty
+cargo xtask check-rust-judged-panel
+cargo xtask check-release-challenge-selection
+cargo xtask check-release-challenge-judgments
+cargo xtask check-python-judged-panel
 cargo xtask check-traceability
 cargo xtask check-capabilities
 cargo xtask check-workspace-shape
 cargo xtask check-architecture
-cargo xtask check-rust-judged-panel
-cargo xtask check-python-judged-panel
 cargo xtask check-rust-source-role-authority
 cargo xtask check-public-api
 cargo xtask check-output-contracts
 cargo xtask check-identity-registry
 cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
-cargo xtask check-pr-shape # advisory
+cargo xtask check-doc-roles
+cargo xtask check-changelog-fragments
+cargo xtask check-readme-state
 cargo xtask markdown-links
+cargo xtask check-pr-shape
+cargo xtask check-command-catalog
 cargo xtask check-generated
 cargo xtask check-badge-diff-policy
 cargo xtask check-generated-clean
+cargo xtask check-ripr-agent-disposition
 cargo xtask check-proof-packs
 cargo xtask check-release-targets
+cargo xtask check-package-content
 cargo xtask check-dependencies
 cargo xtask check-process-policy
 cargo xtask check-network-policy
 cargo xtask check-lint-policy
-cargo xtask check-ci-lane-whitelist
-cargo xtask check-support-tiers
-cargo xtask check-command-catalog
-cargo xtask check-agent-skills
+cargo xtask check-user-text
 ```
+
+<!-- required-precommit-gates:end -->
 
 `shape` may make safe local format/allowlist edits and reports. `fix-pr` shapes
 then refreshes the summary. `pr-summary`, `pr-triage-report`, `gh-pr-status`,
