@@ -4,7 +4,7 @@ use super::inventory::{
     classify,
 };
 use super::model::{
-    ExpectedSubject, GitHubReleaseTransactionRequest, Mode, Provenance, REQUEST_SCHEMA,
+    ExpectedSubject, GitHubReleaseTransactionRequest, Mode, Operation, Provenance, REQUEST_SCHEMA,
     WithheldChannels, subject_inventory_sha256,
 };
 use super::plan::{AuthorizedSubject, Decision, Step, StopKind, VerifiedAuthorization, decide};
@@ -445,6 +445,41 @@ fn attest_all(remote: &mut RemoteInventory, request: &GitHubReleaseTransactionRe
             state: AttestationState::Verified,
         })
         .collect();
+}
+
+#[test]
+fn operation_names_keep_the_authorization_wire_contract() -> Result<(), String> {
+    for (operation, name) in [
+        (Operation::PrereleaseCreate, "github_prerelease_create"),
+        (Operation::ReleaseCreate, "github_release_create"),
+        (Operation::AssetUpload, "github_asset_upload"),
+    ] {
+        let wire = format!("\"{name}\"");
+        assert_eq!(operation.name(), name);
+        assert_eq!(
+            serde_json::to_string(&operation).map_err(|error| error.to_string())?,
+            wire
+        );
+        assert_eq!(
+            serde_json::from_str::<Operation>(&wire).map_err(|error| error.to_string())?,
+            operation
+        );
+    }
+    for refused in [
+        "create_annotated_tag",
+        "prerelease_create",
+        "release_create",
+        "asset_upload",
+    ] {
+        let error = serde_json::from_str::<Operation>(&format!("\"{refused}\""))
+            .err()
+            .ok_or_else(|| format!("unsupported operation {refused:?} was admitted"))?;
+        let expected = format!(
+            "unknown variant `{refused}`, expected one of `github_prerelease_create`, `github_release_create`, `github_asset_upload`"
+        );
+        assert!(error.to_string().starts_with(&expected), "{error}");
+    }
+    Ok(())
 }
 
 #[test]

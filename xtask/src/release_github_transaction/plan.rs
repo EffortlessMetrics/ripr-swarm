@@ -279,7 +279,7 @@ fn decide_classified(
     } else if let Some(name) = first_absent {
         return authorized(
             authorization,
-            Operation::GithubAssetUpload,
+            Operation::AssetUpload,
             Step::UploadSubject { name },
         );
     }

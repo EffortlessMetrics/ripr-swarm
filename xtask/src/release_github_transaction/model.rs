@@ -27,19 +27,21 @@ pub(crate) enum Mode {
 
 /// Operation names shared with the release authorization packet (ripr#1651).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum Operation {
-    GithubPrereleaseCreate,
-    GithubReleaseCreate,
-    GithubAssetUpload,
+    #[serde(rename = "github_prerelease_create")]
+    PrereleaseCreate,
+    #[serde(rename = "github_release_create")]
+    ReleaseCreate,
+    #[serde(rename = "github_asset_upload")]
+    AssetUpload,
 }
 
 impl Operation {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::GithubPrereleaseCreate => "github_prerelease_create",
-            Self::GithubReleaseCreate => "github_release_create",
-            Self::GithubAssetUpload => "github_asset_upload",
+            Self::PrereleaseCreate => "github_prerelease_create",
+            Self::ReleaseCreate => "github_release_create",
+            Self::AssetUpload => "github_asset_upload",
         }
     }
 }
@@ -148,8 +150,8 @@ impl GitHubReleaseTransactionRequest {
     /// The release-creating operation this mode needs authorized.
     pub(crate) fn release_operation(&self) -> Operation {
         match self.mode {
-            Mode::PublicRc => Operation::GithubPrereleaseCreate,
-            Mode::Stable => Operation::GithubReleaseCreate,
+            Mode::PublicRc => Operation::PrereleaseCreate,
+            Mode::Stable => Operation::ReleaseCreate,
         }
     }
 

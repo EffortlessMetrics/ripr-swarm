@@ -577,15 +577,23 @@ fn an_incomplete_release_listing_is_unavailable_never_a_shorter_list() -> Result
 
     // The request's release is on the second page.
     let mut second_page = empty_remote();
+    annotated_tag(&mut second_page);
     second_page.json(RELEASES_PAGE_1, 200, Value::Array(full_page.clone()));
     second_page.json(RELEASES_PAGE_2, 200, json!([release_json(TAG, 7)]));
     second_page.json(ASSETS_PAGE_1, 200, json!([]));
-    let classified = classify(
-        &request,
-        TAG_OBJECT,
-        &observe(&mut second_page, &mut Attested::all(), &request),
-    );
+    let inventory = observe(&mut second_page, &mut Attested::all(), &request);
+    let classified = classify(&request, TAG_OBJECT, &inventory);
+    assert_eq!(classified.tag, TagState::ExactCandidate);
     assert_eq!(classified.release, ReleaseState::ExactDraft);
+    assert!(second_page.asked.iter().any(|path| path == RELEASES_PAGE_2));
+    assert_eq!(
+        decide(&request, &authorization(&request)?, &inventory).decision,
+        Decision::Proceed {
+            step: Step::UploadSubject {
+                name: request.subjects[0].name.clone()
+            }
+        }
+    );
 
     let mut unreadable: Vec<(&str, Scripted)> = Vec::new();
     let mut page_two_fails = empty_remote();
@@ -620,7 +628,15 @@ fn an_incomplete_release_listing_is_unavailable_never_a_shorter_list() -> Result
     );
     unreadable.push(("asset without size", asset_without_size));
     for (name, mut api) in unreadable {
+        // These cases exercise listing admission after the mandatory exact
+        // reservation; absent-tag refusal has its own independent control.
+        annotated_tag(&mut api);
         let inventory = observe(&mut api, &mut Attested::all(), &request);
+        assert_eq!(
+            classify(&request, TAG_OBJECT, &inventory).tag,
+            TagState::ExactCandidate,
+            "{name}"
+        );
         assert!(releases_unavailable(&inventory), "{name}");
         let planned = decide(&request, &authorization(&request)?, &inventory);
         assert_eq!(
