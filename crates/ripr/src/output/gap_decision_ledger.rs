@@ -5945,7 +5945,11 @@ mod tests {
         // receiver) and `python_module_container_record_unread_no_exposed_credit`
         // (owner name) are the same gap for `self.seen` and the module `LOG`,
         // two more direct-aligned cards.
-        if (direct, no_strong, orthogonal, family_selection) != (40, 37, 51, 2) {
+        // #16569: `python_recorded_container_size_only_reader` observes only
+        // the size of `self._seen` after a value-only append edit; its weak
+        // card names the recorded values and stays direct-aligned through
+        // the strong result assertion on `tick`, one more direct-aligned card.
+        if (direct, no_strong, orthogonal, family_selection) != (41, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));

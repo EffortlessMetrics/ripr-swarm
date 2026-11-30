@@ -6031,7 +6031,7 @@ pub(crate) fn seam_dirty_premise_refusal(
     violations: &[String],
 ) -> String {
     let restart = seam_start_command(seam_id, root, store, facade_start);
-    dirty_premise_refusal(&restart, violations)
+    dirty_premise_refusal(root, &restart, violations)
 }
 
 /// The command a not-started seam refusal tells the user to rerun: the
@@ -6057,8 +6057,22 @@ pub(crate) fn seam_start_command(
 }
 
 /// [`seam_dirty_premise_refusal`] for any start spelling: the seam and
-/// gap-bound (#9103) starts differ only in the command they name.
-pub(crate) fn dirty_premise_refusal(restart: &str, violations: &[String]) -> String {
+/// gap-bound (#9103) starts differ only in the command they name. A direct
+/// start can bypass Check/Pilot/editor guidance, so it must use the same
+/// path-commit hazard owner before suggesting a commit (#16518).
+pub(crate) fn dirty_premise_refusal(root: &Path, restart: &str, violations: &[String]) -> String {
+    let hazards = crate::edit_cage::path_commit_hazards(root, violations);
+    if !hazards.is_empty() {
+        let root_display = bound_root(&root.to_string_lossy());
+        let unsafe_commit = crate::app::path_commit_unsafe(&root_display, &hazards);
+        return format!(
+            "ripr repair needs your source changes committed first, so it can tell your new test apart from them. Uncommitted: {}. No commit ripr can print records your files as they are: {}. Inspect them with `{}`, then {} before retrying this repair. Nothing was started.",
+            violations.join(", "),
+            unsafe_commit.reasons,
+            unsafe_commit.inspect,
+            unsafe_commit.remedy,
+        );
+    }
     let first = violations.first().map(String::as_str).unwrap_or_default();
     format!(
         "ripr repair needs your source changes committed first, so it can tell your new test apart from them. Uncommitted: {}. Commit them (for example `git commit -- {first}`) or restore them, then rerun `{restart}`. A test file you are still editing is fine. Nothing was started.",
