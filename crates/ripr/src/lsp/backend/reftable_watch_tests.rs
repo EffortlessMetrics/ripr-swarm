@@ -34,7 +34,7 @@ async fn checkout_tracks_active_branch_commit_and_requested_base() -> Result<(),
     // exercises Git identity even on Git versions with only the files backend.
     let mut watch = backend.diagnostics_input_watch.lock().await;
     watch.synced_root = Some(root.to_owned());
-    watch.primary_reftable = Some(true);
+    watch.stack_registered = true;
     watch.checkout = crate::lsp::reftable_watch::checkout(root.to_owned(), config).await;
     assert!(watch.checkout.is_some());
     drop(watch);
@@ -84,7 +84,7 @@ async fn an_unknown_stack_probe_is_retried_on_the_next_analysis() -> Result<(), 
     let mut watch = backend.diagnostics_input_watch.lock().await;
     assert_eq!(watch.synced_root.as_deref(), Some(root));
     assert_eq!(watch.primary_reftable, None);
-    watch.registered = true;
+    watch.ordinary_registered = true;
     drop(watch);
 
     std::fs::remove_file(stack).map_err(|e| e.to_string())?;
@@ -94,6 +94,6 @@ async fn an_unknown_stack_probe_is_retried_on_the_next_analysis() -> Result<(), 
         .await;
     let watch = backend.diagnostics_input_watch.lock().await;
     assert_eq!(watch.primary_reftable, Some(false));
-    assert!(watch.registered);
+    assert!(watch.ordinary_registered);
     Ok(())
 }

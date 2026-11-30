@@ -47,7 +47,7 @@ fn watches_path(watchers: &[LSPAny], root: &Path, path: &Path) -> Result<bool, S
 fn flat_python_root_watchers_cover_only_direct_root_paths() -> Result<(), String> {
     let root = std::env::temp_dir().join("ripr-flat-python-watch-root");
     for relative in [true, false] {
-        let watchers = diagnostics_input_watchers(&root, relative, false)?;
+        let watchers = diagnostics_input_watchers(&root, relative)?;
         assert!(watches_path(&watchers, &root, &root.join("app.py"))?);
         for excluded in [
             root.join("lib/app.py"),
@@ -133,7 +133,7 @@ async fn flat_python_registered_events_reload_defaults_and_keep_explicit_config(
                     "initializationOptions": {"baseRef": "ripr-flat-watch-missing-base"}
                 })).map_err(|e| e.to_string())?;
                 backend.initialize(params).await.map_err(|e| e.to_string())?;
-                let watchers = diagnostics_input_watchers(root, relative, false)?;
+                let watchers = diagnostics_input_watchers(root, relative)?;
                 assert_languages(backend, false)?;
 
                 std::fs::write(root.join("app.py"), "def f():\n    return 1\n").map_err(|e| e.to_string())?;

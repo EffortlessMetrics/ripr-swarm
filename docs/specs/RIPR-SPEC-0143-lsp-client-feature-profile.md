@@ -87,7 +87,10 @@ profile fields.
   as absolute string globs (skipped when the root path contains glob
   metacharacters), and are re-registered on every root transition. If the
   initial Git format probe is inconclusive, each ordinary analysis attempt
-  can retry it. Confirming a primary stack adds its watcher on the same root. A stack
+  can retry it. The primary stack has its own registration ID. If the client
+  rejects that registration, the ordinary watchers stay installed and the next
+  analysis attempts the missing registration again. Root transitions release
+  the registrations the client accepted. A stack
   event refreshes when the active HEAD name or commit or the effective analysis
   base changes, or when that identity cannot be read. Other diagnostic inputs
   in the same notification retain their own refresh rules. The same

@@ -344,6 +344,7 @@ struct RefreshPublicationBarrier {
 
 /// Registration id of the root-anchored diagnostics-input watchers (#4896).
 const DIAGNOSTICS_INPUT_WATCH_ID: &str = "ripr-diagnostics-input-watch";
+const REFTABLE_WATCH_ID: &str = "ripr-reftable-watch";
 
 #[derive(Default)]
 struct DiagnosticsInputWatch {
@@ -352,8 +353,9 @@ struct DiagnosticsInputWatch {
     armed: bool,
     /// The effective root the registration was last synchronized with.
     synced_root: Option<PathBuf>,
-    /// Whether the client currently holds the registration.
-    registered: bool,
+    /// Only acknowledged registrations have an ID to release on a root change.
+    ordinary_registered: bool,
+    stack_registered: bool,
     /// An inconclusive probe is retried on the next ordinary analysis attempt.
     primary_reftable: Option<bool>,
     checkout: Option<super::reftable_watch::Checkout>,
@@ -1937,78 +1939,93 @@ impl Backend {
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         let root = self.effective_root();
-        let same_root = watch.synced_root == root;
-        if !watch.armed || (same_root && (root.is_none() || watch.primary_reftable.is_some())) {
+        if !watch.armed {
             return;
         }
-        let config = self.analysis_config().unwrap_or_default();
-        let primary_reftable = match &root {
-            Some(root) => super::reftable_watch::primary_stack(root, &config).await,
-            None => None,
-        };
-        watch.primary_reftable = primary_reftable;
-        // The current registration already contains the ordinary inputs. Only a
-        // confirmed primary stack adds a pattern on a retry for the same root.
-        if same_root && primary_reftable != Some(true) {
-            return;
-        }
-        if watch.registered {
-            watch.registered = false;
-            let unregistration = Unregistration {
-                id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
-                method: "workspace/didChangeWatchedFiles".to_string(),
-            };
-            if let Err(error) = self
-                .bounded_client_request(self.client.unregister_capability(vec![unregistration]))
-                .await
+        if watch.synced_root != root {
+            let removals = [
+                (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
+                (watch.stack_registered, REFTABLE_WATCH_ID),
+            ]
+            .into_iter()
+            .filter(|(registered, _)| *registered)
+            .map(|(_, id)| Unregistration {
+                id: id.to_owned(),
+                method: "workspace/didChangeWatchedFiles".to_owned(),
+            })
+            .collect::<Vec<_>>();
+            if !removals.is_empty()
+                && let Err(error) = self
+                    .bounded_client_request(self.client.unregister_capability(removals))
+                    .await
             {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        format!(
-                            "ripr could not release the previous diagnostics watcher registration: {error}"
-                        ),
-                    )
-                    .await;
-            }
-        }
-        watch.checkout = None;
-        watch.synced_root = root.clone();
-        let Some(root) = root else {
-            return;
-        };
-        let relative_pattern_support = self
-            .watched_files_relative_pattern_support
-            .load(Ordering::SeqCst);
-        if primary_reftable == Some(true) {
-            watch.checkout = super::reftable_watch::checkout(root.clone(), config).await;
-        }
-        let mut watchers = match diagnostics_input_watchers(
-            &root,
-            relative_pattern_support,
-            primary_reftable == Some(true),
-        ) {
-            Ok(watchers) => watchers,
-            Err(reason) => {
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!(
-                            "ripr does not watch root diagnostics or Python presence: {reason}; refresh manually after those change"
-                        ),
+                        format!("ripr could not release the previous diagnostics watcher registration: {error}"),
                     )
                     .await;
                 return;
             }
-        };
+            watch.ordinary_registered = false;
+            watch.stack_registered = false;
+            watch.primary_reftable = None;
+            watch.checkout = None;
+            watch.synced_root = root.clone();
+        }
+        let Some(root) = root else { return };
+        let relative = self
+            .watched_files_relative_pattern_support
+            .load(Ordering::SeqCst);
+        if !watch.ordinary_registered {
+            let watchers = match Self::root_input_watchers(&root, relative) {
+                Ok(watchers) => watchers,
+                Err(reason) => {
+                    self.client
+                        .log_message(
+                            MessageType::INFO,
+                            format!("ripr does not watch root diagnostics or Python presence: {reason}; refresh manually after those change"),
+                        )
+                        .await;
+                    return;
+                }
+            };
+            watch.ordinary_registered = self
+                .register_input_watch(DIAGNOSTICS_INPUT_WATCH_ID, watchers)
+                .await;
+        }
+        if watch.stack_registered || watch.primary_reftable == Some(false) {
+            return;
+        }
+        let config = self.analysis_config().unwrap_or_default();
+        if watch.primary_reftable.is_none() {
+            watch.primary_reftable = super::reftable_watch::primary_stack(&root, &config).await;
+        }
+        if watch.primary_reftable == Some(true)
+            && let Ok(watchers) =
+                anchored_input_watchers(&root, relative, [super::reftable_watch::STACK].into_iter())
+        {
+            let checkout = super::reftable_watch::checkout(root, config).await;
+            if self.register_input_watch(REFTABLE_WATCH_ID, watchers).await {
+                watch.stack_registered = true;
+                watch.checkout = checkout;
+            }
+        }
+    }
+
+    fn root_input_watchers(
+        root: &Path,
+        relative_pattern_support: bool,
+    ) -> Result<Vec<LSPAny>, String> {
+        let mut watchers = diagnostics_input_watchers(root, relative_pattern_support)?;
         // #14099: sources the committed snapshot analyzed change outside the
         // editor too. `diagnostics_input_watchers` succeeding means the root
         // is anchorable (a URI, or a glob-safe absolute path).
         let root_uri = relative_pattern_support
-            .then(|| file_uri_for_path(&root).ok())
+            .then(|| file_uri_for_path(root).ok())
             .flatten();
         if root_uri.is_some() || !relative_pattern_support {
-            let absolute = crate::output::path::path_display_lossy(&root);
+            let absolute = crate::output::path::path_display_lossy(root);
             watchers.extend(super::watched_source_drift::committed_source_watchers(
                 root_uri.as_ref(),
                 absolute.trim_end_matches('/'),
@@ -2019,8 +2036,12 @@ impl Backend {
                 absolute.trim_end_matches('/'),
             ));
         }
+        Ok(watchers)
+    }
+
+    async fn register_input_watch(&self, id: &str, watchers: Vec<LSPAny>) -> bool {
         let registration = Registration {
-            id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
+            id: id.to_owned(),
             method: "workspace/didChangeWatchedFiles".to_string(),
             register_options: Some(serde_json::json!({ "watchers": watchers })),
         };
@@ -2028,14 +2049,15 @@ impl Backend {
             .bounded_client_request(self.client.register_capability(vec![registration]))
             .await
         {
-            Ok(()) => watch.registered = true,
+            Ok(()) => true,
             Err(error) => {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        format!("ripr root input watching unavailable: {error}"),
+                        format!("ripr root input watching unavailable: {id}: {error}"),
                     )
                     .await;
+                false
             }
         }
     }
@@ -2052,7 +2074,7 @@ impl Backend {
             return false;
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
-        if watch.primary_reftable != Some(true) || watch.synced_root.as_ref() != Some(&root) {
+        if !watch.stack_registered || watch.synced_root.as_ref() != Some(&root) {
             return false;
         }
         let next =
@@ -5590,16 +5612,19 @@ fn javascript_led_source_globs() -> Vec<LSPAny> {
 fn diagnostics_input_watchers(
     root: &Path,
     relative_pattern_support: bool,
-    primary_reftable: bool,
 ) -> Result<Vec<LSPAny>, String> {
-    // Python presence shares the existing root-transition registration, not
-    // the unanchored source-directory patterns. Its events still classify as
-    // PythonSourcePresence and reload config through the canonical detector.
-    let patterns = DIAGNOSTICS_INPUT_PATHS
-        .iter()
-        .copied()
-        .chain(primary_reftable.then_some(super::reftable_watch::STACK))
-        .chain(["*.py"]);
+    anchored_input_watchers(
+        root,
+        relative_pattern_support,
+        DIAGNOSTICS_INPUT_PATHS.iter().copied().chain(["*.py"]),
+    )
+}
+
+fn anchored_input_watchers<'a>(
+    root: &Path,
+    relative_pattern_support: bool,
+    patterns: impl Iterator<Item = &'a str>,
+) -> Result<Vec<LSPAny>, String> {
     if relative_pattern_support {
         let base = file_uri_for_path(root)?;
         return Ok(patterns
@@ -6205,12 +6230,11 @@ mod workspace_input_tests {
         let expected = [
             "target/ripr/reports/gap-decision-ledger.json",
             ".git/HEAD",
-            ".git/reftable/tables.list",
             "*.py",
         ];
         let root = std::env::temp_dir().join("ripr-workspace-input-root");
         let globs = |relative_pattern_support| {
-            diagnostics_input_watchers(&root, relative_pattern_support, true).map(|watchers| {
+            diagnostics_input_watchers(&root, relative_pattern_support).map(|watchers| {
                 watchers
                     .into_iter()
                     .filter_map(|watcher| watcher.get("globPattern").cloned())
@@ -6247,16 +6271,14 @@ mod workspace_input_tests {
     -> Result<(), String> {
         for name in ["a*b", "a?b", "a[b]", "a{b,c}"] {
             let root = std::env::temp_dir().join(name);
-            if diagnostics_input_watchers(&root, false, false).is_ok() {
+            if diagnostics_input_watchers(&root, false).is_ok() {
                 return Err(format!(
                     "{} has no reliable string glob and must not register",
                     root.display()
                 ));
             }
             // A RelativePattern base is a URI, not a glob, so it still works.
-            if diagnostics_input_watchers(&root, true, false)?.len()
-                != DIAGNOSTICS_INPUT_PATHS.len() + 1
-            {
+            if diagnostics_input_watchers(&root, true)?.len() != DIAGNOSTICS_INPUT_PATHS.len() + 1 {
                 return Err(format!(
                     "{} must still anchor a RelativePattern",
                     root.display()
