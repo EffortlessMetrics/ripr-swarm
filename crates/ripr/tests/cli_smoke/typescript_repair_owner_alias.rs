@@ -135,6 +135,27 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
             )?;
         }
     }
+    for (import, name) in [("discount", "discount"), ("discount as d", "d")] {
+        for (before, after, valid) in [
+            ("const Tier = 2;", "", true),
+            ("const Tier = 2; {", "}", true),
+            ("{ const Tier = 2;", "}", true),
+            ("{ const Tier = 2; }", "", false),
+            ("", "", false),
+            ("", "const Tier = 2;", false),
+            ("const Tier = 2; {", "const Tier = 3; }", false),
+        ] {
+            let body = format!("{before} expect({name}(90, Tier)).toBe(90); {after}");
+            fs::write(
+                root.join("test/price.test.ts"),
+                format!(
+                    "import {{ it, expect }} from 'vitest';\nimport {{ {import} }} from '../src/price';\nimport type {{ Tier }} from '../src/types';\nit('checks price', () => {{\n  {body}\n}});\n"
+                ),
+            )?;
+            let expected = format!("expect({name}(100, Tier)).toBe(expected)");
+            assert_repair(root, &body, valid.then_some(expected.as_str()))?;
+        }
+    }
     for (imports, production, selected) in [
         (
             "import { discount, type discount as d } from '../src/price';",

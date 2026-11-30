@@ -4312,35 +4312,32 @@ fn repair_callable_evidence(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         })
         .collect();
-    // Runtime imports omit erased names. Refuse an observed call through one
-    // even when the owner's only value import uses its original spelling.
-    if !test.type_only_import_locals.is_empty() {
-        let erased = test
-            .type_only_import_locals
-            .iter()
-            .filter(|name| !imports.iter().any(|import| import.local == **name))
-            .cloned()
-            .collect();
-        let uses_erased = parse_on_worker(&test.file, observed, move |file, text, allocator| {
+    let erased: std::collections::BTreeSet<_> = test
+        .type_only_import_locals
+        .iter()
+        .filter(|name| !imports.iter().any(|import| import.local == **name))
+        .cloned()
+        .collect();
+    let referenced = erased.clone();
+    let uses_erased = !erased.is_empty()
+        && parse_on_worker(&test.file, observed, move |file, text, allocator| {
             let Ok(expr) = Parser::new(allocator, text, source_type_for(file)).parse_expression()
             else {
                 return true;
             };
             let mut reads = RepairValueReads {
-                names: &erased,
-                count: 0,
+                names: &referenced,
+                reads: Vec::new(),
             };
             oxc_ast_visit::Visit::visit_expression(&mut reads, &expr);
-            reads.count > 0
+            !reads.reads.is_empty()
         })
         .unwrap_or(true);
-        if uses_erased {
-            return Some("typescript_repair_owner_identity: unresolved".to_string());
-        }
-    }
-    if !imports.iter().any(|import| {
-        import.local != owner.name && import.imported.as_deref() == Some(owner.name.as_str())
-    }) {
+    if !uses_erased
+        && !imports.iter().any(|import| {
+            import.local != owner.name && import.imported.as_deref() == Some(owner.name.as_str())
+        })
+    {
         return None;
     }
     let owner_names: std::collections::BTreeSet<String> = imports
@@ -4353,7 +4350,7 @@ fn repair_callable_evidence(
         &test.file,
         &test.body_text,
         move |file, source, allocator| {
-            repair_call_binding(file, source, allocator, &observed, &owner_names)
+            repair_call_binding(file, source, allocator, &observed, &owner_names, &erased)
         },
     )
     .ok()
@@ -4369,12 +4366,14 @@ fn repair_callable_evidence(
 
 struct RepairValueReads<'s> {
     names: &'s std::collections::BTreeSet<String>,
-    count: usize,
+    reads: Vec<(String, oxc_span::Span)>,
 }
 impl<'a> oxc_ast_visit::Visit<'a> for RepairValueReads<'_> {
     fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
-        self.count += usize::from(self.names.contains(id.name.as_str()));
+        if self.names.contains(id.name.as_str()) {
+            self.reads.push((id.name.to_string(), id.span));
+        }
     }
 }
 
@@ -4386,6 +4385,7 @@ fn repair_call_binding(
     allocator: &Allocator,
     observed: &str,
     owner_names: &std::collections::BTreeSet<String>,
+    erased: &std::collections::BTreeSet<String>,
 ) -> Option<String> {
     use oxc_ast::ast::{BindingIdentifier, CallExpression};
     use oxc_ast_visit::{Visit, walk};
@@ -4394,7 +4394,8 @@ fn repair_call_binding(
     struct Calls<'s> {
         source: &'s str,
         observed: &'s str,
-        matches: Vec<(String, Span, usize)>,
+        matches: Vec<(String, Span, Vec<(String, Span)>)>,
+        erased: &'s std::collections::BTreeSet<String>,
         owner_names: &'s std::collections::BTreeSet<String>,
     }
     impl<'a> Visit<'a> for Calls<'_> {
@@ -4404,11 +4405,18 @@ fn repair_call_binding(
             {
                 let mut reads = RepairValueReads {
                     names: self.owner_names,
-                    count: 0,
+                    reads: Vec::new(),
                 };
                 reads.visit_call_expression(call);
-                self.matches
-                    .push((id.name.to_string(), call.span, reads.count));
+                if reads.reads.len() == 1 {
+                    let mut arguments = RepairValueReads {
+                        names: self.erased,
+                        reads: Vec::new(),
+                    };
+                    arguments.visit_call_expression(call);
+                    self.matches
+                        .push((id.name.to_string(), id.span, arguments.reads));
+                }
             }
             walk::walk_call_expression(self, call);
         }
@@ -4421,13 +4429,14 @@ fn repair_call_binding(
     struct Scope {
         var_scope: bool,
         has_binding: bool,
-        has_call: bool,
+        initialized_local: bool,
+        has_read: bool,
     }
     struct Bindings<'s> {
         name: &'s str,
-        call: Span,
+        read: Span,
         scopes: Vec<Scope>,
-        shadowed: bool,
+        resolved: Option<bool>,
     }
     impl<'a> Visit<'a> for Bindings<'_> {
         // Only value-space declarations can shadow the runtime callable.
@@ -4456,21 +4465,42 @@ fn repair_call_binding(
         }
         fn leave_scope(&mut self) {
             if let Some(scope) = self.scopes.pop() {
-                self.shadowed |= scope.has_call && scope.has_binding;
+                if scope.has_read && scope.has_binding {
+                    self.resolved = Some(scope.initialized_local);
+                }
                 if let Some(parent) = self.scopes.last_mut() {
-                    parent.has_call |= scope.has_call;
+                    parent.has_read |= scope.has_read && !scope.has_binding;
                 }
             }
         }
-        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            if call.span == self.call
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            if id.span == self.read
                 && let Some(scope) = self.scopes.last_mut()
             {
-                scope.has_call = true;
+                scope.has_read = true;
             }
-            walk::walk_call_expression(self, call);
+        }
+        fn visit_variable_declaration(&mut self, decl: &oxc_ast::ast::VariableDeclaration<'a>) {
+            if decl.declare {
+                for declarator in &decl.declarations {
+                    self.visit_binding_pattern(&declarator.id);
+                }
+            } else {
+                walk::walk_variable_declaration(self, decl);
+            }
         }
         fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+            // Only accept an erased-name argument when its nearest lexical
+            // binding is a concrete local initialized before this read.
+            if !decl.kind.is_var()
+                && decl.init.is_some()
+                && decl.span.end <= self.read.start
+                && let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &decl.id
+                && id.name == self.name
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.initialized_local = true;
+            }
             if decl.kind.is_var()
                 && decl
                     .id
@@ -4501,7 +4531,7 @@ fn repair_call_binding(
             // A class expression's private id is visited before its class
             // scope opens. It can only bind a call within the expression.
             if matches!(expr, Expression::ClassExpression(_))
-                && !expr.span().contains_inclusive(self.call)
+                && !expr.span().contains_inclusive(self.read)
             {
                 return;
             }
@@ -4524,19 +4554,27 @@ fn repair_call_binding(
         observed,
         matches: Vec::new(),
         owner_names,
+        erased,
     };
     calls.visit_program(&parsed.program);
-    let [(name, span, 1)] = calls.matches.as_slice() else {
+    let [(name, span, arguments)] = calls.matches.as_slice() else {
         return None;
     };
-    let mut bindings = Bindings {
-        name,
-        call: *span,
-        scopes: Vec::new(),
-        shadowed: false,
+    let resolve = |name: &str, read: Span| {
+        let mut bindings = Bindings {
+            name,
+            read,
+            scopes: Vec::new(),
+            resolved: None,
+        };
+        bindings.visit_program(&parsed.program);
+        bindings.resolved
     };
-    bindings.visit_program(&parsed.program);
-    (!bindings.shadowed).then(|| name.clone())
+    (resolve(name, *span).is_none()
+        && arguments
+            .iter()
+            .all(|(arg, read)| resolve(arg, *read) == Some(true)))
+    .then(|| name.clone())
 }
 
 /// Pick the highest-rank assertion from a test body. Used to summarise a
