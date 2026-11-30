@@ -95,12 +95,13 @@ in each pair. Machine state and run order can still affect elapsed time. It fail
 - a run times out (10 minutes), ends on a signal, exits with a code other than
   0 or 1, or prints a report that is not JSON or has no `findings` array;
 - either binary reports no finding in any measured check (cold or warm) for
-  the pinned diff, so that side analyzed nothing. A one-sided empty report
-  fails even when the other side still finds something.
+  the pinned diff, leaving the gate without a nonempty report from that side.
 
 The report (`warm-ab-<pin>.{json,md}`) records both binaries' sha256, cold and
 warm milliseconds, and each warm check's finding count and whole-stdout SHA-256
-in its side's `warm_reports`, in time-sample order. `all_warm_reports_identical`
+in its side's `warm_reports`, in time-sample order. The count is the length of
+the emitted `findings` array. The check report's findings-array byte budget can
+make that count smaller than the analysis total in `summary.findings`. `all_warm_reports_identical`
 compares outputs within every timed pair. The v1 `findings_identical`, `findings`
 and `findings_sha256` fields describe only the last warm check on each side.
 The gate measures latency for the pinned input even when the builds return
