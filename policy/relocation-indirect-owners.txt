@@ -32,6 +32,10 @@ crates/ripr/src/analysis/language/typescript/tests_extract_finder_tests.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_hook_identity.rs
 crates/ripr/src/analysis/pipeline/injected_adapter_panic_tests.rs
 crates/ripr/src/analysis/scip/generated/scip.rs
+crates/ripr/src/analysis/workspace/cargo_targets/context_tests.rs
+crates/ripr/src/analysis/workspace/cargo_targets/extraction_tests.rs
+crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs
+crates/ripr/src/analysis/workspace/discover/discover_probe_tests.rs
 crates/ripr/src/app/agent_review_summary/root_tests.rs
 crates/ripr/src/app/test_stub_inventory_tests.rs
 crates/ripr/src/bounded_input_kani.rs

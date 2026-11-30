@@ -3206,8 +3206,17 @@ fn flush_workflow_step_invocations(
 fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> {
     // The maintained preflight discharges this existing command obligation
     // through the same implementation; no second command catalogue is added.
-    if line == "cargo policy preflight" {
+    if matches!(
+        line,
+        "cargo policy preflight"
+            | "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight"
+    ) {
         return Some(("check-agent-skills".to_string(), String::new()));
+    }
+    // The measured gate expands only this alias to capture Cargo's real unit
+    // records; its workflow contract still pins the native failure exit.
+    if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
+        return Some(("ci-policy".to_string(), String::new()));
     }
     if line.contains("|| true") {
         return None;
@@ -22952,6 +22961,14 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 }
 
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
+    if matches!(
+        path,
+        "tools/ci/dependency-seed.py" | "tools/ci/test_dependency_seed.py"
+    ) {
+        return Some(
+            "The optional dependency seed must validate landed native provenance and restore before Cargo builds workspace binaries; runner-provided stdlib Python avoids compiling its own cache reader. Its source, archive, workflow and native Cargo freshness controls run through the Rust-owned dependency_seed integration target (#7827).",
+        );
+    }
     if matches!(
         path,
         "tools/ci/main-qualification.py" | "tools/ci/test_main_qualification.py"
