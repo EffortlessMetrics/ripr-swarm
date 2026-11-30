@@ -2312,10 +2312,16 @@ fn check_inner(
         // only what the analysis left of the check budget (as the last-commit
         // fallback does, #13644), so a file with thousands of spots cannot
         // hold a finished check past `--timeout`.
-        let route_budget =
-            check_timeout.map(|budget| budget.saturating_sub(analysis_started.elapsed()));
+        let route_budget = check_timeout.map(|budget| {
+            let elapsed = analysis_started.elapsed();
+            #[cfg(test)]
+            let elapsed = route_budget_tests::elapsed(elapsed);
+            budget.saturating_sub(elapsed)
+        });
         let (repair_route, stub_routes) =
             super::check_budget::run_routes_within(route_budget, || {
+                #[cfg(test)]
+                route_budget_tests::observe_lookup_entry();
                 let mut seam_index = None;
                 let repair_route = crate::app::task_first::check_repair_route(
                     &limited_check_input.root,
@@ -2665,6 +2671,10 @@ mod gap_ledger_legend_tests;
 #[cfg(test)]
 #[path = "check_member_selector_tests.rs"]
 mod member_selector_tests;
+
+#[cfg(test)]
+#[path = "check_route_budget_tests.rs"]
+mod route_budget_tests;
 
 #[cfg(test)]
 mod candidate_tree_tests {

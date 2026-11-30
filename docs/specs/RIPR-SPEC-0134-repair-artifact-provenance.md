@@ -482,3 +482,48 @@ requires native #1609/#2766/#2769 decision observations and the complete
 bindings. Historical registry admission and local corpus results cannot issue
 that handoff. Native owner trust and unlocked snapshot limitations remain
 explicit; this does not add cryptographic signatures or a new provenance system.
+
+### Retained crates transaction preparation
+
+The selected crates writer's read-only preparation (public ripr#1649) derives
+the complete publishable package roster through the existing publish owner
+from offline Cargo workspace metadata. It binds every workspace manifest,
+including non-publishable members, to the same committed source/stage bytes.
+The root identity is canonical; manifest-relative paths retain Cargo's
+consistent spelling. The ordered request uses the existing transaction
+schema, package-set digest and request-id owner. No caller-selected subset or
+normalized archive manifest may replace this source-origin projection.
+Every first-party dependency must carry the exact member directory as its
+observed path and no nonlocal source. Same-name/version Git or registry-only
+dependencies do not establish a local workspace edge.
+
+One closed retained directory supplies exactly the roster's archive names.
+The captured compressed bytes determine the archive identity, closed regular
+member inventory, registry metadata and length-framed upload body. Gzip/tar
+boundaries, duplicate/unsafe/link/colliding members and resource overflows
+refuse; original manifests, Cargo VCS commit/path, package versions and exact
+first-party edges must agree with the roster. Reopening a mutable pathname
+or silently repacking cannot replace the captured bytes.
+
+The preparation receipt discloses the Cargo dirty bit and exact identities;
+it grants no execution, package qualification or attestation authority. The
+existing selected package owner still proves committed ordinary members and
+any admitted stage strip. Current ship inputs, durable authorization,
+per-package attempt history and public registry readback remain later writer
+requirements. Actual unpublished package controls retain a healthy complete
+roster and exact wire-body positive before mutation/refusal/restoration;
+stand-in metadata and raw-archive controls establish the bounded negative
+cases, not live registry publication or hostile filesystem race safety.
+
+The existing read-only registry observer captures public HTTPS observations
+through the shared owned process. Its child environment is cleared without
+enumerating ambient values, with only the required Windows OS paths restored.
+Fixed paths/arguments prevent credential-bearing URLs, redirects, user config,
+proxy inference, globbing and retries. Null stdin, a 125-second deadline,
+32 MiB stdout and 16 KiB stderr bounds make an incomplete transfer unavailable;
+raw diagnostics cannot be promoted into evidence or disclose inherited values.
+The classifier still requires API/index agreement and exact downloaded bytes.
+Native no-network controls retain useful byte/status observations and refuse
+ambient-value inheritance, nonliteral endpoints, overflow, timeout and failed
+transfers. This process boundary does not authorize publication, prove registry
+availability, or establish native Windows execution from Unix-only controls.

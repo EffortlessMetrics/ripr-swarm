@@ -378,6 +378,7 @@ cargo xtask release-server-manifest --version <version> --repository <owner/repo
 cargo xtask release-upload-assets --version <version>
 cargo xtask release-crates-io-transaction-observe --request <request.json>
 cargo xtask release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
+cargo xtask release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>
 cargo xtask release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> \| --resume-after <published>]
 cargo xtask release-github-transaction-observe --request <request.json>
 cargo xtask release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>

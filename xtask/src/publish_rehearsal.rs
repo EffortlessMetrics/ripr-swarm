@@ -29,6 +29,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub(crate) mod roster;
+
 pub(crate) fn run() -> Result<(), String> {
     // A receipt is evidence of a completed rehearsal. Clear any earlier one
     // before the first publish step, so a run that fails anywhere cannot

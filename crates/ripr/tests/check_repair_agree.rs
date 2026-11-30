@@ -3540,6 +3540,56 @@ fn a_tracked_symlink_outside_the_diff_keeps_the_changed_constant_finding() -> Re
     Ok(())
 }
 
+#[test]
+fn a_declared_example_must_be_covered_for_a_sole_reader_repair() -> Result<(), String> {
+    for (path, source, qualifies) in [
+        (
+            "demo.txt",
+            "fn main() { println!(\"{}\", ar::GREETING); }",
+            false,
+        ),
+        ("demo.rs", "fn main() {}", true),
+    ] {
+        let manifest = format!("{CARGO_TOML}\n[[example]]\nname='demo'\npath='{path}'\n");
+        let repo = Repo::create_with_base_files(
+            CONST_OLD,
+            CONST_NEW,
+            CONST_TEST,
+            true,
+            &[("Cargo.toml", &manifest), (path, source)],
+        )?;
+        let cache = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let (status, check) = repo.ripr_status_env(
+            &["check", "--base", "HEAD~1", "--legend"],
+            &[("RIPR_CACHE_DIR", &cache.path().to_string_lossy())],
+        )?;
+        assert_eq!(status, Some(0), "{check}");
+        assert_eq!(
+            check.contains("probe:src_lib.rs:return_value:"),
+            qualifies,
+            "{check}"
+        );
+        assert_eq!(
+            check
+                .lines()
+                .any(|line| line.trim_start().starts_with("ripr repair ")),
+            qualifies,
+            "{check}"
+        );
+        if !qualifies {
+            assert!(
+                check.contains("no repair start offered: this finding has no gap ID"),
+                "{check}"
+            );
+        }
+        assert!(
+            repo.git_stdout(&["status", "--porcelain", "--ignored"])?
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
 /// #16409: a premise that could not be validated (here a dirty file name
 /// with a line break) is `premise_unknown` in the JSON, never `clean`, with
 /// `ripr check`'s advisory, and no runnable start, as on the terminal.

@@ -273,7 +273,7 @@ class Bundle(unittest.TestCase):
 
     def test_caller_pins_both_action_invocations_and_checks_reserved_destination(self):
         workflow = (ROOT / ".github/workflows/routed-rust.yml").read_text(encoding="utf-8")
-        admission = workflow.split("  admission:\n", 1)[1].split("\n  rust-cx43:", 1)[0]
+        admission = workflow.split("  admission:\n", 1)[1].split("\n  rust-github:", 1)[0]
         self.assertIn("ref: " + PIN, admission)
         self.assertIn("TRUSTED_ADMISSION_SHA: " + PIN, admission)
         self.assertEqual(admission.count("uses: ./.admission-trusted/" + ACTION), 2)

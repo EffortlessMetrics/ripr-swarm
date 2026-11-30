@@ -2,9 +2,9 @@
 [[extend]]
 id = "RIPR-SPEC-0122"
 tests = [
-  "crates/ripr/src/analysis/probes/old_condition.rs::tests::reads_the_condition_of_the_only_head_on_the_line",
-  "crates/ripr/src/analysis/probes/old_condition.rs::tests::refuses_a_line_whose_condition_is_not_established",
-  "crates/ripr/src/analysis/probes/old_condition.rs::tests::pairs_the_old_condition_only_when_the_new_head_holds_the_changed_predicate",
+  "crates/ripr/src/analysis/probes/old_condition/tests.rs::reads_the_condition_of_the_only_head_on_the_line",
+  "crates/ripr/src/analysis/probes/old_condition/tests.rs::refuses_a_line_whose_condition_is_not_established",
+  "crates/ripr/src/analysis/probes/old_condition/tests.rs::pairs_the_old_condition_only_when_the_new_head_holds_the_changed_predicate",
   "crates/ripr/src/domain/diagnostic_witness.rs::tests::witness_names_the_old_condition_of_a_whole_old_line",
   "crates/ripr/src/domain/diagnostic_witness.rs::tests::witness_omits_the_old_condition_when_it_is_not_established",
   "crates/ripr/src/mcp/gaps.rs::tests::get_gap_names_the_old_condition_of_a_whole_old_line",
