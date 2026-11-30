@@ -23,6 +23,9 @@ already present is exact.
 | `observe.rs` | The read-only GitHub observer that produces an inventory |
 | `driver.rs` | The loop that drives steps through a transport to a receipt |
 | `simulate.rs` | An in-memory remote for rehearsal |
+| `origin.rs` | Actual retained origins and complete member-byte custody, requiring sealed ship inputs |
+| `origin_archive.rs` | Closed bounded ZIP capture without filesystem extraction |
+| `origin_http.rs` | Fixed-host, bounded GET adapter through the existing process owner |
 
 `cargo xtask release-github-transaction-observe --request <request.json>`
 reads GitHub and prints the inventory. `cargo xtask
@@ -36,6 +39,17 @@ stop.
 --authorization <authorization.json> [--fault <fault> | --resume-after
 <uploads>]` drives the whole transaction against an in-memory remote and
 prints the receipt. It touches nothing outside the process.
+
+`cargo xtask release-authority verify-retained-inputs` is the reachable
+read-only custody entry. It observes the actual workflow, constructs the
+single authenticated ship/catalog projection and captures every exact Git or
+Actions-artifact member, including non-uploadable controls. See
+[captured retained inputs](RELEASE_AUTHORIZATION.md#captured-retained-inputs)
+for flags, bounds and the diagnostic receipt. The capture requires the sealed
+input value; a supplied transaction authorization file cannot invoke it as
+live authority. Captured bytes do not establish artifact creation-attempt
+origin, qualification or signed provenance. A later writer must consume this
+custody together with actual execution admission and fresh revalidation.
 
 Not built yet: the transport that performs a step on GitHub, and the
 retirement of `release-upload-assets`, which still creates a release on any
