@@ -2456,6 +2456,9 @@ fn unanalyzed_label(unanalyzed: &[(&'static str, usize)]) -> String {
 /// Routes the human output must show: present only when pilot's Rust seam
 /// scan produced no seams, so output for Rust seams stays unchanged.
 fn required_routes<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [PilotLanguageRoute]> {
+    if scope_is_incomplete(context) {
+        return None;
+    }
     context
         .language_routes
         .and_then(PilotLanguageRoutes::required)
@@ -2503,6 +2506,9 @@ fn unanalyzed_routes(context: PilotSummaryContext<'_>) -> Vec<PilotLanguageRoute
 fn supported_headline_route(
     context: PilotSummaryContext<'_>,
 ) -> Option<(&PilotLanguageRoute, &str)> {
+    // A generic check at the same root does not repair package attribution.
+    // Keep the incomplete-scope recovery ahead of the headline too.
+    required_routes(context)?;
     context
         .language_routes
         .and_then(PilotLanguageRoutes::supported_headline_route)

@@ -290,7 +290,11 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     );
     assert!(narrow.summary["next"]["after_snapshot_command"].is_null());
     assert!(narrow.summary["next"]["outcome_command"].is_null());
-    assert!(narrow.summary["next"].get("before_snapshot_command").is_none());
+    assert!(
+        narrow.summary["next"]
+            .get("before_snapshot_command")
+            .is_none()
+    );
     assert_eq!(
         narrow.summary["actionable_seams_total_is_lower_bound"], true,
         "incomplete package attribution must not claim an exact total"
@@ -438,8 +442,7 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
 
     let original = std::fs::read_to_string(narrow_out.join("pilot-summary.json"))
         .map_err(|error| error.to_string())?;
-    let mut changed: Value =
-        serde_json::from_str(&original).map_err(|error| error.to_string())?;
+    let mut changed: Value = serde_json::from_str(&original).map_err(|error| error.to_string())?;
     changed["analysis_scope"]["limitations"][0]["recovery_command"] =
         Value::String("echo forged-recovery-command".to_string());
     std::fs::write(
@@ -450,7 +453,9 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     let reconstructed = agent_status(&src, &foreign.root)?;
     assert_eq!(reconstructed["next_command"]["command"], recovery);
     assert!(
-        !reconstructed.to_string().contains("forged-recovery-command"),
+        !reconstructed
+            .to_string()
+            .contains("forged-recovery-command"),
         "status must reconstruct recovery from the validated root fact: {reconstructed:#}"
     );
     for invalid_root in [
@@ -468,9 +473,11 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
         let refused = agent_status(&src, &foreign.root)?;
         assert!(refused["next_command"].is_null(), "{refused:#}");
         assert!(
-            refused["warnings"].as_array().is_some_and(|warnings| warnings
-                .iter()
-                .any(|warning| warning["kind"] == "pilot_scope_incomplete_no_repair_target")),
+            refused["warnings"]
+                .as_array()
+                .is_some_and(|warnings| warnings
+                    .iter()
+                    .any(|warning| warning["kind"] == "pilot_scope_incomplete_no_repair_target")),
             "invalid recovery facts must keep the incomplete-scope stop: {refused:#}"
         );
     }
@@ -575,11 +582,15 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
 fn pilot_subdirectory_without_verified_cargo_ancestor_records_no_recovery_command()
 -> Result<(), String> {
     let repo = Repo::create(NO_TEST)?;
-    repo.git(&["add", "src/lib.rs"])?;
+    // No Rust seam, but a real changed Rust path still needs package
+    // attribution. Discovered TypeScript makes language routes Required.
+    repo.write("src/lib.rs", "pub const VALUE: i32 = 1;\n")?;
+    repo.write("src/view.ts", "export const value = 1;\n")?;
+    repo.git(&["add", "src/lib.rs", "src/view.ts"])?;
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "commit-source"])?;
     repo.git(&["rm", "-q", "Cargo.toml"])?;
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "remove-manifest"])?;
-    repo.write("src/lib.rs", "// changed comment without a seam\n")?;
+    repo.write("src/lib.rs", "pub const VALUE: i32 = 2;\n")?;
     assert_eq!(
         repo.git_output(&["status", "--porcelain"])?,
         " M src/lib.rs\n",
@@ -605,6 +616,19 @@ fn pilot_subdirectory_without_verified_cargo_ancestor_records_no_recovery_comman
         "a Git ancestor without a Cargo manifest is not a verified root-correct pilot command: {:#}",
         run.summary
     );
+    assert_eq!(run.summary["language_routes"]["state"], "required");
+    assert_eq!(run.summary["actionable_seams_total"], 0);
+    assert_eq!(run.summary["actionable_seams_total_is_lower_bound"], true);
+    assert!(run.summary["next"]["repair_command"].is_null());
+    assert!(run.summary["next"]["after_snapshot_command"].is_null());
+    assert!(run.summary["next"]["outcome_command"].is_null());
+    let route = &run.summary["language_routes"]["routes"][0];
+    assert_eq!(route["language"], "typescript");
+    assert_eq!(route["file_count"], 1);
+    if cfg!(feature = "lang-typescript") {
+        assert_eq!(route["enabled"], true);
+        assert!(route["command"].is_string());
+    }
     for text in [&run.stdout, &run.md] {
         assert!(
             text.to_lowercase()
@@ -615,6 +639,12 @@ fn pilot_subdirectory_without_verified_cargo_ancestor_records_no_recovery_comman
             !text.contains("corrected root verified; rerun:"),
             "the manifestless ancestor must not be printed as a verified corrected root: {text}"
         );
+        if let Some(command) = route["command"].as_str() {
+            assert!(
+                !text.contains(command),
+                "a Required language route must not repeat the incomplete root: {text}"
+            );
+        }
     }
 
     let src_arg = repo.path(&src);
@@ -680,6 +710,35 @@ fn pilot_subdirectory_without_verified_cargo_ancestor_records_no_recovery_comman
         !malformed_text.contains(&format!("ripr pilot --root {src_arg} --out")),
         "missing limitation detail must not fall through to the narrow bootstrap: {malformed_text}"
     );
+
+    // The same zero-seam language route is useful after package attribution
+    // is complete. Keep the changed constant uncommitted while restoring the
+    // Cargo root, so this control exercises the same actual producer input.
+    repo.write("Cargo.toml", CARGO_TOML)?;
+    repo.git(&["add", "Cargo.toml"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "restore-manifest"])?;
+    let correct_out = repo.root.join("required-route-correct-out");
+    let correct = pilot(
+        &repo,
+        &repo.root,
+        &["--root".to_string(), repo.path(&repo.root)],
+        Some(&correct_out),
+        &correct_out,
+    )?;
+    assert!(correct.summary.get("analysis_status").is_none());
+    assert_eq!(correct.summary["language_routes"]["state"], "required");
+    assert_eq!(correct.summary["actionable_seams_total_is_lower_bound"], false);
+    if cfg!(feature = "lang-typescript") {
+        let command = correct.summary["language_routes"]["routes"][0]["command"]
+            .as_str()
+            .ok_or_else(|| "correct root lost its useful TypeScript route".to_string())?;
+        for text in [&correct.stdout, &correct.md] {
+            assert!(
+                text.contains(command),
+                "complete scope must retain the useful required language route: {text}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -760,7 +819,10 @@ fn pilot_incomplete_nonempty_ranking_keeps_count_and_loop_limits() -> Result<(),
             .contains(&format!("Actionable seams: at least {total}"))
     );
     for text in [&run.stdout, &run.md] {
-        assert!(text.contains("no snapshot comparison applies yet"), "{text}");
+        assert!(
+            text.contains("no snapshot comparison applies yet"),
+            "{text}"
+        );
         assert!(!text.contains("the empty ranking"), "{text}");
     }
     Ok(())
@@ -780,7 +842,10 @@ fn pilot_changed_build_script_keeps_complete_package_attribution() -> Result<(),
         "build.rs",
         "fn main() { println!(\"cargo:rerun-if-changed=new\"); }\n",
     )?;
-    assert_eq!(repo.git_output(&["status", "--porcelain"])?, " M build.rs\n");
+    assert_eq!(
+        repo.git_output(&["status", "--porcelain"])?,
+        " M build.rs\n"
+    );
     let out = repo.root.join("build-script-out");
     let run = pilot(
         &repo,
