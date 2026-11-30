@@ -206,10 +206,11 @@ fn dirty_production_requires_recovery_despite_user_orderfile() -> TestResult {
 
 /// #16518: an old command or a direct CLI invocation can reach the before
 /// phase without reading Check/Pilot/editor's safe guidance first. Both
-/// subject routes must preserve the index and refuse the same unsafe advice.
+/// subject routes must preserve the index and refuse the same unsafe advice
+/// when the working source differs from HEAD and admission actually refuses.
 #[test]
 fn direct_before_phase_refusals_preserve_staged_work() -> TestResult {
-    for state in ["unstaged", "staged", "staged-apart", "index-only"] {
+    for state in ["unstaged", "staged", "staged-apart"] {
         let fixture = fixture("default")?;
         let root = &fixture.0;
         let production = std::fs::read_to_string(root.join("src/lib.rs"))?;
@@ -218,18 +219,20 @@ fn direct_before_phase_refusals_preserve_staged_work() -> TestResult {
         if state != "unstaged" {
             run_git(root, &["add", "src/lib.rs"])?;
         }
-        match state {
-            "staged-apart" => std::fs::write(
+        if state == "staged-apart" {
+            std::fs::write(
                 root.join("src/lib.rs"),
                 format!("{staged}\n// different working copy\n"),
-            )?,
-            "index-only" => std::fs::write(root.join("src/lib.rs"), &production)?,
-            _ => {}
+            )?;
         }
-        let hazardous = matches!(state, "staged-apart" | "index-only");
+        let hazardous = state == "staged-apart";
         let index_blob = git_stdout(root, &["rev-parse", ":src/lib.rs"])?;
         let head_blob = git_stdout(root, &["rev-parse", "HEAD:src/lib.rs"])?;
         let worktree_blob = git_stdout(root, &["hash-object", "src/lib.rs"])?;
+        assert_ne!(
+            worktree_blob, head_blob,
+            "{state}: the refusal premise must differ from HEAD in the worktree"
+        );
         assert_eq!(
             index_blob != head_blob && index_blob != worktree_blob,
             hazardous,
@@ -300,6 +303,68 @@ fn direct_before_phase_refusals_preserve_staged_work() -> TestResult {
             );
             assert!(!root.join("target/ripr/workflow").exists());
         }
+    }
+    Ok(())
+}
+
+/// An index-only edit to production outside the selected external test file
+/// is not a worktree-dirty premise. This valid seam start must remain admitted
+/// without suggesting a path commit that would discard the staged copy.
+#[test]
+fn index_only_production_keeps_admitted_start_and_staged_work() -> TestResult {
+    for mode in ["default", "dangling", "live"] {
+        let fixture = fixture(mode)?;
+        let root = &fixture.0;
+        let production = std::fs::read_to_string(root.join("src/lib.rs"))?;
+        std::fs::write(
+            root.join("src/lib.rs"),
+            format!("{production}\n// staged production premise\n"),
+        )?;
+        run_git(root, &["add", "src/lib.rs"])?;
+        std::fs::write(root.join("src/lib.rs"), &production)?;
+        let index_blob = git_stdout(root, &["rev-parse", ":src/lib.rs"])?;
+        let head_blob = git_stdout(root, &["rev-parse", "HEAD:src/lib.rs"])?;
+        let worktree_blob = git_stdout(root, &["hash-object", "src/lib.rs"])?;
+        assert_ne!(index_blob, head_blob, "{mode}: staged work must exist");
+        assert_eq!(
+            worktree_blob, head_blob,
+            "{mode}: the working production premise must match HEAD"
+        );
+        let index_before = git_stdout(root, &["ls-files", "--stage"])?;
+        let worktree_before = std::fs::read(root.join("src/lib.rs"))?;
+        let root_arg = root.to_str().ok_or("non-UTF-8 fixture root")?;
+        let started = run_ripr(&[
+            "agent",
+            "repair",
+            "--json",
+            "--root",
+            root_arg,
+            "--seam-id",
+            REPAIR_ROUTE_SEAM,
+            "--phase",
+            "before",
+        ]);
+        assert_success(&started);
+        let stderr = String::from_utf8_lossy(&started.stderr);
+        assert!(stderr.contains("repair started."), "{mode}: {stderr}");
+        assert!(!stderr.contains("git commit --"), "{mode}: {stderr}");
+        let document: serde_json::Value = serde_json::from_slice(&started.stdout)?;
+        let attempt = document["repair_attempt"]["attempt_id"]
+            .as_str()
+            .ok_or("before result must name its started attempt")?;
+        let manifest = repair_route_manifest(root, attempt)?;
+        assert_eq!(manifest["state"], "awaiting_edit", "{mode}: {manifest:#}");
+        assert_eq!(manifest["seam_id"], REPAIR_ROUTE_SEAM);
+        assert_eq!(
+            git_stdout(root, &["ls-files", "--stage"])?,
+            index_before,
+            "{mode}: every staged blob and mode must remain unchanged"
+        );
+        assert_eq!(
+            std::fs::read(root.join("src/lib.rs"))?,
+            worktree_before,
+            "{mode}: the working copy must remain unchanged"
+        );
     }
     Ok(())
 }
