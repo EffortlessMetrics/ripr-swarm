@@ -299,7 +299,10 @@ fn lane_of(job_name: &str) -> &'static str {
 /// gate or never started). Skipped jobs report a `skipped` conclusion.
 fn job_ran(job: &RawJob) -> bool {
     let conclusion = job.conclusion.to_lowercase();
-    !matches!(conclusion.as_str(), "" | "skipped" | "neutral")
+    if matches!(conclusion.as_str(), "skipped" | "neutral") {
+        return false;
+    }
+    job.status.eq_ignore_ascii_case("in_progress") || !conclusion.is_empty()
 }
 
 /// The impl lane a whole run routed to: the impl-lane job that actually ran.
@@ -1065,6 +1068,32 @@ mod tests {
         assert_eq!(run_routed_lane(admission), "unknown");
         admission.jobs = vec![jobs_cx43(true)];
         assert_eq!(run_routed_lane(admission), "cx43");
+        Ok(())
+    }
+
+    #[test]
+    fn running_product_jobs_are_distinct_from_unstarted_or_skipped() -> Result<(), String> {
+        let mut run = RawRun {
+            jobs: vec![RawJob {
+                name: "Ripr Rust Small on GitHub Hosted / Rust gates".to_string(),
+                ..RawJob::default()
+            }],
+            ..RawRun::default()
+        };
+        for (status, conclusion, lane) in [
+            ("in_progress", "", "github"),
+            ("queued", "", "not_executed"),
+            ("waiting", "", "not_executed"),
+            ("completed", "skipped", "not_executed"),
+            ("completed", "neutral", "not_executed"),
+            ("completed", "success", "github"),
+            ("completed", "failure", "github"),
+        ] {
+            let job = run.jobs.first_mut().ok_or("missing product fixture")?;
+            job.status = status.to_string();
+            job.conclusion = conclusion.to_string();
+            assert_eq!(run_routed_lane(&run), lane, "{status}/{conclusion}");
+        }
         Ok(())
     }
 

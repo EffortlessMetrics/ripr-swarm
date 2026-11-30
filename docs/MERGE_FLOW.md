@@ -74,10 +74,14 @@ needs the full selected product proof and exact typed relocation evidence.
 that active ruleset
 [`18845973`](https://github.com/EffortlessMetrics/ripr-swarm/rules/18845973)
 applies to the current protected `main` branch, requires the native merge queue
-and `Ripr Rust Small Result`, and grants no bypass of those requirements. The
-November 30, 2026 readback established default/main targeting, queue enforcement,
-the required Result and an empty bypass list; retain the fresh readback with the
-activation evidence.
+with `grouping_strategy=ALLGREEN` and `Ripr Rust Small Result`, and grants no
+bypass of those requirements. The November 30, 2026 readback established
+default/main targeting, ALLGREEN queue enforcement, the required Result and an
+empty bypass list; retain the fresh readback with the activation evidence.
+
+ALLGREEN requires each queued prefix to earn its own required G Result; an
+incremental docs-only tail does not qualify an unproved Rust prefix. HEADGREEN
+is outside this activation claim.
 
 [GitHub aggregates applicable rulesets and branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets#about-rule-layering),
 so additional protections cannot weaken this verified enforcement floor. The
@@ -121,6 +125,9 @@ qualification and verify that behavior before any separately authorized removal
 of queue enforcement. Reconcile in-flight requests pinned to older bases and
 their cached admission Results; do not leave any cheap H success as sufficient
 protection for a direct landing. No settings change belongs to this source PR.
+Retain ALLGREEN until any separately authorized replacement has its own
+qualified scope/protection design; restoring full H alone does not establish
+compatibility with HEADGREEN.
 
 The PR's owning lead carries review, repair, qualification and landing through
 the applicable protected route without asking for routine repo permission again.

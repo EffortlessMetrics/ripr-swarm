@@ -556,6 +556,7 @@ jobs:
           ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
           HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
           TRUSTED_ADMISSION_GENERATION: ${{ steps.candidate.outputs.native_admission_generation }}
+          REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           case "$TRUSTED_ADMISSION_GENERATION" in
@@ -568,7 +569,7 @@ jobs:
               [ "$LABEL_NAME:$ADMISSION_STATUS" = merge-ready:admitted ] || { echo "::error::native admission requires an admitted merge-ready request"; exit 1; }
               if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$HISTORY_SYNC_STATUS" = validated ]; then
                 [ "$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
-              elif [ "$TRUSTED_ADMISSION_GENERATION" = native-h-admission-v1 ]; then
+              elif [ "$TRUSTED_ADMISSION_GENERATION" = native-h-admission-v1 ] && [ "$REQUEST_BASE_REF" = main ]; then
                 proof_phase=admission
               fi
               ;;
@@ -1114,6 +1115,7 @@ jobs:
           ADMISSION_RESULT: ${{ needs.admission.result }}
           PROOF_PHASE: ${{ needs.admission.outputs.proof_phase }}
           TRUSTED_ADMISSION_GENERATION: ${{ needs.admission.outputs.native_admission_generation }}
+          REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}
           ADMISSION_STATUS: ${{ needs.admission.outputs.status }}
           ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
           ADMISSION_DETAIL: ${{ needs.admission.outputs.detail }}
@@ -1157,7 +1159,7 @@ jobs:
           elif [ "$ADMISSION_STATUS" != "admitted" ] && [ "$ADMISSION_STATUS" != "not_applicable" ]; then status=fail; message="candidate admission status was ${ADMISSION_STATUS:-missing}: ${ADMISSION_REASON:-unknown} — ${ADMISSION_DETAIL:-refresh the exact PR/head evidence and retry}"
           elif [ -n "$TRUSTED_ADMISSION_GENERATION" ] && [ "$TRUSTED_ADMISSION_GENERATION" != native-h-admission-v1 ]; then status=fail; message="unknown trusted native admission generation"
           elif [ "$PROOF_PHASE" != admission ] && [ "$PROOF_PHASE" != qualification ]; then status=fail; message="unknown or missing native proof phase"
-          elif [ "$PROOF_PHASE" = admission ] && { [ "$EVENT_NAME:$LABEL_NAME:$ADMISSION_STATUS:$TRUSTED_ADMISSION_GENERATION" != pull_request:merge-ready:admitted:native-h-admission-v1 ] || [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]]; }; then status=fail; message="admission-only Result requires a current ordinary H and the protected-base generation"
+          elif [ "$PROOF_PHASE" = admission ] && { [ "$REQUEST_BASE_REF" != main ] || [ "$EVENT_NAME:$LABEL_NAME:$ADMISSION_STATUS:$TRUSTED_ADMISSION_GENERATION" != pull_request:merge-ready:admitted:native-h-admission-v1 ] || [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]]; }; then status=fail; message="admission-only Result requires a main request, current ordinary H and the protected-base generation"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$ADMISSION_STATUS" != admitted ]; then status=fail; message="PR and merge-group Results require an admitted candidate"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$SOURCE_REVIEW_RESULT" != success ]; then status=fail; message="current source review disposition is not established for the admitted head"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$ELIGIBILITY_RESULT" != success ]; then status=fail; message="live eligibility no longer established for the initially admitted head/request"
@@ -1220,7 +1222,7 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- proof phase: \`$PROOF_PHASE\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- protected-base generation: \`$TRUSTED_ADMISSION_GENERATION\`" >> "$GITHUB_STEP_SUMMARY"
-          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "execution:github-hosted" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
+          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"
           done
           [ "$status" = "pass" ]

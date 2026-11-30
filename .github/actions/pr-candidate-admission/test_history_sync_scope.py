@@ -78,6 +78,7 @@ class WorkflowFixture(unittest.TestCase):
         values = dict.fromkeys(names, '')
         values.update(ADMISSION_RESULT='success', ADMISSION_STATUS='admitted',
                       PROOF_PHASE='qualification', TRUSTED_ADMISSION_GENERATION='',
+                      REQUEST_BASE_REF='main',
                       SOURCE_REVIEW_RESULT='success',
                       ADMISSION_REASON='admitted', ADMISSION_CUT_STATUS='inactive',
                       EVENT_NAME='pull_request', LABEL_NAME='merge-ready',
@@ -218,11 +219,12 @@ class HistorySyncScopeTests(WorkflowFixture):
                                         GITHUB_RESULT='skipped', GITHUB_TESTS_RESULT='skipped'),
                            False, 'GitHub-hosted job result was skipped')
 
-    def test_summary_reports_hosted_execution_without_inventory_claims(self) -> None:
+    def test_summary_reports_configured_hosted_route_without_inventory_claims(self) -> None:
         observation = self.results()
         self.assert_result(observation, True, 'selected implementation job succeeded')
         summary = observation[1]
-        self.assertIn('- execution: `github-hosted`', summary)
+        self.assertIn('- qualification route: `github-hosted`', summary)
+        self.assertNotIn('- execution:', summary)
         self.assertIn('- github: `success`', summary)
         self.assertIn('- github tests: `success`', summary)
         for retired in ('runner query', 'visible runners', 'idle ready', 'scratch',
@@ -257,6 +259,7 @@ class NativeAdmissionTests(WorkflowFixture):
 
     def phase(self, **overrides: str) -> tuple[int, str, str]:
         values = dict(EVENT_NAME='pull_request', LABEL_NAME='merge-ready',
+                      REQUEST_BASE_REF='main',
                       ADMISSION_STATUS='admitted', ADMISSION_REASON='admitted',
                       HISTORY_SYNC_STATUS='not_requested',
                       TRUSTED_ADMISSION_GENERATION='native-h-admission-v1')
@@ -339,9 +342,22 @@ class NativeAdmissionTests(WorkflowFixture):
         self.assertIn('TRUSTED_ADMISSION_GENERATION: ${{ steps.candidate.outputs.native_admission_generation }}',
                       self.source)
         self.assertIn('proof_phase: ${{ steps.phase.outputs.proof_phase }}', self.source)
+        self.assertEqual(self.source.count(
+            'REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}'), 2)
         action = (ROOT / '.github/actions/pr-candidate-admission/action.yml').read_text()
         self.assertIn('value: ${{ steps.admit.outputs.native_admission_generation }}', action)
         self.assertIn('echo "native_admission_generation=native-h-admission-v1"', action)
+
+    def test_non_main_request_cannot_borrow_a_later_main_admission(self) -> None:
+        for base in ('maintenance', 'master', '', 'main\nmaintenance'):
+            phase = self.phase(REQUEST_BASE_REF=base)
+            # Live eligibility is successful for the same H on main, as if
+            # a maintenance-targeted request were retargeted during its run.
+            result = self.admitted(REQUEST_BASE_REF=base)
+            with self.subTest(base=base, boundary='allocation'):
+                self.assertEqual(phase[:2], (0, 'proof_phase=qualification\n'))
+            with self.subTest(base=base, boundary='result'):
+                self.assert_result(result, False, 'main request')
 
     def test_unknown_generation_event_and_phase_refuse(self) -> None:
         for value in ('native-h-admission-v2', 'qualification', 'true'):
@@ -372,7 +388,10 @@ class NativeAdmissionTests(WorkflowFixture):
                                                     EVENT_NAME='pull_request',
                                                     LABEL_NAME='merge-ready', DOCS_ONLY=docs,
                                                     SELECT_RESULT='skipped', SELECTED=''))
-            self.assert_result(self.admitted(DOCS_ONLY=docs), True, 'current H admitted')
+            observation = self.admitted(DOCS_ONLY=docs)
+            self.assert_result(observation, True, 'current H admitted')
+            self.assertIn('- qualification route: `github-hosted`', observation[1])
+            self.assertNotIn('- execution:', observation[1])
 
     def test_g_keeps_the_complete_selected_portfolio(self) -> None:
         for phase in ('qualification',):
