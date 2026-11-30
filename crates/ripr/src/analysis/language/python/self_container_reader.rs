@@ -441,14 +441,21 @@ pub(super) fn python_self_container_reader_gap(
             })
             || test_local_escapes(&test.body_text)
             || calls_own_helper_method(&test.body_text)
-            || mentions_identifier(&test.body_text, name)
         {
+            return None;
+        }
+        let observed = if recorded.wide() {
+            std::borrow::Cow::Borrowed(test.body_text.as_str())
+        } else {
+            body_without_assert_messages(test)
+        };
+        if mentions_identifier(&observed, name) {
             return None;
         }
         let mentioned: Vec<&str> = readers
             .iter()
             .copied()
-            .filter(|reader| mentions_identifier(&test.body_text, reader))
+            .filter(|reader| mentions_identifier(&observed, reader))
             .collect();
         if !mentioned.is_empty() {
             if !size_only_is_sound || !mentioned.iter().all(|reader| size_only.contains(reader)) {
@@ -493,6 +500,32 @@ pub(super) fn python_self_container_reader_gap(
             owner.name
         ),
     })
+}
+
+/// A passing bare assert never evaluates its message. Only omit messages of
+/// direct statements in a plain test: inside an exception handler or context
+/// manager, the exception and its message may themselves be the oracle.
+fn body_without_assert_messages(test: &PythonTest) -> std::borrow::Cow<'_, str> {
+    use rustpython_parser::ast::{Ranged, Stmt};
+    use std::borrow::Cow;
+
+    let mut body = Cow::Borrowed(test.body_text.as_str());
+    if !test.decorators.is_empty() || !body.contains(',') {
+        return body;
+    }
+    if let Some(statements) = super::source_utils::test_body(test) {
+        // Use the same source bytes the parser saw. Working backwards keeps
+        // the offsets of earlier messages valid, including multi-line ones.
+        for statement in statements.iter().rev() {
+            if let Stmt::Assert(assertion) = statement
+                && let Some(message) = &assertion.msg
+            {
+                let span = usize::from(message.start())..usize::from(message.end());
+                body.to_mut().replace_range(span, " ");
+            }
+        }
+    }
+    body
 }
 
 /// The mutator a recorded line calls on the exact container.
