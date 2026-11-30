@@ -728,21 +728,34 @@ fn inherited_coverage_is_enabled() -> bool {
 }
 
 fn snapshot_tree(root: &Path) -> Result<Vec<String>, std::io::Error> {
+    fn path_error(operation: &str, path: &Path, error: std::io::Error) -> std::io::Error {
+        std::io::Error::new(
+            error.kind(),
+            format!("{operation} {}: {error}", path.display()),
+        )
+    }
+
     fn visit(root: &Path, path: &Path, entries: &mut Vec<String>) -> Result<(), std::io::Error> {
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
+        for entry in std::fs::read_dir(path)
+            .map_err(|error| path_error("read snapshot directory", path, error))?
+        {
+            let entry =
+                entry.map_err(|error| path_error("read snapshot directory entry", path, error))?;
             let child = entry.path();
             let relative = child
                 .strip_prefix(root)
                 .map_err(std::io::Error::other)?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let metadata = entry.metadata()?;
+            let metadata = entry
+                .metadata()
+                .map_err(|error| path_error("read snapshot metadata", &child, error))?;
             if metadata.is_dir() {
                 entries.push(format!("dir:{relative}"));
                 visit(root, &child, entries)?;
             } else if metadata.is_file() {
-                let content = std::fs::read(&child)?;
+                let content = std::fs::read(&child)
+                    .map_err(|error| path_error("read snapshot file", &child, error))?;
                 entries.push(format!("file:{relative}:{}", sha256_hex_bytes(&content)));
             } else {
                 entries.push(format!("other:{relative}"));
@@ -1173,9 +1186,8 @@ fn init_git_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Error>> 
     // replace this effective local rule to exercise missing/partial ignores.
     std::fs::write(root.join(".git/info/exclude"), "/target/\n")?;
     run_git(root, &["add", "marker.txt"])?;
-    let commit = run_command(
-        "git",
-        Some(root),
+    run_git(
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -1186,7 +1198,6 @@ fn init_git_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Error>> 
             "fixture",
         ],
     )?;
-    assert!(commit.status.success(), "fixture commit failed: {commit:?}");
     Ok(())
 }
 
@@ -1196,7 +1207,15 @@ fn init_producer_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Err
     let fixture_root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/boundary_gap/input");
     for relative in ["Cargo.toml", "src/lib.rs", "tests/pricing.rs"] {
-        std::fs::copy(fixture_root.join(relative), root.join(relative))?;
+        let source = fixture_root.join(relative);
+        let destination = root.join(relative);
+        std::fs::copy(&source, &destination).map_err(|error| {
+            format!(
+                "copy producer fixture {} to {}: {error}",
+                source.display(),
+                destination.display()
+            )
+        })?;
     }
     run_git(root, &["init"])?;
     std::fs::write(root.join(".git/info/exclude"), "/target/\n")?;
@@ -1209,9 +1228,8 @@ fn init_producer_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Err
         root,
         &["add", "Cargo.toml", "src/lib.rs", "tests/pricing.rs"],
     )?;
-    let commit = run_command(
-        "git",
-        Some(root),
+    run_git(
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -1222,19 +1240,14 @@ fn init_producer_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Err
             "fixture",
         ],
     )?;
-    assert!(
-        commit.status.success(),
-        "producer fixture commit failed: {commit:?}"
-    );
     Ok(())
 }
 
 /// Move the fixture repository to a new empty commit so a later-bound
 /// repo-exposure artifact is lineage-ordered after an earlier one (#2922).
 fn advance_fixture_head(root: &Path, message: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let commit = run_command(
-        "git",
-        Some(root),
+    run_git(
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -1246,10 +1259,6 @@ fn advance_fixture_head(root: &Path, message: &str) -> Result<(), Box<dyn std::e
             message,
         ],
     )?;
-    assert!(
-        commit.status.success(),
-        "movement commit failed: {commit:?}"
-    );
     Ok(())
 }
 

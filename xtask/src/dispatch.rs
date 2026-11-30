@@ -193,6 +193,9 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::ReleaseCratesIoTransactionObserve(args) => {
             super::release_crates_io_transaction::observe_command(&args)
         }
+        XtaskCommand::ReleaseCratesIoTransactionPrepare(args) => {
+            crate::release_crates_io_transaction::prepare_command(&args)
+        }
         XtaskCommand::ReleaseCratesIoTransactionPlan(args) => {
             super::release_crates_io_transaction::plan_command(&args)
         }

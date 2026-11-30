@@ -30,7 +30,7 @@ tag/release URL in `EffortlessMetrics/ripr`, and the promotion evidence.
 
 Use the [live-history release transaction runbook](RELEASE_TRANSACTION.md) as
 the canonical operator sequence. This checklist remains the release-surface
-and packaging reference; the runbook owns exact pins, J/K expected-head guards,
+and packaging reference; the runbook owns exact pins, return/back-sync guards,
 receipts, invalidation, publication authorization, and cleanup.
 
 For the 0.11.0 release train, and as the standard two-repository pattern for
@@ -40,11 +40,13 @@ future releases, use the `#2379` **public → swarm → public** authority seque
 ```text
 admit and perform inbound public → swarm integration (ripr#1627 → ripr#1768/#1769/#1770; reconciled by ripr#1762)
 → finish selected pre-cut product work in ripr-swarm (#2766, #3920, #3921, platform/quality owners)
-→ freeze the combined product cut (#5114/#5391) and finish pre-pin evidence (#3807 → #2766/#2768)
+→ close finite selection at observed O and land selection-only M (#2766)
+→ activate the separate packet-only freeze C (#5114/#5391)
+→ finish the reduced audit and complete ledger on M before pinning (#3807/#2768)
 → create an immutable swarm pin (#1609) and qualify that exact swarm candidate (#2769)
-→ admit qualification and return to public via guarded source join (ripr#1771 → ripr#1772/#1773)
+→ admit qualification and verify the staged public return S/K/A (ripr#1771 → ripr#1772/#1773)
 → establish final source metadata/artifacts and produce the immutable ship packet (ripr#1466/#1467 → #1578/#1468/#1469)
-→ run public RC and independent verification/stable decision (ripr#1632–#1637)
+→ run the exact public RC and independent verification/stable decision (ripr#1632/#1634 → #1635 → #1637)
 → explicitly authorize stable channels (ripr#1470), publish, and independently verify each channel (ripr#1479–#1481)
 → ancestry-preserving post-release source-to-swarm back-sync K (#3419 → #3313)
 → re-baseline the next release and resume rolling swarm development (#3420)
@@ -60,16 +62,16 @@ check, select an RC ordinal, or authorize publication.
 
 The selected swarm head includes all history reachable from that exact commit,
 including the inbound public-history merge (`ripr#1627` →
-`ripr#1768`/`#1769`/`#1770`, tracked in `ripr-swarm#13325`). Do not squash,
-rebase, cherry-pick, reconstruct a tree-equivalent source join, or construct a
-raw `git merge` promotion branch by hand. For `0.11.0`, the return to
-`EffortlessMetrics/ripr` runs through the source repository's trusted/guarded
-admission, constructor, and merge route (`ripr#1627`/`#1889`, `ripr#1771` →
-`ripr#1772`/`#1773`; see `ripr` `docs/SOURCE_PROMOTION.md`) with source as
-parent 1 and the selected qualified swarm head as parent 2. The post-release
-back-sync `K` must preserve the source release ancestry through a controlled
-merge exception or another explicitly reviewed ancestry-preserving path, even
-when swarm branch settings normally disable merge commits.
+`ripr#1768`/`#1769`/`#1770`, carried by `ripr-swarm#16016`, successor to
+`#13325`). Preserve that ancestry through the source-owned staged route
+(`ripr#1627`, `#1771`–`#1773` and `#1893`; see the source
+[staged-integration guide](https://github.com/EffortlessMetrics/ripr/blob/main/docs/SOURCE_PROMOTION.md#staged-integration)).
+Do not squash, rebase, cherry-pick, reconstruct a tree-equivalent source join,
+or add a wrapper commit to satisfy a historical direct-J mode. The exact
+selected swarm head is the return PR head `S`; the staged preview and actual
+public result are separate subjects below. The post-release back-sync must
+also preserve source ancestry through an explicitly permitted route. Ordinary
+queue squash behavior does not establish either history-preserving operation.
 
 After the swarm pin, later `ripr-swarm/main` merges are outside the release and
 must not move the pin. Development may continue on branches, but no main merge
@@ -89,30 +91,39 @@ issuance. Never copy a historical blanket no-execution sentence, and never
 claim correctness, test adequacy, mutation adequacy, requirement satisfaction,
 or merge safety.
 
-The history-preserving public return (`J`, via `ripr#1627`/`#1889` and
-`ripr#1771`–`#1773`) and post-publication back-sync (`K`, via `#3419`–`#3313`)
-have separate identities and parent order:
+The staged public return (`ripr#1627`, `#1771`–`#1773`, `#1893`) distinguishes
+the selected head, merge preview and actual public result:
 
 ```text
-J = guarded public return (source promotion after swarm qualification)
-J.parent[0] = exact SOURCE_PARENT
-J.parent[1] = exact SWARM_PARENT
-
-K = post-publication back-sync (after terminal #1481 public verification)
-K.parent[0] = exact swarm main before back-sync
-K.parent[1] = exact released source main
+P = exact current public parent; P is an ancestor of S
+S = exact qualified swarm candidate and public return PR head
+T = accepted candidate tree; S^{tree} = T
+K = staged public return preview; K.parents = [P, S]; K^{tree} = T
+A = observed public result, independently verified under ripr#1773
 ```
 
-For `0.11.0`, `J` is built and merged only through the source repository's
-guarded constructor and merge route (`ripr#1772`/`#1773`), never by raw
-`git merge` or a direct branch push; an appended repair commit, squash,
-rebase, cherry-pick, or tree-equivalent reconstruction fails the promotion
-contract. After public verification, review and transport `K` under an
-expected-head guard. If swarm policy has merge commits disabled, use a
-narrowly approved temporary exception for this one ancestry-preserving
-back-sync and restore the ordinary policy immediately afterward. See
+The trusted source consumer must admit the complete native qualification and
+map it to the actual public obligations (`#1627`/`#1771`). Effective required
+checks and current-base enforcement belong to `#1893`; `#1773` verifies the
+actual `A`, its accepted tree and both histories. A preview, source review or
+successful receipt parse does not establish that landing. Changed public `P`
+requires a new import and affected proof; an appended repair changes frozen
+`S` and requires the owning successor-candidate transaction.
+
+After terminal `ripr#1481` verification, the separate back-sync receipt also
+uses the letter `K`, with ordered parents `[exact swarm main before back-sync,
+exact released source main]`. This is a later transaction, not the staged
+return preview above. Review and transport it under an expected-head guard.
+Any necessary merge-method exception needs its exact owner authorization,
+settings readback and restoration receipt. See the runbook and
 [`swarm-development.md`](swarm-development.md#promotion-back-to-source) for
-the operator commands and the separate J/K proof boundaries.
+the source-owned commands and distinct proof boundaries.
+
+The selected npm and PyPI alpha adapters still owe exact-candidate
+qualification under #2769; their prerelease publisher limits do not remove
+them from release scope. The optional repair cohort is outside the mandatory
+RC path. Stable requires the transaction and authorization machinery recorded
+in #16012, while the other accepted Path A+ deferrals retain their scope.
 
 ## Preparing a version bump
 
@@ -342,15 +353,38 @@ identity check; any other dirty record stays dirty
 
 The #1609-qualified producer (`release-negative-corpus` with the
 `--candidate-*` group, `candidate_harness/archive.rs`) packages from a publish
-stage of the admitted commit too (#15204), with `ripr` and its path
-dependencies (`ripr-contract`) in one multi-package `cargo package`. Its archive
-inventory accepts an ordinary entry only when it is the committed blob or, under
-`crates/ripr/src`, exactly the inline-test strip of that blob; it accepts a dirty
-Cargo VCS record only together with the marker naming the admitted commit and at
-least one stripped entry. The qualified `cargo install --offline` of the
-extracted crate still needs `ripr-contract` from a registry, so the real
-candidate cannot be installed by this producer before `ripr-contract` is
-published.
+stage of the admitted commit too (#15204), with `ripr` and its exact-version
+path dependencies (`ripr-contract`) in one multi-package `cargo package`. The
+product archive inventory accepts an ordinary entry only when it is the
+committed blob or, under `crates/ripr/src`, exactly the inline-test strip of
+that blob; it accepts a dirty Cargo VCS record only together with the marker
+naming the admitted commit and at least one stripped entry. A companion package
+outside that strip root carries no marker or strip evidence, but its ordinary
+entries must still be the committed blobs and its Cargo VCS record must name the
+same admitted commit. The qualified installer retains and revalidates both
+archives, extracts them under its owned boundary outside the checkout, and uses
+an owned Cargo `[patch.crates-io]` entry for the extracted packaged contract;
+it does not edit the extracted manifests, drop the lockfile, resolve a public
+registry version, or substitute the workspace sibling. Cargo compiler-artifact
+evidence must show the dependency built from that extracted manifest before the
+installed executable is attributed. The companion's direct or committed
+workspace-inherited version must equal the selected release, and its declared
+requirement must pin that exact version. Qualification custody renders both
+archive and inventory hashes with the installed executable and toolchain
+identity; both retained extractions are revalidated before installed or frozen
+reference execution (#16567). Each extraction retains its original canonical
+root and exact regular-file set and bytes. Only the parent directories required
+by those files are allowed: extra files, empty unlisted directories, symlinks,
+special entries and a relocated root or ancestor are refused. Both inventory
+receipt hashes are checked against the retained tar entries in the real pair
+fixture. Cargo's intermediate `build.build-dir` is explicitly pinned to the
+same owned target as `--target-dir` through the owned `--config` file, including
+when the environment sets `CARGO_BUILD_BUILD_DIR` elsewhere.
+
+The selected pair uses `ripr-contract` as an unconditional normal dependency;
+the installer requires one non-test library artifact per companion. Acceptance
+of future target-conditional or split-feature package graphs is outside this
+qualification claim, and the artifact checks may conservatively refuse them.
 
 From the stage the crate measured 7,384,939 bytes on 2026-11-19 (3,100,821
 bytes, about 29.6%, under the limit; 728 inline test modules, 19,361,471

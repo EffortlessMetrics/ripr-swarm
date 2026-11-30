@@ -369,9 +369,21 @@ one changed raise only (#12952); the general class-only table row stays weak.
    <owner> records in self.<name>` (or `in <NAME>`) when no oracle-eligible
    related test names the container or a function that reads it. The
    advice asks for an assertion on the recorded values, not only the size.
-   A test that calls any reader keeps the existing verdict, even a reader
-   that projects only the size; the rule does not judge whether that read
-   distinguishes the edit. Readers are the functions and methods of the
+   A test that calls a reader keeps the existing verdict when the read can
+   distinguish the edit. For a private container, a reader whose only
+   container read is direct `len(self._name)`, or a same-file caller of
+   such a reader, does not distinguish a value edit that calls the same
+   `append`, `appendleft` or `insert` on both sides: those sequence
+   mutators add one value either way, so the gap names the size-only
+   observation (#16569). A set's `add` is not assumed to preserve size:
+   `add(n)` to `add(n - n)` can collapse two distinct recorded values into
+   one, which a size assertion discriminates. A derived argument such as
+   `len(str(self._name))` may observe the values and keeps the existing
+   verdict, as does any reader of the values. Size-only inference requires
+   the builtin `len`: a module or local binding, a parameter named `len`,
+   or opaque module bindings such as a wildcard import keep the existing
+   verdict when a test calls the reader. Unread-container gaps are unchanged.
+   Readers are the functions and methods of the
    same file whose body names the container as a whole word, closed over
    same-file functions that name a reader. The existing verdict is kept
    when the readers cannot be listed: the name is a dunder; the line is

@@ -1466,7 +1466,7 @@ fn push_editor_commands(
     if let Some(repair) = super::actions::seam_repair_start_command(entry, snapshot, &root) {
         // #13636: the start refuses a dirty production premise; name the
         // commit step first, as the inert "Start repair" action does.
-        match super::actions::seam_start_step(&snapshot.root, &root) {
+        match super::actions::seam_start_step(&snapshot.root, &root, entry) {
             super::actions::SeamStartStep::Commit(commit) => {
                 lines.push(format!(
                     "- commit first (the repair start refuses to begin while source files are uncommitted): `{commit}`"

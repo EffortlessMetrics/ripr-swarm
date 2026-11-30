@@ -80,10 +80,12 @@ INDIRECT_OWNERS_PATH = "policy/relocation-indirect-owners.txt"
 INCLUDE_MACROS = ("include_str", "include_bytes", "include")
 REFUSED_MACROS = ("file", "line", "column", "stringify")
 # Names whose value depends on the source location (or that alias one), refused
-# anywhere in a relocated body: `Location::caller()` and `#[track_caller]`
-# report the new file and line. A macro defined elsewhere that expands to
+# anywhere in a relocated body: `#[track_caller]` reports the new file and line.
+# The location API itself is refused by shape in `refuse_location`
+# (`::caller`, `.location(`, `panic::Location`), so an unrelated type or
+# variant named `Location` moves. A macro defined elsewhere that expands to
 # `line!()` is a documented residual (MERGE_FLOW.md).
-REFUSED_NAMES = ("Location", "track_caller")
+REFUSED_NAMES = ("track_caller",)
 # Published-source `macro_rules!` definitions that shadow a COMMA_NEUTRAL_MACROS
 # name crate-wide, reviewed to stay comma-neutral, pinned by the sha256 of their
 # NUL-joined tokens so any edit fails `indirect-owners` until re-reviewed.
@@ -301,11 +303,28 @@ def _use_names(raw: list[str]) -> set[str]:
     return names
 
 
+def is_crate_root(owner: str) -> bool:
+    """A binary target under `src/bin/` or a package build script, which the
+    transform does not model. A build script sits beside its `Cargo.toml`,
+    outside `src/`; a module that happens to be named `build.rs` under `src/`
+    (`analysis/facts/build.rs`) is an ordinary module."""
+    return "/src/bin/" in owner or (posixpath.basename(owner) == "build.rs" and "/src/" not in f"/{owner}")
+
+
 def refuse_location(where: str, raw: list[str]) -> None:
     """Refuse tokens whose value depends on the source file, line or column:
     a location macro (also spelled as a raw identifier) or a location-reporting
-    API (`Location::caller()`, `#[track_caller]`)."""
+    API: `#[track_caller]`, any `::caller` path segment (`Location::caller()`,
+    also through an alias or turbofish), a `.location(` call (a panic hook's
+    `PanicHookInfo::location`) and a `panic::Location` path (an import or alias)."""
     for k, tok in enumerate(raw):
+        prev = raw[k - 1] if k > 0 else ""
+        if _bare(tok) == "caller" and prev == "::":
+            raise Refusal(f"{where} calls `::{tok}`, which reports the source location")
+        if _bare(tok) == "location" and prev == "." and k + 1 < len(raw) and raw[k + 1] == "(":
+            raise Refusal(f"{where} calls `.{tok}(`, which reports the source location")
+        if _bare(tok) == "Location" and prev == "::" and k >= 2 and _bare(raw[k - 2]) == "panic":
+            raise Refusal(f"{where} names `panic::{tok}`, which reports the source location")
         if _bare(tok) in REFUSED_MACROS and k + 1 < len(raw) and raw[k + 1] == "!":
             raise Refusal(f"{where}: `{tok}!` would change value when moved")
         if tok.startswith("r#") and _bare(tok) in INCLUDE_MACROS:
@@ -1210,7 +1229,7 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
         head = read(owner, "head")
         if base is None or head is None:
             raise Refusal(f"{owner} is missing on one side")
-        if "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
+        if is_crate_root(owner):
             raise Refusal(f"{owner} is a crate root the transform does not model")
         base_names = {m.name for m in top_level_test_modules(base)}
         head_names = {m.name for m in top_level_test_modules(head)}
@@ -1338,7 +1357,7 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
     indirect_file = repo / INDIRECT_OWNERS_PATH
     indirect = set(indirect_file.read_text(encoding="utf-8").split()) if indirect_file.exists() else set()
     for owner in owners:
-        if "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
+        if is_crate_root(owner):
             raise Refusal(f"{owner} is a crate root the transform does not model")
         path = repo / owner
         text = path.read_text(encoding="utf-8")
@@ -1381,6 +1400,12 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
                 text = (repo / m.target).read_text(encoding="utf-8")
                 if significant(text) != expected_body_tokens(m) or comment_texts(text) != comment_texts(m.body):
                     raise Refusal(f"{m.target}: rustfmt output is not the token-identical body of {m.owner}::{m.name}")
+            # The owner must already be rustfmt-clean: a new `mod x;` that
+            # joins a run of `mod` declarations is re-sorted by rustfmt, which
+            # `cargo fmt --check` would fail and `verify` would refuse.
+            for owner in dict.fromkeys(m.owner for m in moves):
+                if subprocess.run([*command, "--check", str(repo / owner)], capture_output=True).returncode != 0:
+                    raise Refusal(f"{owner}: rustfmt would reformat the owner after the move (often by reordering its `mod` declarations); move it by hand")
         removed: dict[str, int] = {}
         for m in moves:
             removed[m.owner] = removed.get(m.owner, 0) + 1
@@ -1627,8 +1652,9 @@ def _self_test_apply() -> None:
         assert (repo / owner).read_text(encoding="utf-8") == text, "owner restored after a metadata failure"
         assert not (repo / "crates/ripr/src/output/deep").exists(), "target removed after a metadata failure"
     for formatter, needle in (
-        ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]: open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
+        ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]:\n    if not p.startswith('--'): open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
         ([sys.executable, "-I", "-c", "raise SystemExit(3)"], "returned non-zero"),
+        ([sys.executable, "-I", "-c", "import sys\nraise SystemExit(1 if '--check' in sys.argv else 0)"], "rustfmt would reformat the owner"),
     ):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -2066,6 +2092,10 @@ def self_test() -> None:
         ("use std::{column, vec};", "imports ['column', 'vec']"),
         ("let _ = std::panic::Location::caller();", "reports the source location"),
         ("#[track_caller]\n    fn h() {}", "reports the source location"),
+        ("use std::panic::Location as Here;", "reports the source location"),
+        ("let _ = Here::caller();", "reports the source location"),
+        ("let _ = Location::<'_>::caller();", "reports the source location"),
+        ("std::panic::set_hook(Box::new(|info| { let _ = info.location(); }));", "reports the source location"),
         ("let _ = stringify!(a + b);", "`stringify!`"),
         ('let _ = r#include_str!("x");', "does not re-base"),
         ("macro_rules! vec { () => {} }", "shadowing a macro"),
@@ -2079,6 +2109,19 @@ def self_test() -> None:
             assert needle in str(why), (needle, why)
         else:
             raise AssertionError(f"{construct} was not refused")
+    # Crate roots refuse; a module merely named `build.rs` under `src/` does not.
+    assert is_crate_root("crates/ripr/build.rs") and is_crate_root("build.rs")
+    assert is_crate_root("crates/ripr/src/bin/tool.rs")
+    assert not is_crate_root("crates/ripr/src/analysis/facts/build.rs")
+    assert not is_crate_root("src/build.rs")
+    # A type, variant or field that is merely named `Location` is not the
+    # location API and moves.
+    for construct in (
+        "enum Choice { Location }\n    let _ = Choice::Location;",
+        "struct Location { line: u32 }\n    let _ = Location { line: 1 }.line;",
+    ):
+        text = base_owner.replace("use super::*;", "use super::*;\n    " + construct)
+        expected_body_tokens(plan_moves(owner, text)[0])
 
     # The owner: a shadowing import anywhere, or a location macro after the first
     # relocated module (every later line moves up), refuses; one before it does not.

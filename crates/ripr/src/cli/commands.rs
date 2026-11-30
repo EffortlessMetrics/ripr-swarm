@@ -7048,7 +7048,11 @@ language = "rust"
         // pins what is left in YAML and that the two meet.
         let (packet, failed) = ci_packet::recorded_full_packet()?;
         assert!(failed.is_empty(), "{failed:?}");
-        let packet_source = include_str!("commands/ci_packet.rs");
+        // The packet's own tests name the agent-loop artifact paths.
+        let packet_source = concat!(
+            include_str!("commands/ci_packet.rs"),
+            include_str!("commands/ci_packet_tests.rs")
+        );
         let surface = format!("{workflow}\n{packet}\n{packet_source}");
 
         // The DX bar from #5409: a workflow an adopter can read in one sitting.

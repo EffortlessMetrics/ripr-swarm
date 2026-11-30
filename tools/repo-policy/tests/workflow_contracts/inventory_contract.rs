@@ -1,6 +1,7 @@
 //! Frozen native baseline identities prevent silent omission during consolidation.
 //! #14500 explicitly replaces the temporary main-writer hold with six current
-//! cache-lifecycle controls; the eight historical identities remain accounted for.
+//! cache-lifecycle controls. #14200 replaces the retired inventory route with
+//! four hosted-routing controls. Every historical identity remains accounted for.
 
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -29,6 +30,7 @@ const CONTROLS: &[&str] = &[
     "workflow_contracts::inventory_contract::missing_native_case_is_refused",
     "workflow_contracts::inventory_contract::changed_ignore_state_is_refused",
     "workflow_contracts::inventory_contract::cache_migration_requires_every_active_control",
+    "workflow_contracts::inventory_contract::runner_migration_requires_every_active_control",
 ];
 
 // Added after the frozen consolidation baseline; never attribute new cases to it.
@@ -53,6 +55,25 @@ const CURRENT_CACHE: &[&str] = &[
     "missing_changed_or_duplicate_cache_domains_refuse",
     "hit_or_miss_never_substitutes_for_compilation_or_tests",
     "absent_proof_or_rebound_caller_is_not_cache_continuity",
+];
+
+const RETIRED_RUNNER: &[&str] = &[
+    "malformed_retry_delay_falls_back_without_changing_retries",
+    "persistent_failure_retries_three_times_then_reports_without_error_text",
+    "rejected_inventory_token_is_a_warning_not_a_failure",
+    "successful_empty_inventory_records_zero_without_changing_route",
+    "successful_inventory_preserves_capability_selection",
+    "summary_reports_the_final_failed_attempts_http_status",
+    "transient_failures_recover_within_the_retry_bound",
+    "unauthorized_after_transient_failure_stops_at_that_attempt",
+    "unauthorized_inventory_stops_before_retry_or_sleep",
+    "untrusted_pr_never_queries_or_claims_a_command_status",
+];
+const CURRENT_RUNNER: &[&str] = &[
+    "required_route_uses_hosted_producers_without_inventory",
+    "retired_inventory_authority_cannot_return",
+    "hosted_execution_cannot_be_disabled_or_rebound",
+    "hosted_jobs_require_admission_docs_and_cancellation_guards",
 ];
 
 fn mapping() -> Result<Mapping, String> {
@@ -104,6 +125,7 @@ fn validate(cases: &[Case], actual: &BTreeSet<(String, bool)>) -> Result<(), Str
     let mut old = BTreeSet::new();
     let mut expected = BTreeSet::new();
     let mut retired = BTreeSet::new();
+    let mut retired_runner = BTreeSet::new();
     for case in cases {
         if !old.insert((&case.old_binary, &case.old_test)) {
             return Err("duplicate baseline case mapping".into());
@@ -121,6 +143,14 @@ fn validate(cases: &[Case], actual: &BTreeSet<(String, bool)>) -> Result<(), Str
             retired.insert(case.old_test.as_str());
             continue;
         }
+        if case.old_binary == "runner_inventory_diagnostics" {
+            if case.ignored || !case.linux_only || !RETIRED_RUNNER.contains(&case.old_test.as_str())
+            {
+                return Err("unreviewed historical runner migration".into());
+            }
+            retired_runner.insert(case.old_test.as_str());
+            continue;
+        }
         if (!case.linux_only || cfg!(target_os = "linux"))
             && !expected.insert((case.new_test.clone(), case.ignored))
         {
@@ -130,6 +160,15 @@ fn validate(cases: &[Case], actual: &BTreeSet<(String, bool)>) -> Result<(), Str
     if retired != RETIRED_CACHE.iter().copied().collect() {
         return Err("missing historical cache migration identity".into());
     }
+    if retired_runner != RETIRED_RUNNER.iter().copied().collect() {
+        return Err("missing historical runner migration identity".into());
+    }
+    expected.extend(CURRENT_RUNNER.iter().map(|name| {
+        (
+            format!("workflow_contracts::runner_inventory_diagnostics::{name}"),
+            false,
+        )
+    }));
     expected.extend(CURRENT_CACHE.iter().map(|name| {
         (
             format!("workflow_contracts::hosted_cache_continuity::{name}"),
@@ -229,6 +268,21 @@ fn cache_migration_requires_every_active_control() -> Result<(), String> {
     let actual = native_inventory()?;
     for name in CURRENT_CACHE {
         let name = format!("workflow_contracts::hosted_cache_continuity::{name}");
+        let mut changed = actual.clone();
+        assert!(changed.remove(&(name.clone(), false)));
+        assert!(validate(&cases, &changed).is_err());
+        changed.insert((name, true));
+        assert!(validate(&cases, &changed).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn runner_migration_requires_every_active_control() -> Result<(), String> {
+    let cases = mapping()?.cases;
+    let actual = native_inventory()?;
+    for name in CURRENT_RUNNER {
+        let name = format!("workflow_contracts::runner_inventory_diagnostics::{name}");
         let mut changed = actual.clone();
         assert!(changed.remove(&(name.clone(), false)));
         assert!(validate(&cases, &changed).is_err());

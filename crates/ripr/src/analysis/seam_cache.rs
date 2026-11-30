@@ -6339,7 +6339,11 @@ mod tests {
             ),
             (
                 "src/macros.rs",
-                include_str!("classify/macro_item_names.rs"),
+                // Production and tests: the fixture needs both functions and tests.
+                concat!(
+                    include_str!("classify/macro_item_names.rs"),
+                    include_str!("classify/macro_item_names/tests.rs")
+                ),
             ),
         ];
         let mut stored_bytes = 0;

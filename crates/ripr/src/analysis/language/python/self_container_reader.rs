@@ -51,10 +51,15 @@
 //! reader, `*` or anything from a test directory (a `tests` or `test`
 //! segment, or a directory that holds a test).
 //!
-//! A test that calls any reader keeps the existing verdict, even a reader
-//! that projects only the container's size. The gate does not judge whether
-//! that read distinguishes the edit, so its advice asks for the recorded
-//! values, not for any reader call.
+//! A test that calls a reader keeps the existing verdict when that read
+//! can distinguish the edit. For a private container, a direct
+//! `len(self._name)` read, or a caller of such a reader, cannot confirm a
+//! value edit that calls the same `append`, `appendleft` or `insert` on
+//! both sides (#16569). A set's `add` can change the size through a value
+//! collision. A derived argument such as `len(str(self._name))` can
+//! observe the values, so neither is treated as this size-only gap.
+//! Size-only inference also requires an unshadowed builtin `len`; opaque
+//! module bindings, including wildcard imports, keep the existing verdict.
 //!
 //! Readers are found by whole-word name over the file's functions and methods
 //! and closed over same-file callers. That over-approximates, which only
@@ -136,7 +141,8 @@ pub(super) fn python_self_container_reader_gap(
     {
         return None;
     }
-    let lines: Vec<&str> = owner_source?.lines().collect();
+    let owner_source = owner_source?;
+    let lines: Vec<&str> = owner_source.lines().collect();
     let changed = line.checked_sub(1)?;
     if lines.get(changed).map(|text| text.trim()) != Some(new_line) {
         return None;
@@ -370,6 +376,53 @@ pub(super) fn python_self_container_reader_gap(
             return None;
         }
     }
+    let spelled = recorded.spelled();
+    // A reader observes the recorded values when its body names the
+    // container outside a direct `len(container)` projection, or when it
+    // calls a reader that does. Every other reader observes only the size.
+    let mut value_readers: std::collections::BTreeSet<&str> = readers
+        .iter()
+        .copied()
+        .filter(|reader| {
+            functions
+                .iter()
+                .filter(|function| function.name == *reader)
+                .any(|function| body(function).any(|text| mentions_value(text, name, &spelled)))
+        })
+        .collect();
+    loop {
+        let more: Vec<&str> = readers
+            .iter()
+            .copied()
+            .filter(|reader| !value_readers.contains(reader))
+            .filter(|reader| {
+                functions
+                    .iter()
+                    .filter(|function| function.name == *reader)
+                    .any(|function| {
+                        value_readers.iter().any(|value_reader| {
+                            body(function).any(|text| mentions_identifier(text, value_reader))
+                        })
+                    })
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        value_readers.extend(more);
+    }
+    let size_only: std::collections::BTreeSet<&str> =
+        readers.difference(&value_readers).copied().collect();
+    // These sequence mutators add one value either way. A set's `add`
+    // may instead collide with a value already present, changing its size.
+    let cardinality_preserving = matches!(
+        mutator_of(new_line, &spelled),
+        Some("append" | "appendleft" | "insert")
+    ) && mutator_of(new_line, &spelled)
+        == mutator_of(old_line, &spelled);
+    let size_only_is_sound =
+        cardinality_preserving && !size_only.is_empty() && builtin_len_is_unshadowed(owner_source);
+    let mut size_only_mentioned: Vec<&str> = Vec::new();
     let mut eligible = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -389,14 +442,21 @@ pub(super) fn python_self_container_reader_gap(
             || test_local_escapes(&test.body_text)
             || calls_own_helper_method(&test.body_text)
             || mentions_identifier(&test.body_text, name)
-            || readers
-                .iter()
-                .any(|reader| mentions_identifier(&test.body_text, reader))
         {
             return None;
         }
+        let mentioned: Vec<&str> = readers
+            .iter()
+            .copied()
+            .filter(|reader| mentions_identifier(&test.body_text, reader))
+            .collect();
+        if !mentioned.is_empty() {
+            if !size_only_is_sound || !mentioned.iter().all(|reader| size_only.contains(reader)) {
+                return None;
+            }
+            size_only_mentioned.extend(mentioned);
+        }
     }
-    let spelled = recorded.spelled();
     let read_by = if readers.is_empty() {
         "nothing in this file reads it".to_string()
     } else {
@@ -409,17 +469,101 @@ pub(super) fn python_self_container_reader_gap(
                 .join(", ")
         )
     };
-    Some(SelfContainerGap {
-        discriminator: format!("the values `{}` records in `{spelled}`", owner.name),
-        reason: format!(
+    let reason = if size_only_mentioned.is_empty() {
+        format!(
             "no related test reads `{spelled}` or calls a function that reads it ({read_by}), so the tests pin the result of `{}` without observing what it records",
             owner.name
-        ),
+        )
+    } else {
+        format!(
+            "the related tests only observe the size of `{spelled}` through {}, and `{}` records one value either way, so that size does not distinguish what it records",
+            size_only_mentioned
+                .iter()
+                .map(|reader| format!("`{reader}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            owner.name
+        )
+    };
+    Some(SelfContainerGap {
+        discriminator: format!("the values `{}` records in `{spelled}`", owner.name),
+        reason,
         advice: format!(
             "After calling `{}`, assert the values `{spelled}` holds, not only its size.",
             owner.name
         ),
     })
+}
+
+/// The mutator a recorded line calls on the exact container.
+fn mutator_of<'a>(line: &'a str, container: &str) -> Option<&'a str> {
+    line.split_once(&format!("{container}."))?
+        .1
+        .split_once('(')
+        .map(|(mutator, _)| mutator)
+}
+
+/// The size projection must call the builtin. Shared binding facts refuse
+/// local or module rebinding, parameter shadows and opaque wildcard imports.
+/// This condition applies only when a test mentions a size-only reader.
+fn builtin_len_is_unshadowed(source: &str) -> bool {
+    use rustpython_parser::ast::{Mod, Ranged, Stmt};
+
+    if super::related_tests::text_binds_name(source, "len") {
+        return false;
+    }
+    let Ok(Mod::Module(module)) =
+        super::source_facts::parse_module_result(std::path::Path::new("<owner>"), source)
+    else {
+        return false;
+    };
+    if !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("len") {
+        return false;
+    }
+    let mut unshadowed = true;
+    super::module_constants::visit_statements(&module.body, &mut |statement| {
+        let (args, body, range) = match statement {
+            Stmt::FunctionDef(function) => (&function.args, &function.body, function.range()),
+            Stmt::AsyncFunctionDef(function) => (&function.args, &function.body, function.range()),
+            _ => return,
+        };
+        let Some(text) = source.get(usize::from(range.start())..usize::from(range.end())) else {
+            unshadowed = false;
+            return;
+        };
+        if super::module_constants::function_bound_names(args, body, text)
+            .is_none_or(|names| names.iter().any(|name| name == "len"))
+        {
+            unshadowed = false;
+        }
+    });
+    unshadowed
+}
+
+/// Whether `text` names the container outside a direct `len(container)`.
+/// Derived arguments such as `len(str(container))` may observe its values.
+fn mentions_value(text: &str, name: &str, container: &str) -> bool {
+    let mut rest = text;
+    let mut stripped = String::with_capacity(text.len());
+    while let Some(start) = rest.find("len(") {
+        let before_ok = rest[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'));
+        let args = &rest[start + 4..];
+        if before_ok
+            && let Some((argument, after)) = args.split_once(')')
+            && argument.trim() == container
+        {
+            stripped.push_str(&rest[..start]);
+            rest = after;
+        } else {
+            stripped.push_str(&rest[..start + 4]);
+            rest = args;
+        }
+    }
+    stripped.push_str(rest);
+    mentions_identifier(&stripped, name)
 }
 
 /// What the changed line records into.

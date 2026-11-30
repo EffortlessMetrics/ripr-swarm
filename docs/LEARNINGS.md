@@ -3670,3 +3670,27 @@ Durable rules:
 
 The benchmark corpus encoding lives at `benchmarks/agent-discrimination/`
 (sibling entry).
+
+## 2026-11-30: CLI fixture commits must retain the shared Git owner (#3742)
+
+The #16674 merge-group run `46370971459` reported an unlocalized `NotFound`
+in `first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration`.
+Its producer fixture used the shared Git helper for initialization and staging,
+then bypassed it for the commit. The basic fixture and head-advance helpers had
+the same split. Their raw `Output` was used only to assert successful exit.
+
+The #16085 helper already disables detached maintenance, bounds the command,
+and reconciles an uncertain commit without blindly committing twice. Routing
+all three setup commits through that owner preserves their exact arguments
+and propagates failure. Do not hide a possible writer by excluding lock files
+from the complete no-write snapshot or by sleeping before the comparison.
+Snapshot errors now name the operation and path while preserving the error
+kind; producer-copy errors name both paths.
+
+A bounded local Git 2.56.1 comparison observed a detached maintenance launch
+for all eight raw commits and none of eight commits with the existing helper
+configuration. It did not reproduce a post-return missing-file race and did
+not execute the Rust control. The original bare error therefore remains
+unlocalized; the source repair removes a demonstrated unowned-write path,
+and hosted qualification must establish the resulting test behavior. Other
+direct Git probes and broader Windows/load acceptance remain separate work.
