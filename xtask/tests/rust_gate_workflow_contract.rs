@@ -999,29 +999,86 @@ fn count(text: &str, needle: &str) -> usize {
 }
 
 fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let Some(jobs) = document["jobs"].as_hash() else {
+        return false;
+    };
+    let mut expected = Vec::new();
+    for body in OPTIONAL_DEPENDENCY_SEED_STEPS {
+        let source = format!("- {}\n", body.replace("\n        ", "\n  "));
+        let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
+            return false;
+        };
+        let [document] = parsed.as_slice() else {
+            return false;
+        };
+        let Some(steps) = document.as_vec() else {
+            return false;
+        };
+        let [step] = steps.as_slice() else {
+            return false;
+        };
+        expected.push(step.clone());
+    }
     let mut seen = vec![0usize; OPTIONAL_DEPENDENCY_SEED_STEPS.len()];
-    for block in shards.split("\n      - ").skip(1) {
-        let body = block
-            .split("\n  rust-test-shards-verify:\n")
-            .next()
-            .unwrap_or(block);
-        let mut lines: Vec<_> = body.lines().collect();
-        while lines
-            .last()
-            .is_some_and(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
-        {
-            lines.pop();
+    for (name, job) in jobs {
+        if job.as_hash().is_none() || job["continue-on-error"] != yaml_rust2::Yaml::BadValue {
+            return false;
         }
-        let body = lines.join("\n");
-        if let Some(index) = OPTIONAL_DEPENDENCY_SEED_STEPS
-            .iter()
-            .position(|expected| *expected == body)
-        {
-            seen[index] += 1;
+        let Some(steps) = job["steps"].as_vec() else {
+            return false;
+        };
+        for step in steps {
+            if step.as_hash().is_none() {
+                return false;
+            }
+            if step["continue-on-error"] != yaml_rust2::Yaml::BadValue {
+                if name.as_str() != Some("rust-test-shard") {
+                    return false;
+                }
+                let Some(index) = expected.iter().position(|allowed| allowed == step) else {
+                    return false;
+                };
+                seen[index] += 1;
+            }
         }
     }
-    seen.iter().all(|count| *count == 1)
-        && count(shards, "continue-on-error") == OPTIONAL_DEPENDENCY_SEED_STEPS.len()
+    if !seen.iter().all(|count| *count == 1)
+        || count(shards, "continue-on-error") != OPTIONAL_DEPENDENCY_SEED_STEPS.len()
+    {
+        return false;
+    }
+    let Some(steps) = document["jobs"]["rust-test-shard"]["steps"].as_vec() else {
+        return false;
+    };
+    let mut previous = None;
+    for name in [
+        "Restore landed dependency seed",
+        "Build the test binaries one memory-heavy crate at a time",
+        "Freeze registry dependency seed",
+        "Retain dependency seed observations",
+        "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+        "Upload dependency seed candidate",
+    ] {
+        let positions: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step["name"].as_str() == Some(name)).then_some(index))
+            .collect();
+        let [position] = positions.as_slice() else {
+            return false;
+        };
+        if previous.is_some_and(|prior| prior >= *position) {
+            return false;
+        }
+        previous = Some(*position);
+    }
+    true
 }
 
 fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
@@ -1154,6 +1211,24 @@ fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transpor
         "the moved command must remain present exactly once"
     );
     assert!(!dependency_seed_error_scope_is_closed(&moved));
+    for step in OPTIONAL_DEPENDENCY_SEED_STEPS {
+        let original = format!("      - {step}\n");
+        assert_eq!(SHARDS.matches(&original).count(), 1);
+        let removed = SHARDS.replacen(&original, "", 1);
+        let moved_to_verifier = format!("{removed}\n{original}");
+        assert!(!dependency_seed_error_scope_is_closed(&moved_to_verifier));
+    }
+    let original = format!("      - {observer}\n");
+    let removed = SHARDS.replacen(&original, "", 1);
+    let upload = format!("      - {}\n", OPTIONAL_DEPENDENCY_SEED_STEPS[3]);
+    let late_observer = removed.replacen(&upload, &format!("{original}{upload}"), 1);
+    assert!(!dependency_seed_error_scope_is_closed(&late_observer));
+    let soft_job = SHARDS.replacen(
+        "  rust-test-shards-verify:\n",
+        "  rust-test-shards-verify:\n    continue-on-error: true\n",
+        1,
+    );
+    assert!(!dependency_seed_error_scope_is_closed(&soft_job));
 }
 
 #[test]
@@ -1382,7 +1457,7 @@ fn test_build_script(workflow: &str) -> Result<String, String> {
 
 fn checks_with_prepared_xtask(workflow: &str) -> bool {
     let commands = [
-        "          build_phase workspace cargo test --no-run --locked --workspace",
+        "          build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
         "        run: target/debug/xtask check-covered-by",
         "          strip --strip-debug -o \"$stripped\" target/debug/xtask",
         "      - name: Required Rust tests (shard ${{ matrix.shard }} of 2)",
@@ -1438,7 +1513,7 @@ fn shards_reject_missing_early_conditional_or_suppressed_prepared_checks() {
         SHARDS.replace(command, &format!("{command}\n{command}")),
         format!("{step}{}", SHARDS.replace(&step, "")),
         SHARDS.replace(
-            "          build_phase workspace cargo test --no-run --locked --workspace",
+            "          build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
             "",
         ),
     ] {

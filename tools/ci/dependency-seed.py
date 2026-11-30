@@ -18,12 +18,14 @@ import re
 import resource
 import shutil
 import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
 import time
 import tomllib
 import zipfile
+import zlib
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -33,6 +35,11 @@ SPEC.loader.exec_module(NATIVE)
 SCHEMA = "ripr-shard-deps-v1"
 SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 ARCHIVE_LIMIT = 512 * 1024 * 1024
+# The upload wraps these two fixed-name files in ZIP. Reserve a conservative
+# envelope for headers, descriptors, ZIP64 records and level-0 deflate framing;
+# the reader's complete-download ceiling remains ARCHIVE_LIMIT.
+ZIP_ENVELOPE_LIMIT = 1024 * 1024
+ZIP_DIRECTORY_LIMIT = 4096
 EXPANDED_LIMIT = 1536 * 1024 * 1024
 MANIFEST_LIMIT = 4 * 1024 * 1024
 MEMBER_LIMIT = 20000
@@ -59,6 +66,14 @@ GENERATION_FILES = (
     "tools/ci/dependency-seed.py", "tools/ci/main-qualification.py",
     ".github/workflows/rust-test-shards.yml", ".github/workflows/routed-rust.yml",
 )
+
+
+class SeedPayloadRejected(ValueError):
+    """Native metadata qualified, but the downloaded payload was unusable."""
+
+    def __init__(self, reason, artifact):
+        super().__init__(reason)
+        self.artifact = {"id": artifact["id"], "digest": artifact["digest"]}
 
 
 def require(condition, reason):
@@ -348,7 +363,8 @@ def snapshot(target, selected, key, producer, destination, deadline=None):
         manifest = {"schema": SCHEMA, "compatibility": key, "producer": producer,
                     "expanded_bytes": total, "tar_bytes": tar_bytes, "members": members}
         raw = canonical_json(manifest)
-        require(len(raw) <= MANIFEST_LIMIT and archive.stat().st_size + len(raw) <= ARCHIVE_LIMIT
+        require(len(raw) <= MANIFEST_LIMIT
+                and archive.stat().st_size + len(raw) + ZIP_ENVELOPE_LIMIT <= ARCHIVE_LIMIT
                 and time.monotonic() < deadline, "producer_output_budget")
         (destination / "manifest.json").write_bytes(raw)
         return manifest
@@ -576,6 +592,7 @@ def eligible_artifact(api, key):
                     "unsupported_artifact_locator")
             producer = artifact["workflow_run"]
             run, anchor = landed_native(api, producer["head_sha"])
+            require(run["run_attempt"] == 1, "producer_attempt_not_initial")
             require(producer.get("id") == run["id"]
                     and producer.get("repository_id") == NATIVE.REPOSITORY_ID
                     and producer.get("head_repository_id") == NATIVE.REPOSITORY_ID,
@@ -587,9 +604,64 @@ def eligible_artifact(api, key):
     raise ValueError("no_eligible_seed:" + ",".join(failures))
 
 
+def seed_production_reason(api, key, previous):
+    rejected = previous.get("rejected_artifact")
+    if rejected is not None:
+        require(type(rejected) is dict and set(rejected) == {"id", "digest"}
+                and NATIVE.positive(rejected["id"])
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", rejected["digest"] or ""),
+                "malformed_rejected_artifact")
+        # Neither this locator nor another metadata-only match establishes a
+        # usable payload. Allow a bounded replacement after the actual refusal,
+        # even if a valid concurrent seed appeared; disclose that extra work.
+        return "replace_rejected_payload"
+    try:
+        eligible_artifact(api, key)
+    except (ValueError, NATIVE.Unknown, KeyError, TypeError, AttributeError):
+        return "no_qualified_seed_metadata"
+    raise ValueError("compatible_seed_arrived_before_snapshot")
+
+
+def zip_directory_preflight(path):
+    # ZipFile eagerly builds its directory inventory. Bound that allocation
+    # before constructing it; this producer has exactly two short ASCII names,
+    # no archive comment, and ordinary or fixed-size ZIP64 end records.
+    size = path.stat().st_size
+    require(size >= 22, "missing_zip_directory")
+    end = size - 22
+    with path.open("rb") as source:
+        source.seek(end)
+        footer = source.read(22)
+        require(len(footer) == 22, "missing_zip_directory")
+        magic, disk, directory_disk, disk_entries, entries, length, offset, comment = struct.unpack(
+            "<4s4H2LH", footer)
+        require(magic == b"PK\x05\x06" and disk == directory_disk == comment == 0,
+                "unsupported_zip_directory")
+        source.seek(max(0, end - 20))
+        locator = source.read(20)
+        if locator[:4] == b"PK\x06\x07":
+            _, locator_disk, record_offset, disks = struct.unpack("<4sLQL", locator)
+            require(locator_disk == 0 and disks == 1 and record_offset + 56 == end - 20,
+                    "unsupported_zip64_locator")
+            source.seek(record_offset)
+            record = source.read(56)
+            require(len(record) == 56, "missing_zip64_directory")
+            (magic, record_size, _, _, disk, directory_disk,
+             disk_entries64, entries64, length64, offset64) = struct.unpack("<4sQ2H2L4Q", record)
+            require(magic == b"PK\x06\x06" and record_size == 44 and disk == directory_disk == 0
+                    and disk_entries in {disk_entries64, 0xFFFF} and entries in {entries64, 0xFFFF}
+                    and length in {length64, 0xFFFFFFFF} and offset in {offset64, 0xFFFFFFFF},
+                    "unsupported_zip64_directory")
+            disk_entries, entries, length, offset = disk_entries64, entries64, length64, offset64
+            end = record_offset
+    require(disk_entries == entries == 2 and 0 < length <= ZIP_DIRECTORY_LIMIT
+            and offset + length == end, "zip_directory_budget")
+
+
 def unpack_download(download, artifact, key, producer, staging, scratch, deadline):
     require(download.stat().st_size <= ARCHIVE_LIMIT
             and "sha256:" + digest(download, deadline) == artifact["digest"], "artifact_digest_mismatch")
+    zip_directory_preflight(download)
     with zipfile.ZipFile(download) as incoming:
         members = incoming.infolist()
         require(len(members) == 2 and {row.filename for row in members} == {"seed.tar.gz", "manifest.json"},
@@ -597,6 +669,7 @@ def unpack_download(download, artifact, key, producer, staging, scratch, deadlin
         for row in members:
             require(stat.S_IFMT(row.external_attr >> 16) in {0, stat.S_IFREG}
                     and not row.is_dir() and not row.flag_bits & 1
+                    and row.compress_type in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
                     and 0 < row.file_size <= (MANIFEST_LIMIT if row.filename == "manifest.json" else ARCHIVE_LIMIT),
                     "unsafe_zip_member")
         raw = incoming.read("manifest.json")
@@ -647,7 +720,12 @@ def restore(root, key, api, runner_temp, downloader=None):
         staging = Path(tempfile.mkdtemp(prefix=".ripr-dep-stage-", dir=root))
         staging.rmdir()  # extract_payload creates the fresh directory exclusively.
         try:
-            inventory = unpack_download(download, artifact, key, producer, staging, scratch, deadline)
+            try:
+                inventory = unpack_download(download, artifact, key, producer, staging, scratch, deadline)
+            except (ValueError, KeyError, TypeError, AttributeError, EOFError,
+                    gzip.BadGzipFile, zipfile.BadZipFile, tarfile.TarError,
+                    zlib.error, NotImplementedError) as error:
+                raise SeedPayloadRejected(str(error), artifact) from error
             require(api.get(f"actions/artifacts/{artifact['id']}") == artifact, "artifact_changed_after_download")
             current, current_anchor = landed_native(api, producer["sha"])
             require(NATIVE.run_identity(current, producer["sha"]) == NATIVE.run_identity(run, producer["sha"])
@@ -709,12 +787,7 @@ def main():
             require(previous.get("schema") == SCHEMA and previous.get("operation") == "restore"
                     and previous.get("compatibility") == key and previous.get("status") == "miss"
                     and previous.get("reason") != "existing_target_preserved", "reader_did_not_select_cold_build")
-            try:
-                eligible_artifact(api_reader(), key)
-            except (ValueError, NATIVE.Unknown, KeyError, TypeError, AttributeError):
-                pass
-            else:
-                raise ValueError("compatible_seed_arrived_before_snapshot")
+            receipt["production_selection"] = seed_production_reason(api_reader(), key, previous)
             sha = command(["git", "rev-parse", "HEAD"], root).decode().strip()
             require(sha == os.environ.get("GITHUB_SHA"), "wrong_producer_checkout")
             producer = {"repository": NATIVE.REPOSITORY, "run_id": int(os.environ["GITHUB_RUN_ID"]),
@@ -736,6 +809,8 @@ def main():
     except (ValueError, NATIVE.Unknown, KeyError, TypeError, AttributeError, OSError, EOFError,
             subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as error:
         receipt.update(status="miss" if args.operation == "restore" else "not_produced", reason=str(error))
+        if isinstance(error, SeedPayloadRejected):
+            receipt["rejected_artifact"] = error.artifact
     receipt["elapsed_seconds"] = round(time.monotonic() - started, 3)
     write_receipt(args.receipt, receipt)
     return 0

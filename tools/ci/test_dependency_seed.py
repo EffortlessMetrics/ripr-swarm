@@ -1,6 +1,7 @@
 """Dependency transport controls, including a required native Cargo discriminator."""
 
 import copy
+import contextlib
 import gzip
 import importlib.util
 import io
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -255,6 +257,13 @@ class CompatibilityControls(unittest.TestCase):
 
 class WorkflowControls(unittest.TestCase):
     @staticmethod
+    def job(workflow, name):
+        prefix = f"\n  {name}:\n"
+        if workflow.count(prefix) != 1:
+            raise ValueError("missing_or_duplicate_workflow_job")
+        return re.split(r"\n  [^ ]", workflow.split(prefix, 1)[1], maxsplit=1)[0]
+
+    @staticmethod
     def step(workflow, name):
         prefix = f"      - name: {name}\n"
         if workflow.count(prefix) != 1:
@@ -268,12 +277,20 @@ class WorkflowControls(unittest.TestCase):
 
     def test_workflow_keeps_authority_order_budgets_and_receipt_root(self):
         workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        self.check_workflow(workflow)
+
+    def check_workflow(self, workflow):
+        shard = self.job(workflow, "rust-test-shard")
         names = ["Restore landed dependency seed", "Build the test binaries one memory-heavy crate at a time",
-                 "Freeze registry dependency seed", "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+                 "Freeze registry dependency seed", "Retain dependency seed observations",
+                 "Required Rust tests (shard ${{ matrix.shard }} of 2)",
                  "Upload dependency seed candidate"]
-        offsets = [workflow.index(f"      - name: {name}\n") for name in names]
+        offsets = [shard.index(f"      - name: {name}\n") for name in names]
         self.assertEqual(offsets, sorted(offsets))
-        restore, freeze, upload = (self.step(workflow, name) for name in (names[0], names[2], names[4]))
+        self.assertEqual(len(re.findall(r"^\s*continue-on-error:", workflow, re.MULTILINE)), 4)
+        self.assertEqual(len(re.findall(r"^\s*continue-on-error:", shard, re.MULTILINE)), 4)
+        self.assertNotIn("continue-on-error:", self.job(workflow, "rust-test-shards-verify"))
+        restore, freeze, upload = (self.step(shard, name) for name in (names[0], names[2], names[5]))
         for step in (restore, freeze, upload):
             self.assertIn("        continue-on-error: true\n", step)
         self.assertIn("        timeout-minutes: 2\n", restore)
@@ -289,10 +306,28 @@ class WorkflowControls(unittest.TestCase):
         self.assertIn("      checks: read\n", workflow)
         caller = re.split(r"\n  [^ ]", (ROOT / ".github/workflows/routed-rust.yml").read_text().split("  rust-github-tests:\n", 1)[1], maxsplit=1)[0]
         self.assertIn("      checks: read\n", caller)
-        retain = self.step(workflow, "Retain dependency seed observations")
+        retain = self.step(shard, "Retain dependency seed observations")
         self.assertIn("target/nextest/ci/build-metrics/", retain)
         self.assertIn("            target/nextest/ci/build-metrics/\n", workflow)
         self.assertNotIn("            ${{ runner.temp }}", workflow)
+
+    def test_optional_steps_cannot_move_to_verifier_or_observe_after_tests(self):
+        workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        shard = self.job(workflow, "rust-test-shard")
+        names = ["Restore landed dependency seed", "Freeze registry dependency seed",
+                 "Retain dependency seed observations", "Upload dependency seed candidate"]
+        for name in names:
+            block = f"      - name: {name}\n" + self.step(shard, name)
+            self.assertEqual(workflow.count(block), 1)
+            moved = workflow.replace(block, "", 1) + "\n" + block
+            with self.assertRaises((ValueError, AssertionError)):
+                self.check_workflow(moved)
+        block = f"      - name: {names[2]}\n" + self.step(shard, names[2])
+        removed = workflow.replace(block, "", 1)
+        upload = f"      - name: {names[3]}\n"
+        moved = removed.replace(upload, block + "\n" + upload, 1)
+        with self.assertRaises(AssertionError):
+            self.check_workflow(moved)
 
     def test_literal_build_keeps_native_exit_and_separates_cargo_json(self):
         workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
@@ -340,6 +375,77 @@ class WorkflowControls(unittest.TestCase):
 
 
 class ArchiveControls(SourceFixture):
+    def test_zip_directory_is_bounded_before_eager_parser_and_accepts_zip64(self):
+        payload, _ = self.payload()
+        archive = self.root / "directory.zip"
+        for count in (3, 10):
+            with zipfile.ZipFile(archive, "w") as output:
+                for index in range(count):
+                    output.writestr(str(index), b"")
+            with mock.patch.object(SEED.zipfile, "ZipFile", side_effect=AssertionError("eager parser reached")):
+                with self.assertRaisesRegex(ValueError, "zip_directory_budget"):
+                    SEED.unpack_download(archive, {"digest": "sha256:" + SEED.digest(archive)}, KEY,
+                                         PRODUCER, self.root / "rejected", self.root, time.monotonic() + 5)
+        with zipfile.ZipFile(archive, "w") as output:
+            for name in ("manifest.json", "seed.tar.gz"):
+                info = zipfile.ZipInfo(name)
+                info.comment = b"x" * 2048
+                output.writestr(info, (payload / name).read_bytes())
+        with mock.patch.object(SEED.zipfile, "ZipFile", side_effect=AssertionError("eager parser reached")):
+            with self.assertRaisesRegex(ValueError, "zip_directory_budget"):
+                SEED.unpack_download(archive, {"digest": "sha256:" + SEED.digest(archive)}, KEY,
+                                     PRODUCER, self.root / "rejected", self.root, time.monotonic() + 5)
+        class StreamingZip(io.BytesIO):
+            def seek(self, *_args):
+                raise io.UnsupportedOperation("streaming output")
+        streamed = StreamingZip()
+        with zipfile.ZipFile(streamed, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=0) as output:
+            for name in ("manifest.json", "seed.tar.gz"):
+                with output.open(name, "w", force_zip64=True) as member:
+                    member.write((payload / name).read_bytes())
+        archive.write_bytes(streamed.getvalue())
+        scratch = self.root / "streamed-download"
+        scratch.mkdir()
+        SEED.unpack_download(archive, {"digest": "sha256:" + SEED.digest(archive)}, KEY,
+                             PRODUCER, self.root / "streamed-restored", scratch, time.monotonic() + 5)
+        with zipfile.ZipFile(archive, "w") as output:
+            for name in ("manifest.json", "seed.tar.gz"):
+                output.write(payload / name, name)
+        SEED.zip_directory_preflight(archive)
+        original = archive.read_bytes()
+        footer = list(struct.unpack("<4s4H2LH", original[-22:]))
+        directory_length, directory_offset = footer[5:7]
+        end = len(original) - 22
+        zip64 = struct.pack("<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0,
+                            2, 2, directory_length, directory_offset)
+        locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, end, 1)
+        footer[3:7] = [0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF]
+        archive.write_bytes(original[:-22] + zip64 + locator + struct.pack("<4s4H2LH", *footer))
+        restored = self.root / "zip64-restored"
+        SEED.unpack_download(archive, {"digest": "sha256:" + SEED.digest(archive)}, KEY,
+                             PRODUCER, restored, self.root, time.monotonic() + 5)
+        self.assertEqual((restored / next(iter(self.files))).read_bytes(), next(iter(self.files.values())))
+
+    def test_snapshot_reserves_complete_zip_envelope_without_raising_reader_cap(self):
+        payload, _ = self.payload()
+        raw_size = sum((payload / name).stat().st_size for name in ("seed.tar.gz", "manifest.json"))
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w", compression=compression, compresslevel=0) as output:
+                for name in ("seed.tar.gz", "manifest.json"):
+                    output.write(payload / name, name)
+            self.assertGreater(len(archive.getvalue()), raw_size)
+            self.assertLessEqual(len(archive.getvalue()), raw_size + 1024 * 1024)
+        # The old boundary admits an inner payload whose real ZIP is too large.
+        for ceiling in (raw_size, raw_size + 1024 * 1024 - 1):
+            with mock.patch.object(SEED, "ARCHIVE_LIMIT", ceiling):
+                with self.assertRaisesRegex(ValueError, "producer_output_budget"):
+                    SEED.snapshot(self.target, self.selection(), KEY, PRODUCER, self.root / "too-large")
+            self.assertFalse((self.root / "too-large").exists())
+        with mock.patch.object(SEED, "ARCHIVE_LIMIT", raw_size + 1024 * 1024):
+            SEED.snapshot(self.target, self.selection(), KEY, PRODUCER, self.root / "fits")
+        self.assertEqual(SEED.ARCHIVE_LIMIT, 512 * 1024 * 1024)
+
     def test_roundtrip_preserves_only_dependency_bytes_modes_and_nanosecond_times(self):
         payload, manifest = self.payload()
         destination = self.root / "restored"
@@ -533,6 +639,148 @@ class NativeFactsControls(SourceFixture):
         run, observed = SEED.landed_native(api, sha)
         self.assertEqual(run["id"], NATIVE_FIXTURES.RUN)
         self.assertEqual(observed, anchor)
+
+    def test_green_attempt_two_artifact_cannot_suppress_a_new_seed(self):
+        api, _, _, sha, _ = self.native()
+        for run in NATIVE_FIXTURES.all_runs(api.facts):
+            run["run_attempt"] = 2
+        jobs = api.facts.pop(NATIVE_FIXTURES.JOBS)
+        for job in jobs["jobs"]:
+            job["run_attempt"] = 2
+        api.facts[NATIVE_FIXTURES.JOBS.replace("attempts/1/", "attempts/2/")] = jobs
+        self.assertEqual(SEED.landed_native(api, sha)[0]["run_attempt"], 2,
+                         "the later native attempt must really be complete and green")
+        with self.assertRaisesRegex(ValueError, "producer_attempt_not_initial"):
+            SEED.eligible_artifact(api, KEY)
+        self.assertEqual(SEED.seed_production_reason(api, KEY, {}), "no_qualified_seed_metadata")
+
+    def test_unsupported_zip_and_deflate_damage_retain_payload_rejection_identity(self):
+        api, artifact, archive, _, _ = self.native()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+            for name in ("manifest.json", "seed.tar.gz"):
+                output.write(self.root / "payload" / name, name)
+        original = archive.read_bytes()
+        central = original.index(b"PK\x01\x02")
+        names, extras = struct.unpack_from("<HH", original, 26)
+        data_offset = 30 + names + extras
+        shutil.rmtree(self.target)
+        for case in ("compression", "version", "deflate"):
+            raw = bytearray(original)
+            if case == "compression":
+                struct.pack_into("<H", raw, 8, 99)
+                struct.pack_into("<H", raw, central + 10, 99)
+            elif case == "version":
+                struct.pack_into("<H", raw, central + 6, 64)
+            else:
+                raw[data_offset] = 7  # Reserved DEFLATE block type.
+            archive.write_bytes(raw)
+            artifact.update(size_in_bytes=len(raw), digest="sha256:" + SEED.digest(archive))
+            api.facts["actions/artifacts/901"] = artifact
+            api.facts[f"actions/artifacts?name={SEED.artifact_name(KEY)}&per_page=20&page=1"] = {"artifacts": [artifact]}
+            with self.assertRaises(SEED.SeedPayloadRejected) as rejected:
+                SEED.restore(self.root, KEY, api, self.root,
+                             lambda _a, destination: shutil.copyfile(archive, destination))
+            self.assertEqual(rejected.exception.artifact, {"id": artifact["id"], "digest": artifact["digest"]})
+            self.assertFalse(self.target.exists())
+            self.assertEqual(list(self.root.glob(".ripr-dep-stage-*")), [])
+        def unavailable(_artifact, _destination):
+            raise subprocess.TimeoutExpired("fixture-download", 1)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            SEED.restore(self.root, KEY, api, self.root, unavailable)
+
+    def test_real_payload_rejection_reseeds_despite_bad_or_valid_metadata_arrivals(self):
+        api, first, archive, sha, anchor = self.native()
+        with zipfile.ZipFile(archive, "w") as output:
+            output.writestr("manifest.json", b"{}")
+            output.writestr("seed.tar.gz", b"not-gzip")
+        first.update(size_in_bytes=archive.stat().st_size, digest="sha256:" + SEED.digest(archive))
+        api.facts["actions/artifacts/901"] = copy.deepcopy(first)
+        second_sha = "c" * 40
+        def translated(value):
+            if isinstance(value, dict):
+                return {translated(key): translated(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [translated(item) for item in value]
+            if type(value) is int:
+                return {123: 124, 456: 457, 99: 100}.get(value, value + 1000 if 1000 <= value <= 1100 else value)
+            if isinstance(value, str):
+                value = value.replace(sha, second_sha).replace("actions/runs/123", "actions/runs/124")
+                for ident in range(1000, 1101):
+                    value = value.replace(f"/{ident}", f"/{ident + 1000}")
+            return value
+        for path, value in translated(api.facts).items():
+            if path.startswith(("actions/runs", "commits/", "compare/")):
+                api.facts[path] = value
+        api.facts[f"commits?sha={anchor}&per_page=100&page=1"] = [
+            {"sha": anchor}, {"sha": sha}, {"sha": second_sha}]
+        second = copy.deepcopy(first)
+        second["id"] = 902
+        second["workflow_run"].update(id=124, head_sha=second_sha)
+        api.facts["actions/artifacts/902"] = second
+        locator = f"actions/artifacts?name={SEED.artifact_name(KEY)}&per_page=20&page=1"
+        for artifact in (first, second):
+            api.facts[locator] = {"artifacts": [artifact]}
+            self.assertEqual(SEED.eligible_artifact(api, KEY)[0]["id"], artifact["id"])
+        api.facts[locator] = {"artifacts": [first, second]}
+        cold = self.root / "cold-source"
+        shutil.copytree(self.target, cold)
+        shutil.rmtree(self.target)
+        read, receipt, messages = (self.root / name for name in ("read.json", "snapshot.json", "messages.jsonl"))
+        messages.write_text("\n".join(json.dumps(row) for row in self.messages) + "\n")
+        current = "d" * 40
+        environment = {"RUNNER_TEMP": str(self.root), "GITHUB_EVENT_NAME": "merge_group",
+                       "GITHUB_REPOSITORY": SEED.NATIVE.REPOSITORY, "GITHUB_RUN_ATTEMPT": "1",
+                       "RIPR_SEED_SHARD": "1", "GITHUB_RUN_ID": "999", "GITHUB_SHA": current,
+                       "GITHUB_OUTPUT": str(self.root / "outputs"), "CARGO_HOME": str(self.home)}
+        def commands(argv, _cwd, **_kwargs):
+            if argv == ["git", "rev-parse", "HEAD"]:
+                return (current + "\n").encode()
+            self.assertEqual(argv[:2], ["cargo", "metadata"])
+            return json.dumps(self.metadata).encode()
+        with mock.patch.dict(os.environ, environment), \
+             mock.patch.object(SEED, "compatibility", return_value=KEY), \
+             mock.patch.object(SEED, "api_reader", return_value=api), \
+             mock.patch.object(SEED, "download_artifact", side_effect=lambda _a, dest, _d: shutil.copyfile(archive, dest)), \
+             mock.patch.object(SEED, "command", side_effect=commands), \
+             contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(sys, "argv", ["seed", "restore", "--root", str(self.root), "--receipt", str(read)]):
+                self.assertEqual(SEED.main(), 0)
+            rejected = json.loads(read.read_bytes())
+            self.assertEqual(rejected["status"], "miss")
+            self.assertEqual(rejected["rejected_artifact"], {"id": first["id"], "digest": first["digest"]})
+            self.assertFalse(self.target.exists())
+            shutil.copytree(cold, self.target)
+            snapshot_argv = ["seed", "snapshot", "--root", str(self.root), "--read-receipt", str(read),
+                             "--receipt", str(receipt), "--messages", str(messages), str(messages)]
+            with mock.patch.object(sys, "argv", snapshot_argv):
+                self.assertEqual(SEED.main(), 0)
+            observed = json.loads(receipt.read_bytes())
+            self.assertEqual((observed["status"], observed["production_selection"]),
+                             ("produced", "replace_rejected_payload"))
+            # A valid new arrival still cannot make metadata undo the prior
+            # payload refusal. The bounded duplicate production is explicit.
+            valid = self.root / "valid-arrival"
+            producer = {"repository": SEED.NATIVE.REPOSITORY, "run_id": 124,
+                        "run_attempt": 1, "sha": second_sha}
+            SEED.snapshot(self.target, self.selection(), KEY, producer, valid)
+            with zipfile.ZipFile(archive, "w") as output:
+                for name in ("manifest.json", "seed.tar.gz"):
+                    output.write(valid / name, name)
+            second.update(size_in_bytes=archive.stat().st_size, digest="sha256:" + SEED.digest(archive))
+            api.facts[locator] = {"artifacts": [second]}
+            SEED.unpack_download(archive, second, KEY, producer, self.root / "valid-unpacked",
+                                 self.root, time.monotonic() + 5)
+            with mock.patch.object(sys, "argv", snapshot_argv):
+                self.assertEqual(SEED.main(), 0)
+            self.assertEqual(json.loads(receipt.read_bytes())["production_selection"], "replace_rejected_payload")
+            self.assertEqual(json.loads(receipt.read_bytes())["status"], "produced")
+            for reason in ("no_eligible_seed", "artifact_download_failed", "native_read_failed"):
+                read.write_bytes(SEED.canonical_json({key: value for key, value in rejected.items()
+                                                     if key != "rejected_artifact"} | {"reason": reason}))
+                with mock.patch.object(sys, "argv", snapshot_argv):
+                    self.assertEqual(SEED.main(), 0)
+                self.assertEqual(json.loads(receipt.read_bytes())["reason"], "compatible_seed_arrived_before_snapshot")
+                self.assertEqual(json.loads(receipt.read_bytes())["status"], "not_produced")
 
     def test_only_complete_native_provenance_and_ancestry_select(self):
         api, _, _, sha, anchor = self.native()

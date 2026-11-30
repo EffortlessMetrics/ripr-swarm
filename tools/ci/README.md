@@ -77,12 +77,14 @@ alone cannot identify changed executable contents.
 Artifact names only locate candidates. Before importing anything, the reader
 uses the existing native qualification identity/job/Result validators, requires
 the producing merge-group commit to be an ancestor of current main, checks its
-current complete successful attempt and full hosted shards, and resolves exact
+current complete successful initial attempt and full hosted shards, and resolves exact
 artifact metadata/digest. It rechecks those facts after download and before
 atomic no-replacement promotion. The existing current-main `observe()` fence is
 unchanged. API failures, unsupported generations, incomplete jobs, unknown
 ancestry, superseded attempts, invalid payloads and concurrent target creation
 all disclose a miss and retain the ordinary cold build.
+Only attempt 1 can upload a seed; a later green rerun cannot make its earlier
+artifact eligible or suppress a replacement.
 
 Discovery reads at most 20 matching locators and one inventory of up to 100
 commits at a freshly checked main anchor. That inventory is only a search hint:
@@ -106,19 +108,36 @@ uploads its immutable candidate after required work; consumers additionally
 require the complete native group to succeed and land. PRs never produce seeds,
 and ordinary Actions cache save guards stay unchanged.
 The native workflow contract permits soft errors only in the four exact seed
-transport/observation steps. It rejects changes to those complete step bodies,
-duplicates, additional soft-failure flags, and moving native proof into them.
+transport/observation steps in `jobs.rust-test-shard.steps`. It parses their
+ownership and complete bodies, requires restore/build/freeze/observation/test/upload
+order, and rejects duplicates, soft errors in another job, moving an unchanged
+step to the verifier, and moving native proof into an optional step.
 
 After local compatibility inspection, the reader has one 90-second deadline
 across native reads, download, hashing and decompression. A two-minute step
 ceiling covers the complete invocation. The download child has an OS file
-size limit. Before parsing, decompressed TAR bytes are capped by the manifest's
+size limit. Before the ZIP parser allocates its inventory, the end records must
+describe exactly two entries and at most 4 KiB of central-directory bytes. The
+protocol accepts ordinary ZIP or fixed-size ZIP64 end records, no archive comment,
+and stored/deflated entries. Before parsing, decompressed TAR bytes are capped by the manifest's
 exact size, the 1.5 GiB ceiling and bounded framing overhead. Only regular entries
 and single per-file PAX path/timestamp headers of at most 2 KiB are admitted;
 global, chained, sparse, extra and trailing nonzero data refuse. The producer gets
 a two-minute freeze step and one-minute upload step, 512 MiB compressed/1.5 GiB
-total expanded TAR, 20,000 regular members and one-day retention. It rechecks discovery
-before freezing and skips production if a qualified compatible seed appeared.
+total expanded TAR, 20,000 regular members and one-day retention. The producer
+reserves 1 MiB inside the unchanged 512 MiB complete-download cap for the two-file
+ZIP envelope, including level-0 deflate framing and ZIP64 records.
+For an ordinary discovery/API/transport miss, it rechecks discovery before
+freezing and skips production if qualified compatible metadata appeared.
+An actual downloaded-payload validation refusal records the exact artifact ID
+and digest in the read receipt. That refusal allows a bounded cold replacement
+without a metadata-only veto, even from a different locator: two bad payloads
+cannot indefinitely suppress a fresh seed. A valid concurrent arrival can cause
+duplicate production in this case; `production_selection=replace_rejected_payload`
+discloses that extra work. Transient API/download failures do not assert a bad
+payload and retain the ordinary recheck. Recognized ZIP/gzip/deflate format
+failures retain the refusal receipt; programmer failures are not generalized
+into payload evidence.
 Receipts remain under the existing build-metrics artifact root. A report over the
 already-produced Cargo JSON prints fresh/rebuilt compiler-artifact record counts
 separately for each phase and for registry/workspace/other packages. Unavailable
