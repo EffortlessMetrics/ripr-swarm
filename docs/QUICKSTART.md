@@ -526,18 +526,19 @@ extension on the workspace's host. Browser-only VS Code is not supported.
 
 ## CI First Hour
 
-Preview the advisory GitHub workflow:
-
-```bash
-ripr init --ci github --dry-run
-```
-
-If the preview pins ripr 0.10.0 and calls `ripr reports ci-packet`, leave
-the workflow uncommitted. Install a compatible release when available and
-preview again. For an existing workflow, follow the
+For a new GitHub workflow, preview the template with
+`ripr init --ci github --dry-run`. If it pins ripr 0.10.0 and calls
+`ripr reports ci-packet`, stop here. Install a compatible release when
+available and preview again. For an existing workflow, follow the
 [upgrade guide](INSTALL_CHANNELS.md#refresh-generated-ci-without-resetting-configuration).
 
-With a compatible pin, run `ripr init --ci github` and review the files: `init` writes a `ripr.toml`
+With a compatible pin, generate the advisory workflow:
+
+```bash
+ripr init --ci github
+```
+
+Review the generated files before committing them. `init` writes a `ripr.toml`
 beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
 adds `python` or `typescript` when `init` detects that project (for example
 `enabled = ["rust", "python"]`). Once the file exists that list is
