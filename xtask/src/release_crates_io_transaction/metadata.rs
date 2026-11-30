@@ -81,7 +81,13 @@ pub(super) fn derive(
     }
     let mut dependencies = Vec::new();
     let mut first_party = BTreeSet::new();
-    collect_dependencies(request, &manifest, None, &mut dependencies, &mut first_party)?;
+    collect_dependencies(
+        request,
+        &manifest,
+        None,
+        &mut dependencies,
+        &mut first_party,
+    )?;
     if let Some(targets) = manifest.get("target") {
         for (target, table) in targets
             .as_table()
@@ -97,7 +103,9 @@ pub(super) fn derive(
         }
     }
     if first_party != node.requires.iter().cloned().collect() {
-        return Err("retained dependency edges differ from the ordered authorized package set".into());
+        return Err(
+            "retained dependency edges differ from the ordered authorized package set".into(),
+        );
     }
     let features = match manifest.get("features") {
         None => json!({}),
@@ -117,7 +125,9 @@ pub(super) fn derive(
         Some(toml::Value::String(path)) => Some(path.as_str()),
         _ => return Err("retained readme must be a normalized path or false".into()),
     };
-    let readme = readme_file.map(|path| member_text(closed, path)).transpose()?;
+    let readme = readme_file
+        .map(|path| member_text(closed, path))
+        .transpose()?;
     let license_file = text(package, "license-file")?;
     if let Some(path) = license_file {
         if !closed.members.contains_key(path) {
@@ -192,7 +202,10 @@ fn collect_dependencies(
                 ]
                 .contains(&key.as_str())
             }) {
-                return Err("retained dependency has an unsupported registry/path/git/inherited field".into());
+                return Err(
+                    "retained dependency has an unsupported registry/path/git/inherited field"
+                        .into(),
+                );
             }
             let name = text(dependency, "package")?.unwrap_or(alias);
             let version = text(dependency, "version")?

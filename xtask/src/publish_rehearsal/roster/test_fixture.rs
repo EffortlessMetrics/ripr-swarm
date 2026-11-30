@@ -40,14 +40,29 @@ impl Fixture {
             root,
         };
         let files = [
-            ("Cargo.toml", "[workspace]\nmembers=['apps/*','parts/wire','internal/dev']\nresolver='2'\n[workspace.package]\nversion='0.7.3'\nedition='2024'\nlicense='MIT'\n"),
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers=['apps/*','parts/wire','internal/dev']\nresolver='2'\n[workspace.package]\nversion='0.7.3'\nedition='2024'\nlicense='MIT'\n",
+            ),
             (".gitignore", "/target/\n"),
-            ("parts/wire/Cargo.toml", "[package]\nname='protocol-wire'\nversion.workspace=true\nedition.workspace=true\nlicense.workspace=true\ndescription='retained fixture support'\n[features]\ntest-fixtures=[]\n"),
+            (
+                "parts/wire/Cargo.toml",
+                "[package]\nname='protocol-wire'\nversion.workspace=true\nedition.workspace=true\nlicense.workspace=true\ndescription='retained fixture support'\n[features]\ntest-fixtures=[]\n",
+            ),
             ("parts/wire/src/lib.rs", "pub fn recorded() -> u8 { 7 }\n"),
-            ("apps/demo/Cargo.toml", "[package]\nname='release-demo'\nversion.workspace=true\nedition.workspace=true\nlicense.workspace=true\ndescription='retained fixture facade'\nreadme='README.md'\n[dependencies]\nwire_api={package='protocol-wire',path='../../parts/wire',version='=0.7.3',default-features=false}\n[dev-dependencies]\nwire_api={package='protocol-wire',path='../../parts/wire',version='=0.7.3',features=['test-fixtures']}\n"),
-            ("apps/demo/src/main.rs", "fn main() { println!(\"{}\", wire_api::recorded()); }\n"),
+            (
+                "apps/demo/Cargo.toml",
+                "[package]\nname='release-demo'\nversion.workspace=true\nedition.workspace=true\nlicense.workspace=true\ndescription='retained fixture facade'\nreadme='README.md'\n[dependencies]\nwire_api={package='protocol-wire',path='../../parts/wire',version='=0.7.3',default-features=false}\n[dev-dependencies]\nwire_api={package='protocol-wire',path='../../parts/wire',version='=0.7.3',features=['test-fixtures']}\n",
+            ),
+            (
+                "apps/demo/src/main.rs",
+                "fn main() { println!(\"{}\", wire_api::recorded()); }\n",
+            ),
             ("apps/demo/README.md", "Retained fixture public bytes.\n"),
-            ("internal/dev/Cargo.toml", "[package]\nname='private-dev'\nversion='0.1.0'\nedition='2024'\npublish=false\n"),
+            (
+                "internal/dev/Cargo.toml",
+                "[package]\nname='private-dev'\nversion='0.1.0'\nedition='2024'\npublish=false\n",
+            ),
             ("internal/dev/src/lib.rs", "pub fn private() {}\n"),
         ];
         for (path, text) in files {

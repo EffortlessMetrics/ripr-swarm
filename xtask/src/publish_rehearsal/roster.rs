@@ -114,7 +114,13 @@ pub(crate) fn capture(source: &Path, stage: &Path) -> Result<PackageRoster, Stri
         return Err("Cargo metadata names another workspace root".into());
     }
     let manifests = |path: &str| exact_manifest(&source, &stage, &sha, path);
-    let result = project(metadata, &metadata_root, sha.clone(), tree.clone(), manifests)?;
+    let result = project(
+        metadata,
+        &metadata_root,
+        sha.clone(),
+        tree.clone(),
+        manifests,
+    )?;
     // Refuse an input moved during observation rather than returning a roster
     // assembled across two source generations.
     if git_text(&source, &["rev-parse", "--verify", "HEAD"])? != sha
@@ -164,7 +170,9 @@ fn project(
                 .insert(registry_name(&package.name), package)
                 .is_some()
         {
-            return Err("workspace members have a foreign origin or ambiguous package identity".into());
+            return Err(
+                "workspace members have a foreign origin or ambiguous package identity".into(),
+            );
         }
         // Non-publishable members matter too: dropping one here could hide a
         // path dependency or a changed workspace membership declaration.
@@ -199,10 +207,7 @@ fn project(
                 || dependency.req != format!("={}", required.version)
                 || dependency.optional
                 || dependency.target.is_some()
-                || dependency
-                    .kind
-                    .as_deref()
-                    .is_some_and(|kind| kind != "dev")
+                || dependency.kind.as_deref().is_some_and(|kind| kind != "dev")
                 || dependency.registry.is_some()
                 || dependency.path.as_deref() != Some(required_dir)
                 || dependency.source.is_some()
@@ -227,7 +232,9 @@ fn project(
         );
     }
     if pending.is_empty() || pending.len() > 16 {
-        return Err("workspace publishable package roster is empty or exceeds the selected bound".into());
+        return Err(
+            "workspace publishable package roster is empty or exceeds the selected bound".into(),
+        );
     }
     let mut packages = Vec::new();
     let mut emitted = BTreeSet::new();
@@ -237,9 +244,7 @@ fn project(
             .find(|(_, package)| package.requires.iter().all(|name| emitted.contains(name)))
             .map(|(name, _)| name.clone())
             .ok_or("first-party publication graph has a cycle")?;
-        let package = pending
-            .remove(&next)
-            .ok_or("ordered package disappeared")?;
+        let package = pending.remove(&next).ok_or("ordered package disappeared")?;
         emitted.insert(next);
         packages.push(package);
     }
@@ -275,9 +280,7 @@ fn relative_manifest(root: &Path, manifest: &Path) -> Result<String, String> {
         .map(|part| match part {
             Component::Normal(part) => part
                 .to_str()
-                .filter(|part| {
-                    !part.contains(['\\', ':']) && !part.chars().any(char::is_control)
-                })
+                .filter(|part| !part.contains(['\\', ':']) && !part.chars().any(char::is_control))
                 .ok_or("workspace manifest component is not portable UTF-8"),
             _ => Err("workspace manifest has an unsafe component"),
         })
@@ -351,7 +354,12 @@ fn command(program: &str, args: &[String], root: &Path, limit: usize) -> Result<
         root,
         (
             &[("CARGO_NET_OFFLINE", "true"), ("GIT_TERMINAL_PROMPT", "0")],
-            &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"],
+            &[
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_INDEX_FILE",
+                "GIT_COMMON_DIR",
+            ],
         ),
         ByteCaptureBudget {
             timeout: Duration::from_secs(30),

@@ -127,8 +127,7 @@ fn prepare(
             .strip_suffix("Cargo.toml")
             .ok_or("roster manifest has another filename")?
             .trim_end_matches('/');
-        if actual.original_manifest() != package.manifest || actual.path_in_vcs() != package_path
-        {
+        if actual.original_manifest() != package.manifest || actual.path_in_vcs() != package_path {
             return Err("captured archive original manifest or repository path differs from its source/stage roster".into());
         }
     }

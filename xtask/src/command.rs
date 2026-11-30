@@ -363,7 +363,9 @@ impl XtaskCommand {
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
             "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
-            "release-crates-io-transaction-prepare" => Self::ReleaseCratesIoTransactionPrepare(rest),
+            "release-crates-io-transaction-prepare" => {
+                Self::ReleaseCratesIoTransactionPrepare(rest)
+            }
             "release-crates-io-transaction-plan" => Self::ReleaseCratesIoTransactionPlan(rest),
             "release-crates-io-transaction-observe" => {
                 Self::ReleaseCratesIoTransactionObserve(rest)

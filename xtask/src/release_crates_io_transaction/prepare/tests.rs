@@ -45,7 +45,10 @@ fn actual_retained_packages_drive_roster_metadata_and_exact_wire_bytes() -> Resu
             .collect::<Vec<_>>(),
         ["protocol-wire", "release-demo"]
     );
-    assert_eq!(receipt.request.ship_packet_sha256, sha256_hex(b"ship bytes"));
+    assert_eq!(
+        receipt.request.ship_packet_sha256,
+        sha256_hex(b"ship bytes")
+    );
     assert_eq!(
         receipt.request.stable_decision_sha256,
         sha256_hex(b"stable decision bytes")
@@ -65,12 +68,13 @@ fn actual_retained_packages_drive_roster_metadata_and_exact_wire_bytes() -> Resu
         assert_eq!(metadata["name"], node.name);
         assert_eq!(metadata["vers"], node.version);
         assert_eq!(capture.custody.crate_sha256, sha256_hex(archive));
-        assert_eq!(capture.custody.payload_sha256, sha256_hex(capture.payload()));
+        assert_eq!(
+            capture.custody.payload_sha256,
+            sha256_hex(capture.payload())
+        );
         if node.name == "release-demo" {
             assert_eq!(metadata["readme"], "Retained fixture public bytes.\n");
-            let dependencies = metadata["deps"]
-                .as_array()
-                .ok_or("deps is not an array")?;
+            let dependencies = metadata["deps"].as_array().ok_or("deps is not an array")?;
             assert_eq!(dependencies.len(), 2);
             for dependency in dependencies {
                 assert_eq!(dependency["name"], "protocol-wire");
@@ -125,7 +129,9 @@ fn retained_directory_missing_extra_and_symlink_inputs_do_not_prepare() -> Resul
     {
         std::fs::remove_file(&file).map_err(|error| error.to_string())?;
         std::os::unix::fs::symlink(
-            fixture.stage.join("target/package/protocol-wire-0.7.3.crate"),
+            fixture
+                .stage
+                .join("target/package/protocol-wire-0.7.3.crate"),
             &file,
         )
         .map_err(|error| error.to_string())?;
@@ -149,7 +155,10 @@ fn rewrite_archive(bytes: &[u8], path: &str, replacement: &[u8]) -> Result<Vec<u
     let mut replaced = false;
     for entry in original.entries().map_err(|error| error.to_string())? {
         let mut entry = entry.map_err(|error| error.to_string())?;
-        let name = entry.path().map_err(|error| error.to_string())?.into_owned();
+        let name = entry
+            .path()
+            .map_err(|error| error.to_string())?
+            .into_owned();
         let mut body = Vec::new();
         entry
             .read_to_end(&mut body)

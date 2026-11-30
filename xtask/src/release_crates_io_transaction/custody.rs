@@ -56,7 +56,10 @@ impl CapturedPackages {
     ) -> Result<Self, String> {
         let violations = request.violations();
         if !violations.is_empty() {
-            return Err(format!("package request rejected: {}", violations.join("; ")));
+            return Err(format!(
+                "package request rejected: {}",
+                violations.join("; ")
+            ));
         }
         if request.packages.len() > 16 || archives.len() != request.packages.len() {
             return Err("captured archive set differs from the complete request".into());
@@ -128,11 +131,16 @@ pub(super) fn read_archive_set(
             .file_name()
             .into_string()
             .map_err(|_name| "retained package filename is not UTF-8")?;
-        if !entry.file_type().map_err(|error| error.to_string())?.is_file()
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_file()
             || !names.contains(&name)
             || !actual.insert(name)
         {
-            return Err("retained package directory has an extra, non-regular or duplicated member".into());
+            return Err(
+                "retained package directory has an extra, non-regular or duplicated member".into(),
+            );
         }
     }
     if actual != names {

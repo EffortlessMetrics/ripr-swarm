@@ -17,9 +17,14 @@ fn real_cargo_roster_keeps_all_publishable_members_and_exact_manifests() -> Resu
     assert_eq!(roster.packages[0].version, "0.7.3");
     let source_manifest = fixture.source.join("internal/dev/Cargo.toml");
     let original = std::fs::read(&source_manifest).map_err(|error| error.to_string())?;
-    std::fs::write(&source_manifest, b"[package]\nname='private-dev'\nversion='0.2.0'\n")
-        .map_err(|error| error.to_string())?;
-    let error = capture(&fixture.source, &fixture.stage).err().unwrap_or_default();
+    std::fs::write(
+        &source_manifest,
+        b"[package]\nname='private-dev'\nversion='0.2.0'\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let error = capture(&fixture.source, &fixture.stage)
+        .err()
+        .unwrap_or_default();
     assert!(error.contains("exact committed bytes"), "{error}");
     std::fs::write(&source_manifest, original).map_err(|error| error.to_string())?;
     assert_eq!(
@@ -29,15 +34,17 @@ fn real_cargo_roster_keeps_all_publishable_members_and_exact_manifests() -> Resu
     // Cargo's no-deps projection preserves the declared Git origin without
     // fetching it. The same name/version is not this workspace member.
     let facade = "apps/demo/Cargo.toml";
-    let original = std::fs::read_to_string(fixture.source.join(facade))
-        .map_err(|error| error.to_string())?;
+    let original =
+        std::fs::read_to_string(fixture.source.join(facade)).map_err(|error| error.to_string())?;
     let foreign = original.replace(
         "path='../../parts/wire'",
         "git='https://example.invalid/foreign/protocol-wire'",
     );
     assert_ne!(foreign, original);
     commit_manifest(&fixture, facade, foreign.as_bytes())?;
-    let error = capture(&fixture.source, &fixture.stage).err().unwrap_or_default();
+    let error = capture(&fixture.source, &fixture.stage)
+        .err()
+        .unwrap_or_default();
     assert!(error.contains("bound to its workspace origin"), "{error}");
     commit_manifest(&fixture, facade, original.as_bytes())?;
     assert_eq!(

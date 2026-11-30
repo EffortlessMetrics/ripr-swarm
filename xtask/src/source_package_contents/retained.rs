@@ -55,7 +55,9 @@ fn read_with_limits(bytes: &[u8], top: &str, limits: [usize; 4]) -> Result<Close
                 .map_err(|error| error.to_string())?
                 .is_some()
         {
-            return Err("retained crate has too many entries or a non-regular/extended member".into());
+            return Err(
+                "retained crate has too many entries or a non-regular/extended member".into(),
+            );
         }
         // Check the stored header too: a path API's separator normalization
         // must never turn a literal backslash into an admitted path alias.
@@ -77,7 +79,9 @@ fn read_with_limits(bytes: &[u8], top: &str, limits: [usize; 4]) -> Result<Close
         let mode = entry.header().mode().map_err(|error| error.to_string())?;
         let length = usize::try_from(entry.size()).map_err(|error| error.to_string())?;
         if length > entry_limit || !matches!(mode, 0o644 | 0o755) {
-            return Err("retained crate member exceeds its bound or has unsupported permissions".into());
+            return Err(
+                "retained crate member exceeds its bound or has unsupported permissions".into(),
+            );
         }
         let position =
             usize::try_from(entry.raw_file_position()).map_err(|error| error.to_string())?;
@@ -136,7 +140,9 @@ mod tests {
 
     fn gzip(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(bytes).map_err(|error| error.to_string())?;
+        encoder
+            .write_all(bytes)
+            .map_err(|error| error.to_string())?;
         encoder.finish().map_err(|error| error.to_string())
     }
 

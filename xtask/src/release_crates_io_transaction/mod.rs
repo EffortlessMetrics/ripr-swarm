@@ -25,9 +25,7 @@ mod simulate;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use plan::{
-    CratesIoTransactionRequest, PackageNode, package_set_sha256, registry_name,
-};
+pub(crate) use plan::{CratesIoTransactionRequest, PackageNode, package_set_sha256, registry_name};
 pub(crate) use prepare::prepare_command;
 
 use std::collections::BTreeMap;
