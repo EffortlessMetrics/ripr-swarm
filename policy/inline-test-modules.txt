@@ -3,9 +3,7 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/analysis/facts/build.rs|4
 crates/ripr/src/analysis/seam_cache.rs|4
-crates/ripr/src/analysis/seam_inventory.rs|6
 crates/ripr/src/analysis/syntax/ra.rs|5
 crates/ripr/src/analysis/workspace/module_graph.rs|1
 crates/ripr/src/analysis/workspace/named_dependent_scope.rs|1
@@ -57,7 +55,6 @@ crates/ripr/src/app/selector.rs|1
 crates/ripr/src/app/subcommand.rs|1
 crates/ripr/src/app/task_first.rs|3
 crates/ripr/src/app/temp_diff.rs|1
-crates/ripr/src/app/test_stub.rs|1
 crates/ripr/src/app/timeout_refusal.rs|1
 crates/ripr/src/app/verbose_trace.rs|1
 crates/ripr/src/app/verification_execution.rs|1
