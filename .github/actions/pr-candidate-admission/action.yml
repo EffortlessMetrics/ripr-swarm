@@ -248,27 +248,17 @@ runs:
 
           base_ref="$(jq -r '.base.ref // empty' "$current")"
           [ -n "$base_ref" ] || refuse_early "base_ref_missing" "candidate admission received no base ref from the PR snapshot; refresh the exact PR evidence and retry"
-          # #14932: the trusted bundle was checked out at the commit the workflow
-          # resolved, and the judged tree is that commit plus the PR head. The
-          # enforcement packet, the generated-path declaration and the base commit
-          # must come from that same commit, or a base that advanced after the
-          # merge ref was built would judge one tree by another commit's rules.
-          # Pin every one of them to the handed anchor: there is no second read
-          # left to disagree with, so no comparison and no refusal on movement.
+          # #14932: read the base commit, enforcement packet and generated-path declaration
+          # from the bundle's immutable anchor so a later base advance cannot change the rules.
           trusted_sha="${ADMISSION_TRUSTED_SHA:-}"
           [ -n "$trusted_sha" ] || refuse_early "trusted_sha_missing" "candidate admission received no trusted source SHA; the enforcement packet and generated-path declaration must come from the commit the trusted bundle was checked out at"
           [[ "$trusted_sha" =~ ^[0-9a-f]{40}$ ]] || refuse_early "trusted_sha_invalid" "candidate admission received a trusted source SHA that is not a commit id; refresh the exact PR evidence and retry"
           gh api "repos/${ADMISSION_REPOSITORY}/git/commits/${trusted_sha}" > "$base_commit" || refuse_early "trusted_sha_unresolved" "candidate admission could not read the trusted source commit $trusted_sha; refresh the exact base evidence and retry"
-          # The live base tip is still read for `--base-sha` only: history-sync
-          # asks whether the declared destination base is an ancestor of the live
-          # tip, which is a live fact and not the judged tree's base. Pinning that
-          # one would reject a sync PR whose merge ref predates the destination.
+          # History-sync separately needs the live destination tip for its ancestry check.
           base_sha="$(gh api "repos/${ADMISSION_REPOSITORY}/git/ref/heads/${base_ref}" --jq '.object.sha // empty')"
           [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || refuse_early "base_sha_unresolved" "candidate admission could not resolve the exact live base SHA for $base_ref; refresh the exact PR evidence and retry"
 
-          # The enforcement packet comes from the trusted source commit, never
-          # the candidate checkout. The local inactive template is used only
-          # while the machinery PR is introduced on a base that has no packet.
+          # Use the candidate template only for bootstrap when the anchored packet returns 404.
           packet_err="$RUNNER_TEMP/packet-err.$$"
           if gh api "repos/${ADMISSION_REPOSITORY}/contents/${packet_path}?ref=${trusted_sha}" > "$packet_meta" 2>"$packet_err"; then
             jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$packet"
@@ -292,8 +282,7 @@ runs:
             fi
           fi
 
-          # The PR head's packet is read only to check a packet-only control
-          # update before it can become the base; it never grants admission.
+          # Only a packet-only control update uses the proposed bytes to validate its transition.
           head_sha="$(jq -r '.head.sha // empty' "$current")"
           proposed_packet="$tmp/proposed-packet.json"
           proposed_args=()
