@@ -43,7 +43,10 @@ fn workflow_admission_binds_runtime_to_each_packet_profile() -> Result<(), Strin
                 "workflow_path" => changed.workflow_path.push_str(".other"),
                 _ => return Err("unknown fixture field".to_string()),
             }
-            assert!(bind_runtime(&packet, &changed, ISSUER_ID).is_err(), "{field}");
+            assert!(
+                bind_runtime(&packet, &changed, ISSUER_ID).is_err(),
+                "{field}"
+            );
         }
     }
     Ok(())
@@ -99,7 +102,10 @@ fn workflow_record_locator_requires_positive_plain_ids() -> Result<(), String> {
         for value in ["0", "01", "1.0", "-1"] {
             let args = [flag.to_string(), value.to_string()];
             let flags = Flags::parse(&args, &WORKFLOW_FLAGS)?;
-            assert!(super::super::number(&flags, flag).is_err(), "{flag}: {value}");
+            assert!(
+                super::super::number(&flags, flag).is_err(),
+                "{flag}: {value}"
+            );
         }
     }
     Ok(())
@@ -129,9 +135,8 @@ fn started(packet: &Packet, run_id: u64) -> Result<CommentObservation, String> {
         "probe_tag_deleted": null,
         "created_at": CREATED,
     });
-    let (_, body) = render_consumption(
-        &serde_json::to_vec(&draft).map_err(|error| error.to_string())?,
-    )?;
+    let (_, body) =
+        render_consumption(&serde_json::to_vec(&draft).map_err(|error| error.to_string())?)?;
     Ok(CommentObservation {
         id: 9001,
         issue: packet.record_issue,
@@ -158,9 +163,7 @@ fn workflow_start_resume_requires_the_exact_event_tag_and_run() -> Result<(), St
         assert!(owned_start(&index, &policy, &packet, &sha('b'), tag.as_deref(), 203).is_err());
         assert!(owned_start(&index, &policy, &packet, &sha('c'), tag.as_deref(), 202).is_err());
         let changed_tag = oid('c');
-        assert!(
-            owned_start(&index, &policy, &packet, &sha('b'), Some(&changed_tag), 202).is_err()
-        );
+        assert!(owned_start(&index, &policy, &packet, &sha('b'), Some(&changed_tag), 202).is_err());
         let missing = owned_start(&[], &policy, &packet, &sha('b'), tag.as_deref(), 202)?;
         // Revalidation compares the retained full observation; a deleted start
         // cannot silently become a fresh execution in the same capability.
@@ -184,11 +187,12 @@ fn workflow_start_refuses_ambiguous_or_invalid_owned_records() -> Result<(), Str
         let mut changed = comment.clone();
         match change {
             "edited" => changed.updated_at = "2026-11-21T06:01:00Z".to_string(),
-            "malformed" => changed.body = format!(
-                "{}\n{{\"authorization_id\":\"{}\"}}",
-                CONSUMPTION_MARKER,
-                packet.authorization_id
-            ),
+            "malformed" => {
+                changed.body = format!(
+                    "{}\n{{\"authorization_id\":\"{}\"}}",
+                    CONSUMPTION_MARKER, packet.authorization_id
+                )
+            }
             "wrong_issue" => changed.issue += 1,
             "wrong_named_issuer" => changed.body = changed.body.replace(ISSUER_LOGIN, "other"),
             _ => return Err("unknown fixture mutation".to_string()),
@@ -238,7 +242,10 @@ fn refused_workflow_observation_cannot_leave_an_admitted_receipt() -> Result<(),
         Ok(())
     });
     assert!(blocked.is_err_and(|error| error.contains("invalidate previous")));
-    assert!(!observed, "failed invalidation must stop before observation");
+    assert!(
+        !observed,
+        "failed invalidation must stop before observation"
+    );
     assert!(receipt.is_dir(), "the existing directory must survive");
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }

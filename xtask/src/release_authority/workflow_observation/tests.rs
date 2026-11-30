@@ -33,7 +33,11 @@ fn environment() -> BTreeMap<String, String> {
 
 fn observe(env: &BTreeMap<String, String>, payload: &Json) -> Result<RunnerFacts, String> {
     RunnerFacts::from_sources(
-        |name| env.get(name).cloned().ok_or_else(|| format!("missing {name}")),
+        |name| {
+            env.get(name)
+                .cloned()
+                .ok_or_else(|| format!("missing {name}"))
+        },
         |path| {
             if path != "runner-event.json" {
                 return Err("wrong runner payload path".to_string());
@@ -76,7 +80,10 @@ fn release_workflow_observation_binds_the_exact_live_attempt() -> Result<(), Str
         ("/head_repository/full_name", json!("other/source")),
         ("/event", json!("workflow_dispatch")),
         ("/actor/id", json!(304)),
-        ("/head_sha", json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+        (
+            "/head_sha",
+            json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        ),
         ("/path", json!(".github/workflows/other.yml")),
         ("/status", json!("completed")),
         ("/conclusion", json!("success")),

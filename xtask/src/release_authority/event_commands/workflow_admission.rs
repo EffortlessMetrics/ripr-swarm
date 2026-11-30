@@ -13,8 +13,8 @@ use super::super::release_authorization_consumption::{ConsumptionRecord, State};
 use super::super::release_authorization_event::EventReceipt;
 use super::super::workflow_observation::RunnerFacts;
 use super::{
-    Authority, AuthorizerPolicy, DEFAULT_OUT, Durable, EventFacts, Flags, Git, LiveReader,
-    Outcome, POLICY_PATH, Packet, RecordInputs, TagRead, decide_event, finish, observe_durable,
+    Authority, AuthorizerPolicy, DEFAULT_OUT, Durable, EventFacts, Flags, Git, LiveReader, Outcome,
+    POLICY_PATH, Packet, RecordInputs, TagRead, decide_event, finish, observe_durable,
 };
 
 const WORKFLOW_FLAGS: [&str; 7] = [
@@ -67,9 +67,10 @@ impl VerifiedWorkflowEvent {
             .envelope
             .as_ref()
             .ok_or("no event envelope was derived")?;
-        let index = durable.consumption_index.as_ref().map_err(|error| {
-            format!("execution start index: {}: {}", error.kind, error.detail)
-        })?;
+        let index = durable
+            .consumption_index
+            .as_ref()
+            .map_err(|error| format!("execution start index: {}: {}", error.kind, error.detail))?;
         let start = owned_start(
             index,
             &durable.policy,
@@ -82,8 +83,7 @@ impl VerifiedWorkflowEvent {
             return Err("a rerun has no retained execution start to resume".to_string());
         }
         if git.head()?.as_deref() != Some(packet.workflow_commit.as_str())
-            || git.tree_of(&packet.source_commit)?.as_deref()
-                != Some(packet.source_tree.as_str())
+            || git.tree_of(&packet.source_commit)?.as_deref() != Some(packet.source_tree.as_str())
             || !git.worktree_clean()?
         {
             return Err(
@@ -204,9 +204,7 @@ fn owned_start(
             return Err("execution start belongs to another event, tag or run".to_string());
         }
         if start.is_some() {
-            return Err(
-                "execution start is ambiguous in the complete comment index".to_string(),
-            );
+            return Err("execution start is ambiguous in the complete comment index".to_string());
         }
         start = Some(ExecutionStart {
             comment: comment.clone(),
