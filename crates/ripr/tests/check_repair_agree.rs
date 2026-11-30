@@ -4203,3 +4203,244 @@ fn agent_status_rechecks_a_recorded_commit_before_echoing_it() -> Result<(), Str
     }
     Ok(())
 }
+
+/// Change only tracked source while the actual repair command is resolving
+/// its decision. Keep the Git shim and markers outside the working-tree diff.
+#[cfg(unix)]
+#[test]
+fn repair_withholds_results_from_a_changed_inventory() -> Result<(), String> {
+    for explicit_id in [false, true] {
+        for (stage, owner, over_limit, target) in [
+            ("range", "total", false, "src/lib.rs"),
+            ("range", "updated", false, "src/lib.rs"),
+            ("before-status", "updated", false, "src/lib.rs"),
+            ("after-status", "total", false, "src/lib.rs"),
+            ("range", "updated", true, "src/lib.rs"),
+            ("range", "total", false, "README.md"),
+        ] {
+            let repo = Repo::create_with_base_files(
+                SUM_OLD,
+                SUM_NEW,
+                SUM_TEST,
+                true,
+                &[("README.md", "base\n")],
+            )?;
+            let mut replacement = if target == "README.md" {
+                "edited review notes\n".to_owned()
+            } else {
+                SUM_NEW.replace("total", owner).replace("a - b", "a * b")
+            };
+            if over_limit {
+                replacement.push_str(&"// new line\n".repeat(8));
+            }
+            repo.write(".git/replacement", &replacement)?;
+            repo.write(
+                ".git/git",
+                r#"#!/bin/sh
+edit() {
+    if test -f .git/replacement; then mv .git/replacement "$EDIT_TARGET" || exit 1; fi
+}
+case " $* " in
+    *" status "*" --untracked-files=no "*)
+        if test "$EDIT_STAGE" = before-status; then edit; fi ;;
+esac
+PATH="$ORIGINAL_PATH" git "$@" || exit $?
+case " $* " in
+    *" diff "*" HEAD~1...HEAD "*)
+        if test -f .git/first; then
+            touch .git/selected || exit 1
+            if test "$EDIT_STAGE" = range; then edit; fi
+        else
+            touch .git/first || exit 1
+        fi ;;
+    *" status "*)
+        if test "$EDIT_STAGE" = after-status && test -f .git/selected; then edit; fi ;;
+esac
+"#,
+            )?;
+            let mut env = vec![("EDIT_STAGE", stage), ("EDIT_TARGET", target)];
+            if over_limit {
+                env.push(("RIPR_MAX_DIFF_CHANGED_LINES", "5"));
+            }
+            let id = explicit_id
+                .then(|| repair_fixture_return_id(&repo))
+                .transpose()?;
+            let output = repair_with_git_shim(&repo, id.as_deref(), &env)?;
+            assert_eq!(
+                std::fs::read_to_string(repo.0.join(target)).map_err(|e| e.to_string())?,
+                replacement
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.stdout.is_empty() && output.status.code() == Some(2),
+                "{stage} {target} by_id={explicit_id}: {stderr}"
+            );
+            assert!(
+                (stderr.contains("source may have changed")
+                    || stderr
+                        .contains("changed between the findings pass and the seam inventory pass"))
+                    && stderr.contains("Retry"),
+                "{stage} {target} by_id={explicit_id}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("a - b") && !stderr.contains("already check"),
+                "{stage} {target} by_id={explicit_id}: {stderr}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A readable cache input above the admission limit disables reuse while the
+/// Rust inventory and the selected Git diff can both remain unchanged.
+#[test]
+fn repair_on_oversized_cargo_config_preserves_the_weak_reading() -> Result<(), String> {
+    let repo = Repo::create_with(SUM_OLD, SUM_NEW, SUM_TEST, false)?;
+    std::fs::create_dir(repo.0.join(".cargo")).map_err(|e| e.to_string())?;
+    repo.write(
+        ".cargo/config.toml",
+        &format!("#{}\n", "x".repeat(1024 * 1024)),
+    )?;
+    repo.git(&["add", ".cargo/config.toml"])?;
+    repo.git(&["commit", "-q", "--amend", "--no-edit"])?;
+    repo.git(&["commit", "-qam", "change"])?;
+    let id = repair_fixture_return_id(&repo)?;
+    for args in [vec!["repair"], vec!["repair", id.as_str()]] {
+        let (code, message) = repo.ripr_status(&args)?;
+        assert_eq!(code, Some(3), "{args:?}: {message}");
+        assert!(
+            message.contains("weak") && !message.contains("Retry"),
+            "{args:?}: {message}"
+        );
+    }
+    Ok(())
+}
+
+fn repair_fixture_return_id(repo: &Repo) -> Result<String, String> {
+    let output = repo.ripr_output(&["check", "--format", "json", "--base", "HEAD~1"], &[])?;
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    report["findings"][0]["id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "missing return probe".to_owned())
+}
+
+#[cfg(unix)]
+fn repair_with_git_shim(
+    repo: &Repo,
+    id: Option<&str>,
+    env: &[(&str, &str)],
+) -> Result<Output, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let git_dir = repo.0.join(".git");
+    std::fs::set_permissions(git_dir.join("git"), std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+    let original = std::env::var_os("PATH").ok_or("missing PATH")?;
+    let path =
+        std::env::join_paths(std::iter::once(git_dir).chain(std::env::split_paths(&original)))
+            .map_err(|e| e.to_string())?;
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.0)
+        .env("PATH", path)
+        .env("ORIGINAL_PATH", original)
+        .envs(env.iter().copied())
+        .arg("repair")
+        .args(id)
+        .output()
+        .map_err(|e| e.to_string())
+}
+
+/// Change what check reads, then put the original bytes back. In the test
+/// assertion case every emitted diff is byte-identical; only the consumed
+/// Rust context can distinguish the genuinely different nested reading.
+#[cfg(unix)]
+#[test]
+fn repair_compares_the_inputs_consumed_before_a_restore() -> Result<(), String> {
+    for by_id in [false, true] {
+        for (target, replacement) in [
+            ("README.md", "edited\n".to_owned()),
+            ("src/lib.rs", SUM_NEW.replace("total", "renamed")),
+            (
+                "tests/t.rs",
+                SUM_TEST.replace("total(0, 0), 0", "total(3, 2), 1"),
+            ),
+        ] {
+            let test_edit = target == "tests/t.rs";
+            let repo = Repo::create_with_base_files(
+                SUM_OLD,
+                SUM_NEW,
+                SUM_TEST,
+                !test_edit,
+                &[("README.md", "base\n")],
+            )?;
+            let old = std::fs::read_to_string(repo.0.join(target)).map_err(|e| e.to_string())?;
+            assert_ne!(old, replacement);
+            let id = if test_edit {
+                only_finding_id(&repo)?
+            } else {
+                repair_fixture_return_id(&repo)?
+            };
+            repo.write(".git/replacement", &replacement)?;
+            repo.write(".git/git", r#"#!/bin/sh
+edit() { mv "$EDIT_TARGET" .git/original && mv .git/replacement "$EDIT_TARGET" || exit 1; }
+restore() { mv .git/original "$EDIT_TARGET" || exit 1; }
+case " $* " in
+    *" diff "*" --full-index "*)
+        n=0
+        if test -f .git/n; then read -r n < .git/n; fi
+        n=$((n+1)); echo "$n" > .git/n
+        if test "$EDIT_TARGET" = tests/t.rs && test "$n" = 3; then restore; fi
+        PATH="$ORIGINAL_PATH" git "$@" > ".git/diff-$n" || exit $?
+        cat ".git/diff-$n" || exit 1
+        if test "$EDIT_TARGET" = tests/t.rs; then
+            if test "$n" = 2; then edit; fi
+        else
+            case " $* " in
+                *" HEAD~1...HEAD "*)
+                    if test -f .git/first && test -f .git/replacement; then edit; else touch .git/first; fi ;;
+                *) if test -f .git/original; then restore; fi ;;
+            esac
+        fi ;;
+    *) PATH="$ORIGINAL_PATH" exec git "$@" ;;
+esac
+"#)?;
+            let output = repair_with_git_shim(
+                &repo,
+                by_id.then_some(id.as_str()),
+                &[("EDIT_TARGET", target)],
+            )?;
+            assert!(
+                !repo.0.join(".git/replacement").exists() && !repo.0.join(".git/original").exists()
+            );
+            assert_eq!(
+                std::fs::read_to_string(repo.0.join(target)).map_err(|e| e.to_string())?,
+                old
+            );
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{target} by_id={by_id}: {message}"
+            );
+            assert!(
+                output.stdout.is_empty()
+                    && !message.contains("already check")
+                    && !message.contains("a - b"),
+                "{message}"
+            );
+            if test_edit {
+                assert!(message.contains("tests/t.rs"), "{message}");
+                let first = std::fs::read(repo.0.join(".git/diff-1")).map_err(|e| e.to_string())?;
+                for n in [2, 3] {
+                    assert_eq!(
+                        std::fs::read(repo.0.join(format!(".git/diff-{n}")))
+                            .map_err(|e| e.to_string())?,
+                        first
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

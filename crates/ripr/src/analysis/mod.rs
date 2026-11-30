@@ -118,9 +118,10 @@ pub(crate) use diff::{
     load_diff_range_with_deadline_and_git_stdout_limit_core, load_diff_with_effective_base_core,
     load_worktree_diff, load_worktree_diff_with_effective_base_core, names_shallow_no_merge_base,
     no_merge_base_diagnosis, origin_lacks_head_pointer, parse_unified_diff, probe_head_ref_state,
-    probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_effective_base,
-    resolve_effective_base_core, ripr_artifact_roots, untrack_artifacts_command,
-    working_tree_has_tracked_changes, working_tree_has_uncommitted_changes,
+    probe_uncommitted_changes, probe_working_tree_tracked_changes_within, resolve_base_commit,
+    resolve_effective_base, resolve_effective_base_core, ripr_artifact_roots,
+    untrack_artifacts_command, working_tree_has_tracked_changes,
+    working_tree_has_uncommitted_changes,
 };
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
@@ -181,7 +182,6 @@ pub(crate) use seam_classification::classify_seam;
 pub(crate) use seam_inventory::apply_pilot_seam_budget_inner;
 #[cfg(test)]
 pub(crate) use seam_inventory::evaluation_probe;
-pub(crate) use seam_inventory::file_fact_store_failure_rows;
 #[cfg(test)]
 pub(crate) use seam_inventory::hold_seam_limit_mutators;
 #[cfg(test)]
@@ -215,6 +215,7 @@ pub(crate) use seam_inventory::{PILOT_PACKET_BUDGET_ENV, pilot_packet_budget};
 pub(crate) use seam_inventory::{
     SEAM_FILE_LOCATIONS, WORKSPACE_CLASSIFIED_INVENTORIES, WORKSPACE_SEAMS_CLASSIFIED,
 };
+pub(crate) use seam_inventory::{current_rust_files_content_hash, file_fact_store_failure_rows};
 pub(crate) use seam_inventory::{file_fact_cache_receipt, file_fact_store_failure_summary};
 pub(crate) use seams::{RepoSeam, RequiredDiscriminator, match_arm_seam_result};
 pub(crate) use syntax::fn_signature::{

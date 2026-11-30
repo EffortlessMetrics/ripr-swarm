@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0217"
+tests = [
+  "crates/ripr/tests/check_repair_agree.rs::repair_compares_the_inputs_consumed_before_a_restore",
+  "crates/ripr/tests/check_repair_agree.rs::repair_withholds_results_from_a_changed_inventory",
+  "crates/ripr/tests/check_repair_agree.rs::repair_on_oversized_cargo_config_preserves_the_weak_reading",
+]

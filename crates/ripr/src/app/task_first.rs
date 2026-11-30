@@ -977,9 +977,109 @@ pub(crate) fn inventory_for_repair(
     ),
     String,
 > {
-    let report = crate::analysis::inventory_repair_seams_report(root, config, REPAIR_SEAM_CEILING)?;
-    report.require_complete_evidence("seam inventory")?;
+    let report = repair_inventory_report(root, config, false)?;
     Ok((report.classified, report.limit_info))
+}
+
+fn repair_inventory_report(
+    root: &Path,
+    config: &crate::config::RiprConfig,
+    capture_sources: bool,
+) -> Result<crate::analysis::ClassifiedSeamsReport, String> {
+    let report = crate::analysis::inventory_repair_seams_report(
+        root,
+        config,
+        REPAIR_SEAM_CEILING,
+        capture_sources,
+    )?;
+    report.require_complete_evidence("seam inventory")?;
+    Ok(report)
+}
+
+const REPAIR_SOURCE_CHANGED: &str =
+    "The repair source may have changed during analysis. Retry the same repair command.";
+
+/// Remember the loader and bytes that actually scoped the repair. Replay
+/// just that Git read, never the classification that selected HEAD~1.
+struct RepairDiffInput {
+    working_tree: bool,
+    base: Option<String>,
+    digest: String,
+}
+
+impl RepairDiffInput {
+    /// Check what the nested analysis actually consumed, even when the
+    /// working tree returned to its original state before final validation.
+    fn verify_reading(
+        &self,
+        reading: &super::gap_bound_repair::RepairCheck,
+        inventory: &crate::analysis::consumed_source::ConsumedRustSources,
+    ) -> Result<(), String> {
+        let observed = reading
+            .output
+            .analysis_outcome
+            .as_ref()
+            .and_then(|outcome| outcome.identity.input_identity.as_deref())
+            .ok_or_else(|| {
+                "Repair cannot verify the nested check because it recorded no diff identity."
+                    .to_owned()
+            })?;
+        if observed != self.digest {
+            return Err(REPAIR_SOURCE_CHANGED.to_owned());
+        }
+        crate::analysis::consumed_source::ConsumedRustSources::establish_agreement(
+            &reading.sources,
+            inventory,
+        )
+        .map(|_| ())
+        .map_err(|reason| match reason {
+            crate::analysis::consumed_source::CustodyRefusal::Moved(_) => {
+                format!("{}. Retry the same repair command.", reason.describe())
+            }
+            _ => format!(
+                "Repair cannot verify the nested check because {}.",
+                reason.describe()
+            ),
+        })
+    }
+
+    fn verify(&self, root: &Path) -> Result<(), String> {
+        let timeout = Some(super::default_cli_git_timeout());
+        let dirty = crate::analysis::probe_uncommitted_changes(root, timeout)?;
+        if dirty != self.working_tree {
+            return Err(REPAIR_SOURCE_CHANGED.to_owned());
+        }
+        let text = if dirty {
+            crate::analysis::load_worktree_diff(root, self.base.as_deref(), timeout)?
+        } else {
+            crate::analysis::load_diff_with_effective_base_core(
+                root,
+                self.base.as_deref(),
+                None,
+                timeout,
+            )
+            .map_err(|error| error.to_string())?
+            .text
+        };
+        if crate::domain::guarded_edit::sha256_digest(&text) != self.digest {
+            return Err(REPAIR_SOURCE_CHANGED.to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Reconcile against the bytes admitted by inventory, including on a cached
+/// check or an unavailable check. This does not classify the corpus again.
+fn verify_repair_inventory_source(
+    root: &Path,
+    config: &crate::config::RiprConfig,
+    consumed: &str,
+) -> Result<(), String> {
+    let current = crate::analysis::current_rust_files_content_hash(root, config)?;
+    if current != consumed {
+        return Err(REPAIR_SOURCE_CHANGED.to_owned());
+    }
+    Ok(())
 }
 
 /// The total a repair resolver can cover, or `None` when the cut stands: only
@@ -1003,7 +1103,8 @@ pub(crate) fn resolve_repair_start(
     base: Option<&str>,
 ) -> Result<ResolvedRepairStart, String> {
     let config = load_for_root(root)?;
-    let (classified, limit_info) = inventory_for_repair(root, &config)?;
+    let report = repair_inventory_report(root, &config, true)?;
+    let (classified, limit_info) = (report.classified, report.limit_info);
     if let Some(info) = &limit_info
         && info.is_truncated()
     {
@@ -1031,8 +1132,9 @@ pub(crate) fn resolve_repair_start(
     // seam, so repair must not start somewhere else). A diff that changes no
     // Rust production line leaves the whole-repository selection unscoped.
     let loaded = live_check_diff(root, base, None);
-    let (diff, mut prior_check) =
-        loaded.map_or((None, None), |change| (Some(change.files), change.check));
+    let (diff, selected_input, mut prior_check) = loaded.map_or((None, None, None), |change| {
+        (Some(change.files), Some(change.input), change.check)
+    });
     // #11400: a changed `const` stands for the returned expressions of its
     // readers, by the probe rule `ripr check` uses, so those seams are the
     // change too.
@@ -1091,9 +1193,21 @@ pub(crate) fn resolve_repair_start(
     } else {
         None
     };
-    let check_run = std::cell::LazyCell::new(|| {
-        super::diff_source::check_for_loaded_change(root, base, &config, prior_check).ok()
-    });
+    let check_run = std::cell::OnceCell::new();
+    let mut read_check = || {
+        check_run
+            .get_or_init(|| {
+                super::diff_source::check_for_loaded_change_with_sources(
+                    root,
+                    base,
+                    &config,
+                    prior_check.take(),
+                )
+                .ok()
+            })
+            .as_ref()
+            .map(|reading| &reading.output)
+    };
     let refusals = notice_what_check_notices(
         refusals,
         &classified,
@@ -1103,7 +1217,7 @@ pub(crate) fn resolve_repair_start(
                 .get_or_init(|| crate::analysis::seam_cache::workspace_manifest_dir_prefixes(root));
             call_may_cross_a_crate(root, entry, dirs)
         },
-        || check_run.as_ref().map(|output| output.findings.clone()),
+        || read_check().map(|output| output.findings.clone()),
     );
     // #15278: the reverse of the screen above. The seam inventory reads a
     // whole seam as already gripped from tests anywhere in the repository, but
@@ -1113,7 +1227,7 @@ pub(crate) fn resolve_repair_start(
         refusals,
         &classified,
         |entry| matches!(scope, Some(ChangeScope::TouchesSeams(_))) && !off_change(entry),
-        || check_run.as_ref().map(|output| output.findings.clone()),
+        || read_check().map(|output| output.findings.clone()),
     );
     // A wrapper of a variant that was just reopened is not the same behavior
     // as a gripped one any more (#15278).
@@ -1348,7 +1462,7 @@ pub(crate) fn resolve_repair_start(
     // check reads its finding as noticed would contradict check.
     if !candidates.is_empty()
         && matches!(scope, Some(ChangeScope::TouchesSeams(_)))
-        && let Some(output) = check_run.as_ref()
+        && let Some(output) = read_check()
     {
         if let Some(chosen) = check_recommended_start(root, &config, output, &candidates) {
             candidates.retain(|(id, _)| *id == chosen);
@@ -1475,6 +1589,13 @@ pub(crate) fn resolve_repair_start(
     let unscoped_note = subject
         .filter(|_| !narrowed)
         .and_then(|subject| unscoped_diff_note(diff.as_deref(), base, subject));
+    if let Some(input) = selected_input {
+        input.verify(root)?;
+        if let Some(Some(reading)) = check_run.get() {
+            input.verify_reading(reading, &report.consumed_sources)?;
+        }
+    }
+    verify_repair_inventory_source(root, &config, &report.files_content_hash)?;
     Ok(ResolvedRepairStart {
         zero_seam_check,
         decision,
@@ -2358,7 +2479,8 @@ pub(crate) fn resolve_repair_subject_outcome(
     item: &str,
 ) -> Result<RepairSubjectOutcome, String> {
     let config = load_for_root(root)?;
-    let (classified, limit_info) = inventory_for_repair(root, &config)?;
+    let report = repair_inventory_report(root, &config, true)?;
+    let (classified, limit_info) = (report.classified, report.limit_info);
     if let Some(info) = &limit_info
         && info.is_truncated()
     {
@@ -2378,7 +2500,7 @@ pub(crate) fn resolve_repair_subject_outcome(
     // (the item is often check's own finding id). "Existing tests already
     // check it" then contradicts check, so the refusal carries check's
     // reading, the same as a bare `ripr repair` does.
-    if let RepairSubjectOutcome::Ineligible {
+    let outcome = if let RepairSubjectOutcome::Ineligible {
         seam_id,
         kind: RefusalKind::AlreadyGripped,
         ..
@@ -2386,15 +2508,25 @@ pub(crate) fn resolve_repair_subject_outcome(
         && let Some(entry) = classified
             .iter()
             .find(|entry| entry.seam.id().as_str() == seam_id)
-        && let Some((kind, reason)) =
-            check_reading_of_gripped_seam(root, None, &config, entry, &classified).refusal()
+        && let Some((kind, reason)) = check_reading_of_gripped_seam(
+            root,
+            None,
+            &config,
+            entry,
+            &classified,
+            &report.consumed_sources,
+        )?
+        .refusal()
     {
-        return Ok(RepairSubjectOutcome::Ineligible {
+        RepairSubjectOutcome::Ineligible {
             seam_id: seam_id.clone(),
             reason,
             kind,
-        });
-    }
+        }
+    } else {
+        outcome
+    };
+    verify_repair_inventory_source(root, &config, &report.files_content_hash)?;
     Ok(outcome)
 }
 
@@ -2445,11 +2577,31 @@ pub(crate) fn check_reading_of_gripped_seam(
     config: &crate::config::RiprConfig,
     entry: &crate::analysis::ClassifiedSeam,
     classified: &[crate::analysis::ClassifiedSeam],
-) -> CheckReadingOfGrippedSeam {
+    inventory: &crate::analysis::consumed_source::ConsumedRustSources,
+) -> Result<CheckReadingOfGrippedSeam, String> {
     let Some(change) = live_check_diff(root, base, None) else {
-        return CheckReadingOfGrippedSeam::Stands;
+        return Ok(CheckReadingOfGrippedSeam::Stands);
     };
-    check_reading_of_gripped_seam_on_change(root, base, config, entry, classified, change)
+    let reading = if seam_touches_change(entry, &change.files) {
+        let checked = super::diff_source::check_for_loaded_change_with_sources(
+            root,
+            base,
+            config,
+            change.check,
+        );
+        change.input.verify(root)?;
+        match checked {
+            Ok(checked) => {
+                change.input.verify_reading(&checked, inventory)?;
+                check_reading_from_findings(&checked.output.findings, entry, classified)
+            }
+            Err(_) => CheckReadingOfGrippedSeam::Unavailable,
+        }
+    } else {
+        change.input.verify(root)?;
+        CheckReadingOfGrippedSeam::Stands
+    };
+    Ok(reading)
 }
 
 /// The changed files [`check_reading_of_gripped_seam`] scopes to, for a
@@ -3953,6 +4105,7 @@ mod unscoped_note_tests {
 }
 
 pub(crate) struct RepairChange {
+    input: RepairDiffInput,
     files: Vec<crate::analysis::ChangedFile>,
     check: Option<super::diff_source::DefaultBranchCheck>,
 }
@@ -3974,9 +4127,10 @@ fn live_check_diff(
         super::diff_source::DiffSourceRequest::Default,
         None,
     );
-    let (text, check) = if source.is_working_tree() {
+    let (text, selected_base, check) = if source.is_working_tree() {
         (
             crate::analysis::load_worktree_diff(root, base, None).ok()?,
+            base.map(str::to_owned),
             None,
         )
     } else {
@@ -3989,9 +4143,22 @@ fn live_check_diff(
         } else {
             None
         };
-        (loaded.text, check)
+        (
+            loaded.text,
+            if loaded.effective_base.as_deref() == Some(super::diff_source::LAST_COMMIT_BASE) {
+                loaded.effective_base
+            } else {
+                base.map(str::to_owned)
+            },
+            check,
+        )
     };
     Some(RepairChange {
+        input: RepairDiffInput {
+            working_tree: source.is_working_tree(),
+            base: selected_base,
+            digest: crate::domain::guarded_edit::sha256_digest(&text),
+        },
         files: crate::analysis::parse_unified_diff(&text),
         check,
     })
@@ -5717,6 +5884,7 @@ pub(crate) mod tests {
             &root,
             &config,
             DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 1,
+            false,
         )?;
         assert_eq!(
             crate::analysis::WORKSPACE_SEAMS_CLASSIFIED.get() - before_cut,
