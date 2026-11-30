@@ -21,8 +21,8 @@ name: PR Staleness Watchdog
 # A post-request push has revoked its own admission and must not be qualified
 # by a lighter branch-head dispatch (no `pull_request`-scoped PR evidence): the
 # author merges main first when conflicted, then removes and re-applies
-# `merge-ready`, which requests admission and qualification and also recovers a
-# dropped delivery. After qualification is green, the author enqueues the PR
+# `merge-ready`, which requests the current required PR Result and also recovers a
+# dropped delivery. After the current PR Result is green, the author enqueues the PR
 # through the native queue route; re-applying the label does not enqueue it.
 #
 # - Every 30 minutes, match the exact merge-ready request to the PR and head.
@@ -34,14 +34,14 @@ name: PR Staleness Watchdog
 #   required check but a queued or in-progress merge-ready
 #   (`event=pull_request`) routed-rust.yml run is reported as in flight, not
 #   dark: re-applying the label would cancel that run
-#   (`cancel-in-progress` for pull_request) and restart the qualification.
+#   (`cancel-in-progress` for pull_request) and restart the PR Result request.
 # - Dark heads are reported in the step summary with the remedy (merge main
 #   first when `mergeable_state` is `dirty`, then re-apply merge-ready for
-#   qualification, and enqueue through the native queue route after it is green).
+#   the PR Result, and enqueue through the native queue route after it is green).
 #   The watchdog never dispatches a workflow, so it needs no
 #   `actions: write` and cannot create a duplicate or lighter required gate.
 # - Drafts and PRs without the merge-ready label are skipped (they made no
-#   qualification request);
+#   PR Result request);
 #   fork PRs (head repo != this repository) are skipped, matching
 #   routed-rust.yml's own untrusted-PR guard.
 #
@@ -75,8 +75,8 @@ name: PR Staleness Watchdog
 # - The second write is the re-apply notice (#10136). A merge-ready head that is
 #   not conflicting (mergeability computed), has no required check and no run in
 #   flight was pushed after the label or lost its label event; the sweep comments
-#   once per head (marker merge-ready-dark) saying to re-apply for qualification,
-#   then enqueue through the native queue route after qualification is green.
+#   once per head (marker merge-ready-dark) saying to request the current PR Result,
+#   then enqueue through the native queue route after the current PR Result is green.
 # - The third write retires a stale failure: a draft or unlabeled same-repo PR whose
 #   head still carries this repository's actions-bot `merge-ready conflict` failure gets
 #   a success status instead, since no qualification is requested on it any more (#10136).
@@ -137,7 +137,7 @@ jobs:
             echo "Dark = no \`$REQUIRED_CHECK\` check run and no queued or in-progress merge-ready"
             echo "routed-rust.yml run on a merge-ready PR head SHA (#4937, #4986). In flight = the run exists"
             echo "but has not reached its result job yet; leave it alone. This sweep never dispatches;"
-            echo "dark-head remedy: remove and re-apply merge-ready to request admission and qualification,"
+            echo "dark-head remedy: remove and re-apply merge-ready to request the current required PR Result,"
             echo "then enqueue through the native queue route. For a conflict, merge main in first (#7079)."
             echo "Mergeability is read once per head; a queued head reads \`unknown\` on every poll, so it is"
             echo "counted as unreadable and deferred to the next sweep; conflict notices are unavailable for it (#14636)."
@@ -179,9 +179,9 @@ jobs:
             notice_eligible "$@" || return $?
             if [ "$known" = "0" ]; then
               gh api "repos/$REPOSITORY/issues/$1/comments" -f body="$marker
-          \`merge-ready\` is set, but this PR conflicts with \`$3\` (head \`${2:0:8}\`), so GitHub creates no test-merge ref and no qualification run can start. 1. Merge \`$3\` into the branch and resolve the conflicts. 2. Remove and re-apply \`merge-ready\` to request admission and qualification only. 3. After qualification is green, enqueue the PR through the native queue route; re-applying the label does not enqueue it." > /dev/null || return 1
+          \`merge-ready\` is set, but this PR conflicts with \`$3\` (head \`${2:0:8}\`), so GitHub creates no test-merge ref and no PR Result run can start. 1. Merge \`$3\` into the branch and resolve the conflicts. 2. Remove and re-apply \`merge-ready\` to request the current required PR Result. 3. After the current PR Result is green, enqueue the PR through the native queue route; re-applying the label does not enqueue it." > /dev/null || return 1
             fi
-            gh api "repos/$REPOSITORY/statuses/$2" -f state=failure -f context="merge-ready conflict" -f description="Conflicts with $3: resolve, re-apply merge-ready for qualification, then enqueue through the native queue route" > /dev/null || return 1
+            gh api "repos/$REPOSITORY/statuses/$2" -f state=failure -f context="merge-ready conflict" -f description="Conflicts with $3: resolve, re-apply merge-ready for the PR Result, then enqueue through the native queue route" > /dev/null || return 1
           }
 
           # A draft or unlabeled PR made no qualification request, so a conflict status this
@@ -280,14 +280,14 @@ jobs:
             notice_eligible "$@" || return $?
             [ "$known" = "0" ] || return 2
             if [ "$request" = "missing" ]; then
-              cause="no qualification run exists for head \`${2:0:8}\`: it was pushed after the label was applied, or the label event was dropped"
+              cause="no PR Result run exists for head \`${2:0:8}\`: it was pushed after the label was applied, or the label event was dropped"
             else
-              cause="the qualification run for head \`${2:0:8}\` finished without the required check (for example admission was refused; see its run)"
+              cause="the PR Result run for head \`${2:0:8}\` finished without the required check (for example admission was refused; see its run)"
             fi
           }
           post_dark_notice() {
             gh api "repos/$REPOSITORY/issues/$1/comments" -f body="$marker
-          \`merge-ready\` is set, but $cause. 1. Remove and re-apply \`merge-ready\` to request admission and qualification only. 2. After qualification is green, enqueue the PR through the native queue route; re-applying the label does not enqueue it." > /dev/null
+          \`merge-ready\` is set, but $cause. 1. Remove and re-apply \`merge-ready\` to request the current required PR Result. 2. After the current PR Result is green, enqueue the PR through the native queue route; re-applying the label does not enqueue it." > /dev/null
           }
 
           # A failed read of one head defers it to the next sweep instead of aborting the sweep (#14721).
@@ -335,14 +335,14 @@ jobs:
                 disposition="in flight (${request#active } merge-ready run(s) not yet at result; do not re-apply the label)$unreadable_note"
               elif [ "$mergeable_state" = "dirty" ]; then
                 dark=$((dark + 1)); dark_counted=1
-                disposition="DARK (conflicted); merge main into \`$head_ref\`, re-apply merge-ready for qualification, then enqueue through the native queue route"
+                disposition="DARK (conflicted); merge main into \`$head_ref\`, re-apply merge-ready for the PR Result, then enqueue through the native queue route"
               elif [ "$mergeable_state" = "unknown" ]; then
                 disposition="deferred to the next sweep; check mergeability before re-applying merge-ready (\`$head_ref\`)$unreadable_note"
                 echo "::warning title=Unreadable merge-ready PR head::PR #$number head ${head_sha:0:8} has no $REQUIRED_CHECK check and no queued or in-progress merge-ready run, and its mergeability is unreadable; the next sweep re-reads it. Check mergeability before re-applying merge-ready."
               else
                 dark=$((dark + 1)); dark_counted=1; [ $(($(date +%s) - $(date -d "$updated_at" +%s))) -lt 600 ] || dark_kind="push"
                 # Quiet for 10 minutes after any PR activity: a label just applied has not run yet.
-                disposition="DARK; re-apply merge-ready for qualification, then enqueue through the native queue route (\`$head_ref\`)$unreadable_note"
+                disposition="DARK; re-apply merge-ready for the PR Result, then enqueue through the native queue route (\`$head_ref\`)$unreadable_note"
               fi
               ours="$(ours_state "$head_sha")" || {
                 dark=$((dark - dark_counted)); in_progress=$((in_progress - in_flight_counted))
@@ -392,9 +392,9 @@ jobs:
                 2) disposition="$disposition; re-apply notice already posted" ;;
               esac
               if [[ "$disposition" == "DARK;"* ]]; then
-                echo "::warning title=Dark merge-ready PR head::PR #$number head ${head_sha:0:8} has no $REQUIRED_CHECK check or active qualification; remove and re-apply merge-ready for qualification, then enqueue through the native queue route after qualification is green."
+                echo "::warning title=Dark merge-ready PR head::PR #$number head ${head_sha:0:8} has no $REQUIRED_CHECK check or active PR Result run; remove and re-apply merge-ready for the PR Result, then enqueue through the native queue route after the current PR Result is green."
               elif [[ "$disposition" == "DARK (conflicted);"* ]]; then
-                echo "::warning title=Dark conflicted PR head::PR #$number head ${head_sha:0:8} is mergeable_state=dirty, so no pull_request run can exist (no merge ref); merge main into $head_ref and resolve conflicts first, then re-apply merge-ready for qualification and enqueue through the native queue route after qualification is green."
+                echo "::warning title=Dark conflicted PR head::PR #$number head ${head_sha:0:8} is mergeable_state=dirty, so no pull_request run can exist (no merge ref); merge main into $head_ref and resolve conflicts first, then re-apply merge-ready for the PR Result and enqueue through the native queue route after the current PR Result is green."
               fi
             fi
             echo "| #$number | \`${head_sha:0:8}\` | \`$mergeable_state\` | $disposition |" >> "$GITHUB_STEP_SUMMARY"
