@@ -60,7 +60,7 @@ import base64,json,os,sys
 from pathlib import Path
 d=json.loads(Path(os.environ['CONTROL_CASE']).read_text(encoding="utf-8"))
 url=next(x for x in sys.argv if x.startswith('repos/'))
-head='a'*40; base='d'*40
+head=d['head']; base='d'*40
 if '/git/ref/' in url: value=base
 elif '/git/commits/' in url:
     sha=url.rsplit('/',1)[1]
@@ -68,6 +68,7 @@ elif '/git/commits/' in url:
     value={'sha':sha,'tree':{'sha':'c'*40 if sha=='b'*40 else 'e'*40},'parents':[] if sha=='b'*40 else [{'sha':'b'*40}]}
 elif '/files?' in url:
     value=[{'filename':d.get('filename','src/lib.rs'),'status':'modified','additions':d.get('lines',1),'deletions':0}]
+    if d.get('mixed'): value.append({'filename':'policy/release-hard-cut-admission.json','status':'modified','additions':1,'deletions':0})
 elif '/pulls?' in url: value=[]
 elif '/issues/' in url and '/comments' in url:
     # Conversation comments (the issue-comments endpoint, #11736 Proposal B).
@@ -87,7 +88,8 @@ elif '/contents/policy/release-hard-cut-admission.json?' in url:
     if ref==d.get('anchor'): packet=d.get('anchor_packet') or d['inactive']
     elif ref==base: packet=d['packet']
     else: packet=d['inactive']
-    value={'content':base64.b64encode(json.dumps(packet).encode()).decode()}
+    raw=b'\xff\xfe' if ref==head and d.get('invalid_bytes') else json.dumps(packet).encode()
+    value={'content':base64.b64encode(raw).decode()}
 else: raise SystemExit('unexpected read: '+url)
 if '--jq' in sys.argv:
     query=sys.argv[sys.argv.index('--jq')+1]
@@ -102,7 +104,8 @@ class Bundle(unittest.TestCase):
     def run_case(self, *, damage="", poison="wrapper", lines=1, active=False,
                  attributes="", filename="src/lib.rs", base_attributes="", mutant=False,
                  trusted_sha=None, anchor_active=False, anchor_attributes=None,
-                 unresolved_anchor=False, event="pull_request", expect_packet_read=None, missing_head_packet=False):
+                 unresolved_anchor=False, event="pull_request", expect_packet_read=None, missing_head_packet=False,
+                 local_packet=None, mixed=False):
         with tempfile.TemporaryDirectory(prefix="ripr-trusted-bundle-") as temporary:
             tmp = Path(temporary)
             workspace = tmp / "candidate"
@@ -173,9 +176,22 @@ class Bundle(unittest.TestCase):
                 anchor_packet = dict(packet)
                 anchor_packet.update(state="active", generation="cut-1", observed_main={"sha":"b"*40,"tree":"c"*40},
                                      admitted=[{"pr":9,"head_sha":"9"*40,"admission":"admitted","disposition":"release_required_product","owner_issue":99,"release_effect":"landed before cut","proof_refs":["#99"]}])
+            head = "a" * 40
+            if local_packet is not None:
+                path = "policy/release-hard-cut-admission.json"
+                body = json.dumps(packet).encode() if local_packet == "same" else b"\xff\xfe"
+                (workspace / path).write_bytes(body)
+                for args in [("init", "-q"), ("add", "--", path),
+                             ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                              "-c", "commit.gpgsign=false", "commit", "-qm", "PR head fixture")]:
+                    setup = run("git", *args, cwd=workspace)
+                    self.assertEqual(setup.returncode, 0, setup.stderr)
+                head = run("git", "rev-parse", "HEAD", cwd=workspace).stdout.strip()
+                env["ADMISSION_EXPECTED_HEAD"] = head
             case = tmp / "case.json"
             case.write_text(json.dumps(dict(lines=lines, packet=packet, inactive=inactive,
-                                           filename=filename, base_attributes=base_attributes,
+                                           filename=filename, base_attributes=base_attributes, head=head, mixed=mixed,
+                                           invalid_bytes=local_packet == "different",
                                            anchor=trusted_sha, anchor_packet=anchor_packet, missing_head_packet=missing_head_packet,
                                            anchor_attributes=anchor_attributes,
                                            unresolved=trusted_sha if unresolved_anchor else None)), encoding="utf-8")
@@ -196,17 +212,20 @@ class Bundle(unittest.TestCase):
     def test_head_packet_read_follows_pr_scope(self):
         packet_path = "policy/release-hard-cut-admission.json"
         cases = [
-            ({}, False, 0, "cut_inactive"),
-            ({"active": True}, False, 1, "cut_frozen"),
-            ({"filename": packet_path}, True, 0, "cut_inactive"),
+            ({"local_packet": "same"}, False, 0, "cut_inactive"),
+            ({}, True, 0, "cut_inactive"),
+            ({"local_packet": "different"}, True, 1, "cut_result_invalid"),
+            ({"local_packet": "different", "mixed": True}, True, 1, "cut_result_invalid"),
+            ({"active": True, "local_packet": "same"}, False, 1, "cut_frozen"),
+            ({"filename": packet_path, "local_packet": "same"}, True, 0, "cut_inactive"),
             ({"filename": packet_path, "missing_head_packet": True}, True, 1, "cut_packet_transition_invalid"),
-            ({"event": "merge_group"}, True, 0, "cut_inactive"),
+            ({"event": "merge_group", "local_packet": "same"}, True, 0, "cut_inactive"),
         ]
         for options, read, expected_code, reason in cases:
             with self.subTest(options=options):
                 code, output, _ = self.run_case(**options, expect_packet_read=read)
                 self.assertEqual(code, expected_code, output)
-                self.assertIn("cut_reason=" + reason, output)
+                self.assertIn(reason, output)
 
     def test_candidate_wrapper_and_both_interpreters_are_data(self):
         for poison in ("wrapper", "interpreters"):

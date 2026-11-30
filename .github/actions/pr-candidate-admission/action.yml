@@ -297,16 +297,20 @@ runs:
           head_sha="$(jq -r '.head.sha // empty' "$current")"
           proposed_packet="$tmp/proposed-packet.json"
           proposed_args=()
-          # A known non-packet filename rules out a packet-only H, including
-          # a repair of an invalid base packet. Keep the read on uncertainty.
-          read_head_packet=true
-          if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && jq -e --arg packet "$packet_path" \
-            'any(.[]; .filename? | strings | . != $packet)' "$pr_files" >/dev/null; then
-            read_head_packet=false
-          fi
-          if [ "$read_head_packet" = true ] && [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] && gh api "repos/${ADMISSION_REPOSITORY}/contents/${packet_path}?ref=${head_sha}" > "$packet_meta" 2>/dev/null; then
-            jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$proposed_packet" || rm -f "$proposed_packet"
-            proposed_args=(--proposed-packet "$proposed_packet")
+          if [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            # Reuse the decoded protected bytes only for an ordinary PR whose
+            # exact head names the same regular blob. Missing local history,
+            # packet changes and other events use the original API reader.
+            if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "$packet_from_base" = 1 ] &&
+              jq -e --arg packet "$packet_path" 'length > 0 and all(.[];
+                (.filename | type) == "string" and .filename != $packet and .previous_filename != $packet)' "$pr_files" >/dev/null &&
+              head_entry="$(git --no-replace-objects --no-lazy-fetch ls-tree --format='%(objectmode) %(objectname)' "$head_sha" -- "$packet_path" 2>/dev/null)" &&
+              packet_blob="$(git hash-object --no-filters "$packet")" && [ "$head_entry" = "100644 $packet_blob" ]; then
+              proposed_args=(--proposed-packet "$packet")
+            elif gh api "repos/${ADMISSION_REPOSITORY}/contents/${packet_path}?ref=${head_sha}" > "$packet_meta" 2>/dev/null; then
+              jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$proposed_packet" || rm -f "$proposed_packet"
+              proposed_args=(--proposed-packet "$proposed_packet")
+            fi
           fi
 
           # Generated paths: trusted source commit only; missing file exempts nothing, other failures refuse.
