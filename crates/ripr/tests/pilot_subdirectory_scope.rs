@@ -586,7 +586,15 @@ fn pilot_subdirectory_without_verified_cargo_ancestor_records_no_recovery_comman
     // attribution. Discovered TypeScript makes language routes Required.
     repo.write("src/lib.rs", "pub const VALUE: i32 = 1;\n")?;
     repo.write("src/view.ts", "export const value = 1;\n")?;
-    repo.git(&["add", "src/lib.rs", "src/view.ts"])?;
+    // A compiled adapter is not enabled by the Rust-only default config.
+    // Give the Required route an actual command in the full-feature build.
+    let enabled = if cfg!(feature = "lang-typescript") {
+        "[languages]\nenabled = [\"rust\", \"typescript\"]\n"
+    } else {
+        "[languages]\nenabled = [\"rust\"]\n"
+    };
+    repo.write("ripr.toml", enabled)?;
+    repo.git(&["add", "src/lib.rs", "src/view.ts", "ripr.toml"])?;
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "commit-source"])?;
     repo.git(&["rm", "-q", "Cargo.toml"])?;
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "remove-manifest"])?;
