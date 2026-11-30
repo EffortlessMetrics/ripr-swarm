@@ -19,22 +19,41 @@ fn required_route_uses_hosted_producers_without_inventory() {
 
 #[test]
 fn retired_inventory_authority_cannot_return() {
-    for retired in [
-        "  route:\n    runs-on: ubuntu-latest",
-        "  route:\n    env:\n      GH_TOKEN: ${{ secrets.EM_RUNNER_READ_TOKEN }}",
-        "  route:\n    steps:\n      - run: gh api orgs/EffortlessMetrics/actions/runners",
-        "  route:\n    steps:\n      - run: gh api repos/$REPOSITORY/actions/runners",
-        "  rust-cx43:\n    runs-on: [self-hosted, cx43]",
-        "  rust-cpx42:\n    runs-on: [self-hosted, cpx42]",
-        "  rust-cx53:\n    runs-on: [self-hosted, cx53]",
+    for (marker, retired) in [
+        ("  route:", "  route:\n    runs-on: ubuntu-latest"),
+        (
+            "EM_RUNNER_READ_TOKEN",
+            "  inventory-read:\n    env:\n      GH_TOKEN: ${{ secrets.EM_RUNNER_READ_TOKEN }}",
+        ),
+        (
+            "/actions/runners",
+            "  inventory-read:\n    steps:\n      - run: gh api orgs/EffortlessMetrics/actions/runners",
+        ),
+        (
+            "/actions/runners",
+            "  inventory-read:\n    steps:\n      - run: gh api repos/$REPOSITORY/actions/runners",
+        ),
+        (
+            "needs.route",
+            "  inventory-read:\n    if: needs.route.outputs.router_target == 'github'",
+        ),
+        ("rust-cx43", "  rust-cx43:\n    runs-on: ubuntu-latest"),
+        ("rust-cpx42", "  rust-cpx42:\n    runs-on: ubuntu-latest"),
+        ("rust-cx53", "  rust-cx53:\n    runs-on: ubuntu-latest"),
+        (
+            "self-hosted",
+            "  private-runner:\n    runs-on: [self-hosted, em-ci]",
+        ),
     ] {
         let changed = WORKFLOW.replace("jobs:\n", &format!("jobs:\n{retired}\n"));
         assert_ne!(changed, WORKFLOW);
+        let expected = format!(
+            ".github/workflows/routed-rust.yml must retire runner inventory and private-host routing: `{marker}`"
+        );
+        let violations = findings(&changed);
         assert!(
-            findings(&changed)
-                .iter()
-                .any(|finding| finding.contains("must retire runner inventory")),
-            "retired required authority was accepted: {retired}"
+            violations.contains(&expected),
+            "retired authority `{marker}` was not rejected by its own diagnostic: {violations:#?}"
         );
     }
 }

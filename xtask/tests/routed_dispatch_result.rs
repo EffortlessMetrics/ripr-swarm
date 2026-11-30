@@ -1648,9 +1648,8 @@ fn sync_record(head: &str) -> String {
     format!("not_applicable:history_sync:{head}")
 }
 
-/// A merge-ready pull_request on the hosted route: the self-hosted jobs were
-/// skipped, the hosted gates and sharded tests succeeded, and the hosted job
-/// recorded `evidence` for its PR-evidence step.
+/// A merge-ready pull_request on the hosted route: the gates and sharded tests
+/// succeeded, and the gates job recorded `evidence` for its PR-evidence step.
 fn sync_result(
     reason: &str,
     evidence: &str,
@@ -1669,12 +1668,6 @@ fn sync_result(
         ),
         ("ADMISSION_HEAD", PR_HEAD),
         ("MOCK_PR", SYNC_LIVE_PR),
-        ("CX43_RESULT", "skipped"),
-        ("CPX42_RESULT", "skipped"),
-        ("CX53_RESULT", "skipped"),
-        ("CX43_PR_EVIDENCE", ""),
-        ("CPX42_PR_EVIDENCE", ""),
-        ("CX53_PR_EVIDENCE", ""),
         ("GITHUB_PR_EVIDENCE", evidence),
     ];
     overrides.extend_from_slice(extra);
@@ -1759,18 +1752,10 @@ fn history_sync_skip_qualifies_only_for_a_history_sync_admission_of_the_same_hea
         &[("ADMISSION_HEAD", "short")],
     )?;
     assert!(!success, "{report}");
-    // Every succeeded implementation job must carry the record.
-    let (success, report) = sync_result(
-        "history_sync_admitted",
-        &record,
-        &[("CX43_RESULT", "success"), ("CX43_PR_EVIDENCE", "produced")],
-    )?;
-    assert!(!success, "{report}");
     // A mandatory lane failure still fails a history-sync subject.
     for (lane, outcome) in [
         ("GITHUB_RESULT", "failure"),
         ("GITHUB_TESTS_RESULT", "failure"),
-        ("ROUTE_RESULT", "failure"),
     ] {
         let (success, report) = sync_result("history_sync_admitted", &record, &[(lane, outcome)])?;
         assert!(!success, "{lane}={outcome} must fail: {report}");
@@ -1806,9 +1791,6 @@ fn history_sync_skip_cannot_qualify_a_merge_group() -> Result<(), String> {
             ("ADMISSION_HISTORY_SYNC", "validated"),
             ("HISTORY_SYNC_LIVE_RESULT", "success"),
             ("ADMISSION_HEAD", PR_HEAD),
-            ("CX43_RESULT", "skipped"),
-            ("CPX42_RESULT", "skipped"),
-            ("CX53_RESULT", "skipped"),
             ("GITHUB_PR_EVIDENCE", record.as_str()),
         ],
     )?;
