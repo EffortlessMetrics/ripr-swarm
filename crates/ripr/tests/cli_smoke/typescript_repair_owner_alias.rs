@@ -71,6 +71,21 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
         assert_repair(root, setup, expected)?;
     }
     for (name, production) in [("discount", "d"), ("d", "discount")] {
+        for keyword in ["const", "let", "var"] {
+            for trivia in [" ", "/* local */", "\n", "// local\n"] {
+                for (setup, shadowed) in [
+                    (format!("{keyword}{trivia}{name} = Math.round;"), true),
+                    (
+                        format!(
+                            "{keyword} helper ={trivia}async function {name}(v: number) {{ return v; }};"
+                        ),
+                        false,
+                    ),
+                ] {
+                    check_declaration_case(root, name, production, &setup, shadowed)?;
+                }
+            }
+        }
         for (declaration, shadowed) in [
             ("function NAME(value: number) { return value; }", true),
             ("function NAME<T>(value: T): T { return value; }", true),
@@ -87,22 +102,37 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
             ),
             ("", false),
         ] {
-            let setup = declaration.replace("NAME", name);
-            let expected = format!("expect({name}(100)).toBe(expected)");
-            fs::write(
-                root.join("test/price.test.ts"),
-                format!(
-                    "import {{ it, expect }} from 'vitest';\nimport {{ discount, discount as d }} from '../src/price';\nit('checks price', () => {{\n  {setup}\n  {production}(90);\n  expect({name}(90)).toBe(90);\n}});\n"
-                ),
-            )?;
-            assert_repair(
+            check_declaration_case(
                 root,
-                &format!("{setup} / {name}"),
-                (!shadowed).then_some(expected.as_str()),
+                name,
+                production,
+                &declaration.replace("NAME", name),
+                shadowed,
             )?;
         }
     }
     Ok(())
+}
+
+fn check_declaration_case(
+    root: &std::path::Path,
+    name: &str,
+    production: &str,
+    setup: &str,
+    shadowed: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let expected = format!("expect({name}(100)).toBe(expected)");
+    fs::write(
+        root.join("test/price.test.ts"),
+        format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ discount, discount as d }} from '../src/price';\nit('checks price', () => {{\n  {setup}\n  {production}(90);\n  expect({name}(90)).toBe(90);\n}});\n"
+        ),
+    )?;
+    assert_repair(
+        root,
+        &format!("{setup} / {name}"),
+        (!shadowed).then_some(expected.as_str()),
+    )
 }
 
 #[test]

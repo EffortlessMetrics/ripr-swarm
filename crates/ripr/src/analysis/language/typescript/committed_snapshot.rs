@@ -13,7 +13,27 @@
 
 use super::*;
 
-use super::call_lexer::skip_trivia;
+/// Text after skipping whitespace, `/* */` comments and `//` line comments.
+fn skip_trivia(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        if let Some(inner) = text.strip_prefix("//") {
+            // A line comment ends at any JS line terminator: LF, CR, U+2028
+            // or U+2029 (#8895); a CRLF pair ends at its CR and the LF is
+            // whitespace.
+            text = inner
+                .split_once(['\n', '\r', '\u{2028}', '\u{2029}'])
+                .map_or("", |(_, after)| after);
+        } else if let Some((_, after)) = text
+            .strip_prefix("/*")
+            .and_then(|inner| inner.split_once("*/"))
+        {
+            text = after;
+        } else {
+            return text;
+        }
+    }
+}
 
 fn is_identifier_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$')

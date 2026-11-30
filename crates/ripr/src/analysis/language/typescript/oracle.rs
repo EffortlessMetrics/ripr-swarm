@@ -4301,71 +4301,136 @@ fn repair_callable_evidence(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<String> {
-    use oxc_ast_visit::Visit;
-    #[derive(Default)]
-    struct References(std::collections::BTreeMap<String, usize>);
-    impl<'a> Visit<'a> for References {
-        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
-            *self.0.entry(id.name.to_string()).or_default() += 1;
-        }
-    }
     let imports: Vec<_> = test
         .imports_in_file
         .iter()
         .filter(|import| {
             !import.namespace
-                && import.imported.as_deref() == Some(owner.name.as_str())
+                && !owner.commonjs_whole_function
+                && (import.imported.as_deref() == Some(owner.name.as_str())
+                    || (owner.exported_as_default && import.imported.as_deref() == Some("default")))
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         })
         .collect();
-    if !imports.iter().any(|import| import.local != owner.name) {
+    if !imports.iter().any(|import| {
+        import.local != owner.name && import.imported.as_deref() == Some(owner.name.as_str())
+    }) {
         return None;
     }
-    let selected = parse_on_worker(&test.file, observed, |file, text, allocator| {
-        let expr = Parser::new(allocator, text, source_type_for(file))
-            .parse_expression()
-            .ok()?;
-        let Expression::CallExpression(call) = &expr else {
-            return None;
-        };
-        let Expression::Identifier(callee) = &call.callee else {
-            return None;
-        };
-        let mut refs = References::default();
-        refs.visit_expression(&expr);
-        Some((callee.name.to_string(), refs.0))
-    })
+    let owner_names: std::collections::BTreeSet<String> = imports
+        .iter()
+        .map(|import| import.local.clone())
+        .chain(std::iter::once(owner.name.clone()))
+        .collect();
+    let observed = observed.to_string();
+    let bound = parse_on_worker(
+        &test.file,
+        &test.body_text,
+        move |file, source, allocator| {
+            repair_call_binding(file, source, allocator, &observed, &owner_names)
+        },
+    )
     .ok()
-    .flatten();
-
-    let bound = selected.and_then(|(callee, refs)| {
-        let defaults = default_import_owner_locals(test, owner, alias_map, workspace_root);
-        let owner_reads: usize = refs
-            .iter()
-            .filter(|(name, _)| {
-                **name == owner.name
-                    || imports.iter().any(|import| import.local == **name)
-                    || defaults.contains(&name.as_str())
-            })
-            .map(|(_, count)| *count)
-            .sum();
-        if owner_reads != 1 {
-            return None;
-        }
-        let verified = if callee == owner.name {
-            imports.iter().any(|import| import.local == callee)
-                && import_local_is_unshadowed(test, &callee)
-        } else {
-            defaults.contains(&callee.as_str())
-                || import_alias_owner_locals(test, owner, alias_map, workspace_root)
-                    .contains(&callee.as_str())
-        };
-        verified.then_some(callee)
+    .flatten()
+    .filter(|name| {
+        imports.iter().any(|import| import.local == *name) && !enclosing_scope_shadows(test, name)
     });
     Some(match bound {
         Some(local) => format!("typescript_repair_callable: {local}"),
         None => "typescript_repair_owner_identity: unresolved".to_string(),
     })
+}
+
+/// Locate the observed call in the parsed registration body. The parser
+/// decides which side of a declaration or expression a binding belongs to.
+fn repair_call_binding(
+    file: &Path,
+    source: &str,
+    allocator: &Allocator,
+    observed: &str,
+    owner_names: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    use oxc_ast::ast::{BindingIdentifier, CallExpression, IdentifierReference};
+    use oxc_ast_visit::{Visit, walk};
+    use oxc_span::Span;
+
+    struct Calls<'s> {
+        source: &'s str,
+        observed: &'s str,
+        matches: Vec<(String, Span, usize)>,
+        owner_names: &'s std::collections::BTreeSet<String>,
+    }
+    struct Reads<'s> {
+        names: &'s std::collections::BTreeSet<String>,
+        count: usize,
+    }
+    impl<'a> Visit<'a> for Reads<'_> {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            self.count += usize::from(self.names.contains(id.name.as_str()));
+        }
+    }
+    impl<'a> Visit<'a> for Calls<'_> {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if let Expression::Identifier(id) = &call.callee
+                && call.span.source_text(self.source) == self.observed
+            {
+                let mut reads = Reads {
+                    names: self.owner_names,
+                    count: 0,
+                };
+                reads.visit_call_expression(call);
+                self.matches
+                    .push((id.name.to_string(), call.span, reads.count));
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+
+    struct Bindings<'s> {
+        name: &'s str,
+        call: Span,
+        shadowed: bool,
+    }
+    impl<'a> Visit<'a> for Bindings<'_> {
+        fn visit_expression(&mut self, expr: &Expression<'a>) {
+            // Names and parameters of a function/class expression are private
+            // to it. A sibling initializer cannot bind the selected call.
+            if matches!(
+                expr,
+                Expression::FunctionExpression(_)
+                    | Expression::ArrowFunctionExpression(_)
+                    | Expression::ClassExpression(_)
+            ) && !expr.span().contains_inclusive(self.call)
+            {
+                return;
+            }
+            walk::walk_expression(self, expr);
+        }
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            self.shadowed |= id.name == self.name;
+        }
+    }
+    let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+    if !parsed.errors.is_empty() {
+        return None;
+    }
+    let mut calls = Calls {
+        source,
+        observed,
+        matches: Vec::new(),
+        owner_names,
+    };
+    calls.visit_program(&parsed.program);
+    let [(name, span, 1)] = calls.matches.as_slice() else {
+        return None;
+    };
+    let mut bindings = Bindings {
+        name,
+        call: *span,
+        shadowed: false,
+    };
+    bindings.visit_program(&parsed.program);
+    (!bindings.shadowed).then(|| name.clone())
 }
 
 /// Pick the highest-rank assertion from a test body. Used to summarise a
