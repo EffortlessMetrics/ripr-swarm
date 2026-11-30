@@ -322,8 +322,12 @@ pub fn step_env_names(text: &str, step: &str) -> Option<Vec<String>> {
             !line.trim().is_empty() && indent_of(line) <= step_indent
         })
         .unwrap_or(lines.len());
+    // Only direct keys of the `env:` mapping count: they share the first
+    // key's indentation. Deeper lines (block scalar text, nested values)
+    // are values, so `GH_TOKEN:` inside a `|` string is not a binding.
     let mut names = Vec::new();
     let mut env_indent = None;
+    let mut key_indent = None;
     for line in &lines[start..end] {
         let trimmed = line.trim_start().trim_start_matches("- ");
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -332,11 +336,17 @@ pub fn step_env_names(text: &str, step: &str) -> Option<Vec<String>> {
         let indent = indent_of(line);
         match env_indent {
             Some(base) if indent > base => {
-                if let Some((key, _)) = trimmed.split_once(':') {
+                let direct = *key_indent.get_or_insert(indent);
+                if indent == direct
+                    && let Some((key, _)) = trimmed.split_once(':')
+                {
                     names.push(key.trim().to_string());
                 }
             }
-            _ => env_indent = (trimmed == "env:").then_some(indent),
+            _ => {
+                env_indent = (trimmed == "env:").then_some(indent);
+                key_indent = None;
+            }
         }
     }
     Some(names)
@@ -707,6 +717,17 @@ mod tests {
         // The next step's binding must not satisfy the pinned step.
         let dropped = with_step("          HEAD_SHA: x\n");
         let found = check(&pinned, &dropped, SETTINGS);
+        assert!(
+            found
+                .iter()
+                .any(|v| v.contains("step `verify` must bind `GH_TOKEN`")),
+            "{found:#?}"
+        );
+        // A block scalar's text is a value, not a binding.
+        let scalar = with_step(
+            "          TOKEN_REVIEW_NOTE: |\n            GH_TOKEN: example text, not an environment binding\n          HEAD_SHA: x\n",
+        );
+        let found = check(&pinned, &scalar, SETTINGS);
         assert!(
             found
                 .iter()
