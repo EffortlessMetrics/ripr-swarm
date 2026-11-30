@@ -56,8 +56,9 @@ impl Receipt<'static> {
 #[test]
 fn capped_snapshots_keep_the_first_rows_across_equivalent_replays() -> Result<(), serde_json::Error>
 {
-    let snapshots: [Snapshot; 3] =
-        serde_json::from_str(include_str!("tests/failure_snapshots.json"))?;
+    let snapshots: [Snapshot; 3] = serde_json::from_str(include_str!(
+        "../../../../../fixtures/file-fact-cache-failure-snapshots.json"
+    ))?;
     let [middle, newest, oldest] = &snapshots;
     assert!(oldest.captured_at < middle.captured_at && middle.captured_at < newest.captured_at);
     let [middle, newest, oldest] = snapshots.map(|s| s.receipt.into_stats());
