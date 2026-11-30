@@ -1146,6 +1146,31 @@ fn a_whole_function_arm_edit_credits_only_calls_taking_that_arm() -> Result<(), 
     Ok(())
 }
 
+/// A digit shared with a different literal does not make the returned arm ambiguous.
+#[test]
+fn a_digit_inside_another_literal_is_not_a_repeated_arm() -> Result<(), String> {
+    for (other, input, expected, class) in [
+        (17, 9, 11, ExposureClass::Exposed),
+        (17, 6, 17, ExposureClass::WeaklyExposed),
+        (7, 9, 11, ExposureClass::WeaklyExposed),
+    ] {
+        let before =
+            format!("pub fn fee(n: i32) -> i32 {{ if n > 6 {{ 11 }} else {{ {other} }} }}");
+        let after = before.replace("{ 11 }", "{ 7 }");
+        let test = format!(
+            "use invisible::fee;\n#[test]\nfn price() {{\n    assert_eq!(fee({input}), {expected});\n}}\n"
+        );
+        let found = findings_at(&after, 1, &before, &test)?;
+        let [finding] = found.as_slice() else {
+            return Err(format!("expected one finding for {after}: {found:?}"));
+        };
+        assert_eq!(finding.probe.family.as_str(), "return_value");
+        assert_eq!(finding.probe.expression, "7");
+        assert_eq!(finding.class, class, "{after}, fee({input})");
+    }
+    Ok(())
+}
+
 /// The guard and the returned arm spell the same value. Only the guard
 /// changed, so the call inside it cannot borrow the unchanged arm's sink.
 #[test]

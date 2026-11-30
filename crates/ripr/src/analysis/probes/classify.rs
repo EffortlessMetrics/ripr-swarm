@@ -386,17 +386,7 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
                     unsafe_interior: false,
                     removed_arm: Some(RemovedInlineArm {
                         text: arm.removed,
-                        whole_function: (!changed_text.trim_start().starts_with("if ")).then(
-                            || {
-                                // Only the returned expression matters here: `3` in
-                                // a signature's `u32` is outside the decision.
-                                if facts.source[edit.if_range.clone()].matches(text).count() == 1 {
-                                    super::WholeFunctionArm::UniqueValue
-                                } else {
-                                    super::WholeFunctionArm::RepeatedValue
-                                }
-                            },
-                        ),
+                        whole_function: arm.whole_function,
                     }),
                 },
                 None,
@@ -428,6 +418,7 @@ struct ChangedInlineArm {
     range: Range<usize>,
     /// The old arm value's text.
     removed: String,
+    whole_function: Option<super::WholeFunctionArm>,
 }
 
 struct InlineTailIfArmEdit {
@@ -572,6 +563,19 @@ fn inline_tail_if_arm_edit(
         changed_arms.push(ChangedInlineArm {
             range: usize::from(range.start())..usize::from(range.end()),
             removed: old_text,
+            whole_function: (!prefix.trim().is_empty()).then(|| {
+                // A digit in another literal is not a second occurrence of the arm.
+                let repeated = tail_if.syntax().descendants().any(|node| {
+                    node.kind() == new.syntax().kind()
+                        && node.text_range() != range
+                        && node.text() == new_text.as_str()
+                });
+                if repeated {
+                    super::WholeFunctionArm::RepeatedValue
+                } else {
+                    super::WholeFunctionArm::UniqueValue
+                }
+            }),
         });
     }
     // Two changed arms (`{ a } else { b }` to `{ b } else { a }`) can be one
