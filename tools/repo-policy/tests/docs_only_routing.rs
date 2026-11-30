@@ -1468,15 +1468,72 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
             .lines()
             .find_map(|line| line.trim_start().strip_prefix("if: "))
             .ok_or("production selection condition")?;
-        for (event, label, result, status, expected) in [
-            ("merge_group", "", "success", "admitted", true),
-            ("pull_request", "merge-ready", "success", "admitted", true),
-            ("pull_request", "vscode", "success", "admitted", false),
-            ("merge_group", "", "failure", "admitted", false),
-            ("merge_group", "", "success", "refused", false),
-            ("merge_group", "", "success", "not_applicable", false),
-            ("push", "", "success", "admitted", false),
-            ("workflow_dispatch", "", "success", "admitted", false),
+        for (event, label, result, status, kind, expected) in [
+            (
+                "merge_group",
+                "",
+                "success",
+                "admitted",
+                "merge_group",
+                true,
+            ),
+            (
+                "pull_request",
+                "merge-ready",
+                "success",
+                "admitted",
+                "pull_request",
+                true,
+            ),
+            (
+                "pull_request",
+                "vscode",
+                "success",
+                "admitted",
+                "pull_request",
+                false,
+            ),
+            (
+                "merge_group",
+                "",
+                "failure",
+                "admitted",
+                "merge_group",
+                false,
+            ),
+            (
+                "merge_group",
+                "",
+                "success",
+                "refused",
+                "merge_group",
+                false,
+            ),
+            (
+                "merge_group",
+                "",
+                "success",
+                "not_applicable",
+                "merge_group",
+                false,
+            ),
+            ("push", "", "success", "admitted", "push", false),
+            (
+                "workflow_dispatch",
+                "",
+                "success",
+                "admitted",
+                "pr-admission",
+                false,
+            ),
+            (
+                "workflow_dispatch",
+                "",
+                "success",
+                "admitted",
+                "history-sync",
+                true,
+            ),
         ] {
             for phase in ["qualification", "admission", ""] {
                 // These production predicates use only string equality, conjunction,
@@ -1485,6 +1542,7 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
                     .replace("needs.admission.result", &format!("'{result}'"))
                     .replace("needs.admission.outputs.status", &format!("'{status}'"))
                     .replace("needs.admission.outputs.proof_phase", &format!("'{phase}'"))
+                    .replace("needs.admission.outputs.request_kind", &format!("'{kind}'"))
                     .replace("github.event_name", &format!("'{event}'"))
                     .replace("github.event.label.name", &format!("'{label}'"));
                 assert!(!expression.contains("needs.") && !expression.contains("github."));
@@ -1606,7 +1664,10 @@ fn extension_queue_event_bindings_and_test_checkout_are_explicit() -> TestResult
             "{binding}"
         );
     }
-    assert!(job("vscode-e2e")?.contains("      ref: ${{ github.sha }}\n"));
+    assert!(
+        job("vscode-e2e")?
+            .contains("      ref: ${{ needs.admission.outputs.subject_sha || github.sha }}\n")
+    );
     let reusable = include_str!("../../../.github/workflows/vscode-e2e.yml");
     assert!(reusable.contains("          ref: ${{ inputs.ref || github.sha }}"));
     Ok(())

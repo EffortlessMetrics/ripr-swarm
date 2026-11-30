@@ -47,6 +47,9 @@ outputs:
   native_dispatch_generation:
     description: 'Installed protected-base capability for explicit ordinary PR dispatch'
     value: ${{ steps.admit.outputs.native_dispatch_generation }}
+  native_history_dispatch_generation:
+    description: 'Installed protected-base capability for full explicit history-sync proof'
+    value: ${{ steps.admit.outputs.native_history_dispatch_generation }}
   status:
     description: 'admitted, not_applicable, self_test_pass, or refused'
     value: ${{ steps.admit.outputs.status }}
@@ -421,9 +424,9 @@ runs:
           # G's base) advertises this generation. The enabling PR therefore
           # retains full H qualification until this bundle lands on main.
           echo "native_admission_generation=native-h-admission-v1"
-          # The PR-branch caller may use this arm only after its support has
-          # landed in the protected bundle; candidate H cannot supply it.
+          # Both dispatch profiles require installed protected-base support.
           echo "native_dispatch_generation=native-pr-dispatch-v1"
+          echo "native_history_dispatch_generation=native-history-sync-dispatch-v1"
         } >> "$GITHUB_OUTPUT"
         {
           echo "### PR candidate admission"

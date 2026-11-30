@@ -285,11 +285,11 @@ class ExplicitResultControls(NativeFixture):
 
     def test_removing_manual_pr_from_terminal_guards_exposes_false_green(self) -> None:
         self.assertNotEqual(self.explicit_result(SOURCE_REVIEW_RESULT="skipped")[0], 0)
-        guard = ' || [ "$explicit_pr" = true ]; then pr_request=true; fi'
+        guard = ' || [ "$explicit_pr" = true ]'
         self.assertEqual(self.source.count(guard), 1)
         original = self.source
         try:
-            self.source = original.replace(guard, '; then pr_request=true; fi')
+            self.source = original.replace(guard, '')
             self.result = controls.step_block(self.source, "Summarize routed result")
             self.assertEqual(self.explicit_result(SOURCE_REVIEW_RESULT="skipped")[0], 0)
         finally:

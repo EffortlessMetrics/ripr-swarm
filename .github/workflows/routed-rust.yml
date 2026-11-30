@@ -1,5 +1,5 @@
 name: Routed Rust Small
-run-name: ${{ github.event_name == 'merge_group' && format('Merge queue {0}', github.event.merge_group.head_sha) || github.event_name == 'pull_request' && (github.event.label.name == 'merge-ready' && format('Merge-ready request {0}', github.event.pull_request.head.sha) || format('Label metadata {0}', github.run_id)) || github.event_name == 'workflow_dispatch' && inputs.mode == 'pr-admission' && format('PR admission {0} {1}', inputs.pr_number, inputs.expected_head) || format('{0} {1}', github.workflow, github.ref_name) }}
+run-name: ${{ github.event_name == 'merge_group' && format('Merge queue {0}', github.event.merge_group.head_sha) || github.event_name == 'pull_request' && (github.event.label.name == 'merge-ready' && format('Merge-ready request {0}', github.event.pull_request.head.sha) || format('Label metadata {0}', github.run_id)) || github.event_name == 'workflow_dispatch' && inputs.mode == 'pr-admission' && format('PR admission {0} {1}', inputs.pr_number, inputs.expected_head) || github.event_name == 'workflow_dispatch' && inputs.mode == 'history-sync' && format('History sync {0} {1}', inputs.pr_number, inputs.expected_head) || format('{0} {1}', github.workflow, github.ref_name) }}
 
 on:
   pull_request:
@@ -20,18 +20,19 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Explicit ordinary PR admission or full main qualification
+        description: Ordinary PR admission, full history-sync proof, or full main qualification
         required: true
         type: choice
         options:
           - pr-admission
+          - history-sync
           - main-qualification
       pr_number:
-        description: Same-repository PR number for pr-admission; empty for main
+        description: Same-repository PR number for either PR mode; empty for main
         required: false
         type: string
       expected_head:
-        description: Full reviewed PR head for pr-admission; empty for main
+        description: Full reviewed PR head for either PR mode; empty for main
         required: false
         type: string
 
@@ -40,14 +41,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'pr-admission' && format('{0}-{1}-pr-dispatch', github.workflow, github.ref) || github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}
+  group: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'pr-admission' || inputs.mode == 'history-sync') && format('{0}-{1}-pr-dispatch', github.workflow, github.ref) || github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}
   # A repeated merge-ready request means the prior admission transaction was
   # revoked. Nonrequest label events use a unique group so an ordinary label
   # can never cancel an in-flight qualification. Preserve independent
   # queue/main work. A dispatch input is not yet a validated PR number, so its
   # group uses the native branch ref. Cross-interface succession is checked by
   # Result; it does not immediately cancel legacy work in a different group.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'pr-admission') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'pr-admission' || inputs.mode == 'history-sync')) }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -160,6 +161,7 @@ jobs:
       proof_phase: ${{ steps.phase.outputs.proof_phase }}
       native_admission_generation: ${{ steps.candidate.outputs.native_admission_generation }}
       native_dispatch_generation: ${{ steps.candidate.outputs.native_dispatch_generation }}
+      native_history_dispatch_generation: ${{ steps.candidate.outputs.native_history_dispatch_generation }}
       reason: ${{ steps.candidate.outputs.reason }}
       detail: ${{ steps.candidate.outputs.detail }}
       cut_status: ${{ steps.candidate.outputs.cut_status }}
@@ -173,6 +175,12 @@ jobs:
       changed_lines: ${{ steps.candidate.outputs.changed_lines }}
       docs_only: ${{ steps.scope.outputs.docs_only }}
       history_sync_digest: ${{ steps.sync-live.outputs.digest }}
+      subject_json: ${{ steps.sync-live.outputs.subject_json }}
+      subject_identity: ${{ steps.sync-live.outputs.subject_identity }}
+      subject_sha: ${{ steps.sync-live.outputs.subject_sha }}
+      subject_tree: ${{ steps.sync-live.outputs.subject_tree }}
+      subject_base: ${{ steps.sync-live.outputs.subject_base }}
+      pr_id: ${{ steps.sync-live.outputs.pr_id }}
       history_sync_status: ${{ steps.candidate.outputs.history_sync_status }}
       history_sync_detail: ${{ steps.candidate.outputs.history_sync_detail }}
       history_sync_source: ${{ steps.candidate.outputs.history_sync_source }}
@@ -220,7 +228,7 @@ jobs:
             merge_group) sha="$GROUP_BASE_SHA" ;;
             workflow_dispatch)
               case "$DISPATCH_MODE" in
-                pr-admission)
+                pr-admission|history-sync)
                   [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] &&
                     [[ "$DISPATCH_PR" =~ ^[1-9][0-9]{0,9}$ && "$DISPATCH_HEAD" =~ ^[0-9a-f]{40}$ ]] &&
                     [[ "$EVENT_REF" == refs/heads/* && "$EVENT_REF" != refs/heads/main ]] &&
@@ -327,7 +335,7 @@ jobs:
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
             request_kind="$DISPATCH_MODE"
             case "$DISPATCH_MODE" in
-              pr-admission)
+              pr-admission|history-sync)
                 [[ "$DISPATCH_PR" =~ ^[1-9][0-9]{0,9}$ && "$DISPATCH_HEAD" =~ ^[0-9a-f]{40}$ ]] &&
                   [ "$EVENT_SHA" = "$DISPATCH_HEAD" ] && [[ "$EVENT_REF" == refs/heads/* && "$EVENT_REF" != refs/heads/main ]] ||
                   { echo "::error::explicit request identity is unavailable"; exit 1; }
@@ -339,9 +347,12 @@ jobs:
                   (.labels | type == "array" and any(.name == "merge-ready")) and
                   (.changed_files | type == "number" and . > 0 and floor == .)
                 ' <<<"$current" >/dev/null || { echo "::error::explicit dispatch does not bind the current ready same-repository PR branch/head targeting main"; exit 1; }
-                if jq -e 'any(.labels[]; .name == "history-sync")' <<<"$current" >/dev/null; then
+                if [ "$DISPATCH_MODE" = pr-admission ] && jq -e 'any(.labels[]; .name == "history-sync")' <<<"$current" >/dev/null; then
                   echo "::error::ordinary PR dispatch does not qualify history-sync; retain its authorized full legacy proof route"
                   exit 1
+                fi
+                if [ "$DISPATCH_MODE" = history-sync ]; then
+                  jq -e 'any(.labels[]; .name == "history-sync")' <<<"$current" >/dev/null || { echo "::error::full history dispatch requires its live privileged history-sync authorization"; exit 1; }
                 fi
                 pr="$DISPATCH_PR" head="$DISPATCH_HEAD" base_ref=main
                 head_ref="$(jq -r '.head.ref' <<<"$current")"
@@ -349,7 +360,7 @@ jobs:
                 c_pr="$pr"
                 files="$(gh api --paginate "repos/$REPOSITORY/pulls/$pr/files?per_page=100" | jq -s 'add')"
                 tip_docs_only=false
-                if classify_constituent_docs "$files" "$(jq -r '.changed_files' <<<"$current")"; then tip_docs_only=true; fi
+                if [ "$DISPATCH_MODE" = pr-admission ] && classify_constituent_docs "$files" "$(jq -r '.changed_files' <<<"$current")"; then tip_docs_only=true; fi
                 ;;
               main-qualification)
                 [ "$EVENT_REF" = refs/heads/main ] && [ -z "$DISPATCH_PR$DISPATCH_HEAD" ] ||
@@ -562,13 +573,14 @@ jobs:
           ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
           HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
           EVENT_NAME: ${{ github.event_name }}
+          REQUEST_KIND: ${{ steps.entry.outputs.request_kind }}
         run: |
           set -euo pipefail
           case "$DOCS_ONLY" in true|false) ;; *) echo "::error::docs-only scope is unavailable"; exit 1 ;; esac
           # Importing history is a composition transaction even if its net diff
           # is Markdown-only. Only trusted admission can select this profile.
           if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$HISTORY_SYNC_STATUS" = validated ]; then
-            [ "$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = pull_request:admitted:history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
+            { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME:${REQUEST_KIND:-}" = workflow_dispatch:history-sync ]; } && [ "$ADMISSION_STATUS:$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = admitted:history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
             DOCS_ONLY=false
           fi
           echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
@@ -581,7 +593,8 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.entry.outputs.pr }}
           EXPECTED_HEAD: ${{ steps.entry.outputs.head }}
-          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          REQUEST_KIND: ${{ steps.entry.outputs.request_kind }}
+          EXPECTED_BASE: ${{ steps.entry.outputs.request_kind == 'history-sync' && steps.trusted.outputs.sha || github.event.pull_request.base.sha }}
           EXPECTED_G: ${{ github.sha }}
           SYNC_SOURCE: ${{ steps.candidate.outputs.history_sync_source }}
           SYNC_BASE: ${{ steps.candidate.outputs.history_sync_destination_base }}
@@ -591,12 +604,15 @@ jobs:
           path=.github/actions/pr-candidate-admission/history_sync_live.py
           [ -f "$trusted/$path" ] && [ ! -L "$trusted/$path" ]
           [ "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")" ]
-          python3 "$trusted/$path" --repository "$REPOSITORY" --pr "$PR_NUMBER" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --integration "$EXPECTED_G" --source "$SYNC_SOURCE" --destination-base "$SYNC_BASE" >> "$GITHUB_OUTPUT"
+          # A full dispatch acquires native P once; the late recheck receives it frozen.
+          kind=pull_request
+          if [ "$REQUEST_KIND" = history-sync ]; then kind=history-sync; EXPECTED_G=; fi
+          python3 "$trusted/$path" --request-kind "$kind" --repository "$REPOSITORY" --pr "$PR_NUMBER" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --integration "$EXPECTED_G" --source "$SYNC_SOURCE" --destination-base "$SYNC_BASE" >> "$GITHUB_OUTPUT"
       # #8157: a source review of record must attest the exact head. Refuse at
       # request time so a missing attestation does not cost a full test run; the
       # Result job repeats the read from the same trusted bundle after the tests.
       - name: Require source review disposition at request time
-        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || steps.entry.outputs.request_kind == 'pr-admission') && steps.candidate.outputs.status == 'admitted'
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || steps.entry.outputs.request_kind == 'pr-admission' || steps.entry.outputs.request_kind == 'history-sync') && steps.candidate.outputs.status == 'admitted'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -619,7 +635,7 @@ jobs:
       # instead, naming the threads. A read failure is only a warning: the final
       # recheck remains the authority and fails closed on its own.
       - name: Refuse unresolved review threads at request time
-        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || steps.entry.outputs.request_kind == 'pr-admission') && steps.candidate.outputs.status == 'admitted'
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || steps.entry.outputs.request_kind == 'pr-admission' || steps.entry.outputs.request_kind == 'history-sync') && steps.candidate.outputs.status == 'admitted'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -679,6 +695,7 @@ jobs:
           HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
           TRUSTED_ADMISSION_GENERATION: ${{ steps.candidate.outputs.native_admission_generation }}
           TRUSTED_DISPATCH_GENERATION: ${{ steps.candidate.outputs.native_dispatch_generation }}
+          TRUSTED_HISTORY_DISPATCH_GENERATION: ${{ steps.candidate.outputs.native_history_dispatch_generation }}
           REQUEST_KIND: ${{ steps.entry.outputs.request_kind }}
           REQUEST_BASE_REF: ${{ steps.entry.outputs.base_ref }}
         run: |
@@ -690,6 +707,10 @@ jobs:
           case "$TRUSTED_DISPATCH_GENERATION" in
             ''|native-pr-dispatch-v1) ;;
             *) echo "::error::unknown trusted explicit dispatch generation"; exit 1 ;;
+          esac
+          case "${TRUSTED_HISTORY_DISPATCH_GENERATION:-}" in
+            ''|native-history-sync-dispatch-v1) ;;
+            *) echo "::error::unknown trusted full-history dispatch generation"; exit 1 ;;
           esac
           proof_phase=qualification
           case "$EVENT_NAME" in
@@ -711,6 +732,11 @@ jobs:
                   proof_phase=admission
                   ;;
                 main-qualification) ;;
+                history-sync)
+                  [ "$REQUEST_BASE_REF:$ADMISSION_STATUS:$TRUSTED_ADMISSION_GENERATION:$TRUSTED_DISPATCH_GENERATION:${TRUSTED_HISTORY_DISPATCH_GENERATION:-}" = main:admitted:native-h-admission-v1:native-pr-dispatch-v1:native-history-sync-dispatch-v1 ] &&
+                    [ "$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = history_sync_admitted:validated ] ||
+                    { echo "::error::full history dispatch requires its installed protected-base capability and validated history subject"; exit 1; }
+                  ;;
                 *) echo "::error::manual request kind is missing or unknown"; exit 1 ;;
               esac
               ;;
@@ -736,6 +762,17 @@ jobs:
       actions: read
       checks: read
     with:
+      proof-profile: ${{ needs.admission.outputs.request_kind == 'history-sync' && 'qualification' || 'legacy' }}
+      head-sha: ${{ needs.admission.outputs.request_kind == 'history-sync' && needs.admission.outputs.head || '' }}
+      base-sha: ${{ needs.admission.outputs.subject_base }}
+      subject-sha: ${{ needs.admission.outputs.subject_sha }}
+      subject-tree: ${{ needs.admission.outputs.subject_tree }}
+      subject-json: ${{ needs.admission.outputs.subject_json }}
+      subject-identity: ${{ needs.admission.outputs.subject_identity }}
+      workflow-generation: ${{ needs.admission.outputs.request_kind == 'history-sync' && github.workflow_sha || '' }}
+      constituent-pr-number: ${{ needs.admission.outputs.request_kind == 'history-sync' && needs.admission.outputs.pr || '' }}
+      constituent-pr-node-id: ${{ needs.admission.outputs.pr_id }}
+      constituent-head-sha: ${{ needs.admission.outputs.request_kind == 'history-sync' && needs.admission.outputs.head || '' }}
       runner-config: '"ubuntu-latest"'
       # The reader and actual hosted builds share the shard producer's domain.
       cargo-build-jobs: "3"
@@ -753,8 +790,8 @@ jobs:
       # 120min hard deadline: the rust-gates PR-evidence producer itself
       # allows 3600s (#3731), so the job envelope must exceed it.
       job-timeout-minutes: 120
-      run-advisory-reports: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
-      upload-success-artifacts: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
+      run-advisory-reports: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'main-qualification') || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
+      upload-success-artifacts: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'main-qualification') || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
 
   # The hosted required test phase as two nextest partitions (#10507). It starts
   # with the hosted gates job, not after it: the merge queue ejects an entry
@@ -780,6 +817,9 @@ jobs:
       checks: read
     with:
       artifact-name: ripr-rust-small-github
+      subject-sha: ${{ needs.admission.outputs.subject_sha }}
+      subject-json: ${{ needs.admission.outputs.subject_json }}
+      subject-identity: ${{ needs.admission.outputs.subject_identity }}
 
   # #12252: the extension e2e is a job of this run, so the Result reads it as a
   # `needs` result bound to this run id and request, with no cross-workflow
@@ -789,7 +829,7 @@ jobs:
   vscode-select:
     name: vscode surface
     needs: [admission]
-    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready') || needs.admission.outputs.request_kind == 'history-sync')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -799,7 +839,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.admission.outputs.subject_sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Detect extension surface change
@@ -812,6 +852,7 @@ jobs:
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          REQUEST_KIND: ${{ needs.admission.outputs.request_kind }}
         run: |
           if [ "$EVENT_NAME" = merge_group ]; then
             # Never fall back to the tip PR: its diff can omit earlier queued
@@ -820,6 +861,8 @@ jobs:
           fi
           selected=true reason=unclassified
           classify() {
+            reason=full_history_sync
+            [ "${REQUEST_KIND:-}" != history-sync ] || return 0
             reason=label
             case ",$LABELS," in *,full-ci,*|*,vscode,*) return 0 ;; esac
             reason=missing_identity
@@ -871,13 +914,15 @@ jobs:
 
   vscode-e2e:
     name: vscode extension e2e
-    needs: [vscode-select]
+    needs: [admission, vscode-select]
     if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
     uses: ./.github/workflows/vscode-e2e.yml
     with:
       # On merge_group this is G, the composition already bound by admission.
       # Preserve the existing synthetic merge checkout for PR qualification.
-      ref: ${{ github.sha }}
+      ref: ${{ needs.admission.outputs.subject_sha || github.sha }}
+      subject-json: ${{ needs.admission.outputs.subject_json }}
+      subject-identity: ${{ needs.admission.outputs.subject_identity }}
 
   docs-gate:
     name: Ripr Docs Gate
@@ -1024,7 +1069,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out trusted admission bundle for the review recheck
-        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready') || needs.admission.outputs.request_kind == 'pr-admission')
+        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready') || needs.admission.outputs.request_kind == 'pr-admission' || needs.admission.outputs.request_kind == 'history-sync')
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.admission.outputs.trusted_sha }}
@@ -1033,7 +1078,7 @@ jobs:
           persist-credentials: false
       - name: Recheck source review disposition for the admitted head
         id: source-review
-        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready') || needs.admission.outputs.request_kind == 'pr-admission')
+        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready') || needs.admission.outputs.request_kind == 'pr-admission' || needs.admission.outputs.request_kind == 'history-sync')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1062,7 +1107,7 @@ jobs:
       - name: Recheck initially admitted eligibility
         id: eligibility
         timeout-minutes: 2
-        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready') || needs.admission.outputs.request_kind == 'pr-admission')
+        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready') || needs.admission.outputs.request_kind == 'pr-admission' || needs.admission.outputs.request_kind == 'history-sync')
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -1117,21 +1162,21 @@ jobs:
               jq -e --arg repo "$REPOSITORY" --arg head "$target_head" --argjson number "$target_pr" --arg event "$EVENT_NAME" --arg kind "${REQUEST_KIND:-}" --arg branch "${EXPECTED_HEAD_REF:-}" --arg reason "${ADMISSION_REASON:-}" '
                 .number == $number and .state == "open" and .draft == false and .head.sha == $head and .head.repo.full_name == $repo and
                 .base.ref == "main" and .base.repo.full_name == $repo and
-                (($event != "pull_request" and $kind != "pr-admission") or (.head.ref == $branch and (.labels | type == "array" and any(.name == "merge-ready")))) and
+                (($event != "pull_request" and $kind != "pr-admission" and $kind != "history-sync") or (.head.ref == $branch and (.labels | type == "array" and any(.name == "merge-ready")))) and
                 ($kind != "pr-admission" or (.labels | all(.name != "history-sync"))) and
-                ($reason != "history_sync_admitted" or ($event == "pull_request" and (.labels | type == "array" and any(.name == "history-sync"))))
+                ($reason != "history_sync_admitted" or (($event == "pull_request" or ($event == "workflow_dispatch" and $kind == "history-sync")) and (.labels | type == "array" and any(.name == "history-sync"))))
               ' <<<"$pr" >/dev/null
             }
-            # Same-head succession spans both explicit PR interfaces. Manual main
-            # and label metadata have different request titles and revoke neither.
+            # Same-head succession covers every installed PR request class, excluding main/label metadata.
             read_succession() {
               local run run_head title wf number request_event spage seen_event total list got seen=0 all=""
-              local branch="${EXPECTED_HEAD_REF:-}" legacy_title="Merge-ready request $EXPECTED_HEAD" dispatch_title="PR admission $PR_NUMBER $EXPECTED_HEAD"
+              local branch="${EXPECTED_HEAD_REF:-}" legacy_title="Merge-ready request $EXPECTED_HEAD" dispatch_title="PR admission $PR_NUMBER $EXPECTED_HEAD" history_title="History sync $PR_NUMBER $EXPECTED_HEAD"
               local events=(pull_request workflow_dispatch)
               run=$(gh api "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID") || return
               if [ "$EVENT_NAME" = merge_group ]; then run_head=$GROUP_HEAD_SHA title="Merge queue $GROUP_HEAD_SHA" events=(merge_group)
               elif [ "$EVENT_NAME" = pull_request ]; then run_head=$EXPECTED_HEAD title="$legacy_title"
               elif [ "$EVENT_NAME:$REQUEST_KIND" = workflow_dispatch:pr-admission ]; then run_head=$EXPECTED_HEAD title="$dispatch_title"
+              elif [ "$EVENT_NAME:$REQUEST_KIND" = workflow_dispatch:history-sync ]; then run_head=$EXPECTED_HEAD title="$history_title"
               else return 1; fi
               [[ "$run_head" =~ ^[0-9a-f]{40}$ ]] || return 1
               jq -e --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" --arg head "$run_head" --arg branch "$branch" --arg event "$EVENT_NAME" --arg title "$title" --arg repo "$REPOSITORY" '
@@ -1154,7 +1199,7 @@ jobs:
                   [ "$got" -gt 0 ] || return 1
                 done
               done
-              jq -s -e --argjson seen "$seen" --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson wf "$wf" --argjson number "$number" --arg head "$run_head" --arg branch "$branch" --arg event "$EVENT_NAME" --arg title "$title" --arg legacy "$legacy_title" --arg dispatch "$dispatch_title" --arg repo "$REPOSITORY" '
+              jq -s -e --argjson seen "$seen" --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson wf "$wf" --argjson number "$number" --arg head "$run_head" --arg branch "$branch" --arg event "$EVENT_NAME" --arg title "$title" --arg legacy "$legacy_title" --arg dispatch "$dispatch_title" --arg history "$history_title" --arg repo "$REPOSITORY" '
                 length == $seen and all(.[]; (.id | type == "number") and (.run_number | type == "number") and (.run_attempt | type == "number") and (.workflow_id | type == "number") and (.head_sha | type == "string") and (.event | type == "string") and (.display_title | type == "string") and (.repository.full_name | type == "string")) and
                 ($event == "merge_group" or all(.[]; (.head_branch | type == "string" and length > 0) and (.path | type == "string" and length > 0))) and
                 ([.[].id] | unique | length) == length and
@@ -1162,7 +1207,7 @@ jobs:
                 ([.[] | select(.workflow_id == $wf and .head_sha == $head and .repository.full_name == $repo and .id != $id and .run_number >= $number) |
                   select(if $event == "merge_group" then .event == $event and .display_title == $title
                     else .head_branch == $branch and .path == ".github/workflows/routed-rust.yml" and
-                      ((.event == "pull_request" and .display_title == $legacy) or (.event == "workflow_dispatch" and .display_title == $dispatch)) end)] | length) == 0
+                      ((.event == "pull_request" and .display_title == $legacy) or (.event == "workflow_dispatch" and (.display_title == $dispatch or .display_title == $history))) end)] | length) == 0
               ' <<<"$all" >/dev/null
             }
             check_pr_eligibility() {
@@ -1220,17 +1265,19 @@ jobs:
           done
       - name: Require the extension e2e result for the admitted head
         id: vscode
-        if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+        if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready') || needs.admission.outputs.request_kind == 'history-sync')
         env:
           SELECT_RESULT: ${{ needs.vscode-select.result }}
           SELECTED: ${{ needs.vscode-select.outputs.selected }}
           E2E_RESULT: ${{ needs.vscode-e2e.result }}
+          REQUEST_KIND: ${{ needs.admission.outputs.request_kind }}
         run: |
           set -euo pipefail
           # #12252: both jobs belong to this run, so no other request's result can
           # be read. A selection that did not succeed, a selected e2e that did not
           # succeed, or an unselected e2e that ran all fail; only these pass.
           [ "$SELECT_RESULT" = success ] || { echo "::error::the extension surface selection concluded '$SELECT_RESULT'"; exit 1; }
+          [ "${REQUEST_KIND:-}" != history-sync ] || [ "$SELECTED:$E2E_RESULT" = true:success ] || { echo "::error::full history proof requires successful extension e2e on P"; exit 1; }
           case "$SELECTED:$E2E_RESULT" in
             true:success) echo "The extension e2e succeeded for the admitted head." ;;
             false:skipped) echo "The extension e2e was not selected for the admitted head." ;;
@@ -1245,12 +1292,15 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ needs.admission.outputs.pr }}
           EXPECTED_HEAD: ${{ needs.admission.outputs.head }}
-          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          REQUEST_KIND: ${{ needs.admission.outputs.request_kind }}
+          EXPECTED_BASE: ${{ needs.admission.outputs.subject_base || github.event.pull_request.base.sha }}
           EXPECTED_TRUSTED: ${{ needs.admission.outputs.trusted_sha }}
-          EXPECTED_G: ${{ github.sha }}
+          EXPECTED_G: ${{ needs.admission.outputs.subject_sha || github.sha }}
           EXPECTED_DIGEST: ${{ needs.admission.outputs.history_sync_digest }}
           SYNC_SOURCE: ${{ needs.admission.outputs.history_sync_source }}
           SYNC_BASE: ${{ needs.admission.outputs.history_sync_destination_base }}
+          RIPR_QUALIFICATION_SUBJECT_JSON: ${{ needs.admission.outputs.subject_json }}
+          RIPR_QUALIFICATION_SUBJECT_IDENTITY: ${{ needs.admission.outputs.subject_identity }}
         run: |
           set -euo pipefail
           trusted="$GITHUB_WORKSPACE/.admission-trusted"
@@ -1263,7 +1313,9 @@ jobs:
             [ -f "$trusted/$path" ] && [ ! -L "$trusted/$path" ]
             [ "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")" ]
           done
-          python3 "$trusted/.github/actions/pr-candidate-admission/history_sync_live.py" --repository "$REPOSITORY" --pr "$PR_NUMBER" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --integration "$EXPECTED_G" --source "$SYNC_SOURCE" --destination-base "$SYNC_BASE" --expect-digest "$EXPECTED_DIGEST"
+          kind=pull_request
+          if [ "$REQUEST_KIND" = history-sync ]; then kind=history-sync; fi
+          python3 "$trusted/.github/actions/pr-candidate-admission/history_sync_live.py" --request-kind "$kind" --repository "$REPOSITORY" --pr "$PR_NUMBER" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --integration "$EXPECTED_G" --source "$SYNC_SOURCE" --destination-base "$SYNC_BASE" --expect-digest "$EXPECTED_DIGEST"
       # The optional observer reads the resolved step name from this attempt's
       # Result job. Missing telemetry must never change the protected decision.
       - name: Hosted group receipt ${{ needs.rust-github.outputs.group_digest }}
@@ -1281,6 +1333,7 @@ jobs:
           PROOF_PHASE: ${{ needs.admission.outputs.proof_phase }}
           TRUSTED_ADMISSION_GENERATION: ${{ needs.admission.outputs.native_admission_generation }}
           TRUSTED_DISPATCH_GENERATION: ${{ needs.admission.outputs.native_dispatch_generation }}
+          TRUSTED_HISTORY_DISPATCH_GENERATION: ${{ needs.admission.outputs.native_history_dispatch_generation }}
           REQUEST_KIND: ${{ needs.admission.outputs.request_kind }}
           REQUEST_BASE_REF: ${{ needs.admission.outputs.base_ref }}
           ADMISSION_PR: ${{ needs.admission.outputs.pr }}
@@ -1323,11 +1376,11 @@ jobs:
           VSCODE_CHECK_RESULT: ${{ steps.vscode.outcome }}
         run: |
           status=pass message="selected implementation job succeeded"
-          explicit_pr=false manual_intent=false pr_request=false admission_request=false
+          explicit_pr=false explicit_history=false manual_intent=false pr_request=false admission_request=false
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
             case "$DISPATCH_MODE" in
-              pr-admission)
-                explicit_pr=true
+              pr-admission|history-sync)
+                if [ "$DISPATCH_MODE" = history-sync ]; then explicit_history=true; else explicit_pr=true; fi
                 if [[ "$DISPATCH_PR" =~ ^[1-9][0-9]{0,9}$ && "$DISPATCH_HEAD" =~ ^[0-9a-f]{40}$ ]] &&
                    [[ "$WORKFLOW_REF" == refs/heads/* && "$WORKFLOW_REF" != refs/heads/main ]] && [ "$EVENT_SHA" = "$DISPATCH_HEAD" ]; then manual_intent=true; fi
                 ;;
@@ -1336,7 +1389,7 @@ jobs:
                 ;;
             esac
           fi
-          if [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ] || [ "$explicit_pr" = true ]; then pr_request=true; fi
+          if [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ] || [ "$explicit_pr" = true ] || [ "$explicit_history" = true ]; then pr_request=true; fi
           if [ "$EVENT_NAME:$LABEL_NAME" = pull_request:merge-ready ] ||
              { [ "$explicit_pr" = true ] && [ "$REQUEST_KIND:$TRUSTED_DISPATCH_GENERATION" = pr-admission:native-pr-dispatch-v1 ]; }; then admission_request=true; fi
           if [ "$RUN_CANCELLED" = true ]; then status=fail; message="cancelled invocation cannot qualify its request"
@@ -1349,8 +1402,10 @@ jobs:
           elif [ "$ADMISSION_STATUS" != "admitted" ] && [ "$ADMISSION_STATUS" != "not_applicable" ]; then status=fail; message="candidate admission status was ${ADMISSION_STATUS:-missing}: ${ADMISSION_REASON:-unknown} — ${ADMISSION_DETAIL:-refresh the exact PR/head evidence and retry}"
           elif [ -n "$TRUSTED_ADMISSION_GENERATION" ] && [ "$TRUSTED_ADMISSION_GENERATION" != native-h-admission-v1 ]; then status=fail; message="unknown trusted native admission generation"
           elif [ -n "$TRUSTED_DISPATCH_GENERATION" ] && [ "$TRUSTED_DISPATCH_GENERATION" != native-pr-dispatch-v1 ]; then status=fail; message="unknown trusted explicit dispatch generation"
+          elif [ -n "${TRUSTED_HISTORY_DISPATCH_GENERATION:-}" ] && [ "$TRUSTED_HISTORY_DISPATCH_GENERATION" != native-history-sync-dispatch-v1 ]; then status=fail; message="unknown trusted full-history dispatch generation"
           elif [ "$PROOF_PHASE" != admission ] && [ "$PROOF_PHASE" != qualification ]; then status=fail; message="unknown or missing native proof phase"
           elif [ "$explicit_pr" = true ] && { [ "$REQUEST_KIND:$ADMISSION_STATUS:$TRUSTED_DISPATCH_GENERATION:$PROOF_PHASE" != pr-admission:admitted:native-pr-dispatch-v1:admission ] || [ "$ADMISSION_PR" != "$DISPATCH_PR" ] || [ "$ADMISSION_HEAD" != "$EVENT_SHA" ] || [ "$ADMISSION_HISTORY_SYNC" != not_requested ]; }; then status=fail; message="explicit PR Result requires a bound ordinary H and installed protected-base dispatch capability"
+          elif [ "$explicit_history" = true ] && { [ "$REQUEST_KIND:$ADMISSION_STATUS:${TRUSTED_HISTORY_DISPATCH_GENERATION:-}:$PROOF_PHASE:$REQUEST_BASE_REF:$TRUSTED_ADMISSION_GENERATION:$TRUSTED_DISPATCH_GENERATION" != history-sync:admitted:native-history-sync-dispatch-v1:qualification:main:native-h-admission-v1:native-pr-dispatch-v1 ] || [ "$ADMISSION_PR" != "$DISPATCH_PR" ] || [ "$ADMISSION_HEAD" != "$EVENT_SHA" ] || [ "$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != history_sync_admitted:validated ]; }; then status=fail; message="full history Result requires its bound H, installed capability and complete qualification"
           elif [ "$EVENT_NAME:$DISPATCH_MODE" = workflow_dispatch:main-qualification ] && [ "$REQUEST_KIND" != main-qualification ]; then status=fail; message="main qualification request kind is not established"
           elif [ "$PROOF_PHASE" = admission ] && { [ "$REQUEST_BASE_REF" != main ] || [ "$admission_request:$ADMISSION_STATUS:$TRUSTED_ADMISSION_GENERATION" != true:admitted:native-h-admission-v1 ] || [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]]; }; then status=fail; message="admission-only Result requires a main request, current ordinary H and the protected-base generation"
           elif [ "$pr_request" = true ] && [ "$ADMISSION_STATUS" != admitted ]; then status=fail; message="PR and merge-group Results require an admitted candidate"
@@ -1366,7 +1421,7 @@ jobs:
             else
               message="current H admitted; product qualification remains required on the native merge group"
             fi
-          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"
+          elif [ "$pr_request" = true ] && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"
           elif [ "$DOCS_ONLY" = "true" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; }; then
             if [ "$DOCS_GATE_RESULT" = "success" ]; then
               message="docs-only surface; heavy lanes skipped; docs-gate passed"
@@ -1382,7 +1437,7 @@ jobs:
           # job must then carry exactly that record, and no other run may carry any.
           sync_record=""
           if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ]; then
-            if [ "$PROOF_PHASE:$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != qualification:pull_request:admitted:history_sync_admitted:validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
+            if [ "$PROOF_PHASE:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != qualification:admitted:history_sync_admitted:validated ] || { [ "$EVENT_NAME" != pull_request ] && [ "$explicit_history" != true ]; } || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
               status=fail; message="history-sync requires consistent exact-head admission and full product scope"
             elif [ "$HISTORY_SYNC_LIVE_RESULT" != success ]; then
               status=fail; message="history-sync authorization or composition continuity is not established"

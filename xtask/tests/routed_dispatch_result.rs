@@ -175,6 +175,7 @@ fn run_result(
         ("PROOF_PHASE", "qualification"),
         ("TRUSTED_ADMISSION_GENERATION", ""),
         ("TRUSTED_DISPATCH_GENERATION", ""),
+        ("TRUSTED_HISTORY_DISPATCH_GENERATION", ""),
         ("DISPATCH_MODE", "main-qualification"),
         ("DISPATCH_PR", ""),
         ("DISPATCH_HEAD", ""),
@@ -362,7 +363,7 @@ esac
         && (event == "merge_group"
             || env
                 .get("REQUEST_KIND")
-                .is_some_and(|kind| kind == "pr-admission")
+                .is_some_and(|kind| matches!(kind.as_str(), "pr-admission" | "history-sync"))
             || (event == "pull_request"
                 && env
                     .get("LABEL_NAME")

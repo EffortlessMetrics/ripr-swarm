@@ -161,6 +161,8 @@ jobs:
     env:
       CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
       CARGO_TERM_COLOR: always
+      RIPR_QUALIFICATION_SUBJECT_JSON: ${{ inputs.subject-json }}
+      RIPR_QUALIFICATION_SUBJECT_IDENTITY: ${{ inputs.subject-identity }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -210,6 +212,10 @@ jobs:
               ;;
             *) echo 'Unknown source profile' >&2; exit 1 ;;
           esac
+
+      - name: Verify explicit history subject
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'history-sync' || inputs.subject-json != '' || inputs.subject-identity != ''
+        run: python3 .github/actions/pr-candidate-admission/history_sync_live.py --verify-subject
 
       # #3841: ownership and liveness of this job's per-run scratch trees come
       # from a kernel flock lease taken before any tree exists, never from a
@@ -383,10 +389,13 @@ jobs:
         # A queue head's first parent can be an unlanded constituent. Judge the
         # complete group with its protected event base; PRs use their verified
         # synthetic merge's first parent, including accepted base movement.
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.proof-profile == 'qualification'
         env:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SHA: ${{ github.sha }}
+          PROFILE: ${{ inputs.proof-profile }}
+          ADMITTED_BASE: ${{ steps.admitted.outputs.base }}
+          ADMITTED_MERGE: ${{ steps.admitted.outputs.merge }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
@@ -394,14 +403,19 @@ jobs:
         run: |
           set -euo pipefail
           checkout_sha="$(git rev-parse --verify HEAD^{commit})"
-          [[ "$EVENT_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$checkout_sha" = "$EVENT_SHA" ] || { echo "::error::user-text base: checkout does not match the event"; exit 1; }
-          case "$EVENT_NAME" in
-            merge_group)
+          expected_checkout="${ADMITTED_MERGE:-$EVENT_SHA}"
+          [[ "$expected_checkout" =~ ^[0-9a-f]{40}$ ]] && [ "$checkout_sha" = "$expected_checkout" ] || { echo "::error::user-text base: checkout does not match the admitted subject"; exit 1; }
+          case "${PROFILE:-legacy}:$EVENT_NAME" in
+            qualification:*)
+              base_sha="$ADMITTED_BASE"
+              [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$(git rev-parse HEAD^1)" = "$base_sha" ] || { echo "::error::user-text base: invalid admitted base"; exit 1; }
+              ;;
+            legacy:merge_group)
               base_sha="$GROUP_BASE_SHA"
               [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] && [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$GROUP_HEAD_SHA" = "$checkout_sha" ] && [ "$base_sha" != "$checkout_sha" ] || { echo "::error::user-text base: invalid merge-group identities"; exit 1; }
               git cat-file -e "${base_sha}^{commit}" && git merge-base --is-ancestor "$base_sha" "$checkout_sha" || { echo "::error::user-text base: group base is unavailable or not an ancestor"; exit 1; }
               ;;
-            pull_request)
+            legacy:pull_request)
               [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::user-text base: invalid PR identities"; exit 1; }
               parents="$(git rev-list --parents -n 1 "$checkout_sha")"
               read -r _commit base_sha candidate_sha extra <<< "$parents"
@@ -416,7 +430,7 @@ jobs:
 
       - name: Recover pinned base compiler arity if needed
         id: user_text_recovery
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.proof-profile == 'qualification'
         run: |
           set -euo pipefail
           base_tree="$RUNNER_TEMP/user-text-base"
@@ -451,7 +465,7 @@ jobs:
         # merged an uncovered OutputFormat::MissedTxt arm (E0004). Patch only that
         # exact blob in the base worktree so the merge-base matcher can build;
         # a no-op once main carries the #13848 fix.
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.proof-profile == 'qualification'
         run: |
           set -euo pipefail
           base_tree="$RUNNER_TEMP/user-text-base"
@@ -480,7 +494,7 @@ jobs:
         id: user_text_matcher
         # The PR's goldens are judged by the original matcher at the merge base,
         # so the PR cannot qualify a weakened version of its own gate (#11385).
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.proof-profile == 'qualification'
         env:
           HOSTED_RUSTUP: ${{ !inputs.use-scratch }}
         run: |
@@ -734,9 +748,9 @@ jobs:
       # history the checkout above fetches; `merge-tree` writes nothing to the tree.
       - name: Base still merges cleanly
         id: base_still_merges
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || inputs.proof-profile == 'qualification'
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ inputs.proof-profile == 'qualification' && 'main' || github.base_ref }}
         run: |
           if ! git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"; then
             echo "::warning title=Base fetch failed::could not re-read $BASE_REF; the conflict re-check is skipped."
@@ -818,7 +832,7 @@ jobs:
 
       - name: PR evidence
         id: pr_evidence
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.proof-profile == 'qualification'
         env:
           BASE_SHA: ${{ steps.admitted.outputs.base || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
@@ -861,6 +875,7 @@ jobs:
           # its 2s grace exits around 3,302s, before the 3,600s wrapper.
           RIPR_CHECK_TIMEOUT: "3300"
           EVENT_NAME: ${{ github.event_name }}
+          PROFILE: ${{ inputs.proof-profile }}
           ADMISSION_REASON: ${{ inputs.admission-reason }}
           ADMISSION_HEAD: ${{ inputs.admission-head }}
           SYNC_SOURCE: ${{ inputs.history-sync-source }}
@@ -873,7 +888,7 @@ jobs:
           if [ "$ADMISSION_REASON" = history_sync_admitted ]; then
             bind() { echo "::error::history-sync binding refused: $1"; exit 1; }
             s="${SYNC_SOURCE##*@}" g="$(git rev-parse HEAD)" rc=0
-            [ "$EVENT_NAME" = pull_request ] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$s" =~ ^[0-9a-f]{40}$ && "$SYNC_BASE" =~ ^[0-9a-f]{40}$ ]] && [ "$ADMISSION_HEAD" = "$HEAD_SHA" ] || bind "admitted head '$ADMISSION_HEAD' / S '$s' / B '$SYNC_BASE' do not bind this $EVENT_NAME head '$HEAD_SHA'"
+            { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME:${PROFILE:-legacy}" = workflow_dispatch:qualification ]; } && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$s" =~ ^[0-9a-f]{40}$ && "$SYNC_BASE" =~ ^[0-9a-f]{40}$ ]] && [ "$ADMISSION_HEAD" = "$HEAD_SHA" ] || bind "admitted head '$ADMISSION_HEAD' / S '$s' / B '$SYNC_BASE' do not bind this $EVENT_NAME head '$HEAD_SHA'"
             [ "$(git rev-parse --verify -q "$g^2")" = "$HEAD_SHA" ] && [ -z "$(git rev-parse -q --verify "$g^3")" ] || bind "tested commit $g is not the base tip merged with H $HEAD_SHA"
             git merge-base --is-ancestor "$SYNC_BASE" "$g^1" && git merge-base --is-ancestor "$s" "$HEAD_SHA" || bind "B $SYNC_BASE is not in the tested base tip or S $s is not in H"
             git merge-base --is-ancestor "$s" "$g^1" || rc=$?
@@ -921,12 +936,13 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_EVIDENCE: ${{ steps.pr_evidence.outputs.evidence }}
+          PROFILE: ${{ inputs.proof-profile }}
         run: |
           mkdir -p target/ripr/sweep
           cargo run --quiet -p ripr -- doctor --json > target/ripr/sweep/doctor.json
           artifacts=(--artifact schemas/ripr/doctor.schema.json=target/ripr/sweep/doctor.json)
           # Only the typed history-sync record (#12437) withholds the PR rows.
-          if { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; } && [[ "$PR_EVIDENCE" != not_applicable:* ]]; then
+          if { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ] || [ "${PROFILE:-legacy}" = qualification ]; } && [[ "$PR_EVIDENCE" != not_applicable:* ]]; then
             artifacts+=(
               --artifact schemas/ripr/pr-evidence.schema.json=target/ripr/pr/repo-exposure.json
               --artifact schemas/ripr/review-comments.schema.json=target/ripr/review/comments.json
@@ -935,10 +951,10 @@ jobs:
           cargo xtask schema-producer-sweep "${artifacts[@]}"
 
       - name: Proof route dry-run (advisory)
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.proof-profile == 'qualification'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BASE_SHA: ${{ steps.admitted.outputs.base || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
           { echo "### Proof Route (dry-run, advisory)"; echo ""; cat target/ripr/reports/proof-route.md; } >> "$GITHUB_STEP_SUMMARY" || true

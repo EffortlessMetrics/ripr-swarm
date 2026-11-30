@@ -294,13 +294,14 @@ class NativeAdmissionTests(WorkflowFixture):
         values = dict(ADMISSION_RESULT='success', PROOF_PHASE='qualification',
                       ADMISSION_STATUS='admitted', DOCS_DETECT_RESULT='success',
                       DOCS_ONLY='false', EVENT_NAME='merge_group', LABEL_NAME='',
-                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false')
+                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false', REQUEST_KIND='merge_group')
         values.update(overrides)
         atoms = {
             'needs.admission.result': 'ADMISSION_RESULT',
             'needs.admission.outputs.proof_phase': 'PROOF_PHASE',
             'needs.admission.outputs.status': 'ADMISSION_STATUS',
             'needs.admission.outputs.docs_only': 'DOCS_ONLY',
+            'needs.admission.outputs.request_kind': 'REQUEST_KIND',
             'needs.detect-docs-only.result': 'DOCS_DETECT_RESULT',
             'needs.vscode-select.result': 'SELECT_RESULT',
             'needs.vscode-select.outputs.selected': 'SELECTED',

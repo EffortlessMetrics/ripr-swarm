@@ -19,23 +19,24 @@ const EXPECTED_EVENT_DECLARATIONS: &[&str] = &[
     "  workflow_dispatch:",
     "    inputs:",
     "      mode:",
-    "        description: Explicit ordinary PR admission or full main qualification",
+    "        description: Ordinary PR admission, full history-sync proof, or full main qualification",
     "        required: true",
     "        type: choice",
     "        options:",
     "          - pr-admission",
+    "          - history-sync",
     "          - main-qualification",
     "      pr_number:",
-    "        description: Same-repository PR number for pr-admission; empty for main",
+    "        description: Same-repository PR number for either PR mode; empty for main",
     "        required: false",
     "        type: string",
     "      expected_head:",
-    "        description: Full reviewed PR head for pr-admission; empty for main",
+    "        description: Full reviewed PR head for either PR mode; empty for main",
     "        required: false",
     "        type: string",
 ];
-const EXPECTED_CONCURRENCY_GROUP: &str = "  group: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'pr-admission' && format('{0}-{1}-pr-dispatch', github.workflow, github.ref) || github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}";
-const EXPECTED_CANCEL_IN_PROGRESS: &str = "  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'pr-admission') }}";
+const EXPECTED_CONCURRENCY_GROUP: &str = "  group: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'pr-admission' || inputs.mode == 'history-sync') && format('{0}-{1}-pr-dispatch', github.workflow, github.ref) || github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}";
+const EXPECTED_CANCEL_IN_PROGRESS: &str = "  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'pr-admission' || inputs.mode == 'history-sync')) }}";
 const REQUIRED_CONTEXT: &str = "Ripr Rust Small Result";
 /// The only name expression that can post the required context: queue/manual
 /// runs and an explicit merge-ready request. Every other label event posts a
