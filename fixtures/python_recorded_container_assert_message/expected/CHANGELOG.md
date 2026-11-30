@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_recorded_container_assert_message (2)
+
+Reason:
+RIPR-SPEC-0108: retain the full human projection for the expected weakly_exposed recorded-container finding (#16569)
+
+Command:
+`cargo xtask goldens bless python_recorded_container_assert_message --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
