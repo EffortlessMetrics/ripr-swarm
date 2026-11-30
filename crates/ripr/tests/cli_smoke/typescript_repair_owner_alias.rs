@@ -29,6 +29,18 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
             "d(90, discount(100))",
             None,
         ),
+        (
+            "discount as d",
+            "const helpers = { d: Math.round };",
+            "d(90, helpers.d(100))",
+            Some("expect(d(100, helpers.d(100))).toBe(expected)"),
+        ),
+        (
+            "discount as d",
+            "const helpers = { round: Math.round };",
+            "d(90, helpers.round(100))",
+            Some("expect(d(100, helpers.round(100))).toBe(expected)"),
+        ),
         ("discount as d", "", "d(90, d(100))", None),
         (
             "discount",
@@ -43,54 +55,100 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
                 "import {{ it, expect }} from 'vitest';\nimport {{ {import} }} from '../src/price';\n{helper}\nit('checks price', () => {{\n  expect({expression}).toBe(90);\n}});\n"
             ),
         )?;
-        let check = |format| {
-            run_command(
-                env!("CARGO_BIN_EXE_ripr"),
-                Some(root),
-                &[
-                    "check",
-                    "--root",
-                    ".",
-                    "--diff",
-                    "diff.patch",
-                    "--format",
-                    format,
-                ],
-            )
-        };
-        let json = check("json")?;
-        assert!(
-            json.status.success(),
-            "{}",
-            String::from_utf8_lossy(&json.stderr)
-        );
-        let report: Value = serde_json::from_slice(&json.stdout)?;
-        let findings = report["findings"].as_array().ok_or("missing findings")?;
-        assert_eq!(findings.len(), 1);
-        let finding = &findings[0];
-        assert_eq!(finding["classification"], "weakly_exposed", "{expression}");
+        assert_repair(root, expression, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn typeof_repair_uses_the_import_alias_and_ignores_property_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixtures = workspace_root().join("fixtures");
+    let fixture = fixtures.join("typescript_typeof_kind_gap");
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    fs::create_dir(root.join("src"))?;
+    fs::create_dir(root.join("tests"))?;
+    fs::copy(
+        fixtures.join("typescript_vitest_wrapped_owner_call_boundary/input/package.json"),
+        root.join("package.json"),
+    )?;
+    for (from, to) in [
+        ("input/src/utils.ts", "src/utils.ts"),
+        ("input/ripr.toml", "ripr.toml"),
+        ("diff.patch", "diff.patch"),
+    ] {
+        fs::copy(fixture.join(from), root.join(to))?;
+    }
+    for expression in ["d(42)", "d(helpers.d(42))", "d(helpers.round(42))"] {
+        fs::write(
+            root.join("tests/utils.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ resolveValue as d }} from '../src/utils';\nconst resolveValue = (n: number) => n;\nconst helpers = {{ d: Math.round, round: Math.round }};\nit('checks', () => {{\n  expect({expression}).toBe(42);\n}});\n"
+            ),
+        )?;
+        assert_repair(
+            root,
+            expression,
+            Some("expect(d(/* an object value, e.g. {} */)).toBe(expected)"),
+        )?;
+    }
+    Ok(())
+}
+
+fn assert_repair(
+    root: &std::path::Path,
+    expression: &str,
+    expected: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let check = |format| {
+        run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(root),
+            &[
+                "check",
+                "--root",
+                ".",
+                "--diff",
+                "diff.patch",
+                "--format",
+                format,
+            ],
+        )
+    };
+    let json = check("json")?;
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let report: Value = serde_json::from_slice(&json.stdout)?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert_eq!(findings.len(), 1);
+    let finding = &findings[0];
+    assert_eq!(finding["classification"], "weakly_exposed", "{expression}");
+    assert_eq!(
+        finding["preview_actionability"]["repair_packet_ready"],
+        expected.is_some(),
+        "{expression}"
+    );
+    let human = check("human-full")?;
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let human = String::from_utf8(human.stdout)?;
+    assert!(!human.contains("expect(resolveValue(/*"), "{human}");
+    if let Some(shape) = expected {
         assert_eq!(
-            finding["preview_actionability"]["repair_packet_ready"],
-            expected.is_some(),
-            "{expression}"
+            finding["typescript_repair_packet"]["assertion_shape"],
+            shape
         );
-        let human = check("human-full")?;
-        assert!(
-            human.status.success(),
-            "{}",
-            String::from_utf8_lossy(&human.stderr)
-        );
-        let human = String::from_utf8(human.stdout)?;
-        if let Some(shape) = expected {
-            assert_eq!(
-                finding["typescript_repair_packet"]["assertion_shape"],
-                shape
-            );
-            assert!(human.contains(shape), "{human}");
-        } else {
-            assert!(finding["typescript_repair_packet"].is_null(), "{finding}");
-            assert!(!human.contains(".toBe(expected)"), "{human}");
-        }
+        assert!(human.contains(shape), "{human}");
+    } else {
+        assert!(finding["typescript_repair_packet"].is_null(), "{finding}");
+        assert!(!human.contains(".toBe(expected)"), "{human}");
     }
     Ok(())
 }

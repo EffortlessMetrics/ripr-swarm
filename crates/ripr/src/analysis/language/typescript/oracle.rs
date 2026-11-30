@@ -4277,20 +4277,14 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 &test.file,
                 test.evidence_line(assertion),
             );
-            if assertion
+            if let Some(line) = assertion
                 .observed_expression
                 .as_deref()
-                .is_some_and(|observed| {
-                    repair_owner_identity_is_ambiguous(
-                        observed,
-                        test,
-                        owner,
-                        alias_map,
-                        workspace_root,
-                    )
+                .and_then(|observed| {
+                    repair_callable_evidence(observed, test, owner, alias_map, workspace_root)
                 })
             {
-                lines.push("typescript_repair_owner_identity: unresolved".to_string());
+                lines.push(line);
             }
             lines
         }
@@ -4298,41 +4292,81 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
     }
 }
 
-/// Projection uses the exported name. An alias-only import gives that spelling
-/// no authority in the test, even if the selected assertion calls it directly.
-fn repair_owner_identity_is_ambiguous(
+/// Once a named rename is in scope, only a verified local callable may be
+/// substituted into an assertion. Keep the production owner on the finding.
+fn repair_callable_evidence(
     observed: &str,
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
-) -> bool {
-    let binds_owner = |import: &TypeScriptImport| {
-        !import.namespace
-            && import.imported.as_deref() == Some(owner.name.as_str())
-            && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-    };
-    let mut aliases = test
+) -> Option<String> {
+    use oxc_ast_visit::Visit;
+    #[derive(Default)]
+    struct References(std::collections::BTreeMap<String, usize>);
+    impl<'a> Visit<'a> for References {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            *self.0.entry(id.name.to_string()).or_default() += 1;
+        }
+    }
+    let imports: Vec<_> = test
         .imports_in_file
         .iter()
-        .filter(|import| import.local != owner.name && binds_owner(import))
-        .peekable();
-    if aliases.peek().is_none() {
-        return false;
+        .filter(|import| {
+            !import.namespace
+                && import.imported.as_deref() == Some(owner.name.as_str())
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        })
+        .collect();
+    if !imports.iter().any(|import| import.local != owner.name) {
+        return None;
     }
-    let code = ts_mask_literals_and_comments(observed);
-    let mentions: usize = aliases
-        .map(|import| identifier_occurrences(&code, &import.local))
-        .sum();
-    mentions > 1
-        || (identifier_occurrences(&code, &owner.name) > 0
-            && (mentions > 0
-                || !test
-                    .imports_in_file
-                    .iter()
-                    .any(|import| import.local == owner.name && binds_owner(import))
-                || enclosing_scope_shadows(test, &owner.name)
-                || local_identifier_declared_in_test_body(&test.body_text, &owner.name)))
+    let selected = parse_on_worker(&test.file, observed, |file, text, allocator| {
+        let expr = Parser::new(allocator, text, source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        let Expression::CallExpression(call) = &expr else {
+            return None;
+        };
+        let Expression::Identifier(callee) = &call.callee else {
+            return None;
+        };
+        let mut refs = References::default();
+        refs.visit_expression(&expr);
+        Some((callee.name.to_string(), refs.0))
+    })
+    .ok()
+    .flatten();
+
+    let bound = selected.and_then(|(callee, refs)| {
+        let defaults = default_import_owner_locals(test, owner, alias_map, workspace_root);
+        let owner_reads: usize = refs
+            .iter()
+            .filter(|(name, _)| {
+                **name == owner.name
+                    || imports.iter().any(|import| import.local == **name)
+                    || defaults.contains(&name.as_str())
+            })
+            .map(|(_, count)| *count)
+            .sum();
+        if owner_reads != 1 {
+            return None;
+        }
+        let verified = if callee == owner.name {
+            imports.iter().any(|import| import.local == callee)
+                && !enclosing_scope_shadows(test, &callee)
+                && !local_identifier_declared_in_test_body(&test.body_text, &callee)
+        } else {
+            defaults.contains(&callee.as_str())
+                || import_alias_owner_locals(test, owner, alias_map, workspace_root)
+                    .contains(&callee.as_str())
+        };
+        verified.then_some(callee)
+    });
+    Some(match bound {
+        Some(local) => format!("typescript_repair_callable: {local}"),
+        None => "typescript_repair_owner_identity: unresolved".to_string(),
+    })
 }
 
 /// Pick the highest-rank assertion from a test body. Used to summarise a

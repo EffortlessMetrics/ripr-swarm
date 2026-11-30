@@ -1505,6 +1505,8 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .and_then(|sym| sym.0.rsplit("::").next())
         .or_else(|| evidence_value(finding, "owner: "))
         .map(ToString::to_string);
+    let callable =
+        evidence_value(finding, "typescript_repair_callable: ").or(owner_name.as_deref());
     let route_kind = typescript_route_kind_for(&finding.probe.family);
     // Target shape + static reachability of the observed call input against
     // the named discriminator boundary (#4105): a packet must not present a
@@ -1518,7 +1520,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
             &finding.probe.family,
             observed,
             missing_discriminator.as_deref(),
-            owner_name.as_deref(),
+            callable,
             boundary_input.as_ref(),
             boundary_parameters.as_ref(),
         )
@@ -1537,7 +1539,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // instead of the generic `toThrow(expected)` placeholder.
     let bare_variant_shape = bare_variant.as_ref().and_then(|variant| {
         evidence_value(finding, "typescript_oracle_observed: ").and_then(|observed| {
-            match observed_owner_value(observed, owner_name.as_deref()) {
+            match observed_owner_value(observed, callable) {
                 ObservedOwnerValue::Text(observed) => {
                     Some(format!("expect({observed}).toThrow({variant})"))
                 }
