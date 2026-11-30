@@ -2692,7 +2692,12 @@ mod route_budget_tests {
     // Substitute only elapsed time. The real CLI calculation and budget wrapper
     // must install the token; the observer never cancels it or makes a route.
     pub(super) fn elapsed(actual: Duration) -> Duration {
-        PROBE.with(|probe| probe.borrow().as_ref().map_or(actual, |probe| probe.elapsed))
+        PROBE.with(|probe| {
+            probe
+                .borrow()
+                .as_ref()
+                .map_or(actual, |probe| probe.elapsed)
+        })
     }
 
     pub(super) fn observe_lookup_entry() {
@@ -2795,16 +2800,20 @@ mod route_budget_tests {
                 with_elapsed(elapsed, || with_token(&caller, || crate::cli::run(argv)));
             result.map_err(|error| format!("{label}: check refused fixture: {error}"))?;
             assert_eq!(entries, vec![expected], "{label}: actual CLI route entry");
-            assert_eq!(caller.abort_kind(), None, "{label}: caller must remain usable");
+            assert_eq!(
+                caller.abort_kind(),
+                None,
+                "{label}: caller must remain usable"
+            );
             assert!(caller.checkpoint().is_ok(), "{label}: caller checkpoint");
             let bytes = std::fs::read(&artifact).map_err(|error| error.to_string())?;
             let report: serde_json::Value =
                 serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
             let findings = report["findings"].as_array().ok_or("missing findings")?;
             assert!(
-                findings.iter().any(|finding| {
-                    finding["probe"]["location"]["line"].as_u64() == Some(10)
-                }),
+                findings
+                    .iter()
+                    .any(|finding| { finding["probe"]["location"]["line"].as_u64() == Some(10) }),
                 "{label}: changed arm must still be reported"
             );
         }
