@@ -298,6 +298,54 @@ fn release_authorization_record_exact_record_is_authorized_for_every_boundary() 
     Ok(())
 }
 
+#[test]
+fn release_authorization_record_optional_cohort_keeps_exact_evidence_binding() -> Result<(), String>
+{
+    for kind in [
+        Kind::StableGithub,
+        Kind::StableCrates,
+        Kind::VsMarketplace,
+        Kind::OpenVsx,
+    ] {
+        let mut case = case(kind)?;
+        let mut no_cohort = draft(kind);
+        no_cohort["evidence"]["cohort"] = Json::Null;
+        case.repost(record_body(&no_cohort)?)?;
+        case.bindings = bindings_for(&no_cohort)?;
+        case.verdict(
+            "stable without a cohort",
+            Disposition::Authorized,
+            "supersession",
+        )?;
+
+        let mut supplied = no_cohort.clone();
+        supplied["evidence"]["cohort"] = json!(sha('f'));
+        case.bindings = bindings_for(&supplied)?;
+        case.verdict(
+            "missing expected cohort",
+            Disposition::Mismatched,
+            "bindings",
+        )?;
+        case.repost(record_body(&supplied)?)?;
+        case.verdict(
+            "exact supplied cohort",
+            Disposition::Authorized,
+            "supersession",
+        )?;
+
+        supplied["evidence"]["cohort"] = json!(sha('a'));
+        case.bindings = bindings_for(&supplied)?;
+        case.verdict("changed cohort digest", Disposition::Mismatched, "bindings")?;
+        case.bindings = bindings_for(&no_cohort)?;
+        case.verdict(
+            "unexpected supplied cohort",
+            Disposition::Mismatched,
+            "bindings",
+        )?;
+    }
+    Ok(())
+}
+
 // 1, 2: prose, an unmarked block, two marked blocks, noncanonical bytes.
 #[test]
 fn release_authorization_record_only_one_marked_canonical_block_is_a_packet() -> Result<(), String>

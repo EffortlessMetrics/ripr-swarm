@@ -90,9 +90,18 @@ less than its boundary; anything outside it is refused.
 | --- | --- | --- | --- | --- |
 | `reserved_probe` | `probe` | none | tag `v0.0.0-ripr-trigger-probe.<nonce>` | none; window at most 24 hours |
 | `public_rc` | `github` | `git_tag`, `github_prerelease` | tag `v<X.Y.Z-rc.N>` | ship packet, readiness, qualification, cited policy ruling |
-| `stable_core` | `github` | `git_tag`, `github_release` | tag `v<X.Y.Z>` | the above plus public-RC verification, cohort, stable decision |
+| `stable_core` | `github` | `git_tag`, `github_release` | tag `v<X.Y.Z>` | ship packet, readiness, qualification, public-RC verification, stable decision |
 | `stable_core` | `crates_io` | `crates_io` | continuation | same as stable GitHub |
 | `stable_channel_continuation` | `vs_marketplace` or `open_vsx` | that one channel | continuation | stable evidence plus predecessor receipt |
+
+For both stable profiles, the repair cohort is optional under
+[ripr#1637](https://github.com/EffortlessMetrics/ripr/issues/1637).
+Keep `evidence.cohort` explicitly `null` when no study is supplied. When a study
+is supplied, its digest is part of the authorization identity and must match
+the verifier's exact input bindings; the stable decision dispositions any
+material findings. Absence, fewer than five attempts, or zero improvements
+does not require a placeholder digest. Probe and RC profiles still forbid
+cohort evidence, and all other required evidence remains required.
 
 Consequences of the matrix:
 
