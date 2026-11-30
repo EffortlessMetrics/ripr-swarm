@@ -337,6 +337,7 @@ mod tests {
             id: "probe:src_lib_rs:9:predicate".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:src_lib_rs:9:predicate".to_string()),
                 location: SourceLocation::new("src/lib.rs", 9, 1),
                 owner: Some(SymbolId("crate::sample".to_string())),
@@ -376,6 +377,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -457,6 +459,17 @@ mod tests {
         let mut stopped = positive.clone();
         stopped.stop_reasons = vec![crate::domain::StopReason::NoChangedRustLine];
         assert!(!stopped.boundary_input_observed_with_weak_oracle());
+
+        // The unsafe-contract note carried from a replaced boundary (#16302)
+        // does not say the call may not run, so it keeps the flag; beside a
+        // reach stop the flag still drops.
+        let mut obligation = positive.clone();
+        obligation.stop_reasons = vec![crate::domain::StopReason::UnsafeObligation];
+        assert!(obligation.boundary_input_observed_with_weak_oracle());
+        obligation
+            .stop_reasons
+            .push(crate::domain::StopReason::NoChangedRustLine);
+        assert!(!obligation.boundary_input_observed_with_weak_oracle());
 
         let mut no_step = positive;
         no_step.recommended_next_step = None;

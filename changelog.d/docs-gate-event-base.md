@@ -1,2 +1,2 @@
 <!-- section: Internal / CI -->
-- Bind the docs gate precommit scope to its event base so unrelated Rust changes on a moving main do not trigger redundant builds (#14240).
+- Bind docs qualification to a frozen protected-main and native-event identity, retain the paths from every unlanded queue entry, and use that same inventory for precommit, coverage, Clippy and the selected Markdown and capability checks. Preserve removal, rename and edit/revert obligations without rewriting `origin/main` or dropping the full precommit table (#14488).

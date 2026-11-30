@@ -44,6 +44,21 @@ The default contract is:
   write the error and accepted list to stderr, leave stdout empty, and create
   no files. A missing provider retains the missing-value refusal. Valid
   `github` and `gitlab` parsing, preview, and generated file contents remain unchanged.
+- `ripr init` refuses (exit 2, no files written) when `--ci`, `--agents` or
+  `--root` is followed by another flag instead of a value, and when `--ci` is
+  repeated: one run generates one CI provider (#15259). A directory at
+  `ripr.toml` or the CI workflow path is refused without a `--force` hint,
+  because `--force` cannot replace a directory. Under `--json` these usage
+  refusals write the typed `cli_refusal` document.
+- `ripr init --ci github|gitlab` refuses a `--root` below its Git work-tree top
+  level (#15389): GitHub and GitLab read CI files only from the repository root,
+  and the generated commands analyze the checkout root. The refusal exits 2, applies
+  to `--dry-run` too, writes nothing (no `ripr.toml`, no CI file, neither in the
+  subdirectory nor at the top level), and names
+  `ripr init --ci <provider> --root <toplevel>` as the next step, or dropping
+  `--ci` to write only `ripr.toml`. A root outside Git, or one whose Git probe
+  fails, keeps the previous behaviour; without `--ci`, subdirectory roots are
+  unchanged.
 - With a lossless root, successful `ripr init --ci github` names the generated
   workflow and tells the adopter to review and commit it, then open or update
   a pull request and read the advisory job summary. Successful `ripr init --ci gitlab`
@@ -77,7 +92,15 @@ The default contract is:
   directory leaves behind. A bare filesystem or drive root keeps its spelling.
 - A missing `ripr.toml` and a freshly generated `ripr.toml` should produce
   equivalent default policy behavior, except for filesystem artifacts
-  intentionally created by `init` or other commands.
+  intentionally created by `init` or other commands. One deliberate exception
+  is in `[languages] enabled`. When it writes that list, `init` also enables
+  TypeScript for analyzable source directly inside an immediate child
+  directory, such as `web/pricing.ts`. That layout is not a no-config marker
+  (#13788). The rule skips hidden, excluded and `docs` directories, `.d.ts` and
+  generated names, deeper nesting, and `test`/`tests` beside a `Cargo.toml`
+  (compared with the host path case rule). It lives only in the reviewable file
+  `init` writes, so `doctor` does not ask the user to enable a language that
+  `init` could have enabled. No-config detection is unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
@@ -87,6 +110,10 @@ The default contract is:
   producer-owned `verify=` record enforces complete outcome, equal full
   findings/exposed counts and source/scope currentness. A missing, refused or
   cut-off record cannot establish completion. JSON drilldown is not required.
+  The DETAIL step (`ripr explain`, then `ripr context`) is skipped only when a
+  gap row's `missing=` is one complete code value; it is followed when
+  `missing=` is `-`, prose, clipped (`…`) or carries the renderer's
+  `(+N more)` count of further distinct missing discriminator values.
   A language counts
   only when it is both detected and enabled in the effective
   `[languages].enabled` (the config this run writes, else the one it keeps,
@@ -97,9 +124,12 @@ The default contract is:
   user-authored front matter and content outside the markers stay untouched.
 - `ripr init --mcp` suggests `--agents cursor --mcp` for Cursor only when the
   run does not already plan `.cursor/mcp.json`.
-- `ripr init --agents` repeats the "register the MCP server" follow-up only
-  when the same run does not actually write the MCP config (an existing `ripr`
-  entry left unchanged does not count).
+- When `ripr init --agents` writes agent instructions, it prints optional MCP
+  setup commands only if the run does not plan `.mcp.json`. When the run plans
+  `.mcp.json`, it prints the project-specific client hints, including when an
+  existing `ripr` entry is left unchanged. The Claude Code and Cursor setup
+  commands retain `--root` when needed and show a PowerShell form when a
+  supported translation is needed.
 - Explicit CLI flags and LSP initialization options override repo config.
 - Repo config overrides built-in defaults.
 - Config discovery stops at a `.git` directory entry, including a dangling or
@@ -123,6 +153,11 @@ The default contract is:
   with conservative severities.
 
 ### CLI value diagnostics and option help
+
+The overview help gives `ripr init --agents all` as the agent setup command.
+`ripr init --help` and `ripr help init` describe the targets and instruction
+files. These routes provide usable setup instructions in projects without
+a copy of RIPR's source documentation.
 
 `ripr diff --format` accepts `human`, `text`, `md`, `markdown`, and `json`.
 The first four retain human output; `json` retains JSON output. Unknown values
@@ -150,6 +185,16 @@ remain accepted by the parser. The rendered `doctor` option line names
 `--profile NAME`, `analysis` as the default, and `source-build` as the
 alternative. Both profiles remain accepted. Help exits 0 with empty stderr;
 invalid or missing option values remain usage errors with exit 2.
+
+Misplacing `pilot` under `ripr agent` still refuses with exit 2. Only the exact
+`pilot` token adds guidance to the usual unknown-subcommand diagnostic:
+`pilot` is a top-level command; try `ripr pilot --root <dir>`. The accepted
+agent subcommand list stays the same and the hint does not dispatch the pilot.
+Plain output keeps stdout empty and writes the `ripr: `-prefixed diagnostic to
+stderr. With `--json`, the exit and stderr stay the same, and stdout carries
+the existing typed refusal (`unknown_value`, token `pilot`, the same message, and
+`next: null`). Other unknown agent subcommands keep their existing diagnostics
+(#16373).
 
 ## Surface Defaults
 
@@ -236,6 +281,19 @@ nearest Cargo package or JavaScript/Python workspace declaration, then a
 verified Git work-tree root. `ripr cache` shares this resolver. Explicit
 `--root` remains authoritative.
 
+`ripr pilot` preserves an explicit narrow root too (#16556). When its current
+Rust change has limited or unavailable package attribution, the shared scope
+producer's typed limitation makes the ranking incomplete across terminal,
+Markdown and JSON output. Any count remains a lower bound, and no snapshot
+comparison is offered as the missing-scope remedy. A verified, lossless Cargo
+ancestor may be offered as a quoted recovery command with its output directory
+bound to that root. Agent Status reconstructs this command from the structured
+root fact only while it remains a strict Cargo ancestor within the selected
+root's current Git work tree; saved command text is not command authority.
+Without a verified ancestor, it preserves the incomplete warning and offers
+no next command. A correct-root gap or genuinely clean result keeps its
+existing behavior.
+
 Structural-marker hardening (#8126) narrows the former field-presence rule:
 `package.json` marks a workspace only when its top-level `workspaces` value is
 an array or object, including Yarn object forms. String, number, Boolean, and
@@ -312,10 +370,10 @@ survives cached facts and classifications. When the change has no ranked seam, p
 gap is not on a line you changed, says why no seam on the change ranks
 (pilot withholds its seams as static limitations, they are already gripped,
 intentional or suppressed, the pilot limit left spots unchecked, the change is
-in a file pilot's repo-wide ranking leaves out by design (a Cargo build script,
-repository automation under `xtask/`, or a crate source declared outside
-`src`, which only diff analysis covers, also named after a reason drawn from
-the change's analyzed seams; #6944), or no seam
+in a file pilot's repo-wide ranking leaves out by design (a Cargo build script
+or repository automation under `xtask/`, which only diff analysis covers, also
+named after a reason drawn from the change's analyzed seams; #6944; a crate
+source declared outside `src` is ranked like `src/`, #16045), or no seam
 pilot analyzed is on a changed line), and names `ripr check` for the change
 itself, with `--worktree` when the change is uncommitted, since plain `ripr
 check` reads committed history only. When the repo-exposure seam limit cuts
@@ -788,7 +846,9 @@ A suggested assertion that carries `/* ... */` placeholders for values only the
 developer knows (for example `assert_eq!(total(/* boundary input where a >= b
 */), /* expected */)`) is printed in human handoff output as
 `assertion shape: ...`, followed by a note to replace each `/* ... */` comment
-with a real value from the developer's test before using it. Any other
+with a real value from the developer's test before using it, where the
+expected value is what the changed code produces now; an input the change
+left alone keeps its value (#15361). Any other
 assertion text keeps its existing label and gets no note. The same fill-in note
 follows other human handoff lines that print the placeholder string under a
 different field name (`Focused proof intent`, Markdown `Assertion shape`,
@@ -906,10 +966,13 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/cli/mod.rs::tests::run_dispatches_check_parse_errors`
 - `crates/ripr/src/cli/mod.rs::tests::run_treats_a_repeated_global_verbose_as_one_enable`
 - `crates/ripr/src/cli/execute.rs::tests::execute_dispatches_subcommand_args_without_reparsing_argv`
+- `crates/ripr/tests/cli_smoke/cli_value_contracts.rs::misplaced_agent_pilot_preserves_usage_refusal_and_suggests_top_level`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::detected_but_not_enabled_languages_are_not_promised`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::force_refreshes_generated_cursor_frontmatter_but_not_user_frontmatter`
 - `crates/ripr/src/cli/commands/init_agents.rs::tests::python_block_names_pytest_and_does_not_promise_guided_repair`
 - `crates/ripr/tests/cli_smoke.rs::init_agents_writes_language_appropriate_instructions`
+- `crates/ripr/tests/cli_smoke/init_ci_guidance.rs::init_ci_refuses_a_root_below_the_git_toplevel_and_writes_nothing`
+- `crates/ripr/tests/cli_smoke/init_ci_guidance.rs::init_ci_keeps_the_toplevel_root_and_subdir_without_ci`
 
 - `crates/ripr/tests/pilot_missing_changed_files.rs::pilot_discloses_sparse_missing_changed_file_and_recovers_same_head`
 - `crates/ripr/tests/pilot_missing_changed_files.rs::pilot_discloses_mixed_missing_changed_file_even_with_changed_recommendation`
@@ -1004,6 +1067,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/tests/cli_smoke/pilot_timeout_retry.rs::timeout_json_retry_replays_as_json_from_a_foreign_directory`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_default_extension_wall_clock_stays_within_total_budget`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_extension_notice_fires_at_first_phase_boundary`
+- `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_extension_notice_fires_when_one_wait_crosses_both_boundaries`
 - `crates/ripr/tests/cli_smoke/pilot_wall_budget.rs::many_function_pilot_hard_timeout_exits_within_cancel_grace`
 - `crates/ripr/src/output/pilot/tests.rs::timeout_summary_md_explains_partial_status_and_retry_command`
 - `crates/ripr/tests/cli_smoke.rs::pilot_accepts_python_project_without_ripr_config`

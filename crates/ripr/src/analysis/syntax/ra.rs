@@ -8,12 +8,17 @@ use ra_ap_syntax::{
 mod closure_callbacks;
 #[cfg(test)]
 mod module_scope_walk_tests;
+mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
 pub(crate) use closure_callbacks::{
-    InvokedCallbackParam, closure_argument_positions, invoked_callback_params, macro_call_columns,
-    passes_call_making_closure, unconditionally_invoked_param_positions,
+    ForwardedCallbackParam, InvokedCallbackParam, call_making_closure_positions,
+    closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
+    invoked_callback_params, invoked_callback_params_many, macro_call_columns,
+    param_never_mentioned, passes_call_making_closure, passes_call_making_closure_many,
+    unconditionally_invoked_param_positions,
 };
+pub(crate) use owner_scopes::{EnclosingScopeKind, enclosing_scopes};
 use probe_shapes::extract_parser_probe_shapes;
 #[cfg(test)]
 mod probe_shape_walk_tests;
@@ -40,13 +45,14 @@ use super::{
     NameScope, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange, UseBinding,
     name_scope::path_segments, name_scope_for_items, parse_clean_source_file, rust_nesting_refusal,
 };
+use crate::analysis::facts::probe_shape_position;
 use crate::analysis::rust_index::{
     FunctionFact, LazyDecls, OracleFact, ProbeShapeFact, ProbeShapeKind, SharedFactSlice,
     SourceText, TestFact, classify_assertion_with, err_return_guard_oracles, extract_call_facts,
     extract_identifier_tokens, extract_line_scanned_oracles, extract_literal_facts,
     extract_return_facts, guarded_result_match_scan_with_shadow_authority,
     is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,
-    unwrap_err_bound_variables,
+    unwrap_err_bound_variables, without_unfilled_expected, without_unfilled_expected_parts,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -333,6 +339,27 @@ pub(crate) fn parser_oracles_for_function(
         function_start_line,
         function_text,
         || parser_oracles_for_function_uncached(function_text, function_start_line),
+    )
+}
+
+/// [`parser_oracles_for_function`] for many `(function_text, start_line)`
+/// queries under the same memo key, the scope's misses computed on the rayon
+/// pool (#12947).
+pub(crate) fn parser_oracles_for_functions_many(
+    functions: &[(&str, usize)],
+) -> Vec<Option<Vec<OracleFact>>> {
+    let queries = functions
+        .iter()
+        .map(|(source, start_line)| super::run_memo::MemoQuery {
+            discriminator: *start_line,
+            extra: "",
+            source,
+        })
+        .collect::<Vec<_>>();
+    super::run_memo::memoize_many_with(
+        super::run_memo::Product::FunctionOracles,
+        &queries,
+        |query| parser_oracles_for_function_uncached(query.source, query.discriminator),
     )
 }
 
@@ -993,6 +1020,7 @@ fn summarize_file_with_collectors(
             && a.kind == b.kind
             && a.text == b.text
     });
+    retain_probe_shapes_outside_test_bodies(&mut file_probe_shapes, &functions);
 
     let mut item_scopes = collect_scopes(&source, &line_index);
     let keep: std::collections::BTreeSet<&str> = functions
@@ -1024,6 +1052,10 @@ fn summarize_file_with_collectors(
         macro_candidates: Some(Box::new(super::owner_pin::macro_binding_candidates(
             &source,
         ))),
+        external_docs: Some(super::external_docs::parsed_source_includes_external_docs(
+            text, &source,
+        )),
+        constant_syntax: Some(super::constant_items::constant_syntax(text, &source)),
     })
 }
 
@@ -1302,6 +1334,20 @@ pub(crate) fn shadow_facts_for_body_text(body: &str) -> (Vec<String>, Vec<LetBin
     collect_body_shadow_facts(&function, &|offset| line_index.line(offset), 1)
 }
 
+/// The `#[path]` target shapes of `source`'s top-level out-of-line
+/// `mod name;` declarations, through the producer the index uses. `None`
+/// when the source is not parser-valid.
+pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>> {
+    let parse = parse_clean_source_file(source)?;
+    let line_index = LineIndex::new(source);
+    Some(
+        module_declaration_facts(&parse.tree(), &line_index)
+            .into_iter()
+            .map(|declaration| declaration.path_target)
+            .collect(),
+    )
+}
+
 /// Classifies the `#[path]` attributes of one declaration into the bounded
 /// target shape. Exactly one plain string-literal attribute resolves; absence
 /// falls back to default name resolution; anything else (multiple `path`
@@ -1528,7 +1574,7 @@ fn disambiguate_duplicate_symbol_ids(functions: &mut [FunctionFact]) {
 
 /// Whether a function carries a test-framework attribute (`#[test]`,
 /// `#[tokio::test]`, `#[async_std::test]`, `#[actix_rt::test]`,
-/// `#[actix_web::test]`, `#[rstest]`). Parser-backed, so
+/// `#[actix_web::test]`, `#[test_log::test]`, `#[rstest]`). Parser-backed, so
 /// commented-out or string-embedded lookalikes never count.
 pub(crate) fn has_test_attribute(function: &ast::Fn) -> bool {
     function.attrs().any(|attr| {
@@ -1540,7 +1586,8 @@ pub(crate) fn has_test_attribute(function: &ast::Fn) -> bool {
                 || names_exact_harness_path(&path, "tokio::test")
                 || names_exact_harness_path(&path, "async_std::test")
                 || names_exact_harness_path(&path, "actix_rt::test")
-                || names_exact_harness_path(&path, "actix_web::test"))
+                || names_exact_harness_path(&path, "actix_web::test")
+                || names_exact_harness_path(&path, "test_log::test"))
         {
             return true;
         }
@@ -1879,7 +1926,14 @@ fn binds_local_pattern(block: &ast::BlockExpr, name: &str) -> bool {
     scope
         .descendants()
         .filter_map(ast::IdentPat::cast)
-        .any(|pattern| pattern.name().is_some_and(|bound| bound.text() == name))
+        .any(|pattern| {
+            // `name` is a plain path segment; a raw-spelled binding
+            // (`r#name`) is the same name.
+            pattern.name().is_some_and(|bound| {
+                let bound = bound.text();
+                bound.strip_prefix("r#").unwrap_or(bound) == name
+            })
+        })
 }
 
 /// The item scopes around `node`, innermost first: enclosing statement lists
@@ -2140,6 +2194,61 @@ fn push_probe_shape(
     push_probe_shape_with_text(shapes, line_index, kind, start, end, text, None);
 }
 
+/// Drop probe shapes that sit strictly inside a plain `#[test]` function body
+/// and inside no other function (#13703). Tests are the instrument, not the
+/// surface under test: diff probes treat those lines as test evidence, and
+/// repo probes, seam inventory and constant readers skip evidence-role
+/// owners, so the shapes only cost memory and cache bytes.
+///
+/// The rule stays narrow so the parser-time decision cannot disagree with
+/// the roles consumers read after test-style normalization:
+/// - only a bare `#[test]` attribute qualifies (argument-bearing harness
+///   attributes are re-read by normalization and may resolve differently);
+/// - a shape on the test's opening line stays (shared-line rule, #9076);
+/// - a shape inside any other function, such as a nested helper (#9177),
+///   stays whatever that function's role;
+/// - `error_path` shapes always stay, because error-path twin pairing reads
+///   them across the whole file by byte order.
+fn retain_probe_shapes_outside_test_bodies(
+    shapes: &mut Vec<ProbeShapeFact>,
+    functions: &[FunctionFact],
+) {
+    let is_plain_test = |function: &&FunctionFact| {
+        function.source_role == FunctionSourceRole::TestAttribute
+            && function.attrs.iter().any(|attr| {
+                attr.chars()
+                    .filter(|ch| !ch.is_whitespace())
+                    .eq("#[test]".chars())
+            })
+    };
+    let test_bodies: Vec<(usize, usize)> = functions
+        .iter()
+        .filter(is_plain_test)
+        .map(|function| (function.start_line, function.end_line))
+        .collect();
+    if test_bodies.is_empty() {
+        return;
+    }
+    let other_functions: Vec<(usize, usize)> = functions
+        .iter()
+        .filter(|function| !is_plain_test(function))
+        .map(|function| (function.start_line, function.end_line))
+        .collect();
+    shapes.retain(|shape| {
+        if shape.kind == ProbeShapeKind::ErrorPath {
+            return true;
+        }
+        let (start, end) = (shape.start_line(), shape.end_line());
+        let inside_test_body = test_bodies
+            .iter()
+            .any(|&(fn_start, fn_end)| fn_start < start && end <= fn_end);
+        !inside_test_body
+            || other_functions
+                .iter()
+                .any(|&(fn_start, fn_end)| fn_start <= start && end <= fn_end)
+    });
+}
+
 fn push_probe_shape_with_text(
     shapes: &mut Vec<ProbeShapeFact>,
     line_index: &LineIndex,
@@ -2153,14 +2262,15 @@ fn push_probe_shape_with_text(
         return;
     }
     shapes.push(ProbeShapeFact {
-        start_line: line_index.line(start),
-        end_line: line_index.line_for_range_end(end),
-        start_byte: u32::from(start) as usize,
-        end_byte: u32::from(end) as usize,
+        start_line: probe_shape_position(line_index.line(start)),
+        end_line: probe_shape_position(line_index.line_for_range_end(end)),
+        start_byte: u32::from(start),
+        end_byte: u32::from(end),
         kind,
         text,
         value_consumed: false,
-        source_lines,
+        source_lines: source_lines
+            .map(|(first, last)| (probe_shape_position(first), probe_shape_position(last))),
     });
 }
 
@@ -2425,6 +2535,44 @@ fn type_is_unit_tuple(ty: Option<ast::Type>) -> bool {
 /// `r#Unit` are the same ident; two prefixes are left as-is.
 fn ident_name(spelling: &str) -> &str {
     cfg_predicates::rust_ident_name(spelling)
+}
+
+/// Whether `line` is an inline `expect!` / `expect_file!` comparison against
+/// an expected value (`assert_eq`, `assert_debug_eq`, or `assert_json_eq`),
+/// including single-bracket and harmlessly spaced spellings (#7878).
+pub(crate) fn is_expect_test_comparison_line(line: &str) -> bool {
+    !expect_test_comparison_receiver_offsets(line).is_empty()
+}
+
+/// The byte offset in `line` where the receiver of each comparison
+/// [`is_expect_test_comparison_line`] accepts begins, so a caller holding the
+/// enclosing body can check that receiver's lexical context (#7878).
+pub(crate) fn expect_test_comparison_receiver_offsets(line: &str) -> Vec<usize> {
+    let normalized: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if !(normalized.contains("expect![") || normalized.contains("expect_file![")) {
+        return Vec::new();
+    }
+    const PREFIX: &str = "fn __ripr_snapshot_check() {\n";
+    let wrapped = format!("{PREFIX}{line}\n}}");
+    let Some(parse) = parse_clean_source_file(&wrapped) else {
+        return Vec::new();
+    };
+    let accepted = parse.tree().syntax().descendants().filter_map(ast::MethodCallExpr::cast).filter(|call| {
+        let supported_method = call.name_ref().is_some_and(|name| {
+            matches!(name.text(), "assert_eq" | "assert_debug_eq" | "assert_json_eq")
+        });
+        let bracket_receiver = matches!(call.receiver(), Some(ast::Expr::MacroExpr(receiver))
+            if receiver.macro_call().and_then(|mac| mac.token_tree()).is_some_and(|tree|
+                tree.syntax().first_token().is_some_and(|token| token.kind() == SyntaxKind::L_BRACK)));
+        let in_closure = call.syntax().ancestors().any(|node| ast::ClosureExpr::cast(node).is_some());
+        supported_method && bracket_receiver && !in_closure && expect_test_receiver(call).is_some()
+    });
+    accepted
+        .filter_map(|call| {
+            let start = usize::from(call.receiver()?.syntax().text_range().start());
+            start.checked_sub(PREFIX.len())
+        })
+        .collect()
 }
 
 /// Bare `Unit` in `fn run() -> Unit`, with no qualifier, turbofish, or `Self`.
@@ -2854,7 +3002,14 @@ fn extract_parser_oracles(
         &original_function_text,
     );
     let bound_error_vars = unwrap_err_bound_variables(&function_text);
+    let function_offset = function.syntax().text_range().start();
+    let scope = crate::analysis::extract::PlaceholderScope::from_node(
+        function.syntax(),
+        &function_text,
+        usize::from(function_offset),
+    );
 
+    let bool_locals = crate::analysis::extract::BoolLocals::new(function.syntax());
     let mut assertions = Vec::new();
     for macro_call in function
         .syntax()
@@ -2888,6 +3043,18 @@ fn extract_parser_oracles(
             classification.kind = OracleKind::ExactErrorVariant;
             classification.strength = OracleStrength::Strong;
         }
+        let classification = without_unfilled_expected(
+            classification,
+            &assertion_text,
+            &scope.at(usize::from(range.start() - function_offset)),
+        );
+        // #16296: `let ok = value > 0; assert_eq!(ok, true)` asserts `value > 0`.
+        let classification = crate::analysis::extract::with_bool_local_inlined(
+            classification,
+            &assertion_text,
+            &bool_locals,
+            decls.get(),
+        );
         assertions.push(OracleFact {
             line: line_index.line(range.start()),
             kind: classification.kind,
@@ -3013,6 +3180,14 @@ fn extract_parser_oracles(
         } else {
             (OracleKind::Snapshot, OracleStrength::Medium)
         };
+        // #14882: lower after the ceiling, or its fallback would turn an
+        // unfilled `todo!()` compared value back into a medium snapshot.
+        let (kind, strength) = without_unfilled_expected_parts(
+            kind,
+            strength,
+            &assertion_text,
+            &scope.at(usize::from(range.start() - function_offset)),
+        );
         let line = line_index.line(range.start());
         expect_test_comparisons.push((
             line..=line_index.line_for_range_end(range.end()),
@@ -3031,7 +3206,7 @@ fn extract_parser_oracles(
     let function_start = line_index.line(function.syntax().text_range().start());
     // #3284: terminal Err-return guards credit as their assertion twins
     // on the parser path too, so both adapters agree.
-    for oracle in err_return_guard_oracles(&function_text, function_start) {
+    for oracle in err_return_guard_oracles(&function_text, function_start, &scope) {
         assertions.push(oracle);
     }
     // #3727 Slice A: parser-backed shadow facts over the scanned text. The
@@ -3063,7 +3238,7 @@ fn extract_parser_oracles(
             let_bindings: &let_bindings,
         },
     );
-    for oracle in extract_line_scanned_oracles(&function_text, function_start)
+    for mut oracle in extract_line_scanned_oracles(&function_text, function_start)
         .into_iter()
         .filter(|oracle| !guarded_matches.match_start_lines.contains(&oracle.line))
         .filter(|oracle| {
@@ -3073,6 +3248,27 @@ fn extract_parser_oracles(
             })
         })
     {
+        // #14810 round 3: the line-scanned path must lower an assertion that
+        // names an unfilled placeholder local, exactly as the parser path
+        // does. Without this an `ensure!`-style helper keeps strong credit
+        // while the same assertion through the parser reads unknown.
+        let (kind, strength) = without_unfilled_expected_parts(
+            oracle.kind,
+            oracle.strength,
+            &oracle.text,
+            &scope.on_line(&function_text, oracle.line - function_start, &oracle.text),
+        );
+        // #16296: the scanned copy of a compared bool local is lowered the
+        // same way, so a trailing comment that keeps the two texts apart
+        // cannot restore the exact reading.
+        let lowered = crate::analysis::extract::with_bool_local_inlined(
+            crate::analysis::extract::OracleClassification { kind, strength },
+            &oracle.text,
+            &bool_locals,
+            decls.get(),
+        );
+        oracle.kind = lowered.kind;
+        oracle.strength = lowered.strength;
         assertions.push(oracle);
     }
     for oracle in guarded_matches.oracles {
@@ -3524,1017 +3720,7 @@ fn function_span(function: &FunctionFact) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::error::Error;
-    use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    /// #10363: the declaration table is built once per file, not once per
-    /// function or assertion, so a large test file stays linear.
-    #[test]
-    fn declaration_table_is_built_once_per_file_by_the_parser_adapter() -> Result<(), String> {
-        let mut source = String::from("enum Only { Value }\n");
-        for index in 0..40 {
-            let test = "#[test]\nfn tN() {\n    assert_eq!(N, N);\n    assert!(matches!(make(), Only::Value));\n}\n";
-            source.push_str(&test.replace('N', &index.to_string()));
-        }
-        let before = crate::analysis::extract::table_builds();
-        let facts = RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), &source)?;
-        let builds = crate::analysis::extract::table_builds() - before;
-        if builds != 1 {
-            return Err(format!("40 tests built {builds} declaration tables"));
-        }
-        // The table must be the file's own: `Only` is a single-variant enum there,
-        // so the matches! assertion reads as a weak relational check.
-        let weak = facts.tests.iter().all(|test| {
-            test.assertions
-                .iter()
-                .any(|fact| fact.kind == crate::domain::OracleKind::RelationalCheck)
-        });
-        if !weak {
-            return Err("an assertion was not read against the file's own enum".to_string());
-        }
-        // A file with no assertion never needs a table.
-        let before = crate::analysis::extract::table_builds();
-        RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), "pub fn f() -> i32 { 1 }\n")?;
-        if crate::analysis::extract::table_builds() != before {
-            return Err("a file without assertions built a declaration table".to_string());
-        }
-        Ok(())
-    }
-
-    /// #4558: where each `fn` sits, as a type-path call `T::name(` sees it.
-    #[test]
-    fn impl_context_names_the_self_type_only_for_plain_named_impls() -> Result<(), Box<dyn Error>> {
-        let source = concat!(
-            "pub fn current() {}\n",
-            "pub struct LevelFilter;\n",
-            "impl LevelFilter { pub fn inherent() { fn local() {} } }\n",
-            "impl core::fmt::Display for crate::metadata::LevelFilter { fn fmt_like() {} }\n",
-            "impl<T> Wrapper<T> { fn generic_args() {} }\n",
-            "impl<T: Tr> Tr2 for T { fn blanket() {} }\n",
-            "impl Tr for &LevelFilter { fn by_ref() {} }\n",
-            "trait Tr { fn defaulted() {} }\n",
-            "mod nested { pub fn in_module() {} }\n",
-            "impl LevelFilter { const C: () = { fn in_const() {} }; }\n",
-        );
-        let facts = summarize_file_with_parser(Path::new("src/lib.rs"), source)?;
-        let context = |name: &str| {
-            facts
-                .functions
-                .iter()
-                .find(|function| function.name == name)
-                .map(|function| function.impl_context.clone())
-        };
-        let named = |self_type: &str| {
-            Some(FunctionImplContext::Impl {
-                self_type: self_type.to_string(),
-            })
-        };
-        assert_eq!(context("current"), Some(FunctionImplContext::Free));
-        assert_eq!(context("in_module"), Some(FunctionImplContext::Free));
-        assert_eq!(context("local"), Some(FunctionImplContext::Free));
-        assert_eq!(context("in_const"), Some(FunctionImplContext::Free));
-        assert_eq!(context("inherent"), named("LevelFilter"));
-        assert_eq!(context("fmt_like"), named("LevelFilter"));
-        assert_eq!(context("generic_args"), named("Wrapper"));
-        assert_eq!(context("blanket"), Some(FunctionImplContext::Unknown));
-        assert_eq!(context("by_ref"), Some(FunctionImplContext::Unknown));
-        assert_eq!(context("defaulted"), Some(FunctionImplContext::Unknown));
-        Ok(())
-    }
-
-    #[test]
-    fn impl_block_attrs_are_kept_apart_from_the_method_attrs() -> Result<(), String> {
-        let source = r#"
-#[pymethods]
-impl Ledger {
-    #[getter]
-    pub fn charge(&self) -> u64 { 1 }
-}
-
-#[pyfunction]
-pub fn fee() -> u64 { 5 }
-"#;
-        let facts = summarize_file_with_parser(Path::new("src/lib.rs"), source)?;
-        let function = |name: &str| {
-            facts
-                .functions
-                .iter()
-                .find(|function| function.name == name)
-        };
-        let charge = function("charge").ok_or("charge not summarized")?;
-        assert_eq!(charge.attrs.to_vec(), vec!["#[getter]".to_string()]);
-        assert_eq!(charge.impl_attrs, vec!["#[pymethods]".to_string()]);
-        let fee = function("fee").ok_or("fee not summarized")?;
-        assert_eq!(fee.attrs.to_vec(), vec!["#[pyfunction]".to_string()]);
-        assert!(
-            fee.impl_attrs.is_empty(),
-            "a free function has no impl attributes"
-        );
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn parser_symbol_id_keeps_raw_byte_files_distinct() -> Result<(), Box<dyn Error>> {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        let source = "fn bounds_check() {}\n";
-        let parse_a = SourceFile::parse(source, Edition::CURRENT);
-        let parse_b = SourceFile::parse(source, Edition::CURRENT);
-        let function = |tree: &SourceFile| {
-            tree.syntax()
-                .descendants()
-                .find_map(ast::Fn::cast)
-                .ok_or("function present")
-        };
-        let function_a = function(&parse_a.tree())?;
-        let function_b = function(&parse_b.tree())?;
-        let raw_a = Path::new(OsStr::from_bytes(b"pricing_\xff.rs"));
-        let raw_b = Path::new(OsStr::from_bytes(b"pricing_\xfe.rs"));
-        let id_a = parser_symbol_id(raw_a, &function_a, "bounds_check");
-        let id_b = parser_symbol_id(raw_b, &function_b, "bounds_check");
-        assert_ne!(
-            id_a, id_b,
-            "distinct raw-byte files must own distinct symbols"
-        );
-        Ok(())
-    }
-
-    fn temp_dir(name: &str) -> Result<PathBuf, Box<dyn Error>> {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let dir = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
-        fs::create_dir_all(&dir)?;
-        Ok(dir)
-    }
-
-    fn write_manifest(root: &Path) -> Result<(), Box<dyn Error>> {
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname='test'\nversion='0.1.0'\nedition='2024'\n",
-        )?;
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_parses_valid_rust_source() -> Result<(), Box<dyn Error>> {
-        let root = temp_dir("ra_parser")?;
-        fs::create_dir_all(root.join("src"))?;
-        write_manifest(&root)?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn calculate(x: i32, y: i32) -> i32 {
-    if x > y { x } else { y }
-}
-
-#[test]
-fn test_calculate() {
-    assert_eq!(calculate(5, 3), 5);
-}
-"#,
-        )?;
-
-        let adapter = RaRustSyntaxAdapter;
-        let text = fs::read_to_string(root.join("src/lib.rs"))?;
-        let facts = adapter.summarize_file(&root.join("src/lib.rs"), &text)?;
-
-        assert!(!facts.functions.is_empty());
-        assert!(!facts.tests.is_empty());
-        assert!(!facts.probe_shapes.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_ignores_unannotated_helpers_in_test_files_and_keeps_rstest()
-    -> Result<(), Box<dyn Error>> {
-        let root = temp_dir("ra_test_helpers")?;
-        fs::create_dir_all(root.join("tests"))?;
-        write_manifest(&root)?;
-        fs::write(
-            root.join("tests/pipeline.rs"),
-            r#"
-fn helper() {
-    run_pipeline();
-}
-
-#[rstest]
-#[case("alpha")]
-fn parameterized_case(input: &str) {
-    helper();
-    assert_eq!(input, "alpha");
-}
-
-#[test]
-fn integration_smoke() {
-    helper();
-}
-"#,
-        )?;
-
-        let adapter = RaRustSyntaxAdapter;
-        let text = fs::read_to_string(root.join("tests/pipeline.rs"))?;
-        let facts = adapter.summarize_file(&root.join("tests/pipeline.rs"), &text)?;
-        let test_names = facts
-            .tests
-            .iter()
-            .map(|test| test.name.as_str())
-            .collect::<Vec<_>>();
-
-        assert_eq!(facts.functions.len(), 3);
-        assert_eq!(test_names, vec!["parameterized_case", "integration_smoke"]);
-        assert!(
-            facts
-                .tests
-                .iter()
-                .find(|test| test.name == "parameterized_case")
-                .is_some_and(|test| test.attrs.iter().any(|attr| attr.contains("rstest"))),
-            "rstest attrs should remain available for value resolution"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_marks_inline_cfg_test_helpers_as_test_role() -> Result<(), Box<dyn Error>> {
-        let root = temp_dir("ra_cfg_test_helpers")?;
-        fs::create_dir_all(root.join("src"))?;
-        write_manifest(&root)?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn production_control(value: i32) -> Result<i32, String> {
-    if value < 0 { return Err("negative".to_string()); }
-    Ok(value)
-}
-
-#[cfg(test)]
-mod tests {
-    fn helper_returns_result(value: i32) -> Result<(), String> {
-        if value < 0 { return Err("negative".to_string()); }
-        Ok(())
-    }
-
-    #[test]
-    fn helper_is_evidence() {
-        helper_returns_result(1).expect("fixture should pass");
-    }
-}
-"#,
-        )?;
-
-        let adapter = RaRustSyntaxAdapter;
-        let text = fs::read_to_string(root.join("src/lib.rs"))?;
-        let facts = adapter.summarize_file(&root.join("src/lib.rs"), &text)?;
-        let helper = facts
-            .functions
-            .iter()
-            .find(|function| function.name == "helper_returns_result")
-            .ok_or("missing cfg(test) helper fact")?;
-
-        assert!(
-            helper.source_role == FunctionSourceRole::CfgTestModule,
-            "cfg(test) helper must carry the producer-owned evidence-only role"
-        );
-        assert!(
-            facts
-                .tests
-                .iter()
-                .any(|test| test.name == "helper_is_evidence"),
-            "actual test function remains available as evidence input"
-        );
-        assert!(
-            facts
-                .tests
-                .iter()
-                .all(|test| test.name != "helper_returns_result"),
-            "cfg(test) helper must not be promoted to a test fact"
-        );
-        assert!(
-            facts
-                .functions
-                .iter()
-                .find(|function| function.name == "production_control")
-                .is_some_and(|function| function.source_role == FunctionSourceRole::Production),
-            "production control must remain production role"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_marks_direct_cfg_helpers_without_registering_tests() -> Result<(), Box<dyn Error>>
-    {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/source-role-corpus/cases/direct_cfg_helpers/src/lib.rs"
-        ));
-        let facts = RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), source)?;
-        assert_eq!(facts.tests.len(), 1);
-        for name in [
-            "production_lease",
-            "alternative_control",
-            "nontest_control",
-            "lookalike_control",
-        ] {
-            assert!(
-                facts.functions.iter().any(|function| function.name == name
-                    && function.source_role == FunctionSourceRole::Production),
-                "production control: {name}"
-            );
-        }
-        for name in ["standalone_helper", "conjunct_helper", "inline_helper"] {
-            assert!(
-                facts.functions.iter().any(|function| function.name == name
-                    && function.source_role == FunctionSourceRole::CfgTestModule),
-                "evidence-only helper: {name}"
-            );
-            assert!(facts.tests.iter().all(|test| test.name != name));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_extracts_probe_shapes() -> Result<(), Box<dyn Error>> {
-        let root = temp_dir("ra_probe_shapes")?;
-        fs::create_dir_all(root.join("src"))?;
-        write_manifest(&root)?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-pub fn validate(value: i32) -> Result<i32, String> {
-    if value < 0 {
-        Err("negative".to_string())
-    } else {
-        Ok(value * 2)
-    }
-}
-"#,
-        )?;
-
-        let adapter = RaRustSyntaxAdapter;
-        let text = fs::read_to_string(root.join("src/lib.rs"))?;
-        let facts = adapter.summarize_file(&root.join("src/lib.rs"), &text)?;
-
-        assert!(
-            facts
-                .probe_shapes
-                .iter()
-                .any(|p| p.kind == ProbeShapeKind::Predicate),
-            "Should extract predicate probe shapes"
-        );
-        assert!(
-            facts
-                .probe_shapes
-                .iter()
-                .any(|p| p.kind == ProbeShapeKind::ErrorPath),
-            "Should extract error_path probe shapes"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn same_module_unit_type_alias_return_is_not_a_consumed_tail() -> Result<(), Box<dyn Error>> {
-        // #7101: `type Unit = (); fn run() -> Unit { notify() }` still
-        // compiles as `fn run() -> Unit {}`, so the tail is unconsumed.
-        // cfg-gated aliases, competing imports, and const/static shadows
-        // stay consumed.
-        let source = r#"
-type Unit = ();
-type Spaced = ( );
-type Value = u32;
-type Nested = Unit;
-
-pub fn unit_alias_tail() -> Unit {
-    notify()
-}
-
-pub fn spaced_alias_tail() -> Spaced {
-    spaced_notify()
-}
-
-pub fn early_unit_alias(x: u32) -> Unit {
-    if x == 0 {
-        return reset();
-    }
-    work()
-}
-
-pub fn non_unit_alias_tail() -> Value {
-    produce()
-}
-
-pub fn qualified_alias_tail() -> self::Unit {
-    crate_notify()
-}
-
-pub fn chained_alias_tail() -> Nested {
-    chained_notify()
-}
-
-mod other {
-    type Unit = ();
-    pub fn inner_unit_tail() -> Unit {
-        inner_notify()
-    }
-}
-
-pub fn other_module_alias() -> other::Unit {
-    other_notify()
-}
-
-struct Holder;
-trait Make {
-    type Output;
-    fn assoc_unit() -> Self::Output;
-}
-impl Make for Holder {
-    type Output = ();
-    fn assoc_unit() -> Self::Output {
-        impl_notify()
-    }
-}
-
-pub fn outer_with_shadow() {
-    type Unit = u32;
-    fn inner_shadow() -> Unit {
-        nested_shadow_notify()
-    }
-    let _ = inner_shadow();
-}
-
-pub fn outer_nested_unit() {
-    fn inner_unit() -> Unit {
-        nested_unit_notify()
-    }
-    inner_unit()
-}
-
-pub fn generic_shadow<Unit>() -> Unit {
-    generic_notify()
-}
-
-struct GenericHolder<Unit>(Unit);
-impl<Unit> GenericHolder<Unit> {
-    fn method_generic() -> Unit {
-        method_generic_notify()
-    }
-}
-
-#[doc = "unconditional"]
-type Allowed = ();
-pub fn allowed_alias_tail() -> Allowed {
-    allowed_notify()
-}
-
-#[cfg_attr(test, allow(dead_code))]
-type CfgAttrAllowed = ();
-pub fn cfg_attr_allow_tail() -> CfgAttrAllowed {
-    cfg_attr_allow_notify()
-}
-
-#[cfg_attr(windows, cfg(test))]
-type NestedCfg = ();
-pub fn nested_cfg_tail() -> NestedCfg {
-    nested_cfg_notify()
-}
-
-pub fn const_generic_unit<const Unit: usize>() -> Unit {
-    const_generic_notify()
-}
-
-type r#RawUnit = ();
-pub fn raw_alias_tail() -> RawUnit {
-    raw_alias_notify()
-}
-
-pub fn raw_return_tail() -> r#Unit {
-    raw_return_notify()
-}
-
-pub fn raw_generic_shadow<r#Unit>() -> Unit {
-    raw_generic_notify()
-}
-
-#[expect(non_camel_case_types)]
-type unit = ();
-pub fn expect_alias_tail() -> unit {
-    expect_notify()
-}
-
-#[cfg_attr(test, expect(non_camel_case_types))]
-type cfg_attr_expect = ();
-pub fn cfg_attr_expect_tail() -> cfg_attr_expect {
-    cfg_attr_expect_notify()
-}
-
-#[rewrite_unit]
-type Rewritten = ();
-pub fn rewritten_alias_tail() -> Rewritten {
-    rewritten_notify()
-}
-
-#[cfg_attr(test, rewrite_unit)]
-type CfgAttrRewritten = ();
-pub fn cfg_attr_rewritten_tail() -> CfgAttrRewritten {
-    cfg_attr_rewritten_notify()
-}
-
-#[rewrite_fn]
-pub fn rewritten_fn_tail() -> Unit {
-    rewritten_fn_notify()
-}
-
-#[cfg_attr(test, rewrite_fn)]
-pub fn cfg_attr_rewritten_fn_tail() -> Unit {
-    cfg_attr_rewritten_fn_notify()
-}
-
-#[inline]
-pub fn inline_alias_tail() -> Unit {
-    inline_notify()
-}
-
-#[rewrite_impl]
-impl Holder {
-    fn rewritten_impl_method() -> Unit {
-        rewritten_impl_notify()
-    }
-}
-
-#[rewrite_mod]
-mod rewritten {
-    type Unit = ();
-    pub fn rewritten_mod_tail() -> Unit {
-        rewritten_mod_notify()
-    }
-}
-
-#[cfg_attr(test, doc = "note, cfg(test)")]
-type DocComma = ();
-pub fn doc_comma_tail() -> DocComma {
-    doc_comma_notify()
-}
-
-#[cfg_attr /* keep */ (test, allow(dead_code))]
-type CommentedAllow = ();
-pub fn commented_cfg_attr_allow_tail() -> CommentedAllow {
-    commented_cfg_attr_allow_notify()
-}
-
-#[cfg /* off */ (windows)]
-type CommentedCfg = ();
-pub fn commented_cfg_tail() -> CommentedCfg {
-    commented_cfg_notify()
-}
-
-#[r#cfg(windows)]
-type RawCfg = ();
-pub fn raw_cfg_tail() -> RawCfg {
-    raw_cfg_notify()
-}
-
-#[cfg_attr /* off */ (windows, cfg(test))]
-type CommentedNestedCfg = ();
-pub fn commented_nested_cfg_tail() -> CommentedNestedCfg {
-    commented_nested_cfg_notify()
-}
-
-#[cfg(windows)]
-type CfgUnit = ();
-mod cfg_other {
-    pub type CfgUnit = u32;
-}
-#[cfg(not(windows))]
-use cfg_other::CfgUnit;
-pub fn cfg_alias_tail() -> CfgUnit {
-    cfg_notify()
-}
-
-const _: () = {
-    type Unit = u32;
-    fn inner_const() -> Unit {
-        const_shadow_notify()
-    }
-};
-
-static SHADOW: () = {
-    type Unit = u32;
-    fn inner_static() -> Unit {
-        static_shadow_notify()
-    }
-};
-"#;
-        let facts = summarize_file_with_parser(Path::new("src/lib.rs"), source)?;
-        let consumed = |name: &str| {
-            facts.probe_shapes.iter().any(|shape| {
-                shape.kind == ProbeShapeKind::CallDeletion
-                    && shape.text.as_str() == name
-                    && shape.value_consumed
-            })
-        };
-        let unconsumed = |name: &str| {
-            facts.probe_shapes.iter().any(|shape| {
-                shape.kind == ProbeShapeKind::CallDeletion
-                    && shape.text.as_str() == name
-                    && !shape.value_consumed
-            })
-        };
-        for call in [
-            "notify()",
-            "spaced_notify()",
-            "reset()",
-            "work()",
-            "inner_notify()",
-            "allowed_notify()",
-            "cfg_attr_allow_notify()",
-            "const_generic_notify()",
-            "raw_alias_notify()",
-            "raw_return_notify()",
-            "commented_cfg_attr_allow_notify()",
-            "doc_comma_notify()",
-            "expect_notify()",
-            "cfg_attr_expect_notify()",
-            "inline_notify()",
-        ] {
-            assert!(
-                unconsumed(call),
-                "{call} should be an unconsumed unit-alias tail: {:?}",
-                facts
-                    .probe_shapes
-                    .iter()
-                    .filter(|shape| shape.kind == ProbeShapeKind::CallDeletion)
-                    .map(|shape| (shape.text.as_str(), shape.value_consumed))
-                    .collect::<Vec<_>>()
-            );
-        }
-        for call in [
-            "produce()",
-            "crate_notify()",
-            "chained_notify()",
-            "other_notify()",
-            "impl_notify()",
-            "nested_shadow_notify()",
-            "nested_unit_notify()",
-            "generic_notify()",
-            "method_generic_notify()",
-            "cfg_notify()",
-            "const_shadow_notify()",
-            "static_shadow_notify()",
-            "nested_cfg_notify()",
-            "raw_generic_notify()",
-            "commented_cfg_notify()",
-            "raw_cfg_notify()",
-            "commented_nested_cfg_notify()",
-            "rewritten_notify()",
-            "cfg_attr_rewritten_notify()",
-            "rewritten_fn_notify()",
-            "cfg_attr_rewritten_fn_notify()",
-            "rewritten_impl_notify()",
-            "rewritten_mod_notify()",
-        ] {
-            assert!(
-                consumed(call),
-                "{call} should stay consumed: {:?}",
-                facts
-                    .probe_shapes
-                    .iter()
-                    .filter(|shape| shape.kind == ProbeShapeKind::CallDeletion)
-                    .map(|shape| (shape.text.as_str(), shape.value_consumed))
-                    .collect::<Vec<_>>()
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn predicate_start_byte_skips_a_string_decoy_on_the_same_line() -> Result<(), Box<dyn Error>> {
-        let source = concat!(
-            "pub fn price(montant_é: i32, discount_threshold: i32) -> bool {\n",
-            "    let decoy = \"montant_é > discount_threshold { false } else { true }\"; if montant_é > discount_threshold { false } else { true }\n",
-            "}\n",
-        );
-        let facts = RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), source)?;
-        let predicates: Vec<_> = facts
-            .probe_shapes
-            .iter()
-            .filter(|shape| shape.kind == ProbeShapeKind::Predicate)
-            .collect();
-        assert!(
-            !predicates.is_empty(),
-            "expected predicate shapes, got {:?}",
-            facts.probe_shapes
-        );
-        let decoy = source
-            .find("montant_é > discount_threshold")
-            .ok_or("decoy missing")?;
-        let rest = source
-            .get(decoy.saturating_add(1)..)
-            .ok_or("slice after decoy is not a scalar boundary")?;
-        let producer = rest
-            .find("montant_é > discount_threshold")
-            .map(|offset| decoy.saturating_add(1).saturating_add(offset))
-            .ok_or("producer missing")?;
-        assert!(
-            predicates.iter().any(|shape| shape.start_byte == producer),
-            "if-condition start_byte missing: decoy={decoy} producer={producer} shapes={predicates:?}"
-        );
-        assert!(
-            predicates.iter().all(|shape| shape.start_byte != decoy),
-            "string decoy was credited as a predicate origin: {predicates:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn predicate_start_byte_survives_tab_cjk_astral_and_combining_prefix()
-    -> Result<(), Box<dyn Error>> {
-        let prefix = "\tlet 日本語 = \"🎉e\u{0301}\"; if ";
-        let source = format!(
-            "pub fn price(montant_é: i32, discount_threshold: i32) -> bool {{\n{prefix}montant_é > discount_threshold {{ false }} else {{ true }}\n}}\n"
-        );
-        let facts = RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), &source)?;
-        assert!(
-            !facts.used_lexical_fallback,
-            "parser should own this unicode prefix"
-        );
-        let predicates: Vec<_> = facts
-            .probe_shapes
-            .iter()
-            .filter(|shape| shape.kind == ProbeShapeKind::Predicate)
-            .collect();
-        let producer = source
-            .find("montant_é > discount_threshold")
-            .ok_or("predicate missing")?;
-        assert!(
-            predicates.iter().any(|shape| shape.start_byte == producer),
-            "producer={producer} shapes={predicates:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_extracts_unsafe_execution_boundaries_without_lexical_false_positives()
-    -> Result<(), Box<dyn Error>> {
-        let root = temp_dir("ra_unsafe_boundaries")?;
-        fs::create_dir_all(root.join("src"))?;
-        write_manifest(&root)?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"pub unsafe fn read_raw_unchecked(ptr: *const u8) -> u8 {
-    ptr.read()
-}
-
-pub fn read_raw(ptr: *const u8) -> u8 {
-    let marker = "unsafe { not syntax }";
-    // unsafe fn fake() {}
-    unsafe {
-        ptr.read()
-    }
-}
-"#,
-        )?;
-
-        let adapter = RaRustSyntaxAdapter;
-        let text = fs::read_to_string(root.join("src/lib.rs"))?;
-        let facts = adapter.summarize_file(&root.join("src/lib.rs"), &text)?;
-        let boundaries = facts
-            .probe_shapes
-            .iter()
-            .filter(|shape| shape.kind == ProbeShapeKind::UnsafeBoundary)
-            .map(|shape| (shape.text.to_string(), shape.start_line, shape.end_line))
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            boundaries,
-            vec![
-                ("unsafe fn read_raw_unchecked".to_string(), 1, 3),
-                ("unsafe block".to_string(), 8, 10),
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_does_not_promote_nested_constructor_arguments_to_returns()
-    -> Result<(), Box<dyn Error>> {
-        let root = temp_dir("ra_nested_constructor_returns")?;
-        fs::create_dir_all(root.join("src"))?;
-        write_manifest(&root)?;
-        fs::write(
-            root.join("src/lib.rs"),
-            r#"
-fn consume(_: Option<u64>) {}
-
-pub fn wrap(value: u64) -> Result<Option<u64>, ()> {
-    consume(Some(value));
-    Ok(Some(value))
-}
-"#,
-        )?;
-
-        let adapter = RaRustSyntaxAdapter;
-        let text = fs::read_to_string(root.join("src/lib.rs"))?;
-        let facts = adapter.summarize_file(&root.join("src/lib.rs"), &text)?;
-        let return_shapes = facts
-            .probe_shapes
-            .iter()
-            .filter(|shape| shape.kind == ProbeShapeKind::ReturnValue)
-            .map(|shape| shape.text.as_str())
-            .collect::<Vec<_>>();
-
-        if return_shapes != ["Ok(Some(value))"] {
-            return Err(format!("unexpected return probe shapes: {return_shapes:?}").into());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_handles_parser_errors() -> Result<(), Box<dyn Error>> {
-        let root = temp_dir("ra_parser_error")?;
-        let adapter = RaRustSyntaxAdapter;
-        let invalid_rust = "pub fn broken( { invalid rust";
-        let result = adapter.summarize_file(&root.join("invalid.rs"), invalid_rust);
-
-        assert!(matches!(result, Err(ref err) if err.contains("syntax errors")));
-        Ok(())
-    }
-
-    #[test]
-    fn ra_adapter_changed_nodes_returns_empty_for_missing_file() {
-        let _index = crate::analysis::facts::RustIndex::default();
-        let adapter = RaRustSyntaxAdapter;
-        let ranges = vec![TextRange {
-            start_line: 1,
-            start_column: 1,
-            end_line: 10,
-            end_column: 80,
-        }];
-
-        let facts = crate::analysis::facts::FileFacts {
-            path: std::path::PathBuf::from("nonexistent.rs"),
-            functions: vec![],
-            tests: vec![],
-            returns: vec![],
-            literals: Vec::new(),
-            probe_shapes: vec![],
-            used_lexical_fallback: false,
-            module_declarations: Vec::new(),
-            unresolved_property_macros: Vec::new(),
-            verus_guard_facts: Vec::new(),
-            role_provenance: Default::default(),
-            source: String::new().into(),
-            item_scopes: None,
-            macro_candidates: None,
-        };
-        let nodes = adapter.changed_nodes(
-            crate::analysis::facts::FactSlice::from_slice(&facts.functions),
-            &ranges,
-        );
-
-        assert!(nodes.is_empty());
-    }
-
-    /// #7911: a parsed expect-test comparison must not drop a sibling
-    /// `assert_eq!` that shares its line. The line-scan filter exists to
-    /// hide the comparison's own `.assert_*` continuation, not every
-    /// oracle on that line.
-    #[test]
-    fn a_same_line_assert_eq_beside_an_expect_test_comparison_is_kept() {
-        let function = "fn scores() {\n    expect![[\"w12\"]].assert_eq(&render(4)); assert_eq!(other(), 2);\n}\n";
-        let oracles = parser_oracles_for_function(function, 1).unwrap_or_default();
-        assert!(
-            oracles.iter().any(|oracle| {
-                oracle.text.contains("expect![[") && oracle.text.contains("assert_eq(&render(4))")
-            }),
-            "parsed expect-test comparison must remain: {oracles:?}"
-        );
-        assert!(
-            oracles
-                .iter()
-                .any(|oracle| oracle.text.contains("assert_eq!(other(), 2)")),
-            "sibling assert_eq on the same line must remain: {oracles:?}"
-        );
-    }
-
-    /// #7911: `ensure!` is line-scanned, not a parser assertion macro, so
-    /// the expect-test line filter is the only thing that can drop it.
-    #[test]
-    fn a_same_line_line_scanned_oracle_beside_an_expect_test_comparison_is_kept() {
-        let function = "fn scores() {\n    expect![[\"w12\"]].assert_eq(&render(4)); ensure!(other() == 2, \"must be two\");\n}\n";
-        let oracles = parser_oracles_for_function(function, 1).unwrap_or_default();
-        assert!(
-            oracles.iter().any(|oracle| {
-                oracle.text.contains("expect![[") && oracle.text.contains("assert_eq(&render(4))")
-            }),
-            "parsed expect-test comparison must remain: {oracles:?}"
-        );
-        assert!(
-            oracles
-                .iter()
-                .any(|oracle| oracle.text.contains("ensure!(other() == 2")),
-            "sibling line-scanned ensure! on the same line must remain: {oracles:?}"
-        );
-    }
-
-    /// Control: the filter must still hide a multi-line comparison's
-    /// `.assert_debug_eq(..)` continuation, which the line scanner would
-    /// otherwise read as its own custom `assert_*` helper.
-    #[test]
-    fn a_multiline_expect_test_continuation_is_not_a_second_oracle() {
-        let function = "fn renders() {\n    expect![[r#\"\n        Row { w: 12 }\n    \"#]]\n    .assert_debug_eq(&row(4));\n}\n";
-        let oracles = parser_oracles_for_function(function, 1).unwrap_or_default();
-        let expect_oracles: Vec<_> = oracles
-            .iter()
-            .filter(|oracle| {
-                oracle.text.contains("expect![[") || oracle.text.contains(".assert_debug_eq")
-            })
-            .collect();
-        assert_eq!(
-            expect_oracles.len(),
-            1,
-            "multi-line expect-test comparison must stay one oracle: {oracles:?}"
-        );
-        assert!(
-            expect_oracles[0].text.contains("expect![[")
-                && expect_oracles[0].text.contains(".assert_debug_eq"),
-            "the one oracle must be the whole comparison: {oracles:?}"
-        );
-        assert_eq!(expect_oracles[0].kind, OracleKind::Snapshot, "{oracles:?}");
-        assert_eq!(
-            expect_oracles[0].strength,
-            OracleStrength::Medium,
-            "{oracles:?}"
-        );
-    }
-
-    /// #7911: a line-scanned sibling on the comparison's continuation
-    /// line is not itself that continuation, so it must stay.
-    #[test]
-    fn a_line_scanned_oracle_on_an_expect_test_continuation_line_is_kept() {
-        let function = "fn renders() {\n    expect![[r#\"\n        Row { w: 12 }\n    \"#]]\n    .assert_debug_eq(&row(4)); ensure!(other() == 2, \"must be two\");\n}\n";
-        let oracles = parser_oracles_for_function(function, 1).unwrap_or_default();
-        assert!(
-            oracles.iter().any(|oracle| {
-                oracle.text.contains("expect![[") && oracle.text.contains(".assert_debug_eq")
-            }),
-            "parsed expect-test comparison must remain: {oracles:?}"
-        );
-        assert!(
-            oracles
-                .iter()
-                .any(|oracle| oracle.text.contains("ensure!(other() == 2")),
-            "sibling ensure! on the continuation line must remain: {oracles:?}"
-        );
-    }
-
-    /// A later custom `assert_eq(` helper can be a text suffix of a parsed
-    /// comparison without being that comparison's continuation.
-    #[test]
-    fn a_later_custom_assert_helper_is_not_treated_as_expect_test_continuation() {
-        let function = "fn scores() {\n    expect![[\"w12\"]].assert_eq(&render(4));\n    assert_eq(&render(4));\n}\n";
-        let oracles = parser_oracles_for_function(function, 1).unwrap_or_default();
-        assert!(
-            oracles.iter().any(|oracle| {
-                oracle.text.contains("expect![[") && oracle.text.contains("assert_eq(&render(4))")
-            }),
-            "parsed expect-test comparison must remain: {oracles:?}"
-        );
-        assert!(
-            oracles.iter().any(|oracle| {
-                oracle.text.contains("assert_eq(&render(4))") && !oracle.text.contains("expect![[")
-            }),
-            "later custom assert_eq helper must remain: {oracles:?}"
-        );
-    }
-
-    /// #7911 review: any non-empty suffix of the comparison is not the
-    /// continuation. Only the comparison itself or a leading `.assert_eq` /
-    /// `.assert_debug_eq` method call is.
-    #[test]
-    fn expect_test_continuation_is_the_comparison_or_its_assert_method() {
-        let comparison = "expect![[\"w12\"]].assert_eq(&render(4));";
-        assert!(is_expect_test_continuation(comparison, comparison));
-        assert!(is_expect_test_continuation(
-            ".assert_eq(&render(4));",
-            comparison
-        ));
-        assert!(is_expect_test_continuation(
-            "    .assert_debug_eq(&row(4));",
-            "expect![[r#\"x\"#]]\n    .assert_debug_eq(&row(4));"
-        ));
-        assert!(!is_expect_test_continuation(
-            "assert_eq(&render(4));",
-            comparison
-        ));
-        assert!(!is_expect_test_continuation(
-            "ensure!(other() == 2, \"must be two\");",
-            comparison
-        ));
-        assert!(!is_expect_test_continuation("", comparison));
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod cfg_all_test_tests {
@@ -5065,8 +4251,8 @@ const TRUSTED: &str = std::include_str!("data.json");
     fn one_scan_serves_every_scope_without_reparsing() -> Result<(), String> {
         // The same scan answers for different package scopes: only the scope
         // decides `shadowed`, so the producer parses each file once.
-        use crate::analysis::syntax::nesting::CLEAN_PARSE_CALLS;
-        let before = CLEAN_PARSE_CALLS.with(|calls| calls.get());
+        use crate::analysis::syntax::nesting_parse_calls;
+        let before = nesting_parse_calls();
         let scan = rust_embed_file_scan(r#"const D: &str = include_str!("d.json");"#, 16);
         assert!(!scan.directives(EmbedMacroShadows::default())?[0].shadowed);
         assert!(scan.directives(shadows_of("macro_rules! include_str { () => {}; }"))?[0].shadowed);
@@ -5077,7 +4263,7 @@ const TRUSTED: &str = std::include_str!("data.json");
         assert!(!scan.directives(EmbedMacroShadows::default())?[0].shadowed);
         // The discriminator: scanning and four scope queries parse exactly once.
         // `shadows_of` parses its own scope source, so count those separately.
-        let after = CLEAN_PARSE_CALLS.with(|calls| calls.get());
+        let after = nesting_parse_calls();
         assert_eq!(
             after - before,
             3,
