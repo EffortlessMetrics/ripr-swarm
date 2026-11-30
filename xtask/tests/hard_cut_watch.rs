@@ -346,9 +346,7 @@ fn fixtures_survive_returned_errors_and_panics_until_explicit_cleanup() -> Resul
         eprintln!("Hard-cut audit retention fixture: {}", root.display());
         let result = std::panic::catch_unwind(|| -> Result<(), String> {
             let _fixture = Fixture(root.clone());
-            if panics {
-                panic!("deliberate fixture-retention control");
-            }
+            assert!(!panics, "deliberate fixture-retention control");
             Err("deliberate returned fixture error".to_string())
         });
         if panics {
