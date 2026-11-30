@@ -35,7 +35,8 @@ use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo::{self, Product};
 use ra_ap_syntax::{
-    AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasName, ast::RangeItem,
+    AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasGenericParams,
+    ast::HasName, ast::RangeItem,
 };
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -468,13 +469,38 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         return None;
     }
     let baseline = current.replacen(after, before, 1);
+    // An owner whose whole body is one shared constructor around the changed
+    // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
+    // the payloads are equal, so the equality reading folds the payloads
+    // (#15414). Relational assertions keep the unpeeled bodies.
+    let peeled = shared_constructor_payloads(current, &baseline);
+    // #16400: a peeled boolean payload (`Some(x >= 0)` to `Some(x > 0)`) is
+    // read like any other payload: equal payloads under the one shared
+    // constructor are equal values. An unwrapped bare boolean result stays
+    // unread below.
+    // The rebuilt `-> bool` names no integer width, so the peeled payload's
+    // intermediates are held to the parameters' one shared declared width;
+    // without one the peeled boolean stays unread like a bare one.
+    let bool_operand_range = peeled
+        .as_ref()
+        .and_then(|(current_payload, baseline_payload)| {
+            let range = bool_payload_operand_range(current_payload)?;
+            (bool_payload_operand_range(baseline_payload) == Some(range)).then_some(range)
+        });
+    let (current_value, baseline_value) =
+        peeled.unwrap_or_else(|| (current.to_string(), baseline.clone()));
     // An equivalent rewrite (`x * 3` to `3 * x`) is invisible to every test
     // too, but "no input reaches a difference" would send the reader after a
     // test that cannot exist. The change must differ somewhere: a small input
     // grid has to find a call at which the two bodies fold to different values.
     // #15272: a method called on a record literal of its self type is read
     // through the receiver's fields, and a tuple tail per component.
-    let (current_fold, baseline_fold) = OwnerFold::read(current).zip(OwnerFold::read(&baseline))?;
+    let (current_fold, baseline_fold) =
+        OwnerFold::read(&current_value).zip(OwnerFold::read(&baseline_value))?;
+    let (current_fold, baseline_fold) = (
+        current_fold.with_operand_range(bool_operand_range),
+        baseline_fold.with_operand_range(bool_operand_range),
+    );
     if !versions_differ_on_small_inputs(&current_fold, &baseline_fold) {
         return None;
     }
@@ -530,7 +556,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         }
         let resolved: Vec<Vec<ResolvedOperand>> = equality_assertions
             .iter()
-            .map(|oracle| assertion_operands(&oracle.text, test.body.as_str()))
+            .map(|oracle| invisibility_operands(&oracle.text, test.body.as_str()))
             .collect();
         // A `let` read by several assertions is one call in the body, so each
         // binding's initializer counts once however many assertions use it.
@@ -587,8 +613,10 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
                 current_fold.at(receiver.as_ref(), &values),
                 baseline_fold.at(receiver.as_ref(), &values),
             ) {
-                // A bare boolean result stays unread here, as before.
-                (Some(Folded::Scalar(Value::Bool(_))), _) => false,
+                // A bare boolean result stays unread here, as before; a
+                // peeled boolean payload is read only under its parameters'
+                // shared width guard (#16400).
+                (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => false,
                 (Some(changed), Some(unchanged)) => changed == unchanged,
                 _ => false,
             }
@@ -1195,6 +1223,16 @@ fn assertion_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand
             .map(Vec::from)
             .unwrap_or_default(),
     };
+    resolve_operands(operands, oracle_text, test_body)
+}
+
+/// Each operand with a bare identifier replaced by the one `let` initializer
+/// that binds it in `test_body` (see [`assertion_operands`]).
+fn resolve_operands(
+    operands: Vec<String>,
+    oracle_text: &str,
+    test_body: &str,
+) -> Vec<ResolvedOperand> {
     operands
         .into_iter()
         .map(|operand| {
@@ -1211,6 +1249,140 @@ fn assertion_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand
             }
         })
         .collect()
+}
+
+/// [`assertion_operands`], plus the scrutinee and pinned value of a literal
+/// `matches!` assertion (#15414). Invisibility only: `matches!(owner(0),
+/// Ok(0))` passes on both versions when the owner folds to the same value
+/// there, so reading it can only withhold credit; the credit-granting callers
+/// of [`assertion_operands`] keep their equality-only reading.
+fn invisibility_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand> {
+    let operands = assertion_operands(oracle_text, test_body);
+    if !operands.is_empty() {
+        return operands;
+    }
+    crate::analysis::classify::literal_matches_assertion_operands(oracle_text)
+        .map(|pair| resolve_operands(Vec::from(pair), oracle_text, test_body))
+        .unwrap_or_default()
+}
+
+/// The body texts with one shared one-argument constructor (`Ok`, `Some` or
+/// `Err`) peeled off when each owner body is exactly that constructor around
+/// its tail payload and nothing else, rebuilt as a function of the same
+/// parameters returning the payload. Equal payloads give equal values, and
+/// a different constructor on either side (`Ok(x)` to `Err(x)`) or any
+/// statement, generic or receiver refuses, so a peeled fold can only say two
+/// values are equal when the real ones are (#15414). The rebuilt function
+/// returns the payload's declared type, so an integer payload keeps its
+/// return-width guard; a return type that does not spell it (an alias)
+/// refuses. A `bool` payload names no width: its caller guards it with
+/// [`bool_payload_operand_range`] or leaves it unread (#16400).
+fn shared_constructor_payloads(current: &str, baseline: &str) -> Option<(String, String)> {
+    let (current_constructor, current_payload) = constructor_payload_function(current)?;
+    let (baseline_constructor, baseline_payload) = constructor_payload_function(baseline)?;
+    (current_constructor == baseline_constructor).then_some((current_payload, baseline_payload))
+}
+
+/// The one declared integer width every parameter of a rebuilt `-> bool`
+/// payload function shares, which its intermediates must fit (#16400). A
+/// non-`bool` return, no parameter, a parameter of no recognized integer
+/// width, or parameters of two widths is `None`: no single width then bounds
+/// the arithmetic, and the peeled boolean stays unread.
+fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let return_type = function.ret_type()?.ty()?.syntax().text().to_string();
+    if return_type.trim() != "bool" {
+        return None;
+    }
+    let mut shared = None;
+    for param in function.param_list()?.params() {
+        let width = declared_integer_range(&param.ty()?.syntax().text().to_string())?;
+        if shared.is_some_and(|range| range != width) {
+            return None;
+        }
+        shared = Some(width);
+    }
+    shared
+}
+
+/// One function text's constructor name and its payload-returning rewrite;
+/// see [`shared_constructor_payloads`].
+fn constructor_payload_function(body: &str) -> Option<(String, String)> {
+    let parse = parse_clean_source_file(body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    if function.generic_param_list().is_some() {
+        return None;
+    }
+    let param_list = function.param_list()?;
+    if param_list.self_param().is_some() {
+        return None;
+    }
+    let block = function.body()?;
+    let statements = block.stmt_list()?;
+    if statements.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::CallExpr(call) = statements.tail_expr()? else {
+        return None;
+    };
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let constructor = callee.syntax().text().to_string();
+    if !matches!(constructor.as_str(), "Ok" | "Some" | "Err") {
+        return None;
+    }
+    let mut arguments = call.arg_list()?.args();
+    let (Some(payload), None) = (arguments.next(), arguments.next()) else {
+        return None;
+    };
+    let name = function.name()?;
+    // Keep the payload's declared type so the fold still refuses a result
+    // outside that integer width.
+    let payload_type = function
+        .ret_type()
+        .and_then(|ret| ret.ty())
+        .and_then(|ty| match ty {
+            ast::Type::PathType(path) => path.path()?.segment(),
+            _ => None,
+        })
+        .and_then(|segment| {
+            let wrapper = segment.name_ref()?.text().to_string();
+            // `Ok` carries `T` and `Err` carries `E` of `Result<T, E>`;
+            // `Some` carries `T` of `Option<T>`.
+            let position = match (wrapper.as_str(), constructor.as_str()) {
+                ("Result", "Ok") | ("Option", "Some") => 0,
+                ("Result", "Err") => 1,
+                _ => return None,
+            };
+            match segment.generic_arg_list()?.generic_args().nth(position)? {
+                ast::GenericArg::TypeArg(arg) => Some(arg.ty()?.syntax().text().to_string()),
+                _ => None,
+            }
+        });
+    // An alias (`-> Fee`) or any return type whose payload type is not
+    // spelled refuses the peel: folding without the payload's width could
+    // call a baseline that overflows equal to a current version that does not.
+    let return_type = format!(" -> {}", payload_type?);
+    Some((
+        constructor,
+        format!(
+            "fn {}{}{} {{\n    {}\n}}\n",
+            name.text(),
+            param_list.syntax().text(),
+            return_type,
+            payload.syntax().text()
+        ),
+    ))
 }
 
 /// A compared operand after `let` resolution; `binding` names the `let` it
@@ -1955,10 +2127,27 @@ fn fold_function_text(body: &str, arguments: &[i128]) -> Option<i128> {
 /// every changed line it holds, and re-reading the body each time made a
 /// long owner cost its length squared (#11738).
 fn fold_function_value(body: &str, arguments: &[i128]) -> Option<Value> {
+    fold_function_value_within(body, arguments, None)
+}
+
+/// [`fold_function_value`], with every arithmetic result the body computes
+/// also held to `operand_range` when the return type names no integer width.
+/// A peeled boolean payload (`Some(x + 1 > 0)` read as `-> bool`) or a `bool`
+/// tuple component has no return width to guard its intermediates, so its
+/// caller passes the parameters' shared declared width: a result outside it
+/// is one the real owner overflows on, and the fold is `None` instead of an
+/// exact-arithmetic answer (#16400). A range-shaped tail, whose bounds are
+/// read without a width check, is refused under the guard. Integer literals
+/// are not checked against it.
+fn fold_function_value_within(
+    body: &str,
+    arguments: &[i128],
+    operand_range: Option<(i128, i128)>,
+) -> Option<Value> {
     let plan = run_memo::memoize(Product::OwnerFoldPlan, 0, body, || {
         Rc::new(FoldPlan::read(body))
     });
-    plan.as_ref().as_ref()?.fold(arguments)
+    plan.as_ref().as_ref()?.fold(arguments, operand_range)
 }
 
 /// The argument-independent reading of one function text for the fold.
@@ -1967,6 +2156,11 @@ struct FoldPlan {
     widths: Vec<Option<(i128, i128)>>,
     fold_range: Option<(i128, i128)>,
     block: FoldPlanBlock,
+    /// Whether the token block holds a decimal integer literal with a type
+    /// suffix (`255u8`). The tokenizer drops the suffix, so under the
+    /// operand-width guard such a literal could compute in a narrower type
+    /// than the guard checks, and a guarded fold refuses (#16400).
+    suffixed_literal: bool,
 }
 
 /// What the owner's block folds through: its range-shaped tail when it is
@@ -2027,6 +2221,7 @@ impl FoldPlan {
             .ret_type()
             .and_then(|ret| declared_integer_range(&ret.syntax().text().to_string()));
         let block = function.body()?;
+        let mut suffixed_literal = false;
         let block = match RangeTail::of_block(&block) {
             Some(tail) => FoldPlanBlock::Tail(tail),
             None => {
@@ -2036,6 +2231,7 @@ impl FoldPlan {
                 let masked = crate::analysis::extract::mask_comments_and_strings(
                     &block.syntax().text().to_string(),
                 );
+                suffixed_literal = has_suffixed_decimal_literal(&masked);
                 FoldPlanBlock::Tokens(tokenize(&masked)?)
             }
         };
@@ -2044,10 +2240,11 @@ impl FoldPlan {
             widths,
             fold_range,
             block,
+            suffixed_literal,
         })
     }
 
-    fn fold(&self, arguments: &[i128]) -> Option<Value> {
+    fn fold(&self, arguments: &[i128], operand_range: Option<(i128, i128)>) -> Option<Value> {
         if self.names.len() != arguments.len() {
             return None;
         }
@@ -2064,21 +2261,45 @@ impl FoldPlan {
             .cloned()
             .zip(arguments.iter().copied())
             .collect();
+        // The operand guard stands in only where no return width does. Of the
+        // range-shaped tails only membership is read under it: its endpoints
+        // are one literal or one parameter each, and a membership test cannot
+        // overflow. A reduction or match tail computes a value the guard does
+        // not check, so a guarded fold refuses it. A suffixed literal may
+        // compute in a narrower type than the guard, so it refuses too.
+        // Arithmetic with no type link to a parameter
+        // (`(if x == 2 { 2147483647 } else { 0 }) + 1`) computes in `i32`,
+        // the unsuffixed-literal default, so a guarded result must fit `i32`
+        // as well as the parameters' width (#16447 review): every
+        // intermediate then fits whichever of the two types it has.
+        let guarded = self.fold_range.is_none() && operand_range.is_some();
+        // Every recognized integer range holds zero, so the intersection is
+        // never empty.
+        let range = self.fold_range.or(operand_range.map(|(low, high)| {
+            (
+                low.max(i128::from(i32::MIN)),
+                high.min(i128::from(i32::MAX)),
+            )
+        }));
         match &self.block {
+            FoldPlanBlock::Tail(tail) if guarded && !tail.is_membership() => None,
+            FoldPlanBlock::Tokens(_) if guarded && self.suffixed_literal => None,
             FoldPlanBlock::Tail(tail) => tail.fold(&environment, self.fold_range),
             FoldPlanBlock::Tokens(tokens) => {
                 let uniform = self
                     .fold_range
                     .filter(|range| self.widths.iter().all(|width| *width == Some(*range)));
-                fold_block(tokens, &environment, self.fold_range, uniform)
+                fold_block(tokens, &environment, range, uniform)
             }
         }
     }
 }
 
 mod branch_index;
+mod branch_line;
 mod owner_fold;
 mod tuple_guard;
+pub(in crate::analysis) use branch_line::changed_line_reached;
 use owner_fold::{Folded, OwnerFold, literal_receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 
@@ -2240,6 +2461,11 @@ impl TailRange {
 }
 
 impl RangeTail {
+    /// Whether this tail is a membership test (`(lo..hi).contains(&x)`).
+    fn is_membership(&self) -> bool {
+        matches!(self, Self::Contains { .. })
+    }
+
     fn of_block(block: &ast::BlockExpr) -> Option<Self> {
         let list = block.stmt_list()?;
         if list.statements().next().is_some() {
@@ -2455,6 +2681,45 @@ const INTEGER_SUFFIXES: [&str; 12] = [
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
 ];
 
+/// Whether `text` holds a decimal integer literal followed by a type
+/// suffix (`255u8`, `1_000i64`). Digits inside a name (`x1`) and radix
+/// literals, whose suffix the tokenizer already refuses, do not count.
+fn has_suffixed_decimal_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            while index < bytes.len()
+                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+            {
+                index += 1;
+            }
+            continue;
+        }
+        if byte.is_ascii_digit() {
+            if byte == b'0' && matches!(bytes.get(index + 1), Some(b'x' | b'b' | b'o')) {
+                index += 2;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                {
+                    index += 1;
+                }
+                continue;
+            }
+            while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'_') {
+                index += 1;
+            }
+            if index < bytes.len() && bytes[index].is_ascii_alphabetic() {
+                return true;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    false
+}
+
 /// Tokenize masked Rust expression text. Any byte the fold grammar cannot
 /// mean (`?`, `|`, `.`, `:`), a non-suffix identifier glued to a number, or
 /// a non-ASCII byte fails the whole fold.
@@ -2594,10 +2859,12 @@ struct Parser<'a> {
     /// #13037: `bool` bindings, read only by the strict return-seam reach
     /// fold. Every other fold binds integers alone and leaves this empty.
     bools: Option<&'a BTreeMap<String, bool>>,
-    /// The owner return type's declared width, when recognized. Every
-    /// integer produced inside the body must fit it: release builds wrap at
-    /// the declared width, so a mathematical value outside the range does
-    /// not describe a value the owner can return.
+    /// The owner return type's declared width when recognized, else the
+    /// parameters' shared operand width a `bool`-valued fold is held to
+    /// (#16400). Every arithmetic result inside the body must fit it: release
+    /// builds wrap at the declared width and debug builds panic, so a
+    /// mathematical value outside the range does not describe a value the
+    /// owner can return.
     range: Option<(i128, i128)>,
     /// The shared declared range when every parameter and the return type
     /// are the same recognized integer type. The shifts and the saturating
@@ -3791,7 +4058,8 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
 }
 
 /// Fold a `{ .. }` block with `environment` as the parameter bindings and
-/// `range` as the return type's declared width (no width when `None`).
+/// `range` as the return type's declared width or, for a `bool`-valued fold,
+/// the parameters' shared operand width (no width when `None`).
 fn fold_block(
     tokens: &[Token],
     environment: &BTreeMap<String, i128>,

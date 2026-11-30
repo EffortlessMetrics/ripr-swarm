@@ -467,6 +467,23 @@ changes `self.count += 2` to `self.count += 1`.
     The equality may ignore the changed field, and the static reading cannot
     evaluate `eq`.
 
+## Amendment (#15274 repro 6): a field write that makes a call
+
+A changed field write whose right-hand side makes a call
+(`self.balance += n;` to `self.balance += n.max(0);`) is a `call_deletion`
+probe, not a `field_construction` one: the call is the change point, and the
+operator mutates the whole statement away (`docs/MUTATION_OPERATORS.md`).
+The removed line keeps its base-side `static_unknown` twin (#7807), since no
+added probe models the replaced value.
+
+The field read rule above now confirms a `call_deletion` probe as it confirms
+a `field_construction` one, with the same direct-owner-call, import and
+cross-package refusals. Deleting the statement leaves the field at its
+seeded value, so a test that pins the field after a call whose result moves
+it (`deposit(3)` from `5`, expecting `8`) tells the written statement from
+its deletion. A test whose expected value restates the seeded field
+(`deposit(-3)` from `5`, expecting `5`) cannot, and stays `weakly_exposed`.
+
 ## Test Mapping
 
 - Existing: `fixtures/python_field_assignment_shape` (parity reference),
@@ -504,6 +521,14 @@ changes `self.count += 2` to `self.count += 1`.
   `any_other_mention_of_the_owner_name_withholds_a_private_field_seam`, `field_reach/tests.rs`
   `mentions_count_every_use_of_the_name_but_not_its_definition` and
   `a_cancelled_inventory_reports_the_cancellation_from_field_admission`.
+- Unread write beside neighbours and loop-held receiver calls (#6485):
+  `crates/ripr/tests/field_write_loop_and_unread.rs` (positive
+  `reachable_unrevealed`, the abstaining controls including a reference
+  alias, a moved-in binding and a consumed result, loop reach, plain and
+  tuple loop patterns that bind the receiver, and no credit for an exact read
+  after a loop that may not run), `field_write_seam.rs`
+  `no_read_beside_an_asserting_neighbour_is_not_a_repair_start`, and the
+  verdict corpus `grid-delete-*` cells.
 - Planned: probe extraction unit tests for `=` and `op=` on field paths.
 - Probe boundary (#6676, #6675): `lexical.rs`
   `let_binding_type_annotations_are_not_field_construction` and
@@ -850,6 +875,31 @@ changes `self.count += 2` to `self.count += 1`.
   crate-qualified struct literal receiver (`krate::Ty { .. }`) is typed by
   its latest `let` and refused when the test holds a second `let` of that
   binding name, whose block scope the text reading cannot place.
+- Example 5 beside asserting neighbours is implemented (#6485):
+  `assigned_field_is_unread` and `runs_owner_and_reads_nothing` in
+  `activation.rs` place a write whose every reaching test holds no assertion
+  fact, invokes no macro outside the transparent set, names the written field
+  nowhere, and ends with one bare `binding.owner(..);` whose result nothing
+  consumes (no `.unwrap()`, `.expect(..)` or `?`) on a binding declared once
+  by an owned type-path construction that borrows nothing. The classifier
+  then reads observe and discriminate as `no`, so the class is
+  `reachable_unrevealed` (Decision 3) even when file neighbours assert on
+  other fields; those neighbours are not a weak discriminator (verdict corpus
+  `grid-delete-none`). It is never a repair start: the seam's
+  missing-discriminator fact stays with `assigned_field_weak_read_start`. A
+  later statement (a helper taking the binding or an alias's target), a
+  reference or moved-in binding, a consumed result, a format capture, a field
+  read, an opaque macro or a second owner call keeps the abstention.
+- A receiver call inside a `for` loop whose pattern does not bind the
+  receiver name relates as `direct_owner_call` through the binding visible
+  around the loop (`visible_receiver_binding_names_type` in
+  `related_tests.rs`, #6485). This changes reach only: observation rule 1
+  still needs an owner call that runs before the read at the test body's top
+  level, so `grid-delete-table` (the call runs `0..times` times over table
+  rows ripr does not evaluate) and `grid-delete-property` (a relational
+  read after a `let before = stats.reads` snapshot inside the loop) stay
+  abstained, and `grid-delete-helper` (the call sits in a looping
+  `check_*` helper) is not yet reached.
 
 ## Metrics
 

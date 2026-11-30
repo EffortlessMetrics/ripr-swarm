@@ -1452,6 +1452,171 @@ fn classify_probe_shape_recognizes_python_field_and_call_shapes() {
     assert_eq!(delta, DeltaKind::Effect);
 }
 
+// #15357: a changed entry of a multi-line `return {` literal names an exact
+// read of its key; the shape is closed.
+#[test]
+fn multiline_return_dict_entry_names_an_exact_key_read() -> Result<(), String> {
+    let source = "def default_headers():\n    return {\n        \"User-Agent\": USER_AGENT,\n        \"Accept-Encoding\": \"gzip, deflate, br\",\n        \"Extra\": {\n            \"inner\": 1,\n        },\n        \"Call\": make(),\n    }\n";
+    let owners = extract_owners(Path::new("src/h.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "default_headers")
+        .ok_or_else(|| "owner must be extracted".to_string())?;
+    let line_text = |line: usize| source.lines().nth(line - 1).unwrap_or_default();
+    let value = |line: usize, span: Option<(usize, usize)>, src: Option<&str>| {
+        super::discriminators::python_multiline_return_dict_entry_discriminator(
+            line,
+            line_text(line),
+            span,
+            src,
+            owner,
+            None,
+        )
+        .map(|fact| fact.value)
+    };
+    let span = Some((2, 9));
+    assert_eq!(
+        value(4, span, Some(source)).as_deref(),
+        Some("result[\"Accept-Encoding\"] == \"gzip, deflate, br\"")
+    );
+    // A non-literal value names the placeholder, never the computation.
+    assert_eq!(
+        value(8, span, Some(source)).as_deref(),
+        Some("result[\"Call\"] == <expected value>")
+    );
+    // Inside a nested literal, on the opening or closing line, or without a
+    // bracket span or source: no key read is named.
+    assert_eq!(value(6, span, Some(source)), None);
+    assert_eq!(value(2, span, Some(source)), None);
+    assert_eq!(value(9, span, Some(source)), None);
+    assert_eq!(value(4, None, Some(source)), None);
+    assert_eq!(value(4, span, None), None);
+    // A statement that is not a bare `return {` (a keyword argument dict, a
+    // plain assignment) keeps the generic path.
+    let assigned = source.replace("    return {", "    headers = {");
+    assert_eq!(value(4, span, Some(&assigned)), None);
+    let called = source.replace("    return {", "    return dict(a={");
+    assert_eq!(value(4, span, Some(&called)), None);
+    // A closing line that combines or indexes the literal returns another
+    // value, so the entry is not what the caller reads for its key.
+    for suffix in ["} | overrides", "}[\"Accept-Encoding\"]", "}.copy()"] {
+        let combined = source.replace("\n    }\n", &format!("\n    {suffix}\n"));
+        assert_ne!(combined, source, "the closing line must be replaced");
+        assert_eq!(value(4, span, Some(&combined)), None, "{suffix}");
+    }
+    Ok(())
+}
+
+// #15357: the entry shape is closed against comprehensions, later overrides,
+// comments, shared lines, escaped keys and set literals.
+#[test]
+fn multiline_return_dict_entry_refuses_what_it_cannot_prove() -> Result<(), String> {
+    let check = |body: &str, changed: usize| -> Result<Option<String>, String> {
+        let source = format!("def f(items):\n    return {{\n{body}    }}\n");
+        let owners = extract_owners(Path::new("src/h.py"), &source);
+        let owner = owners
+            .iter()
+            .find(|owner| owner.name == "f")
+            .ok_or_else(|| "owner must be extracted".to_string())?;
+        let line = changed + 2;
+        let total = source.lines().count();
+        Ok(
+            super::discriminators::python_multiline_return_dict_entry_discriminator(
+                line,
+                source.lines().nth(line - 1).unwrap_or_default(),
+                Some((2, total)),
+                Some(&source),
+                owner,
+                None,
+            )
+            .map(|fact| fact.value),
+        )
+    };
+    // Control: the same shape with a plain literal body names the read.
+    assert_eq!(
+        check("        \"k\": 1,\n        \"j\": 2,\n", 1)?.as_deref(),
+        Some("result[\"k\"] == 1")
+    );
+    // A comprehension body: later `for`/`async for`/`if`, or one on the line.
+    assert_eq!(
+        check("        \"k\": v\n        for v in items\n", 1)?,
+        None
+    );
+    assert_eq!(
+        check("        \"k\": v\n        async for v in items\n", 1)?,
+        None
+    );
+    assert_eq!(
+        check(
+            "        \"k\": v\n        for v in items\n        if v\n",
+            1
+        )?,
+        None
+    );
+    assert_eq!(check("        \"k\": v for v in items\n", 1)?, None);
+    // A later spread or duplicate key overrides the entry.
+    assert_eq!(check("        \"k\": 1,\n        **extra,\n", 1)?, None);
+    assert_eq!(check("        \"k\": 1,\n        \"k\": 2,\n", 1)?, None);
+    assert_eq!(check("        \"k\": 1,\n        'k': 2,\n", 1)?, None);
+    // A trailing comment, two entries on one line, an escaped-quote key.
+    assert_eq!(check("        \"k\": 1,  # note\n", 1)?, None);
+    assert_eq!(check("        \"k\": 1, \"j\": 2,\n", 1)?, None);
+    assert_eq!(check("        \"k\\\"q\": 1,\n", 1)?, None);
+    // A set literal with quoted elements has no key to read.
+    assert_eq!(check("        \"a\",\n        \"b\",\n", 1)?, None);
+    // A value that continues on the next line (implicit string concatenation,
+    // a `+` continuation) is only partly spelled on the changed line.
+    assert_eq!(
+        check("        \"m\": \"hello\"\n        \" world\",\n", 1)?,
+        None
+    );
+    assert_eq!(check("        \"m\": 1\n        + 2,\n", 1)?, None);
+    // The last entry may omit its trailing comma: the closing brace follows.
+    assert_eq!(
+        check("        \"j\": 2,\n        \"m\": \"hello\"\n", 2)?.as_deref(),
+        Some("result[\"m\"] == \"hello\"")
+    );
+    // A later dynamic key (a parameter may equal `k`), an escaped spelling of
+    // the same key, or a later comment line can override or hide an override.
+    assert_eq!(check("        \"k\": 1,\n        items: 2,\n", 1)?, None);
+    assert_eq!(
+        check("        \"k\": 1,\n        \"\\x6b\": 2,\n", 1)?,
+        None
+    );
+    assert_eq!(check("        \"k\": 1,\n        # \"k\": 2,\n", 1)?, None);
+    // A later line with several entries is read whole, and a line that closes
+    // a nested value may not start another entry.
+    assert_eq!(
+        check("        \"k\": 1,\n        \"j\": 2, \"k\": 5,\n", 1)?,
+        None
+    );
+    assert_eq!(
+        check("        \"k\": 1,\n        \"j\": 2, **over,\n", 1)?,
+        None
+    );
+    assert_eq!(
+        check(
+            "        \"k\": 1,\n        \"n\": {\n            \"x\": 1}, \"k\": 5,\n",
+            1
+        )?,
+        None
+    );
+    assert_eq!(
+        check("        \"k\": 1,\n        \"j\": 2, \"m\": 3,\n", 1)?.as_deref(),
+        Some("result[\"k\"] == 1")
+    );
+    // Later nested values are skipped; only their entry keys are read.
+    assert_eq!(
+        check(
+            "        \"k\": 1,\n        \"n\": {\n            \"k\": 2,\n        },\n",
+            1
+        )?
+        .as_deref(),
+        Some("result[\"k\"] == 1")
+    );
+    Ok(())
+}
+
 // #13630: the field-value missing check localizes a `return {...}` change
 // against the paired old line; without one the unlocalized pick stands.
 #[test]
@@ -4487,6 +4652,251 @@ fn a_bracketed_raise_message_is_not_credited_to_a_return_assertion() -> Result<(
     Ok(())
 }
 
+/// Classify the changed continuation line of a multi-line `raise` (#15246)
+/// against `test_source`. `raise_lines` is the whole `raise` statement
+/// (opening line first); `changed` is `(new, old)` for its 2nd line.
+fn classify_raise_continuation(
+    raise_lines: [&str; 3],
+    changed: (&str, &str),
+    test_source: &str,
+) -> Result<Finding, String> {
+    let source = format!(
+        "def check(name, n):\n    if n < 0:\n{}\n{}\n{}\n    return name\n",
+        raise_lines[0], raise_lines[1], raise_lines[2]
+    );
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, &source);
+    let tests = extract_tests(Path::new("tests/test_check.py"), test_source);
+    let context = PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: true,
+            old_in: true,
+            span: Some((3, 5)),
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    classify_change_with_context(
+        file,
+        4,
+        changed.0,
+        Some(changed.1),
+        &owners,
+        &tests,
+        context,
+        Some(&source),
+    )
+    .ok_or_else(|| "a changed raise argument must carry a probe".to_string())
+}
+
+const RAISE_OPEN: &str = "        raise ValueError(";
+const RAISE_CLOSE: &str = "        )";
+const SUCCESS_ONLY_TEST: &str =
+    "from pkg import check\n\n\ndef test_check():\n    assert check(\"a\", 2) == \"a\"\n";
+
+#[test]
+fn an_f_string_raise_argument_on_a_continuation_line_is_an_error_path_not_exposed()
+-> Result<(), String> {
+    // #15246: a changed f-string message on its own line of a multi-line
+    // raise was classified alone (predicate) and a success-only exact test
+    // was credited `exposed`. It takes the raise's error-path family.
+    let finding = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            f\"Bad thing: {name!r}\"",
+            RAISE_CLOSE,
+        ],
+        (
+            "            f\"Bad thing: {name!r}\"",
+            "            f\"Invalid thing: {name!r}\"",
+        ),
+        SUCCESS_ONLY_TEST,
+    )?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_f_string_raise_argument_stays_weak_under_a_bare_pytest_raises() -> Result<(), String> {
+    let finding = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            f\"Bad thing: {name!r}\"",
+            RAISE_CLOSE,
+        ],
+        (
+            "            f\"Bad thing: {name!r}\"",
+            "            f\"Invalid thing: {name!r}\"",
+        ),
+        "import pytest\n\nfrom pkg import check\n\n\ndef test_check():\n    assert check(\"a\", 2) == \"a\"\n\n\ndef test_rejects():\n    with pytest.raises(ValueError):\n        check(\"a\", -1)\n",
+    )?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_f_string_raise_argument_matches_the_one_line_verdict_under_a_match_pin() -> Result<(), String>
+{
+    // The multi-line shape must agree with the one-line shape of the same
+    // edit under a `match=` that the old text fails and the new text passes.
+    let test_source = "import pytest\n\nfrom pkg import check\n\n\ndef test_check():\n    assert check(\"a\", 2) == \"a\"\n\n\ndef test_rejects():\n    with pytest.raises(ValueError, match=\"Bad thing\"):\n        check(\"a\", -1)\n";
+    let multi = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            f\"Bad thing: {name!r}\"",
+            RAISE_CLOSE,
+        ],
+        (
+            "            f\"Bad thing: {name!r}\"",
+            "            f\"Invalid thing: {name!r}\"",
+        ),
+        test_source,
+    )?;
+    let one_line_source = "def check(name, n):\n    if n < 0:\n        raise ValueError(f\"Bad thing: {name!r}\")\n    return name\n";
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, one_line_source);
+    let tests = extract_tests(Path::new("tests/test_check.py"), test_source);
+    let one = classify_change_with_context(
+        file,
+        3,
+        "        raise ValueError(f\"Bad thing: {name!r}\")",
+        Some("        raise ValueError(f\"Invalid thing: {name!r}\")"),
+        &owners,
+        &tests,
+        PythonNoBehaviorContext::default(),
+        Some(one_line_source),
+    )
+    .ok_or_else(|| "the one-line raise must carry a probe".to_string())?;
+    assert_eq!(multi.class, one.class, "{multi:?} vs {one:?}");
+    assert_eq!(multi.probe.family, one.probe.family);
+    Ok(())
+}
+
+#[test]
+fn a_non_literal_percent_raise_argument_on_a_continuation_line_is_not_exposed() -> Result<(), String>
+{
+    let finding = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            \"Bad thing: %r\" % name",
+            RAISE_CLOSE,
+        ],
+        (
+            "            \"Bad thing: %r\" % name",
+            "            \"Invalid thing: %r\" % name",
+        ),
+        SUCCESS_ONLY_TEST,
+    )?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_non_raise_continuation_argument_keeps_its_own_shape() -> Result<(), String> {
+    // The #15246 widening is `raise` only: a continuation line of another
+    // statement is still classified alone.
+    let source = concat!(
+        "def check(name, n):\n",
+        "    return make(\n",
+        "        f\"Bad {name}\"\n",
+        "    )\n",
+    );
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_check.py"), SUCCESS_ONLY_TEST);
+    let context = PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: true,
+            old_in: true,
+            span: Some((2, 4)),
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        3,
+        "        f\"Bad {name}\"",
+        Some("        f\"Good {name}\""),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    )
+    .ok_or_else(|| "a changed argument must carry a probe".to_string())?;
+    // Classified alone, as before the widening: a raise-wide reading would
+    // give the joined `return make(...)` its returned-value shape instead.
+    assert_eq!(finding.probe.family, ProbeFamily::Predicate, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_raise_argument_replaced_by_a_comment_is_an_error_path_not_exposed() -> Result<(), String> {
+    // #15246 re-review: commenting out the message argument of a multi-line
+    // raise reached the shape reader with a comment-only line and was
+    // classified alone (predicate), so a success-only exact test read it
+    // `exposed`. A pure comment edit is a no-op upstream; this one had code
+    // on the old side, so it is the raise's error path.
+    let finding = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            # f\"Bad thing: {name!r}\"",
+            RAISE_CLOSE,
+        ],
+        (
+            "            # f\"Bad thing: {name!r}\"",
+            "            f\"Bad thing: {name!r}\"",
+        ),
+        SUCCESS_ONLY_TEST,
+    )?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_f_string_raise_argument_that_closes_the_call_is_an_error_path_not_exposed()
+-> Result<(), String> {
+    // #15246 review: `f"msg {x}")` does not lex on its own (an unmatched
+    // `)`), which returned before the raise widening, so the line still fell
+    // to the predicate default and read `exposed`. The span comes from the
+    // production bracket lexer, not a hand-set one.
+    let source = concat!(
+        "def check(name, n):\n",
+        "    if n < 0:\n",
+        "        raise ValueError(\n",
+        "            f\"Bad thing: {name!r}\")\n",
+        "    return name\n",
+    );
+    let evidence = super::no_behavior::BracketEvidence::read(Some(source), Some(source));
+    let brackets = evidence.line(4, Some(4));
+    assert_eq!(brackets.span, Some((3, 4)));
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_check.py"), SUCCESS_ONLY_TEST);
+    let context = PythonNoBehaviorContext {
+        brackets,
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        4,
+        "            f\"Bad thing: {name!r}\")",
+        Some("            f\"Invalid thing: {name!r}\")"),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    )
+    .ok_or_else(|| "a changed raise argument must carry a probe".to_string())?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 #[test]
 fn a_changed_message_argument_with_a_trailing_comma_is_an_error_path() -> Result<(), String> {
     // #13875: `"msg",` inside `raise E(` is the same bare string argument as
@@ -5104,6 +5514,7 @@ fn a_caplog_that_is_not_the_builtin_fixture_keeps_abstaining() -> Result<(), Str
                 literal_params: None,
                 isolated: false,
                 scope_imports: Vec::new(),
+                client_fixture_chain: Vec::new(),
             });
         }
         tests
@@ -12075,6 +12486,7 @@ fn name_prefilter_keeps_a_fixture_only_mention() {
             literal_params: None,
             isolated: false,
             scope_imports: Vec::new(),
+            client_fixture_chain: Vec::new(),
         });
     }
     assert_eq!(owners[0].name, "make_order");

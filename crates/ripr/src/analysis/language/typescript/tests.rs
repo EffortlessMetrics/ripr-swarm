@@ -142,6 +142,7 @@ pub(super) fn weak_direct_test_for(owner_name: &str) -> TypeScriptTest {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -216,6 +217,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -276,6 +278,7 @@ pub(super) fn direct_test_with_assertion(
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -330,6 +333,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -1901,6 +1905,7 @@ fn find_related_tests_matches_by_call_name() {
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
+            barrel_namespace_members_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -1928,6 +1933,7 @@ fn find_related_tests_matches_by_call_name() {
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
+            barrel_namespace_members_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -1984,6 +1990,7 @@ fn find_related_tests_ignores_object_method_calls_for_function_owners() {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -3791,6 +3798,7 @@ fn find_related_tests_ignores_call_shaped_string_mentions() {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -3848,6 +3856,7 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
+            barrel_namespace_members_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -3874,6 +3883,7 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
+            barrel_namespace_members_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -4129,6 +4139,7 @@ fn classify_change_returns_weakly_exposed_when_related_test_exists() -> Result<(
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -4535,6 +4546,7 @@ fn classify_change_labels_javascript_sources_separately() -> Result<(), String> 
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -4628,6 +4640,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
+            barrel_namespace_members_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -4654,6 +4667,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
+            barrel_namespace_members_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -5492,6 +5506,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -5594,6 +5609,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -7867,6 +7883,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
+            barrel_namespace_members_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -7899,6 +7916,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
+            barrel_namespace_members_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -8109,6 +8127,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8234,6 +8253,7 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8295,6 +8315,7 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8357,6 +8378,7 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8460,6 +8482,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8612,6 +8635,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8728,6 +8752,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8999,6 +9024,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9647,6 +9673,7 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9738,6 +9765,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9813,6 +9841,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9885,6 +9914,7 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9973,6 +10003,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10167,6 +10198,7 @@ fn package_local_filter_selects_same_package_test() {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10268,6 +10300,7 @@ fn package_local_filter_rejects_cross_package_test() {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10323,6 +10356,7 @@ fn package_local_filter_admits_cross_package_test_importing_owner_file() -> Resu
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10399,6 +10433,7 @@ fn cross_package_constructor_requires_owner_class_import() -> Result<(), String>
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10637,6 +10672,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10664,6 +10700,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10749,6 +10786,7 @@ fn unresolved_ownership_import_branch_with_relative_paths() -> Result<(), String
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10893,6 +10931,7 @@ fn named_limitation_target_unresolved_not_emitted_for_same_package() -> Result<(
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11012,6 +11051,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11129,6 +11169,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11239,6 +11280,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11349,6 +11391,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11457,6 +11500,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11565,6 +11609,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11694,6 +11739,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11803,6 +11849,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11920,6 +11967,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -12031,6 +12079,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -12142,6 +12191,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -12251,6 +12301,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -13627,6 +13678,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -13737,6 +13789,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -13878,6 +13931,7 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -13972,6 +14026,7 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14068,6 +14123,7 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14433,8 +14489,10 @@ fn constructor_callback_owner_gets_its_own_no_static_path_wording() {
 }
 
 /// RIPR-SPEC-0099 test 3 — AMBIGUOUS FAIL-CLOSED (flag ON):
-/// paths value `["src/*","lib/*"]` (multi-entry) → excluded from alias map
-/// → uncredited, stays `no_static_path`, disclosure limitation IS emitted.
+/// paths value `["gen/*","src/*"]` whose first target is a directory `tsc`
+/// may resolve through an index file this map does not model → the fallback
+/// walk stops there → uncredited, stays `no_static_path`, disclosure
+/// limitation IS emitted.
 #[test]
 fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), String> {
     use std::fs;
@@ -14445,10 +14503,12 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!("ripr-tscfg-amb-{stamp}"));
     fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
-    // multi-entry value array → fail-closed, entry excluded from alias map
+    // The first target exists as a directory: it cannot be ruled out, so the
+    // later `src/*` target is never reached.
+    fs::create_dir_all(root.join("gen").join("owner")).map_err(|e| e.to_string())?;
     fs::write(
         root.join("tsconfig.json"),
-        r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*","lib/*"]}}}"#,
+        r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["gen/*","src/*"]}}}"#,
     )
     .map_err(|e| e.to_string())?;
     fs::write(
@@ -14457,7 +14517,7 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
     )
     .map_err(|e| e.to_string())?;
 
-    // The map parses (baseUrl is present) but the multi-entry key is excluded.
+    // The map parses and keeps the key; its fallback walk is what fails closed.
     let alias_map =
         load_alias_map(&root).ok_or_else(|| "tsconfig.json should parse".to_string())?;
 
@@ -14497,6 +14557,7 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14518,7 +14579,7 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
     let all_owners = [owner];
     let all_tests = [test];
 
-    // Flag ON but multi-entry value → alias map has no entry for @/* → fail-closed.
+    // Flag ON but the first fallback target is indeterminate → fail-closed.
     let finding = classify_change(
         Path::new("src/owner.ts"),
         1,
@@ -14587,6 +14648,7 @@ fn tsconfig_alias_non_owner_import_emits_no_limitation() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14670,6 +14732,7 @@ fn tsconfig_alias_default_import_local_name_mismatch_emits_no_limitation() -> Re
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14750,6 +14813,7 @@ fn tsconfig_alias_default_import_local_name_match_emits_limitation() -> Result<(
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14831,6 +14895,7 @@ fn tsconfig_alias_advice_names_map_unavailable_cause() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14928,6 +14993,7 @@ fn tsconfig_alias_advice_names_unmatched_pattern_cause() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15026,6 +15092,7 @@ fn tsconfig_alias_advice_names_unresolved_candidate_cause() -> Result<(), String
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15133,6 +15200,7 @@ fn tsconfig_alias_advice_names_absolute_base_url_cause() -> Result<(), String> {
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15245,6 +15313,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15296,6 +15365,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15407,6 +15477,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15513,6 +15584,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15652,6 +15724,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -16553,6 +16626,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -16671,6 +16745,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -22095,13 +22170,31 @@ fn alias_load_gap_types_distinguish_flag_on_failures() -> Result<(), String> {
         })
     );
 
-    // Parsed config but no baseUrl is incomplete, not unparseable.
+    // `paths` without `baseUrl` is a valid config (#12760).
     ts_write_file(
         &root.join("tsconfig.json"),
         "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
     )?;
     let (map, err, gap) = load_alias_map_with_read_error(&root);
+    assert!(map.is_some() && err.is_none() && gap.is_none());
+
+    // A parsed config with neither `paths` nor `baseUrl` is incomplete, not
+    // unparseable, and its advice does not ask for a `baseUrl`.
+    ts_write_file(
+        &root.join("tsconfig.json"),
+        "{ \"compilerOptions\": { \"strict\": true } }\n",
+    )?;
+    let (map, err, gap) = load_alias_map_with_read_error(&root);
     assert!(map.is_none() && err.is_none());
+    let (why, recovery) = TsAliasMapLoadGap::IncompleteConfig {
+        config: "tsconfig.json",
+    }
+    .parts();
+    assert!(why.contains("sets no compilerOptions.paths"), "{why}");
+    assert!(
+        recovery.contains("add a compilerOptions.paths entry") && recovery.contains("`./`"),
+        "{recovery}"
+    );
     assert_eq!(
         gap,
         Some(TsAliasMapLoadGap::IncompleteConfig {
@@ -22673,9 +22766,12 @@ fn undercredit_4103_owner_extraction_records_default_export_fact() {
     assert!(!plain[0].exported_as_default);
 }
 
+mod anonymous_default_class_tests;
 mod async_matcher_completion_tests;
 mod ava_throws_message_tests;
+mod barrel_import_forward_tests;
 mod boolean_pin_tests;
+mod built_value_entry_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
@@ -22684,12 +22780,17 @@ mod class_barrel_reexport_tests;
 mod class_entry_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
+mod closure_entry_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
 mod commonjs_export_tests;
+mod commonjs_helper_reach_tests;
+mod commonjs_inline_class_tests;
+mod commonjs_named_class_export_tests;
+mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
 mod cross_module_entry_tests;
 mod custom_matcher_tests;
@@ -22701,6 +22802,8 @@ mod directory_specifier_tests;
 mod dropped_term_tests;
 mod enum_member_tests;
 mod error_payload_tests;
+mod export_equals_tests;
+mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
 mod function_reference_callback_tests;
@@ -22708,7 +22811,11 @@ mod function_replacement_tests;
 mod gap_reach_config_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod implementation_table_tests;
+mod import_equals_runner_tests;
 mod infection_tests;
+mod inherited_and_factory_receiver_tests;
+mod inline_new_getter_read_tests;
 mod instance_class_tests;
 mod instance_factory_tests;
 mod issue10925_alias_resolution_tests;
@@ -22737,12 +22844,16 @@ mod nullish_chain_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod out_dir_specifier_tests;
+mod overwritten_method_tests;
+mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
 mod private_method_owner_tests;
 mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
+mod renamed_default_runner_tests;
+mod replaced_method_tests;
 mod require_member_import_tests;
 mod rethrow_catch_tests;
 mod returned_dataflow_tests;
@@ -22755,6 +22866,7 @@ mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
 mod table_loop_tests;
+mod tool_config_tests;
 mod typed_loose_equality_tests;
 mod unemitted_stage_unknown_tests;
 mod unused_default_tests;
@@ -22793,6 +22905,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),

@@ -558,6 +558,8 @@ pub(super) struct ConfigPullCoordinator {
     state: Mutex<ConfigPullState>,
     coalescer: Mutex<ConfigPullCoalescer>,
     scope_root: Mutex<Option<PathBuf>>,
+    /// Wakes `wait_until_settled` whenever the disclosed state changes.
+    state_changed: tokio::sync::Notify,
 }
 
 /// Coalesces pull scheduling to one in-flight request plus at most one
@@ -575,6 +577,7 @@ impl Default for ConfigPullCoordinator {
             state: Mutex::new(ConfigPullState::NotApplicable),
             coalescer: Mutex::new(ConfigPullCoalescer::default()),
             scope_root: Mutex::new(None),
+            state_changed: tokio::sync::Notify::new(),
         }
     }
 }
@@ -599,6 +602,38 @@ impl ConfigPullCoordinator {
         if let Ok(mut current) = self.state.lock() {
             *current = state;
         }
+        self.state_changed.notify_waiters();
+    }
+
+    /// Whether the client has announced settings this session has not
+    /// resolved yet: the pull in flight is awaiting its answer, or a re-pull
+    /// is queued behind it. A `Pending` state with no pull in flight (a pull
+    /// dropped by the epoch guard with nothing queued) is not waited on: no
+    /// answer is coming for it.
+    pub(super) fn unsettled(&self) -> bool {
+        let Ok(coalescer) = self.coalescer.lock() else {
+            return false;
+        };
+        coalescer.in_flight
+            && (coalescer.queued || matches!(self.state(), ConfigPullState::Pending))
+    }
+
+    /// Wait until no announced settings change is unresolved, or `bound`
+    /// passes. Returns whether the pull settled.
+    pub(super) async fn wait_until_settled(&self, bound: Duration) -> bool {
+        tokio::time::timeout(bound, async {
+            loop {
+                // Register before the check so a state change between the
+                // check and the await is not missed.
+                let changed = self.state_changed.notified();
+                if !self.unsettled() {
+                    return;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .is_ok()
     }
 
     /// Claim the single in-flight slot. `false` means a pull is already in
@@ -626,6 +661,9 @@ impl ConfigPullCoordinator {
             true
         } else {
             coalescer.in_flight = false;
+            // Releasing the slot settles the pull whatever state it left
+            // behind, so a refresh waiting on it must not sit out the bound.
+            self.state_changed.notify_waiters();
             false
         }
     }
@@ -1141,6 +1179,12 @@ pub(super) struct AnalysisSnapshot {
     /// Invoking `ripr.refreshDiagnostics` produces a new snapshot with
     /// `seams_deferred = false` and the full seam inventory.
     pub(super) seams_deferred: bool,
+    /// Whether a full refresh under this snapshot's configuration builds the
+    /// spot inventory (full diagnostic profile, spot diagnostics enabled,
+    /// Rust enabled; #13636). A deferred snapshot only promises that
+    /// "ripr: Refresh Full Analysis" brings repair spots back when this is
+    /// true; otherwise the refresh would leave them out as well.
+    pub(super) seam_inventory_on_full_refresh: bool,
     /// Partial diff-scope run state (RIPR-PROP-0019, #1999). `Some` only when
     /// the diff exceeded the partial-selection budget and the run analyzed a
     /// deterministic bounded partition (`limited_partial_scope`). The run
@@ -1698,6 +1742,12 @@ pub(super) enum DocumentStalenessReason {
     /// saved, or rewritten on disk and reloaded, after the last analysis.
     /// Saving again cannot help; the next analysis of the saved file can.
     SavedContentNotYetAnalyzed,
+    /// The document lies outside the selected workspace root, so no
+    /// analysis of that root can ever record it; saving or refreshing cannot
+    /// lift the pause. Never stored by the ledger: the backend discloses a
+    /// stored `NoAnalyzedSavedContent` under this reason when the document's
+    /// path is outside the effective root (`Backend::disclosed_quarantine`).
+    OutsideAnalyzedRoot,
 }
 
 impl DocumentStalenessReason {
@@ -1710,6 +1760,7 @@ impl DocumentStalenessReason {
             Self::DocumentStoreLimitReached => "document_store_limit_reached",
             Self::NoAnalyzedSavedContent => "no_analyzed_saved_content",
             Self::SavedContentNotYetAnalyzed => "saved_content_not_yet_analyzed",
+            Self::OutsideAnalyzedRoot => "outside_analyzed_root",
         }
     }
 
@@ -1728,6 +1779,7 @@ impl DocumentStalenessReason {
             Self::SavedContentNotYetAnalyzed => {
                 "the saved file changed since ripr last analyzed it"
             }
+            Self::OutsideAnalyzedRoot => "this file is outside the analyzed workspace root",
         }
     }
 
@@ -5015,6 +5067,7 @@ mod tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,
@@ -5054,6 +5107,7 @@ mod tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,
@@ -5103,6 +5157,7 @@ mod tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,
@@ -5160,6 +5215,7 @@ mod tests {
             diagnostic_uri_index: None,
             delivery_selection: None,
             seams_deferred: false,
+            seam_inventory_on_full_refresh: false,
             partial_scope: None,
             component_outcomes: Vec::new(),
             out_of_scope_test_file_findings: 0,

@@ -54,9 +54,10 @@ pub(crate) struct RepairRoute {
     /// screen states the commit-or-stash requirement instead of offering the
     /// repair start as a runnable next action.
     pub(crate) uncommitted_target: Option<String>,
-    /// Tracked production files that differ from HEAD and make the start
-    /// refuse with "commit first" today (#13636), from the before phase's own
-    /// dirty-premise preflight (`app::repair_attempt::seam_start_dirty_premise`).
+    /// Tracked files that differ from HEAD and make the start refuse until
+    /// they are committed (#13636): the before phase's own dirty-premise
+    /// preflight, then its exact surface check's test files
+    /// (`app::repair_attempt::seam_start_refused_files`, #16519).
     /// Every reported path is kept and spelled relative to the analyzed root,
     /// paths outside it as `../...`, as the gap-bound route spells them. A
     /// non-empty list means the start refuses; when set, the check screen
@@ -65,8 +66,16 @@ pub(crate) struct RepairRoute {
 }
 
 impl RepairRoute {
+    /// The subject of this route's commit step ([`commit_step_subject`]),
+    /// over the same files [`Self::commit_prerequisite`] commits.
+    pub(crate) fn commit_subject(&self) -> &'static str {
+        let mut files = self.uncommitted_files.clone();
+        files.extend(self.uncommitted_target.iter().cloned());
+        commit_step_subject(&files)
+    }
+
     /// The commit step that must precede `ripr repair` (#13636): every dirty
-    /// production file the start's preflight reported plus a held inline
+    /// file the start refuses over (`uncommitted_files`) plus a held inline
     /// target, so committing the named files clears the dirty-premise refusal
     /// this run observed. `None` when no dirty premise holds.
     pub(crate) fn commit_prerequisite(&self, root_display: &str) -> Option<String> {
@@ -83,6 +92,23 @@ impl RepairRoute {
     }
 }
 
+/// What a printed commit step before a repair start records, in the words
+/// "Commit your {subject} first" (#16519): `production change` while every
+/// file is outside the test surface (the dirty-premise case, #13636), else
+/// `change`, because the start also refuses an uncommitted test file (the
+/// selected test file or one outside the packet's surface) and calling that a
+/// production change would misname it.
+pub(crate) fn commit_step_subject(files: &[String]) -> &'static str {
+    if files
+        .iter()
+        .any(|file| crate::analysis::is_test_surface_path(file))
+    {
+        "change"
+    } else {
+        "production change"
+    }
+}
+
 /// `git -C <root> --literal-pathspecs commit -m "<message>" -- <files>`: the
 /// one commit spelling every repair route prints before its start (#10698,
 /// #13636), and the editor's blocked repair start (#13636). `None` for an
@@ -91,6 +117,10 @@ impl RepairRoute {
 /// The command runs from any directory: `git -C <root>` anchors it at the
 /// analyzed root, `--literal-pathspecs` keeps names like `src/[ab].py`
 /// literal, and the files are shell-quoted and spelled relative to that root.
+/// A file name holding a line break never reaches it: the dirty-premise
+/// sources refuse such a name
+/// ([`super::repair_attempt::refuse_line_break_paths`]), so the route is
+/// withheld rather than offered without its commit (#16381).
 pub(crate) fn commit_prerequisite_command(root_display: &str, files: &[String]) -> Option<String> {
     if files.is_empty() {
         return None;
@@ -104,6 +134,216 @@ pub(crate) fn commit_prerequisite_command(root_display: &str, files: &[String]) 
         "git -C {} --literal-pathspecs commit -m \"<message>\" -- {files}",
         shell_arg(root_display)
     ))
+}
+
+/// Why no path commit can be printed over a set of files (#16409, #16518):
+/// `git commit -- <files>` would not record each `files` entry as the user
+/// has it. Staged work the worktree copy lacks would be replaced, an
+/// untracked file would fail the commit, and a skip-worktree or unreadable
+/// entry is not known to commit. Built once by [`path_commit_unsafe`] and
+/// shared by `ripr check`, `ripr pilot` and the editor, so every surface
+/// names the same files, reasons and read-only inspect command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PathCommitUnsafe {
+    /// Every hazardous file, in the order the hazards were reported.
+    pub(crate) files: Vec<String>,
+    /// One reason per file, joined for one advisory line.
+    pub(crate) reasons: String,
+    /// The read-only command that shows the user what a commit would lose.
+    pub(crate) inspect: String,
+    /// What the user does before rerunning: commit, add or unstage the files,
+    /// or finish or abort the Git operation a path commit cannot run under.
+    pub(crate) remedy: String,
+}
+
+impl PathCommitUnsafe {
+    /// The one-line advisory: no start, the reasons, the inspect command,
+    /// and `rerun` (the command that prints the start again once the files
+    /// are committed, added or unstaged).
+    pub(crate) fn advisory(&self, rerun: &str) -> String {
+        format!(
+            "no repair start offered: no commit ripr can print records your files as they are: {}; inspect them with `{}`, then {} and rerun `{rerun}`",
+            self.reasons, self.inspect, self.remedy
+        )
+    }
+}
+
+/// [`PathCommitUnsafe`] for `hazards`, with the inspect command bound to
+/// `root_display`. The inspect command is read-only: `git -C <root>
+/// --literal-pathspecs diff --cached -- <files>` over files with staged
+/// work, `git -C <root> --literal-pathspecs status --short
+/// --untracked-files=all -- <files>` when every file is untracked, and
+/// `status -v --untracked-files=all` for a mix, which prints the staged diff
+/// and names the untracked files in one command. `--untracked-files=all`
+/// keeps an untracked file named even under `status.showUntrackedFiles=no`.
+pub(crate) fn path_commit_unsafe(
+    root_display: &str,
+    hazards: &[(String, crate::edit_cage::PathCommitHazard)],
+) -> PathCommitUnsafe {
+    use crate::edit_cage::PathCommitHazard;
+    let quoted = |files: &[&str]| {
+        files
+            .iter()
+            .map(|file| shell_arg(file))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let staged: Vec<&str> = hazards
+        .iter()
+        .filter(|(_, hazard)| *hazard != PathCommitHazard::Untracked)
+        .map(|(file, _)| file.as_str())
+        .collect();
+    let all: Vec<&str> = hazards.iter().map(|(file, _)| file.as_str()).collect();
+    // #16440: an in-progress merge, cherry-pick, revert or rebase pick blocks every path
+    // commit at once, so it is named once, with Git's own next steps, and the
+    // inspect command is `git status`, which names the operation.
+    if let Some(operation) = hazards.iter().find_map(|(_, hazard)| match hazard {
+        PathCommitHazard::OperationInProgress(operation) => Some(*operation),
+        _ => None,
+    }) {
+        let (name, finish, abort) = operation.name_and_steps();
+        let effect = match operation {
+            crate::edit_cage::PathCommitOperation::Revert => {
+                "a commit naming files would end the revert and drop its state"
+            }
+            _ => "Git refuses a commit naming files until it is finished",
+        };
+        return PathCommitUnsafe {
+            files: all.into_iter().map(str::to_string).collect(),
+            reasons: format!(
+                "a {name} is in progress ({effect}); finish it with `{finish}` or abort it with `{abort}`"
+            ),
+            inspect: format!("git -C {} status", shell_arg(root_display)),
+            remedy: format!("finish or abort the {name}"),
+        };
+    }
+    let inspect = if staged.is_empty() {
+        format!(
+            "git -C {} --literal-pathspecs status --short --untracked-files=all -- {}",
+            shell_arg(root_display),
+            quoted(&all)
+        )
+    } else if staged.len() != all.len() {
+        format!(
+            "git -C {} --literal-pathspecs status -v --untracked-files=all -- {}",
+            shell_arg(root_display),
+            quoted(&all)
+        )
+    } else {
+        format!(
+            "git -C {} --literal-pathspecs diff --cached -- {}",
+            shell_arg(root_display),
+            quoted(&staged)
+        )
+    };
+    let reasons = hazards
+        .iter()
+        .map(|(file, hazard)| match hazard {
+            PathCommitHazard::StagedDiffers => format!(
+                "`{file}` has staged changes that differ from its working copy (a commit naming it would replace them with the working copy)"
+            ),
+            PathCommitHazard::Untracked => {
+                format!("`{file}` is untracked (a commit naming it would fail)")
+            }
+            PathCommitHazard::Unverified => format!(
+                "`{file}`'s staged and working copies could not be read (a commit naming it is not known to be safe)"
+            ),
+            // Handled above: an operation is named once for every file.
+            PathCommitHazard::OperationInProgress(_) => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    PathCommitUnsafe {
+        files: all.into_iter().map(str::to_string).collect(),
+        reasons,
+        inspect,
+        remedy: "commit, add or unstage them yourself".to_string(),
+    }
+}
+
+/// What a surface that prints a seam repair start may print before it, from
+/// the before phase's own dirty-premise preflight (#16381). `ripr pilot`
+/// observes it once per run through [`seam_start_premise`], in `ripr check`'s
+/// order (`seam_route` in `task_first`), so the two screens cannot disagree
+/// about whether the printed start can begin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SeamStartPremise {
+    /// The tracked files the start refuses over until they are committed
+    /// (`seam_start_refused_files`): the production files the preflight
+    /// names, including deleted files and dirty files carrying an inline
+    /// `#[cfg(test)]` module other than the held target (#16408), then the
+    /// test-surface, symlinked, oversized or unreadable files the exact
+    /// surface check names (#16519). Empty when neither names a file.
+    /// `commit_hazards` names each of those files that `git commit --
+    /// <files>` would not record as the user has it (#16409), from the edit
+    /// cage's own path probe; a surface prints no path commit over them.
+    Dirty {
+        files: Vec<String>,
+        commit_hazards: Vec<(String, crate::edit_cage::PathCommitHazard)>,
+    },
+    /// No start may be printed: `ripr check`'s one-line advisory for a root
+    /// whose start refuses whatever is committed (#15488).
+    Withheld(String),
+    /// The preflight could not be read, so whether the start begins is not
+    /// established; no start may be printed, and `ripr check`'s one-line
+    /// advisory for the same state is shown. Never read as clean (#16409).
+    Unreadable(String),
+}
+
+/// The [`SeamStartPremise`] at `root` for the seam `entry`, whose dirty held
+/// inline target is `held_target` (reported separately by the caller): an
+/// unreadable premise, or an exact surface check that could not run, offers no start
+/// ("could not validate the prerequisites"), as `ripr check` does. A clean
+/// premise below a subdirectory root that check's gate withholds, or a dirty
+/// premise at any root that is not the exact Git top-level (where the
+/// attempt refuses whatever is committed), names that top-level with check's
+/// subdirectory advisory instead of a commit step and start. Otherwise the
+/// premise is returned as is.
+pub(crate) fn seam_start_premise(
+    root: &Path,
+    held_target: Option<&str>,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> SeamStartPremise {
+    let Ok(files) = super::repair_attempt::seam_start_refused_files(root, held_target, entry)
+    else {
+        return SeamStartPremise::Unreadable(
+            RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "could not validate the prerequisites for the repair start",
+            }
+            .advisory(""),
+        );
+    };
+    // A clean premise prints no commit step, so it takes check's own gate
+    // (`enclosing_git_top_level_above`): a plain subdirectory root withholds
+    // the start as check does, and a standalone nested Cargo project keeps it
+    // as check does (#15488; that start's disagreement with the attempt is
+    // #16428). A commit step instead promises that the start runs after it,
+    // and the attempt refuses every root that is not the exact Git top-level
+    // with no standalone exception, so a dirty premise asks the attempt's
+    // own check: no commit spelled from such a root clears it, whether the
+    // dirty files sit inside the root or outside it (`../...`, #13962).
+    let top = if files.is_empty() {
+        crate::edit_cage::enclosing_git_top_level_above(root)
+    } else {
+        crate::edit_cage::exact_git_top_level_above(root)
+    };
+    if let Some(top) = top {
+        return SeamStartPremise::Withheld(
+            RepairRouteRefusal::SubdirectoryRoot {
+                top_level: root_path_display(&top),
+            }
+            .advisory(""),
+        );
+    }
+    let commit_hazards = if files.is_empty() {
+        Vec::new()
+    } else {
+        crate::edit_cage::path_commit_hazards(root, &files)
+    };
+    SeamStartPremise::Dirty {
+        files,
+        commit_hazards,
+    }
 }
 
 /// The gap-bound repair start the check pipeline computed for a TypeScript
@@ -167,10 +407,25 @@ pub(crate) enum RepairRouteRefusal {
         language: String,
         file: String,
     },
+    /// The root is below the Git top-level, where a repair attempt cannot
+    /// start (#15488): a start printed here would refuse at the before
+    /// phase, so the check screen names the top-level instead.
+    SubdirectoryRoot {
+        top_level: String,
+    },
+    /// The start's dirty premise needs a commit first, but no path commit
+    /// ripr can print records those files as the user has them (#16518), so
+    /// neither the commit nor the start is printed.
+    PathCommitUnsafe(PathCommitUnsafe),
     /// The root's typed config could not be loaded.
     ConfigUnreadable,
     /// Classifying seams in the finding's file failed.
     ClassificationFailed,
+    /// Classifying seams in the finding's file was stopped because the check
+    /// time budget ran out. The lookup runs after the analysis and spends
+    /// only what the analysis left of `--timeout`, so a file with thousands
+    /// of spots cannot keep `ripr check` running past its budget.
+    LookupBudgetSpent,
     /// The repo seam-limit authority was unreadable, or the classified
     /// candidate set exceeded the configured limit.
     SeamLimit,
@@ -262,12 +517,23 @@ impl RepairRouteRefusal {
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)
             ),
+            Self::SubdirectoryRoot { top_level } => format!(
+                "no repair start offered: this root is not the exact Git top-level \
+                 ({top_level}), and a repair attempt starts only there; rerun \
+                 `ripr check` from {top_level}, then use the start it prints there"
+            ),
+            Self::PathCommitUnsafe(unsafe_commit) => unsafe_commit.advisory("ripr check"),
             Self::ConfigUnreadable => "no repair start offered: the root's config could not be \
                  read; fix the ripr.toml error at the root, then rerun `ripr check`"
                 .to_string(),
             Self::ClassificationFailed => format!(
                 "no repair start offered: classifying the finding's spots failed; \
                  `{full_gate_command}` may print the underlying error"
+            ),
+            Self::LookupBudgetSpent => format!(
+                "no repair start offered: looking it up in this finding's file ran out of the \
+                 check time budget (`--timeout`), so it was stopped; the finding above is \
+                 complete, and `{full_gate_command}` looks the start up without that budget"
             ),
             Self::SeamLimit => {
                 format!(
@@ -1277,6 +1543,17 @@ mod tests {
                 && !config.contains("full gate's answer"),
             "config refusal must name the file and the rerun: {config}"
         );
+        // A lookup the check budget stopped names the budget and the command
+        // that looks the start up without it; it is not a failure.
+        let spent = RepairRouteRefusal::LookupBudgetSpent.advisory(gate);
+        assert!(
+            spent.starts_with("no repair start offered: ")
+                && spent.contains("check time budget (`--timeout`)")
+                && spent.contains("the finding above is complete")
+                && spent.contains(gate)
+                && !spent.contains("failed"),
+            "{spent}"
+        );
         let classification = RepairRouteRefusal::ClassificationFailed.advisory(gate);
         assert!(
             classification.contains("classifying the finding's spots failed")
@@ -1320,6 +1597,18 @@ mod tests {
         assert!(
             !budget.contains("ripr repair"),
             "seam-budget refusal must not route to the same truncated gate: {budget}"
+        );
+        // #15488: a subdirectory root names the top-level to rerun from,
+        // never a start under that root.
+        let subdir = RepairRouteRefusal::SubdirectoryRoot {
+            top_level: "repo".to_string(),
+        }
+        .advisory(gate);
+        assert_eq!(
+            subdir,
+            "no repair start offered: this root is not the exact Git top-level \
+             (repo), and a repair attempt starts only there; rerun \
+             `ripr check` from repo, then use the start it prints there"
         );
     }
 

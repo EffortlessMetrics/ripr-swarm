@@ -28,7 +28,8 @@ Start here:
     States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
       missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
     Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
@@ -40,7 +41,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/match_arm_shadowed_assert/input --diff <cwd>/fixtures/match_arm_shadowed_assert/diff.patch --mode fast probe:src_lib.rs:match_arm:ea5b4163
   ripr context --root <cwd>/fixtures/match_arm_shadowed_assert/input --diff <cwd>/fixtures/match_arm_shadowed_assert/diff.patch --mode fast --at probe:src_lib.rs:match_arm:ea5b4163
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins which match arm runs; a test assertion that would fail if the changed behavior were wrong; follow the Next step above, then rerun `ripr check`
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins which match arm runs; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
 No test stub here: the owner's tests live in an out-of-line `mod tests;` file
 Write this test by hand: call the function with an input that reaches the changed line and assert the exact value it returns; then rerun `ripr check`.
 

@@ -11,7 +11,7 @@ tests = [
   "crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next",
   "crates/ripr/src/output/human/agent_tests.rs::record_free_terminal_runs_print_no_stages_line",
   "crates/ripr/src/output/stage_rows.rs::tests::agent_line_is_the_compact_stage_state_row",
-  "crates/ripr-contract/src/domain/confidence_basis.rs::tests::stage_named_caps_map_to_their_ripr_stage_key",
+  "crates/ripr-contract/src/domain/confidence_basis/tests.rs::stage_named_caps_map_to_their_ripr_stage_key",
 ]
 code = [
   "crates/ripr/src/output/stage_rows.rs",

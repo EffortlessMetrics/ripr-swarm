@@ -2,7 +2,9 @@ use super::super::rust_index::{ProbeShapeFact, ProbeShapeKind, RustIndex};
 use super::family::family_for_probe_shape;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FileData;
-use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter, parse_clean_source_file};
+use crate::analysis::syntax::{
+    RaRustSyntaxAdapter, RustSyntaxAdapter, parse_clean_source_file, rust_nesting_refusal,
+};
 use crate::domain::ProbeFamily;
 use ra_ap_syntax::{AstNode, ast};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -146,6 +148,24 @@ pub(super) fn removed_type_bounds(
     }
 }
 
+/// What an unsafe boundary is for a changed line. It decides the precedence
+/// between the boundary's `static_unknown` finding and a classified probe on
+/// the same line and owner (#15348), a rule stated here and applied once, in
+/// `probes/diff.rs`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum UnsafeBoundary {
+    /// The edit lies in the body, past an opening brace the removed line
+    /// carries unchanged. The boundary is context for the edit: a classified
+    /// probe that carries the edit replaces its finding, and the finding
+    /// stays when no probe does.
+    Enclosing,
+    /// The line carries the opening brace, and the tokens up to it differ from
+    /// the removed line's or there is no removed line: the qualifier, the
+    /// signature or the brace changed. The boundary is that edit, so its
+    /// finding stays beside any classified probe.
+    EditedOpener,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ParserProbeShape<'a> {
     pub(crate) family: ProbeFamily,
@@ -153,12 +173,17 @@ pub(crate) struct ParserProbeShape<'a> {
     pub(crate) start_byte: usize,
     pub(crate) text: &'a str,
     pub(crate) standalone_call: bool,
-    pub(crate) unsafe_boundary: bool,
+    pub(super) unsafe_boundary: Option<UnsafeBoundary>,
     /// #14333: an unsafe boundary opened on a line before the changed line.
     /// Its label (`unsafe fn inline_len`) names the enclosing obligation, not
     /// the edit, so the probe built from it carries the changed line as its
     /// `after` text while the label stays the expression and identity.
     pub(crate) unsafe_interior: bool,
+    /// #15274: the old text of a tail `if` arm whose value alone changed
+    /// (`Some(x)` before `None`), when the arm shares its line with the
+    /// unchanged condition. A text cut cannot place it when the new arm's
+    /// text repeats on the line (`{ None } else { None }`).
+    pub(crate) removed_arm: Option<String>,
 }
 
 pub(crate) fn parser_probe_shapes_for_changed_line<'a>(
@@ -256,12 +281,16 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
         {
             continue;
         }
-        let unsafe_boundary = shape.kind == ProbeShapeKind::UnsafeBoundary;
-        if unsafe_boundary && !unsafe_boundary_owns_changed_line(facts, shape, line) {
-            continue;
-        }
+        let unsafe_boundary = if shape.kind == ProbeShapeKind::UnsafeBoundary {
+            let Some(boundary) = unsafe_boundary_for_line(facts, shape, line, removed_text) else {
+                continue;
+            };
+            Some(boundary)
+        } else {
+            None
+        };
         let candidate_key = selection_key(&family, shape.text.as_str());
-        if !unsafe_boundary && candidate_key.is_none() {
+        if unsafe_boundary.is_none() && candidate_key.is_none() {
             continue;
         }
         let candidate = ParserProbeShape {
@@ -270,7 +299,7 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
             // source text. Project them at the changed line so diff synthesis
             // emits one explicit canonical probe while `start_byte` keeps the
             // stable boundary identity used for deduplication.
-            start_line: if unsafe_boundary {
+            start_line: if unsafe_boundary.is_some() {
                 line
             } else {
                 shape.start_line()
@@ -281,13 +310,15 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
             // is linear in the line per shape (#9895).
             standalone_call: true,
             unsafe_boundary,
-            unsafe_interior: unsafe_boundary && shape.start_line() < line,
+            unsafe_interior: unsafe_boundary.is_some() && shape.start_line() < line,
+            removed_arm: None,
         };
         if let Some(position) = selected
             .iter()
             .position(|(current, _)| current.family == candidate.family)
         {
-            if candidate.unsafe_boundary && selected[position].0.unsafe_boundary {
+            if candidate.unsafe_boundary.is_some() && selected[position].0.unsafe_boundary.is_some()
+            {
                 if candidate.start_byte > selected[position].0.start_byte {
                     selected[position] = (candidate, candidate_key);
                 }
@@ -306,12 +337,52 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
     for (shape, _) in &mut selected {
         shape.standalone_call = parser_call_shape_is_standalone(facts, shape);
     }
-    if selected.iter().all(|(shape, _)| shape.unsafe_boundary)
+    if selected
+        .iter()
+        .all(|(shape, _)| shape.unsafe_boundary.is_some())
         && let Some(declaration) = declarations::declaration_shape(facts, line, changed_text)
     {
         // Keep the enclosing unsafe obligation as well as the exact declaration.
         // They share a family, but their source identities are not interchangeable.
         selected.push((declaration, None));
+    }
+    // #15274: a one-line tail `if` whose condition is unchanged and whose arm
+    // value changed (`{ Some(x) } else { None }` to `{ None } else { None }`)
+    // changed the returned value, not the predicate. Probe the changed arms as
+    // the rustfmt layout with each arm on its own line already does, and drop
+    // the condition's predicate, which would ask for a boundary the edit
+    // never moved.
+    if let Some(removed) = removed_text
+        && inline_tail_if_line_candidate(changed_text)
+        && inline_tail_if_line_candidate(removed)
+        && let Some(edit) = inline_tail_if_arm_edit(&facts.source, line, removed)
+    {
+        selected.retain(|(shape, _)| {
+            let inside = edit.if_range.contains(&shape.start_byte);
+            !(inside
+                && matches!(
+                    shape.family,
+                    ProbeFamily::Predicate | ProbeFamily::ReturnValue
+                ))
+        });
+        for arm in edit.changed_arms {
+            let Some(text) = facts.source.get(arm.range.clone()) else {
+                continue;
+            };
+            selected.push((
+                ParserProbeShape {
+                    family: ProbeFamily::ReturnValue,
+                    start_line: line,
+                    start_byte: arm.range.start,
+                    text,
+                    standalone_call: true,
+                    unsafe_boundary: None,
+                    unsafe_interior: false,
+                    removed_arm: Some(arm.removed),
+                },
+                None,
+            ));
+        }
     }
     selected.sort_by(|(left, _), (right, _)| {
         left.family
@@ -321,6 +392,230 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
             .then(left.text.cmp(right.text))
     });
     selected.into_iter().map(|(shape, _)| shape).collect()
+}
+
+/// #15274: the cheap line-local gate checked on the diff's own line text
+/// before any file lookup: the line must start with `if ` and hold `else`.
+/// An ordinary replacement never pays for the line-offset scan or tree walk.
+fn inline_tail_if_line_candidate(line_text: &str) -> bool {
+    line_text.trim_start().starts_with("if ") && line_text.contains("else")
+}
+
+/// #15274: one arm of a one-line tail `if` whose value the edit changed.
+struct ChangedInlineArm {
+    /// The new arm value's byte range in the file.
+    range: Range<usize>,
+    /// The old arm value's text.
+    removed: String,
+}
+
+struct InlineTailIfArmEdit {
+    /// The whole `if` expression's byte range in the file.
+    if_range: Range<usize>,
+    changed_arms: Vec<ChangedInlineArm>,
+}
+
+/// #15274: when `line` holds the whole `if`/`else` that is the tail of a
+/// function returning a value, the line around the `if` is unchanged, the
+/// condition text is unchanged, and exactly one arm value differs from the
+/// paired `removed` line, that arm.
+///
+/// Fails closed: both versions must parse as one `if` with a plain `else`
+/// block (no `else if`), every arm block must hold only its value, and every
+/// changed arm value must be a plain value the tail-if return reader probes on
+/// its own line (not control flow, not a comparison or boolean connective,
+/// which is a predicate of its own).
+fn inline_tail_if_arm_edit(
+    source: &str,
+    line: usize,
+    removed: &str,
+) -> Option<InlineTailIfArmEdit> {
+    let line_range = source_line_byte_range(source, line)?;
+    let changed_line = source.get(line_range.clone())?;
+    if !inline_tail_if_line_candidate(changed_line) {
+        return None;
+    }
+    let parse = last_file_parse(source)?;
+    let root = parse.tree();
+    // Start from the line's own covering node and climb to the innermost
+    // enclosing function, so each edit reads only its own ancestors instead of
+    // walking every function before it in the file.
+    let line_text_range = ra_ap_syntax::TextRange::new(
+        ra_ap_syntax::TextSize::try_from(line_range.start).ok()?,
+        ra_ap_syntax::TextSize::try_from(line_range.end).ok()?,
+    );
+    let covering = match root.syntax().covering_element(line_text_range) {
+        ra_ap_syntax::NodeOrToken::Node(node) => node,
+        ra_ap_syntax::NodeOrToken::Token(token) => token.parent()?,
+    };
+    let function = covering.ancestors().find_map(ast::Fn::cast)?;
+    let returns_value = function
+        .ret_type()
+        .and_then(|ret| ret.ty())
+        .is_some_and(|ty| ty.syntax().text().to_string().trim() != "()");
+    if !returns_value {
+        return None;
+    }
+    let ast::Expr::IfExpr(tail_if) = function.body()?.tail_expr()? else {
+        return None;
+    };
+    {
+        let range = tail_if.syntax().text_range();
+        let start = usize::from(range.start());
+        let end = usize::from(range.end());
+        if !(line_range.start <= start && end <= line_range.end) {
+            return None;
+        }
+    }
+    let if_range = {
+        let range = tail_if.syntax().text_range();
+        usize::from(range.start())..usize::from(range.end())
+    };
+    let prefix = source.get(line_range.start..if_range.start)?;
+    let suffix = source.get(if_range.end..line_range.end)?;
+    // The `if` is alone on its line: indentation before it, at most a `//`
+    // comment after it. A statement before it (`let _ = b; if ..`) or the
+    // signature and closing brace around it are other readers' lines, and the
+    // canonical-text and owner-pin readers would not see the arm on its own.
+    let suffix_rest = suffix.trim();
+    if !prefix.trim().is_empty() || !(suffix_rest.is_empty() || suffix_rest.starts_with("//")) {
+        return None;
+    }
+    // A macro anywhere in the `if` can read the edit's position (`column!()`
+    // in the unchanged arm moves when the changed arm's width does), so the
+    // unchanged arm may change value too.
+    if tail_if
+        .syntax()
+        .descendants()
+        .any(|node| ast::MacroCall::can_cast(node.kind()))
+    {
+        return None;
+    }
+    // The paired removed line may arrive with or without its indentation.
+    let removed_trimmed = removed.trim();
+    let old_if_text = removed_trimmed
+        .strip_prefix(prefix.trim_start())?
+        .strip_suffix(suffix.trim_end())?
+        .trim();
+    if old_if_text.is_empty() || changed_line.trim() == removed_trimmed {
+        return None;
+    }
+    // The closing brace sits on its own line so a trailing `//` comment
+    // cannot swallow it.
+    let old_parse =
+        parse_clean_source_file(&format!("fn __ripr_removed_arm() {{ {old_if_text}\n}}"))?;
+    let old_body = old_parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .next()?
+        .body()?;
+    // The removed line must be the `if` alone. A statement before it (an
+    // early `return` the edit removed) is old behavior that the arm text on
+    // the probe cannot carry, so the old function could not be rebuilt.
+    let old_list = old_body.stmt_list()?;
+    if old_list.statements().next().is_some() {
+        return None;
+    }
+    let old_if = old_list.tail_expr()?;
+    let ast::Expr::IfExpr(old_if) = old_if else {
+        return None;
+    };
+    let condition_text = |if_expr: &ast::IfExpr| {
+        if_expr
+            .condition()
+            .map(|condition| condition.syntax().text().to_string())
+    };
+    if condition_text(&tail_if)? != condition_text(&old_if)? {
+        return None;
+    }
+    let new_arms = inline_arm_values(&tail_if)?;
+    let old_arms = inline_arm_values(&old_if)?;
+    let mut changed_arms = Vec::new();
+    for (new, old) in new_arms.iter().zip(&old_arms) {
+        let new_text = new.syntax().text().to_string();
+        let old_text = old.syntax().text().to_string();
+        if new_text == old_text {
+            continue;
+        }
+        // Both sides: a comparison or control flow replaced by a value (or
+        // the reverse) is not a plain value edit.
+        if !plain_arm_value(new) || !plain_arm_value(old) {
+            return None;
+        }
+        let range = new.syntax().text_range();
+        changed_arms.push(ChangedInlineArm {
+            range: usize::from(range.start())..usize::from(range.end()),
+            removed: old_text,
+        });
+    }
+    // Two changed arms (`{ a } else { b }` to `{ b } else { a }`) can be one
+    // inverted decision, which the condition's predicate judges.
+    (changed_arms.len() == 1).then_some(InlineTailIfArmEdit {
+        if_range,
+        changed_arms,
+    })
+}
+
+/// The then-arm and else-arm values of an `if` with a plain `else` block,
+/// each block holding only its value.
+fn inline_arm_values(if_expr: &ast::IfExpr) -> Option<[ast::Expr; 2]> {
+    let Some(ast::ElseBranch::Block(else_block)) = if_expr.else_branch() else {
+        return None;
+    };
+    let value = |block: ast::BlockExpr| {
+        let list = block.stmt_list()?;
+        if list.statements().next().is_some() {
+            return None;
+        }
+        list.tail_expr()
+    };
+    Some([value(if_expr.then_branch()?)?, value(else_block)?])
+}
+
+/// A value the own-line tail-if reader would probe as `return_value`: not
+/// control flow, and holding no comparison or boolean connective anywhere
+/// inside it (`x > 10`, `Some(x >= 10)`), which is a predicate whose boundary
+/// the predicate probe on that arm keeps judging.
+fn plain_arm_value(value: &ast::Expr) -> bool {
+    let predicate = value
+        .syntax()
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .any(|binary| {
+            binary
+                .op_kind()
+                .is_some_and(|op| matches!(op, ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_)))
+        });
+    // Control flow nested in the value (`Some(x?)`, `Some(return 1)`) can
+    // leave the function instead of producing the arm's value, and a nested
+    // loop (`Some(loop {})`) may never produce it.
+    let nested_control_flow = value.syntax().descendants().any(|node| {
+        ast::TryExpr::can_cast(node.kind())
+            || ast::LoopExpr::can_cast(node.kind())
+            || ast::WhileExpr::can_cast(node.kind())
+            || ast::ForExpr::can_cast(node.kind())
+            || ast::ReturnExpr::can_cast(node.kind())
+            || ast::BreakExpr::can_cast(node.kind())
+            || ast::ContinueExpr::can_cast(node.kind())
+            || ast::AwaitExpr::can_cast(node.kind())
+            || ast::YieldExpr::can_cast(node.kind())
+            || ast::MacroCall::can_cast(node.kind())
+    });
+    !predicate
+        && !nested_control_flow
+        && !matches!(
+            value,
+            ast::Expr::IfExpr(_)
+                | ast::Expr::MatchExpr(_)
+                | ast::Expr::WhileExpr(_)
+                | ast::Expr::ForExpr(_)
+                | ast::Expr::LoopExpr(_)
+                | ast::Expr::BlockExpr(_)
+                | ast::Expr::ReturnExpr(_)
+                | ast::Expr::MacroExpr(_)
+        )
 }
 
 thread_local! {
@@ -450,48 +745,91 @@ fn line_is_nested_statement(
 /// unsafe boundary shares its opening or closing line. Re-resolve the exact
 /// AST range and fail closed on those ambiguous edge lines; interior lines and
 /// edge lines wholly owned by the boundary remain eligible.
-fn unsafe_boundary_owns_changed_line(
+///
+/// For an eligible line, also say which of the two jobs the boundary does:
+/// `Enclosing` when the edit lies past the body's opening brace, which the
+/// removed line must carry unchanged when the brace shares the line, and
+/// `EditedOpener` otherwise. The precedence that follows is on
+/// [`UnsafeBoundary`].
+fn unsafe_boundary_for_line(
     facts: &FileData,
     shape: &ProbeShapeFact,
     line: usize,
-) -> bool {
-    let Some(boundary) = unsafe_boundary_syntax_range(facts, shape) else {
-        return false;
-    };
-    let Some(line_range) = source_line_byte_range(&facts.source, line) else {
-        return false;
-    };
+    removed: Option<&str>,
+) -> Option<UnsafeBoundary> {
+    let (boundary, body) = unsafe_boundary_syntax(facts, shape)?;
+    let line_range = source_line_byte_range(&facts.source, line)?;
     let boundary_start = u32::from(boundary.start()) as usize;
     let boundary_end = u32::from(boundary.end()) as usize;
     if boundary_start >= line_range.end || boundary_end <= line_range.start {
-        return false;
+        return None;
     }
 
     if line == shape.start_line() {
         let prefix_end = boundary_start.max(line_range.start).min(line_range.end);
-        let Some(prefix) = facts.source.get(line_range.start..prefix_end) else {
-            return false;
-        };
+        let prefix = facts.source.get(line_range.start..prefix_end)?;
         if !boundary_edge_is_empty(prefix) {
-            return false;
+            return None;
         }
     }
     if line == shape.end_line() {
         let suffix_start = boundary_end.max(line_range.start).min(line_range.end);
-        let Some(suffix) = facts.source.get(suffix_start..line_range.end) else {
-            return false;
-        };
+        let suffix = facts.source.get(suffix_start..line_range.end)?;
         if !boundary_edge_is_empty(suffix) {
-            return false;
+            return None;
         }
     }
-    true
+    // A body edit can share its line with the opening brace. Only call the
+    // opener unchanged if the removed line preserves the prefix through it.
+    let opening_brace = body
+        .and_then(|block| block.stmt_list())
+        .and_then(|statements| statements.syntax().first_token())
+        .filter(|token| token.text() == "{");
+    let in_body = opening_brace.is_some_and(|brace| {
+        let start = usize::from(brace.text_range().end());
+        line_range.start >= start
+            || (start <= line_range.end
+                && facts
+                    .source
+                    .get(line_range.start..start)
+                    .zip(removed)
+                    .is_some_and(|(prefix, old)| unchanged_unsafe_opener(prefix, old)))
+    });
+    Some(if in_body {
+        UnsafeBoundary::Enclosing
+    } else {
+        UnsafeBoundary::EditedOpener
+    })
 }
 
-fn unsafe_boundary_syntax_range(
+/// Compare through the body's opening brace, preserving token boundaries and
+/// literal contents while allowing whitespace and comments to change.
+fn unchanged_unsafe_opener(prefix: &str, old: &str) -> bool {
+    if old.trim_start().starts_with(prefix.trim_start()) {
+        return true;
+    }
+    if rust_nesting_refusal(old).is_some() || rust_nesting_refusal(prefix).is_some() {
+        return false;
+    }
+    fn tokens(text: &str) -> impl Iterator<Item = ra_ap_syntax::SyntaxToken> {
+        ast::SourceFile::parse(text, ra_ap_syntax::Edition::CURRENT)
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+    }
+    let mut previous = tokens(old);
+    tokens(prefix).all(|expected| {
+        previous.next().is_some_and(|actual| {
+            expected.kind() == actual.kind() && expected.text() == actual.text()
+        })
+    })
+}
+
+fn unsafe_boundary_syntax(
     facts: &FileData,
     shape: &ProbeShapeFact,
-) -> Option<ra_ap_syntax::TextRange> {
+) -> Option<(ra_ap_syntax::TextRange, Option<ast::BlockExpr>)> {
     let parse = parse_clean_source_file(&facts.source)?;
     let root = parse.tree();
     for function in root.syntax().descendants().filter_map(ast::Fn::cast) {
@@ -499,7 +837,7 @@ fn unsafe_boundary_syntax_range(
             continue;
         };
         if u32::from(token.text_range().start()) == shape.start_byte {
-            return Some(function.syntax().text_range());
+            return Some((function.syntax().text_range(), function.body()));
         }
     }
     for block in root.syntax().descendants().filter_map(ast::BlockExpr::cast) {
@@ -507,7 +845,7 @@ fn unsafe_boundary_syntax_range(
             continue;
         };
         if u32::from(token.text_range().start()) == shape.start_byte {
-            return Some(block.syntax().text_range());
+            return Some((block.syntax().text_range(), Some(block)));
         }
     }
     None
@@ -1250,6 +1588,135 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
+    /// #15274: one changed arm of an inline tail `if` is found with its old
+    /// text; a condition edit, two changed arms, swapped arms, an `else if`
+    /// and a unit function are not arm edits.
+    #[test]
+    fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<(), String> {
+        let source = |line: &str| format!("pub fn f(x: i32) -> Option<i32> {{\n    {line}\n}}\n");
+        let new = "if x % 2 == 0 { None } else { Some(0) }";
+        let found = inline_tail_if_arm_edit(
+            &source(new),
+            2,
+            "if x % 2 == 0 { Some(x) } else { Some(0) }",
+        );
+        let edit = found.ok_or("the one-arm edit was not found")?;
+        let [arm] = edit.changed_arms.as_slice() else {
+            return Err(format!(
+                "expected one changed arm, got {}",
+                edit.changed_arms.len()
+            ));
+        };
+        assert_eq!(arm.removed, "Some(x)");
+        assert_eq!(source(new).get(arm.range.clone()), Some("None"));
+        // Indented removed text pairs too.
+        assert!(
+            inline_tail_if_arm_edit(
+                &source(new),
+                2,
+                "    if x % 2 == 0 { Some(x) } else { Some(0) }"
+            )
+            .is_some()
+        );
+        for removed in [
+            "if x % 2 != 0 { None } else { Some(0) }",
+            "if x % 2 == 0 { Some(x) } else { Some(1) }",
+            "if x % 2 == 0 { Some(0) } else { None }",
+            // An early return the edit removed is old behavior the arm
+            // text cannot carry.
+            "if x == 4 { return None; } if x % 2 == 0 { Some(x) } else { Some(0) }",
+            new,
+        ] {
+            assert!(
+                inline_tail_if_arm_edit(&source(new), 2, removed).is_none(),
+                "{removed}"
+            );
+        }
+        let chained = "if x == 0 { None } else if x == 1 { Some(1) } else { Some(0) }";
+        assert!(
+            inline_tail_if_arm_edit(
+                &source(chained),
+                2,
+                "if x == 0 { Some(x) } else if x == 1 { Some(1) } else { Some(0) }"
+            )
+            .is_none()
+        );
+        // A comparison anywhere in either side's arm stays a predicate.
+        let wrapped = |line: &str| format!("pub fn h(x: i32) -> Option<bool> {{\n    {line}\n}}\n");
+        assert!(
+            inline_tail_if_arm_edit(
+                &wrapped("if x % 2 == 0 { Some(x >= 10) } else { None }"),
+                2,
+                "if x % 2 == 0 { Some(x > 10) } else { None }"
+            )
+            .is_none()
+        );
+        assert!(
+            inline_tail_if_arm_edit(
+                &wrapped("if x % 2 == 0 { Some(true) } else { None }"),
+                2,
+                "if x % 2 == 0 { Some(x > 10) } else { None }"
+            )
+            .is_none()
+        );
+        // A loop nested in the old arm may never produce its value.
+        assert!(
+            inline_tail_if_arm_edit(
+                &source("if x % 2 == 0 { Some(2) } else { Some(0) }"),
+                2,
+                "if x % 2 == 0 { Some(loop {}) } else { Some(0) }"
+            )
+            .is_none()
+        );
+        // The innermost function owns the line: a nested function's tail
+        // `if` is found without reading the outer function's tail.
+        let nested = "pub fn outer(x: i32) -> i32 {\n    fn inner(x: i32) -> i32 {\n        if x > 0 { 3 } else { 2 }\n    }\n    inner(x)\n}\n";
+        assert!(inline_tail_if_arm_edit(nested, 3, "if x > 0 { 1 } else { 2 }").is_some());
+        // A trailing comment on both lines still pairs.
+        assert!(
+            inline_tail_if_arm_edit(
+                &source("if x % 2 == 0 { None } else { Some(0) } // even"),
+                2,
+                "if x % 2 == 0 { Some(x) } else { Some(0) } // even"
+            )
+            .is_some()
+        );
+        // The `if` must be alone on its line, nested control flow and any
+        // macro in the `if` refuse.
+        for (new_line, old_line) in [
+            (
+                "let _ = x; if x % 2 == 0 { None } else { Some(0) }",
+                "let _ = x; if x % 2 == 0 { Some(x) } else { Some(0) }",
+            ),
+            (
+                "if x % 2 == 0 { Some(2) } else { Some(0) }",
+                "if x % 2 == 0 { Some(x.checked_add(1)?) } else { Some(0) }",
+            ),
+            (
+                "if x % 2 == 0 { Some(2) } else { Some(column!() as i32) }",
+                "if x % 2 == 0 { Some(1000) } else { Some(column!() as i32) }",
+            ),
+        ] {
+            assert!(
+                inline_tail_if_arm_edit(&source(new_line), 2, old_line).is_none(),
+                "{old_line}"
+            );
+        }
+        let signature_line =
+            "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { None } else { Some(0) } }\n";
+        assert!(
+            inline_tail_if_arm_edit(
+                signature_line,
+                1,
+                "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x) } else { Some(0) } }"
+            )
+            .is_none()
+        );
+        let unit = "pub fn g(x: i32) {\n    if x == 0 { a() } else { b() }\n}\n";
+        assert!(inline_tail_if_arm_edit(unit, 2, "if x == 0 { c() } else { b() }").is_none());
+        Ok(())
+    }
+
     fn numbered_lines(count: usize) -> Vec<crate::analysis::diff::ChangedLine> {
         (1..=count)
             .map(|line| crate::analysis::diff::ChangedLine {
@@ -1831,7 +2298,7 @@ mod tests {
         assert_eq!(unsafe_shape.start_line, 3);
         assert_eq!(unsafe_shape.start_byte, block_start);
         assert_eq!(unsafe_shape.text, "unsafe block");
-        assert!(unsafe_shape.unsafe_boundary);
+        assert!(unsafe_shape.unsafe_boundary.is_some());
         Ok(())
     }
 
@@ -2383,8 +2850,9 @@ mod tests {
                     start_byte: shape.start_byte(),
                     text: shape.text.as_str(),
                     standalone_call: true,
-                    unsafe_boundary: false,
+                    unsafe_boundary: None,
                     unsafe_interior: false,
+                    removed_arm: None,
                 };
                 if let Some(position) = expected
                     .iter()

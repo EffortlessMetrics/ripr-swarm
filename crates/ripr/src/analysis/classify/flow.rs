@@ -542,20 +542,61 @@ fn return_value_sink(
     owner_fn: Option<&FunctionSummary>,
     owner: Option<SymbolId>,
 ) -> FlowSinkFact {
+    return_value_reading(probe, owner_fn, owner).0
+}
+
+/// #13037 review: whether the return sink of `probe` is the bare-name tail
+/// reading. That reading sees only the new-side owner, so the classifier
+/// asks the shared owner's gate decision
+/// ([`crate::analysis::diff::owner_may_be_swapped`], #15104) for these
+/// probes, as it does for the legacy constant-tail edge: a `cfg` twin the
+/// tests run instead would otherwise be credited through this owner's tail.
+pub(in crate::analysis) fn returns_bare_name_tail(probe: &Probe, owner: &FunctionSummary) -> bool {
+    probe.family == ProbeFamily::ReturnValue && return_value_reading(probe, Some(owner), None).1
+}
+
+/// The return sink, and whether the bare-name tail rule produced it.
+fn return_value_reading(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    owner: Option<SymbolId>,
+) -> (FlowSinkFact, bool) {
     if constructs_result_error(&probe.expression) {
-        return flow_sink(
-            FlowSinkKind::ErrorVariant,
-            result_error_text(&probe.expression),
-            probe.location.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::ErrorVariant,
+                result_error_text(&probe.expression),
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
     if let Some(return_fact) = nearest_return(owner_fn, probe.location.line) {
-        return flow_sink(
-            FlowSinkKind::ReturnValue,
-            return_sink_text(&return_fact.text),
-            return_fact.line,
-            owner,
+        // #15274: an arm value of a one-line tail `if` (`if c { None } else
+        // { None }`) is itself the returned value, as it is when rustfmt puts
+        // the arm on a line of its own; the whole `if` on the line is not.
+        if return_fact.line == probe.location.line
+            && inline_tail_if_has_arm(&return_fact.text, &probe.expression)
+        {
+            return (
+                flow_sink(
+                    FlowSinkKind::ReturnValue,
+                    return_sink_text(&probe.expression),
+                    probe.location.line,
+                    owner,
+                ),
+                false,
+            );
+        }
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&return_fact.text),
+                return_fact.line,
+                owner,
+            ),
+            false,
         );
     }
     // RIPR-SPEC-0360: a zero-initialized accumulator the owner returns as its
@@ -565,27 +606,181 @@ fn return_value_sink(
         && let Some(accumulator) =
             crate::analysis::syntax::loop_accumulator::loop_accumulator_at(&function.body, offset)
     {
-        return flow_sink(
-            FlowSinkKind::ReturnValue,
-            return_sink_text(&accumulator.local),
-            probe.location.line,
-            owner,
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&accumulator.local),
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
     if !is_obvious_return_expression(&probe.expression) {
-        return flow_sink(
-            FlowSinkKind::Unknown,
-            "unknown sink",
-            probe.location.line,
-            owner,
+        // #15274: a comparison that is the owner's whole tail is the returned
+        // value whatever its operands spell (`n >= LIMIT` has no literal,
+        // call or arithmetic), as its predicate twin on the same line reads
+        // it. An expression that spells a value keeps the sink below.
+        if let Some(tail) = predicate_as_owner_tail(probe, owner_fn)
+            && is_ordering_comparison(&tail.text)
+            && owner_fn
+                .is_some_and(|function| compares_one_parameter_to_items(&tail.text, function))
+        {
+            return (
+                flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner),
+                false,
+            );
+        }
+        // #13037: a bare name the owner returns as its tail (`amount` in the
+        // `else` of the tail `if`, `out` ending a method) is the returned
+        // value itself, so the change reaches the return. Only the sink
+        // moves: whether a test pins that branch stays with the readers.
+        if let Some(tail) = bare_name_returned_tail(probe, owner_fn) {
+            return (
+                flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner),
+                true,
+            );
+        }
+        return (
+            flow_sink(
+                FlowSinkKind::Unknown,
+                "unknown sink",
+                probe.location.line,
+                owner,
+            ),
+            false,
         );
     }
-    flow_sink(
-        FlowSinkKind::ReturnValue,
-        return_sink_text(&probe.expression),
-        probe.location.line,
-        owner,
+    (
+        flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&probe.expression),
+            probe.location.line,
+            owner,
+        ),
+        false,
     )
+}
+
+/// #15274: whether `returned` is one `if`/`else` (no `else if`) whose
+/// then-arm or else-arm block holds only `arm` as its value.
+pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> bool {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{AstNode, ast};
+
+    let returned = returned.trim();
+    let arm = arm.trim();
+    if !returned.starts_with("if ") || returned.contains('\n') || arm.is_empty() {
+        return false;
+    }
+    let Some(parse) = parse_clean_source_file(&format!("fn __ripr_tail() {{ {returned}\n}}"))
+    else {
+        return false;
+    };
+    let Some(ast::Expr::IfExpr(if_expr)) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .next()
+        .and_then(|function| function.body()?.tail_expr())
+    else {
+        return false;
+    };
+    let Some(ast::ElseBranch::Block(else_block)) = if_expr.else_branch() else {
+        return false;
+    };
+    let only_value = |block: ast::BlockExpr| {
+        block.stmt_list().and_then(|list| {
+            if list.statements().next().is_some() {
+                return None;
+            }
+            list.tail_expr()
+                .map(|value| value.syntax().text().to_string())
+        })
+    };
+    [
+        if_expr.then_branch().and_then(only_value),
+        only_value(else_block),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| value.trim() == arm)
+}
+
+/// Whether a comparison tail orders its operands (`<`, `<=`, `>`, `>=`). An
+/// ordering has a boundary, and the boundary readers downstream hold a
+/// returned ordering to it: a test far from the boundary stays
+/// `weakly_exposed`. An equality over names has none, so `a == b` rewritten
+/// as `b == a` would be credited by any truth assertion on the owner, such as
+/// a reflexivity loop (verdict-corpus case `grid-equality-property`).
+fn is_ordering_comparison(expression: &str) -> bool {
+    expression.contains(['<', '>'])
+        && !["<<", ">>", "->", "=>", "::<"]
+            .iter()
+            .any(|other| expression.contains(other))
+}
+
+/// Whether a comparison tail sets exactly one owner parameter against items
+/// (`n >= LIMIT`, `n >= limits::MAX`): the shape whose literal twin
+/// (`n >= 1000`) the boundary readers already hold a test to. The parameter
+/// must not be rebound in the body. Everything else keeps the unknown sink:
+/// - a local (`let end = ..; end >= start`) is computed inside the owner, and
+///   no reader here maps a test's arguments to it (RIPR-SPEC-0158);
+/// - two parameters (`width <= limit`) put the boundary where the arguments
+///   meet, and the returned-value readers do not pair them, so far rows would
+///   be credited (verdict-corpus case `macro-table-far-rows`);
+/// - a field (`n >= self.max`) is fixed by state no call argument spells.
+fn compares_one_parameter_to_items(expression: &str, function: &FunctionSummary) -> bool {
+    let parameters = super::activation::signature_parameters(function);
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&function.body);
+    let rebinds = |name: &str| {
+        masked.lines().skip(1).any(|line| {
+            line.split("let ").skip(1).any(|rest| {
+                let pattern = rest.split('=').next().unwrap_or(rest);
+                identifiers(pattern).any(|(word, _, _)| word == name)
+            })
+        })
+    };
+    let mut parameter_uses = 0usize;
+    let all_read = identifiers(expression).all(|(word, before, after)| {
+        if before == Some('.') {
+            return false;
+        }
+        if before == Some(':') || after.starts_with("::") {
+            // A path segment is not a binding of its own.
+            return true;
+        }
+        if parameters.iter().any(|parameter| parameter == word) {
+            parameter_uses += 1;
+            return !rebinds(word);
+        }
+        // What is left is an item when it is spelled like one.
+        !word.chars().any(|ch| ch.is_ascii_lowercase()) && !rebinds(word)
+    });
+    all_read && parameter_uses == 1
+}
+
+/// Each identifier in `text` with the character before it and the text after
+/// it.
+fn identifiers(text: &str) -> impl Iterator<Item = (&str, Option<char>, &str)> {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let rest = text.get(at..)?;
+            let start = at + rest.find(|ch: char| ch.is_ascii_alphabetic() || ch == '_')?;
+            let before = text[..start].chars().next_back();
+            let len = text[start..]
+                .find(|ch: char| !is_word(ch))
+                .unwrap_or(text.len() - start);
+            at = start + len;
+            if before.is_some_and(is_word) {
+                continue;
+            }
+            return Some((&text[start..at], before, text[at..].trim_start()));
+        }
+    })
 }
 
 fn match_arm_sink(
@@ -855,6 +1050,234 @@ fn predicate_as_owner_tail(
     })
 }
 
+/// #13037: the probe as a bare name in a position whose value the owner
+/// returns: the body's tail, or, recursively, the tail of a plain block or of
+/// either branch of an `if` in such a position. Fails closed unless the owner
+/// declares a non-unit return type, the probe (before and after the edit) is
+/// one snake_case identifier with syntactic binding evidence at its own
+/// position (a parameter, or a preceding `let` in an enclosing block; see
+/// [`owner_binding_visible_at`]), and its line holds that identifier once, at
+/// a returned position. This withholds the item-like spellings and ambiguous
+/// patterns it can see; it is not name resolution. `self`, paths, generics,
+/// labelled or `async`/`unsafe` blocks, `match` arms, loops and closures add
+/// no sink here.
+fn bare_name_returned_tail(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+) -> Option<LocalTextFact> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasName},
+    };
+
+    fn returned_names(expr: ast::Expr, out: &mut Vec<ast::PathExpr>) {
+        match expr {
+            ast::Expr::PathExpr(path) => out.push(path),
+            ast::Expr::ParenExpr(paren) => {
+                if let Some(inner) = paren.expr() {
+                    returned_names(inner, out);
+                }
+            }
+            ast::Expr::BlockExpr(block) => {
+                if block.modifier().is_none()
+                    && let Some(tail) = block.tail_expr()
+                {
+                    returned_names(tail, out);
+                }
+            }
+            ast::Expr::IfExpr(if_expr) => {
+                if let Some(tail) = if_expr.then_branch().and_then(|block| block.tail_expr()) {
+                    returned_names(tail, out);
+                }
+                match if_expr.else_branch() {
+                    Some(ast::ElseBranch::Block(block)) => {
+                        returned_names(ast::Expr::BlockExpr(block), out);
+                    }
+                    Some(ast::ElseBranch::IfExpr(nested)) => {
+                        returned_names(ast::Expr::IfExpr(nested), out);
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let owner = owner_fn?;
+    if probe.owner.as_ref() != Some(&owner.id) || !probe.location.file.ends_with(&owner.file) {
+        return None;
+    }
+    let code = |text: &str| {
+        crate::analysis::language::mask_rust_comments_and_strings(text)
+            .trim()
+            .trim_end_matches(',')
+            .trim()
+            .to_string()
+    };
+    let name = code(&probe.expression);
+    // Syntax alone cannot tell a binding from a path pattern: `let Fallback
+    // = x;` is a unit-struct pattern when `struct Fallback;` is in scope, and
+    // `let LIMIT = x else { .. };` a constant pattern. So the name must be
+    // spelled as a binding (snake_case), the casing Rust's lints expect of a
+    // local and not of a constant, static, unit struct or variant. This is a
+    // spelling heuristic, not name resolution; it only admits the return
+    // sink, and credit still needs the reached-tail pin (#16162 review).
+    let is_identifier = name
+        .chars()
+        .next()
+        .is_some_and(|ch| ch == '_' || ch.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|ch| ch == '_' || ch.is_ascii_lowercase() || ch.is_ascii_digit())
+        && !matches!(name.as_str(), "_" | "self" | "true" | "false");
+    if !is_identifier || probe.after.as_deref().map(code).as_deref() != Some(name.as_str()) {
+        return None;
+    }
+    // A prefix `-`/`!` deleted from the same name (`-x` to `x`) is the
+    // #14815 unary-tail reading's shape: it admits the sink only after it
+    // establishes the base-side owner from the diff, refusing a `cfg`-gated
+    // base (#14952). Leave that shape to it rather than admit the sink here
+    // without that check (#16162 hosted base_owner_cfg_gates).
+    if probe.before.as_deref().map(code).is_some_and(|before| {
+        before
+            .strip_prefix(['-', '!'])
+            .is_some_and(|operand| operand.trim() == name)
+    }) {
+        return None;
+    }
+    let parse = parse_clean_source_file(&owner.body)?;
+    let tree = parse.tree();
+    let mut items = tree.syntax().children().filter_map(ast::Item::cast);
+    let Some(ast::Item::Fn(function)) = items.next() else {
+        return None;
+    };
+    if items.next().is_some()
+        || function.name()?.text() != owner.name
+        || code(&function.ret_type()?.ty()?.syntax().text().to_string()) == "()"
+    {
+        return None;
+    }
+    let body = function.body()?;
+    let line_of = |node: &ra_ap_syntax::SyntaxNode| {
+        let start = usize::from(node.text_range().start());
+        owner
+            .body
+            .get(..start)
+            .map(|before| owner.start_line + before.bytes().filter(|byte| *byte == b'\n').count())
+    };
+    let mut returned = Vec::new();
+    returned_names(body.tail_expr()?, &mut returned);
+    let mut at_probe = returned.iter().filter(|path| {
+        line_of(path.syntax()) == Some(probe.location.line)
+            && path.path().is_some_and(|path| {
+                path.qualifier().is_none()
+                    // The segment's whole text is the name: no generics.
+                    && path
+                        .segment()
+                        .is_some_and(|segment| segment.syntax().text() == name.as_str())
+            })
+    });
+    let found = at_probe.next()?;
+    if at_probe.next().is_some() {
+        return None;
+    }
+    if !owner_binding_visible_at(&function, &body, found.syntax(), &name)? {
+        return None;
+    }
+    let offset = probe.location.line.checked_sub(owner.start_line)?;
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
+    let line = masked.lines().nth(offset)?;
+    if identifiers(line)
+        .filter(|(word, _, _)| *word == name)
+        .count()
+        != 1
+    {
+        return None;
+    }
+    Some(LocalTextFact {
+        line: line_of(found.syntax())?,
+        text: name,
+    })
+}
+
+/// Whether `name` at `at` resolves to a binding the owner introduces: a
+/// `let` in a block enclosing `at` that precedes it, or else a parameter.
+/// `None` when an item declared in an enclosing block mentions the name (a
+/// `use`, `const` or `static` there may be what the name resolves to), or
+/// when a preceding `let .. else` names it (a refutable pattern, where a
+/// bare name may be a constant pattern), so the reader declines rather than
+/// guess (#16162 review). An initializer-less `let name;` declines too. A
+/// `let` in a
+/// disjoint scope, such as the other branch of an `if`, does not count.
+fn owner_binding_visible_at(
+    function: &ra_ap_syntax::ast::Fn,
+    body: &ra_ap_syntax::ast::BlockExpr,
+    at: &ra_ap_syntax::SyntaxNode,
+    name: &str,
+) -> Option<bool> {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasName},
+    };
+
+    let binds_name = |pat: Option<ast::Pat>| {
+        pat.is_some_and(|pat| {
+            std::iter::once(pat.syntax().clone())
+                .chain(pat.syntax().descendants())
+                .filter_map(ast::IdentPat::cast)
+                .any(|ident| ident.name().is_some_and(|bound| bound.text() == name))
+        })
+    };
+    let at_start = at.text_range().start();
+    let mut local = false;
+    for ancestor in at.ancestors() {
+        if let Some(statements) = ast::StmtList::cast(ancestor.clone()) {
+            for statement in statements.statements() {
+                match statement {
+                    ast::Stmt::Item(item) => {
+                        if identifiers(&item.syntax().text().to_string())
+                            .any(|(word, _, _)| word == name)
+                        {
+                            return None;
+                        }
+                    }
+                    ast::Stmt::LetStmt(binding) => {
+                        if binding.syntax().text_range().end() > at_start
+                            || !binds_name(binding.pat())
+                        {
+                            continue;
+                        }
+                        // A `let .. else` pattern is refutable, so a bare name
+                        // in it may be a constant pattern rather than a new
+                        // binding; syntax alone cannot tell, so decline.
+                        if binding.let_else().is_some() {
+                            return None;
+                        }
+                        // A deferred `let name;` is assigned later, and the
+                        // reveal-side owner-binding facts skip it, so the
+                        // same-named test-local refusal could not hold for it;
+                        // decline rather than credit it (#16162 review).
+                        binding.initializer()?;
+                        local = true;
+                    }
+                    ast::Stmt::ExprStmt(_) => {}
+                }
+            }
+        }
+        if &ancestor == body.syntax() {
+            break;
+        }
+    }
+    Some(
+        local
+            || function
+                .param_list()?
+                .params()
+                .any(|param| binds_name(param.pat())),
+    )
+}
+
 /// The branch value of a tail `if` whose branches are written inline on the
 /// changed line (`if quantity >= 7 { 20 } else { 0 }` as the owner's last
 /// expression): the predicate's outcome is the returned value, so the first
@@ -937,6 +1360,20 @@ fn tail_if_branch_value(
     if inline_body.is_none() && rest != ["}"] {
         return None;
     }
+    // The `if` must open its own statement. A line that ends in an operator
+    // (`force ||`) makes it one operand of a wider tail, and that tail can
+    // return without evaluating either arm.
+    if inline_body.is_none() {
+        let before = masked
+            .lines()
+            .take(offset)
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .last()?;
+        if !before.ends_with(['{', ';', '}']) {
+            return None;
+        }
+    }
     // Branch spans come from the masked line (strings/comments cannot hide a
     // brace there); branch text comes from the raw line at the same offsets,
     // because masking blanks string and char literals that are valid values.
@@ -998,7 +1435,7 @@ fn tail_if_branch_value(
         }
         if raw_branch.is_empty()
             || !(looks_like_branch_tail_expression(raw_branch)
-                || is_plain_identifier(raw_branch)
+                || is_plain_path(raw_branch)
                 || is_quoted_literal(raw_branch))
         {
             return None;
@@ -1011,6 +1448,24 @@ fn tail_if_branch_value(
         .iter()
         .skip(1)
         .any(|text| *text == texts[0] && !branch_is_diverging(text))
+    {
+        return None;
+    }
+    // Two paths that end in the same segment may spell one item
+    // (`Level::High` and `crate::Level::High`); nothing here resolves them, so
+    // the arms are not read as different values.
+    let last_segment = |text: &str| {
+        text.contains("::")
+            .then(|| text.rsplit("::").next())
+            .flatten()
+            .filter(|_| is_plain_path(text))
+            .map(str::to_string)
+    };
+    if let Some(first) = last_segment(&texts[0])
+        && texts
+            .iter()
+            .skip(1)
+            .any(|text| last_segment(text).as_ref() == Some(&first))
     {
         return None;
     }
@@ -1172,6 +1627,14 @@ fn is_plain_identifier(text: &str) -> bool {
             .chars()
             .next()
             .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+}
+
+/// A plain identifier or a `::` path of plain identifiers (`Level::High`,
+/// `Self::MAX`, `limits::DEFAULT`): a unit variant, constant or binding
+/// named as the branch's whole value (#15274). Generic arguments, a leading
+/// `::` and a qualified `<T as Trait>::X` path are not read.
+fn is_plain_path(text: &str) -> bool {
+    text.split("::").all(is_plain_identifier)
 }
 
 fn nearest_return(owner_fn: Option<&FunctionSummary>, probe_line: usize) -> Option<LocalTextFact> {
@@ -2294,2293 +2757,4 @@ fn contains_char_literal(text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::propagation_witness::PathCompleteness;
-    use super::*;
-    use crate::analysis::facts::FunctionSourceRole;
-    use crate::analysis::rust_index::ReturnFact;
-    use std::path::PathBuf;
-
-    /// #15189: a long line's memoized arm reading equals the scan, also
-    /// when lines alternate and when only an arm's string differs.
-    #[test]
-    fn memoized_inline_arm_reading_equals_the_scan_for_long_lines() -> Result<(), String> {
-        let chain = |arm_text: &str, last: &str| {
-            let mut line = String::from("if a == 0 { r = 1; }");
-            for arm in 1..200 {
-                line.push_str(&format!(" else if a == {arm} {{ {arm_text} }}"));
-            }
-            line.push_str(&format!(" else {{ {last} }}"));
-            line
-        };
-        let lines = [
-            chain("r = 1;", "r = 1;"),
-            chain("r = 1;", "r = 2;"),
-            chain("r = \"yes\";", "r = \"low\";"),
-            chain("r = 1; // { note", "r = 1;"),
-            "if a { r = 1; } else { r = 1; }".to_string(),
-        ];
-        if !lines[..4].iter().all(|line| line.len() >= 1024) {
-            return Err("chains must be long enough to enter the memo".to_string());
-        }
-        for round in 0..3 {
-            for line in &lines {
-                let expected = scan_inline_arms_all_agree(line);
-                for _repeat in 0..round + 1 {
-                    if inline_arms_all_agree(line) != expected {
-                        return Err(format!(
-                            "round {round}: memo differs from the scan for {line:?}"
-                        ));
-                    }
-                }
-            }
-        }
-        if !inline_arms_all_agree(&lines[0]) || inline_arms_all_agree(&lines[1]) {
-            return Err("an all-agreeing chain and a differing chain read the same".to_string());
-        }
-        Ok(())
-    }
-
-    /// #15189: every seam of one long `else if` line asks the arm reading
-    /// through the memo, so the full scan runs once, not once per seam.
-    #[test]
-    fn one_long_line_is_scanned_for_inline_arms_once_across_its_seams() -> Result<(), String> {
-        let mut line = String::from("if a == 0 { 0 }");
-        for arm in 1..64 {
-            line.push_str(&format!(" else if a == {arm} {{ {arm} }}"));
-        }
-        line.push_str(" else { a }");
-        if line.len() < 1024 {
-            return Err(format!(
-                "line is {} bytes, below the memo floor",
-                line.len()
-            ));
-        }
-        FLOW_SCANS.with(|cell| cell.set((0, 0)));
-        for seam in 0..64 {
-            if inline_arms_all_agree(&line) {
-                return Err(format!("seam {seam}: differing arms read as agreeing"));
-            }
-        }
-        let (arm_scans, _) = FLOW_SCANS.with(std::cell::Cell::get);
-        if arm_scans != 1 {
-            return Err(format!(
-                "64 seams ran {arm_scans} full arm scans, expected 1"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #15189: every predicate probe of one long body asks the mutation
-    /// reading through the memo, so the full scan runs once per body.
-    #[test]
-    fn one_long_body_is_scanned_for_local_mutation_once_across_its_probes() -> Result<(), String> {
-        let filler = "    if a == 3 { 3 } else { 4 };\n".repeat(64);
-        let body = format!("{{\n{filler}    let mut z = 1;\n}}");
-        FLOW_SCANS.with(|cell| cell.set((0, 0)));
-        for probe in 0..1900 {
-            if !body_may_mutate_locals(&body) {
-                return Err(format!(
-                    "probe {probe}: `let mut` body read as not mutating"
-                ));
-            }
-        }
-        let (_, body_scans) = FLOW_SCANS.with(std::cell::Cell::get);
-        if body_scans != 1 {
-            return Err(format!(
-                "1,900 probes ran {body_scans} full body scans, expected 1"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #15189: a long body's memoized mutation reading equals the scan, also
-    /// when bodies alternate and when the only `&mut` sits in a comment.
-    #[test]
-    fn memoized_body_mutation_reading_equals_the_scan_for_long_bodies() -> Result<(), String> {
-        let filler = "    if a == 1 { 1 } else { 2 };\n".repeat(64);
-        let bodies = [
-            format!("{{\n{filler}    bump(&mut x);\n}}"),
-            format!("{{\n{filler}    // bump(&mut x);\n}}"),
-            format!("{{\n{filler}    let mut y = 1;\n}}"),
-            format!("{{\n{filler}}}"),
-        ];
-        for round in 0..3 {
-            for body in &bodies {
-                if body.len() < 1024 {
-                    return Err("bodies must be long enough to enter the memo".to_string());
-                }
-                let expected = scan_body_may_mutate_locals(body);
-                for _repeat in 0..round + 1 {
-                    if body_may_mutate_locals(body) != expected {
-                        return Err(format!("round {round}: memo differs from the scan"));
-                    }
-                }
-            }
-        }
-        let answers: Vec<bool> = bodies
-            .iter()
-            .map(|body| body_may_mutate_locals(body))
-            .collect();
-        if answers != [true, false, true, false] {
-            return Err(format!("mutation readings were {answers:?}"));
-        }
-        Ok(())
-    }
-
-    /// #7063: a turbofish `Err::<T, E>(..)` constructs the same error as
-    /// `Err(..)`, so its return-value sink is the error variant, not the
-    /// nearest plain return.
-    #[test]
-    fn turbofish_err_return_sinks_to_the_error_variant() {
-        let owner = function(
-            "pub fn refund(amount: i64) -> Result<i64, PayError> {\n    if amount > 10_000 {\n        return Err::<i64, PayError>(PayError::Limit);\n    }\n    Ok(amount)\n}",
-        );
-        for family in [ProbeFamily::ReturnValue, ProbeFamily::SideEffect] {
-            let probe = probe(
-                family.clone(),
-                "return Err::<i64, PayError>(PayError::Limit);",
-                3,
-            );
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert!(
-                sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ErrorVariant
-                        && sink.text == "Result::Err(PayError::Limit)"),
-                "{family:?}: {sinks:?}"
-            );
-        }
-
-        // A custom `MyErr::<E>(..)` constructor is not `Result::Err`; the
-        // `Err::<` inside its name must not bind the error identity.
-        let custom = function(
-            "pub fn refund(amount: i64) -> MyErr<PayError> {\n    if amount > 10_000 {\n        return MyErr::<PayError>(PayError::Limit);\n    }\n    MyErr::<PayError>(PayError::None)\n}",
-        );
-        for family in [ProbeFamily::ReturnValue, ProbeFamily::SideEffect] {
-            let probe = probe(
-                family.clone(),
-                "return MyErr::<PayError>(PayError::Limit);",
-                3,
-            );
-            let sinks = local_flow_sinks(&probe, Some(&custom));
-            assert!(
-                sinks
-                    .iter()
-                    .all(|sink| sink.kind != FlowSinkKind::ErrorVariant),
-                "{family:?}: {sinks:?}"
-            );
-        }
-
-        // A discarded turbofish `Err` propagates nowhere.
-        for discarded in [
-            "drop(Err::<(), PayError>(PayError::Limit));",
-            "let _ = Err::<(), PayError>(PayError::Limit);",
-        ] {
-            let probe = probe(ProbeFamily::SideEffect, discarded, 3);
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert!(
-                sinks.iter().all(|sink| sink.kind == FlowSinkKind::Unknown),
-                "{discarded}: {sinks:?}"
-            );
-        }
-    }
-
-    /// #15029: a char-literal chain on the owner's tail sinks to the return
-    /// like its integer twin; a lifetime is not a char literal.
-    #[test]
-    fn char_literal_tail_reaches_the_return_sink() {
-        for text in [
-            "c == ',' || c == ';'",
-            "c == '\\n'",
-            "c == '\\''",
-            "c == '\\u{1F600}'",
-        ] {
-            assert!(contains_char_literal(text), "{text}");
-            assert!(is_obvious_return_expression(text), "{text}");
-        }
-        for text in ["x as &'a str", "a || b", "'", "''", "'a"] {
-            assert!(!contains_char_literal(text), "{text}");
-        }
-        let owner = tail_owner("pub fn is_sep(c: char) -> bool {\n    c == ',' || c == ';'\n}");
-        let probe = probe(ProbeFamily::ReturnValue, "c == ',' || c == ';'", 2);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert_eq!(sinks.len(), 1, "{sinks:?}");
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue, "{sinks:?}");
-    }
-
-    #[test]
-    fn predicate_flow_uses_nearest_return_after_changed_line() {
-        let owner = function(
-            "pub fn score(amount: i32) -> i32 {\n    if amount > 10 {\n        amount - 1\n    }\n}",
-        );
-        let probe = probe(ProbeFamily::Predicate, "amount > 10", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "amount - 1");
-        assert_eq!(sinks[0].line, 3);
-    }
-
-    #[test]
-    fn same_line_owner_tail_comparison_reaches_return_sink() {
-        for (body, expression, line) in [
-            (
-                "pub fn gate(input: u32) -> bool { 10 <= input }",
-                "10 <= input",
-                1,
-            ),
-            (
-                "pub fn gate(input: u32) -> bool { (10 <= input) }",
-                "10 <= input",
-                1,
-            ),
-            (
-                "pub fn gate(input: u32) -> bool { input >= 10 }",
-                "input >= 10",
-                1,
-            ),
-            (
-                "pub fn gate(input: u32) -> bool { input >= 10 // threshold\n}",
-                "input >= 10 // threshold",
-                1,
-            ),
-            (
-                "pub fn gate(input: u32) -> bool {\n  input >= 10\n}",
-                "input >= 10",
-                2,
-            ),
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, expression, line);
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert_eq!(sinks.len(), 1, "{body}: {sinks:?}");
-            assert_eq!(
-                sinks[0].kind,
-                FlowSinkKind::ReturnValue,
-                "{body}: {sinks:?}"
-            );
-            assert_eq!(sinks[0].line, line);
-            assert_eq!(sinks[0].owner.as_ref(), Some(&owner.id));
-        }
-    }
-
-    #[test]
-    fn same_line_owner_tail_refuses_non_tail_ambiguous_and_foreign_predicates() {
-        for (body, expression) in [
-            (
-                "pub fn gate(input: u32) -> bool { let b = input >= 10; b }",
-                "input >= 10",
-            ),
-            (
-                "pub fn gate(input: u32) -> bool { input >= 10; true }",
-                "input >= 10",
-            ),
-            (
-                "pub fn gate(input: u32) -> bool { (input >= 10) && true }",
-                "input >= 10",
-            ),
-            (
-                "pub fn gate(input: u32) -> bool { { input >= 10 } }",
-                "input >= 10",
-            ),
-            (
-                "pub fn gate(input: u32) -> impl Fn() -> bool { || input >= 10 }",
-                "input >= 10",
-            ),
-            (
-                "pub fn gate(input: u32) -> bool { let _ = input >= 10; input >= 10 }",
-                "input >= 10",
-            ),
-            ("pub fn gate(input: u32) { input >= 10; }", "input >= 10"),
-            (
-                "pub fn gate(input: u32, callback: fn() -> bool) { input >= 10; }",
-                "input >= 10",
-            ),
-            (
-                "pub fn gate(input: u32) -> bool { input >= 10 }\npub fn sibling(input: u32) -> bool { input >= 10 }",
-                "input >= 10",
-            ),
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, expression, 1);
-            assert_eq!(
-                predicate_as_owner_tail(&probe, Some(&owner)),
-                None,
-                "{body}"
-            );
-        }
-        let owner = tail_owner("pub fn gate(input: u32) -> bool { input >= 10 }");
-        let mut probe = probe(ProbeFamily::Predicate, "input >= 10", 1);
-        probe.after = Some("input > 10".to_string());
-        assert_eq!(predicate_as_owner_tail(&probe, Some(&owner)), None);
-        probe.after = Some("input >= 10".to_string());
-        probe.owner = Some(SymbolId("src/lib.rs::sibling".to_string()));
-        assert_eq!(predicate_as_owner_tail(&probe, Some(&owner)), None);
-        probe.owner = Some(owner.id.clone());
-        probe.location.file = std::path::PathBuf::from("src/other.rs");
-        assert_eq!(predicate_as_owner_tail(&probe, Some(&owner)), None);
-    }
-
-    /// #15027: a returned `||` tail reaches the return sink only when it is
-    /// an appended equality arm on the same parameter; other connective tails
-    /// keep no sink because an operand may be masked.
-    #[test]
-    fn appended_equality_arm_tail_reaches_return_sink_and_other_or_tails_do_not() {
-        for (body, before, after) in [
-            (
-                "pub fn gate(n: u32) -> bool { n == 1 || n == 2 }",
-                "n == 1",
-                "n == 1 || n == 2",
-            ),
-            (
-                "pub fn gate(c: char) -> bool { c == ',' || c == ';' }",
-                "c == ','",
-                "c == ',' || c == ';'",
-            ),
-            (
-                "pub fn gate(flag: &str) -> bool { flag == \"-v\" || flag == \"--verbose\" }",
-                "flag == \"-v\"",
-                "flag == \"-v\" || flag == \"--verbose\"",
-            ),
-        ] {
-            let owner = tail_owner(body);
-            let mut probe = probe(ProbeFamily::Predicate, after, 1);
-            probe.before = Some(before.to_string());
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert!(
-                sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ReturnValue && sink.line == 1),
-                "{body}: {sinks:?}"
-            );
-        }
-        for (body, before, after) in [
-            (
-                "pub fn gate(x: u32, y: bool) -> bool { x >= 1 || y }",
-                "x >= 1",
-                "x >= 1 || y",
-            ),
-            (
-                "pub fn gate(n: u32, m: u32) -> bool { n == 1 || m == 2 }",
-                "n == 1",
-                "n == 1 || m == 2",
-            ),
-            (
-                "pub fn gate(flag: Flag) -> bool { flag == \"-v\" || flag == \"--verbose\" }",
-                "flag == \"-v\"",
-                "flag == \"-v\" || flag == \"--verbose\"",
-            ),
-            (
-                "pub fn gate(n: f64) -> bool { n == 1 || n == 2 }",
-                "n == 1",
-                "n == 1 || n == 2",
-            ),
-            (
-                "pub fn gate(n: u32) -> bool { n == 1 || n == 2 || n == 3 }",
-                "n == 1",
-                "n == 1 || n == 2 || n == 3",
-            ),
-        ] {
-            let owner = tail_owner(body);
-            let mut probe = probe(ProbeFamily::Predicate, after, 1);
-            probe.before = Some(before.to_string());
-            assert_eq!(
-                predicate_as_owner_tail(&probe, Some(&owner)),
-                None,
-                "{body}"
-            );
-        }
-        // Without a recorded pre-edit text the chain is not an appended arm.
-        let owner = tail_owner("pub fn gate(n: u32) -> bool { n == 1 || n == 2 }");
-        let probe = probe(ProbeFamily::Predicate, "n == 1 || n == 2", 1);
-        assert_eq!(predicate_as_owner_tail(&probe, Some(&owner)), None);
-    }
-
-    #[test]
-    fn predicate_that_is_the_owner_tail_flows_to_the_returned_value() {
-        let owner = tail_owner("pub fn ships_free(items: u32) -> bool {\n    items >= 10\n}");
-        let probe = probe(ProbeFamily::Predicate, "items >= 10", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "items >= 10");
-        assert_eq!(sinks[0].line, 2);
-    }
-
-    #[test]
-    fn tail_if_with_inline_literal_branches_flows_to_the_returned_value() {
-        let owner = tail_owner(
-            "pub fn discount(quantity: u32) -> u32 {\n    if quantity >= 7 { 20 } else { 0 }\n}",
-        );
-        let probe = probe(ProbeFamily::Predicate, "quantity >= 7", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "20");
-        assert_eq!(sinks[0].line, 2);
-    }
-
-    #[test]
-    fn tail_if_with_inline_parameter_branches_flows_to_the_returned_value() {
-        let owner = tail_owner(
-            "pub fn capped(value: i32, cap: i32) -> i32 {\n    if value > cap { cap } else { value }\n}",
-        );
-        let probe = probe(ProbeFamily::Predicate, "value > cap", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].line, 2);
-    }
-
-    #[test]
-    fn tail_if_with_string_branches_flows_to_the_returned_value() {
-        let owner = tail_owner(
-            "pub fn label(x: i32) -> &'static str {\n    if x > 1 { \"high\" } else { \"low\" }\n}",
-        );
-        let probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "\"high\"");
-    }
-
-    /// #10880: arms that assign the same value cannot decide what the tail
-    /// returns, whether or not the tail applies an operator to the binding.
-    #[test]
-    fn statement_if_with_identical_arms_has_no_return_sink() {
-        let layouts = [
-            "pub fn f(x: i32) -> i32 {\n    let r;\n    if x >= 5 { r = 1; } else { r = 1; }\n    r + 0\n}",
-            "pub fn f(x: i32) -> i32 {\n    let r;\n    if x >= 5 {\n        r = 1;\n    } else {\n        r = 1;\n    }\n    r + 0\n}",
-        ];
-        for body in layouts {
-            let mut owner = function(body);
-            owner.returns = vec![ReturnFact {
-                line: body.lines().count() - 1,
-                text: "r + 0".to_string(),
-            }];
-            let probe = probe(ProbeFamily::Predicate, "x >= 5", 3);
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert!(
-                sinks
-                    .iter()
-                    .all(|sink| sink.kind != FlowSinkKind::ReturnValue),
-                "{body}: {sinks:?}"
-            );
-        }
-    }
-
-    /// An `else if` with no final `else` is not a two-arm pair: when neither
-    /// condition holds the binding keeps its earlier value.
-    #[test]
-    fn statement_if_ladder_without_a_final_else_keeps_its_return_sink() {
-        let body = "pub fn f(x: i32, y: bool) -> i32 {\n    let mut r = 0;\n    if x >= 5 {\n        r = 1;\n    } else if y {\n        r = 1;\n    }\n    r + 0\n}";
-        let mut owner = function(body);
-        owner.returns = vec![ReturnFact {
-            line: body.lines().count() - 1,
-            text: "r + 0".to_string(),
-        }];
-        let probe = probe(ProbeFamily::Predicate, "x >= 5", 3);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            sinks
-                .iter()
-                .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-            "{sinks:?}"
-        );
-    }
-
-    #[test]
-    fn statement_if_with_distinct_arms_keeps_its_return_sink() {
-        let layouts = [
-            "pub fn f(x: i32) -> i32 {\n    let r;\n    if x >= 5 { r = 1; } else { r = 2; }\n    r + 0\n}",
-            "pub fn f(x: i32) -> i32 {\n    let r;\n    if x >= 5 {\n        r = 1;\n    } else {\n        r = 2;\n    }\n    r + 0\n}",
-            // A ladder whose last arm repeats the first is observable for some
-            // inputs (x = 3 takes the middle arm), so the first keeps its sink.
-            "pub fn f(x: i32) -> i32 {\n    let r;\n    if x >= 5 {\n        r = 1;\n    } else if x > 2 {\n        r = 3;\n    } else {\n        r = 1;\n    }\n    r + 0\n}",
-        ];
-        for body in layouts {
-            let mut owner = function(body);
-            owner.returns = vec![ReturnFact {
-                line: body.lines().count() - 1,
-                text: "r + 0".to_string(),
-            }];
-            let probe = probe(ProbeFamily::Predicate, "x >= 5", 3);
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert!(
-                sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-                "{body}: {sinks:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn tail_if_with_a_diverging_branch_uses_the_returning_branch_as_sink() {
-        let owner =
-            tail_owner("pub fn price(x: i32) -> i32 {\n    if x > 1 { panic!() } else { 0 }\n}");
-        let probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "0");
-    }
-
-    /// #10711: the same tail `if` written on the signature line has the same
-    /// sink as the rustfmt layout, on the owner's own line.
-    #[test]
-    fn tail_if_on_the_signature_line_flows_like_the_rustfmt_layout() {
-        let compact =
-            tail_owner("pub fn grade(score: u32) -> u32 { if score > 50 { 1 } else { 0 } }");
-        let formatted =
-            tail_owner("pub fn grade(score: u32) -> u32 {\n    if score > 50 { 1 } else { 0 }\n}");
-
-        let compact_sinks = local_flow_sinks(
-            &probe(ProbeFamily::Predicate, "score > 50", 1),
-            Some(&compact),
-        );
-        let formatted_sinks = local_flow_sinks(
-            &probe(ProbeFamily::Predicate, "score > 50", 2),
-            Some(&formatted),
-        );
-
-        assert_eq!(compact_sinks.len(), 1);
-        assert_eq!(compact_sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(compact_sinks[0].text, "1");
-        assert_eq!(compact_sinks[0].line, 1);
-        assert_eq!(compact_sinks[0].kind, formatted_sinks[0].kind);
-        assert_eq!(compact_sinks[0].text, formatted_sinks[0].text);
-    }
-
-    /// A brace inside the signature (a const-generic array length) is not the
-    /// body's opening brace.
-    #[test]
-    fn tail_if_on_the_signature_line_finds_the_body_brace_past_signature_braces() {
-        let owner = tail_owner(
-            "pub fn pick<const N: usize>(score: u32) -> [u32; { N + 1 }] { if score > 50 { first } else { second } }",
-        );
-
-        let sinks = local_flow_sinks(
-            &probe(ProbeFamily::Predicate, "score > 50", 1),
-            Some(&owner),
-        );
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].text, "first");
-    }
-
-    /// The inline body range is computed on the masked line and applied to the
-    /// raw line. Masking keeps every byte offset (comments and string bytes
-    /// become spaces, one per byte), so non-ASCII text and a trailing comment
-    /// do not shift the extracted branch text.
-    #[test]
-    fn tail_if_on_the_signature_line_keeps_branch_text_with_non_ascii_and_comments() {
-        let owner = tail_owner(
-            "pub fn label(x: i32) -> &'static str { if x > 1 { \"h\u{e9}llo \u{2713}\" } else { \"low\" } } // \u{fc}n\u{ef} } {",
-        );
-
-        let sinks = local_flow_sinks(&probe(ProbeFamily::Predicate, "x > 1", 1), Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].text, "\"h\u{e9}llo \u{2713}\"");
-        let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
-        assert_eq!(masked.len(), owner.body.len());
-    }
-
-    #[test]
-    fn tail_if_on_the_signature_line_fails_closed_for_a_unit_owner() {
-        let owner = tail_owner("pub fn bump(score: u32) -> () { if score > 50 { 1 } else { 0 } }");
-
-        let sinks = local_flow_sinks(
-            &probe(ProbeFamily::Predicate, "score > 50", 1),
-            Some(&owner),
-        );
-
-        assert!(
-            sinks
-                .iter()
-                .all(|sink| sink.kind != FlowSinkKind::ReturnValue)
-        );
-    }
-
-    #[test]
-    fn one_line_else_if_ladder_flows_the_first_arm_to_the_returned_value() {
-        let owner = tail_owner(
-            "pub fn tier(units: u32) -> &'static str {\n    if 100 <= units { \"bulk\" } else if units >= 10 { \"pack\" } else { \"single\" }\n}",
-        );
-        let probe = probe(ProbeFamily::Predicate, "100 <= units", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "\"bulk\"");
-        assert_eq!(sinks[0].line, 2);
-    }
-
-    #[test]
-    fn one_line_else_if_ladder_with_several_continuations_keeps_the_first_arm() {
-        let owner = tail_owner(
-            "pub fn tier(units: u32) -> &'static str {\n    if units >= 100 { \"bulk\" } else if units >= 10 { \"pack\" } else if units > 1 { \"few\" } else { \"single\" }\n}",
-        );
-        let first = probe(ProbeFamily::Predicate, "units >= 100", 2);
-        let rival = probe(ProbeFamily::Predicate, "units >= 10", 2);
-
-        let sinks = local_flow_sinks(&first, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "\"bulk\"");
-        // A later arm's condition is not the first condition, so it has no sink.
-        assert!(local_flow_sinks(&rival, Some(&owner)).is_empty());
-    }
-
-    #[test]
-    fn arms_that_return_the_same_value_leave_the_condition_without_a_sink() {
-        for body in [
-            // Two arms, same value.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 1 } else { 1 }\n}",
-            // The first two arms of a ladder agree.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 1 } else if x > 0 { 1 } else { 3 }\n}",
-            // The last arm repeats the first.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 1 } else if x > 0 { 2 } else { 1 }\n}",
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-
-            assert!(
-                !sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-                "`{body}` must not produce a return-value sink: {sinks:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn returned_call_branch_if_keeps_return_value_sink() {
-        let body = "pub fn pick(flag: bool) -> i32 {\n    if flag { one() } else { two() }\n}";
-        let owner = tail_owner(body);
-        let probe = probe(ProbeFamily::Predicate, "flag", 2);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            sinks
-                .iter()
-                .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-            "returned call branches must keep a return-value sink: {sinks:?}"
-        );
-    }
-
-    #[test]
-    fn local_push_before_return_keeps_return_value_sink() {
-        let body = "pub fn count(flag: bool) -> usize {\n    let mut items = vec![];\n    if flag { items.push(1); }\n    items.len()\n}";
-        let owner = tail_owner(body);
-        let probe = probe(ProbeFamily::Predicate, "flag", 3);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            sinks
-                .iter()
-                .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-            "mutating branch calls must not suppress the return sink: {sinks:?}"
-        );
-    }
-
-    #[test]
-    fn arm_with_value_tail_or_local_mutation_is_not_side_effect_only() {
-        assert!(arm_is_side_effect_only("log(1);"));
-        assert!(arm_is_side_effect_only("log(1); audit(2);"));
-        // The tail expression after the last `;` is the arm's value.
-        assert!(!arm_is_side_effect_only("log(1); compute()"));
-        assert!(!arm_is_side_effect_only("compute()"));
-        // Local-state mutators change a value the function may later return.
-        for mutator in [
-            "items.clear();",
-            "s.push_str(\"x\");",
-            "v.pop();",
-            "v.truncate(1);",
-            "v.append(&mut w);",
-            "v.retain(|x| *x > 0);",
-            "v.sort();",
-            "v.push_back(1);",
-        ] {
-            assert!(!arm_is_side_effect_only(mutator), "{mutator}");
-        }
-    }
-
-    #[test]
-    fn early_exit_macros_keep_the_return_sink() {
-        for stmt in [
-            "bail!(\"invalid\");",
-            "anyhow::bail!(\"invalid\");",
-            "ensure!(ok, \"bad\");",
-            "return_err!(e);",
-            "panic!(\"x\");",
-            "unreachable!();",
-            "todo!();",
-            "unimplemented!();",
-        ] {
-            assert!(!arm_is_side_effect_only(stmt), "{stmt}");
-        }
-        assert!(arm_is_side_effect_only("log_it(1);"));
-        let body = "pub fn run(bad: bool) -> Result<i32, E> {\n    if bad {\n        bail!(\"invalid\");\n    }\n    Ok(42)\n}";
-        let owner = tail_owner(body);
-        assert!(!predicate_branch_side_effect_only(Some(&owner), 2));
-    }
-
-    #[test]
-    fn mutable_borrow_or_binding_keeps_the_return_sink() {
-        assert!(!arm_is_side_effect_only("bump(&mut x);"));
-        let direct = "pub fn run(flag: bool) -> i32 {\n    let mut x = 0;\n    if flag {\n        bump(&mut x);\n    }\n    x\n}";
-        let alias = "pub fn run(flag: bool) -> i32 {\n    let mut x = 0;\n    let r = &mut x;\n    if flag {\n        bump(r);\n    }\n    x\n}";
-        for (body, line) in [(direct, 3), (alias, 4)] {
-            let owner = tail_owner(body);
-            assert!(
-                !predicate_branch_side_effect_only(Some(&owner), line),
-                "{body}"
-            );
-        }
-        let clean = "pub fn run(flag: bool) -> i32 {\n    if flag {\n        side_only(1);\n    }\n    42\n}";
-        let owner = tail_owner(clean);
-        assert!(predicate_branch_side_effect_only(Some(&owner), 2));
-    }
-
-    #[test]
-    fn side_effect_only_branch_does_not_lend_nearest_return_as_sink() {
-        let body = "pub fn open(exrescode: bool) -> i32 {\n    if !exrescode {\n        side_only(1);\n    }\n    42\n}";
-        let owner = tail_owner(body);
-        let probe = probe(ProbeFamily::Predicate, "!exrescode", 2);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            !sinks
-                .iter()
-                .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-            "side-effect-only branch must not credit a return-value sink: {sinks:?}"
-        );
-    }
-
-    #[test]
-    fn side_effect_only_branch_with_value_assignment_keeps_return_sink() {
-        let body = "pub fn pick(flag: bool) -> i32 {\n    let r;\n    if flag { side_only(1); } else { r = 2; }\n    r + 0\n}";
-        let owner = tail_owner(body);
-        let probe = probe(ProbeFamily::Predicate, "flag", 3);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            sinks
-                .iter()
-                .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-            "mixed arms must keep a value sink: {sinks:?}"
-        );
-    }
-
-    #[test]
-    fn identical_inline_arms_do_not_lend_the_next_line_as_a_branch_value() {
-        for tail in ["r + 0", "r * 2", "r.max(0)"] {
-            let body = format!(
-                "pub fn f(x: i32) -> i32 {{\n    let r;\n    if x > 5 {{ r = 1; }} else {{ r = 1; }}\n    {tail}\n}}"
-            );
-            let owner = tail_owner(&body);
-            let probe = probe(ProbeFamily::Predicate, "x > 5", 3);
-
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-
-            assert!(
-                !sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-                "`{body}` must not produce a return-value sink: {sinks:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn three_identical_inline_arms_lose_the_sink_and_a_differing_last_arm_keeps_it() {
-        let identical = "pub fn f(c: bool, d: bool) -> i32 {\n    let r;\n    if c { r = 1; } else if d { r = 1; } else { r = 1; }\n    r + 0\n}";
-        let owner = tail_owner(identical);
-        let first = probe(ProbeFamily::Predicate, "c", 3);
-        assert!(local_flow_sinks(&first, Some(&owner)).is_empty());
-
-        // The last arm differs, so the condition still decides what `r` is.
-        let differing = "pub fn f(c: bool, d: bool) -> i32 {\n    let r;\n    if c { r = 1; } else if d { r = 1; } else { r = 2; }\n    r + 0\n}";
-        let owner = tail_owner(differing);
-        let second = probe(ProbeFamily::Predicate, "c", 3);
-        assert_eq!(local_flow_sinks(&second, Some(&owner)).len(), 1);
-    }
-
-    #[test]
-    fn differing_inline_arms_and_closures_keep_the_adjacent_value() {
-        for (body, line) in [
-            (
-                "pub fn f(x: i32) -> i32 {\n    let r = if x > 5 { 1 } else { 0 };\n    r + 0\n}",
-                2,
-            ),
-            (
-                "pub fn f(x: u32) -> u32 {\n    let _unused = || x > 1;\n    7\n}",
-                2,
-            ),
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, "x > 5", line);
-
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-
-            assert_eq!(sinks.len(), 1, "`{body}`: {sinks:?}");
-        }
-    }
-
-    #[test]
-    fn later_arms_that_only_agree_with_each_other_keep_the_first_sink() {
-        let owner = tail_owner(
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 1 } else if x > 0 { 2 } else { 2 }\n}",
-        );
-        let probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].text, "1");
-    }
-
-    #[test]
-    fn multi_line_chain_arms_that_repeat_the_first_value_leave_no_sink() {
-        for body in [
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 {\n        1\n    } else {\n        1\n    }\n}",
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 {\n        1\n    } else if x > 0 {\n        1\n    } else {\n        3\n    }\n}",
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 {\n        1\n    } else if x > 0 {\n        2\n    } else {\n        1\n    }\n}",
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-
-            assert!(
-                !sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-                "`{body}` must not produce a return-value sink: {sinks:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn multi_line_chain_with_distinct_or_later_only_equal_arms_keeps_the_first_sink() {
-        for body in [
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 {\n        1\n    } else if x > 0 {\n        2\n    } else {\n        3\n    }\n}",
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 {\n        1\n    } else if x > 0 {\n        2\n    } else {\n        2\n    }\n}",
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 {\n        1\n    } else {\n        2\n    }\n}",
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-
-            assert_eq!(sinks.len(), 1, "`{body}`: {sinks:?}");
-            assert_eq!(sinks[0].text, "1");
-        }
-    }
-
-    #[test]
-    fn one_line_else_if_ladder_fails_closed_off_plain_value_arms() {
-        for body in [
-            // A statement inside a later arm is not a plain branch value.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 3 } else if x > 0 { log(); 2 } else { 1 }\n}",
-            // The ladder never closes with a final `else`.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 3 } else if x > 0 { 2 }\n}",
-            // Text after the closing `else` arm is not part of the tail.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 3 } else if x > 0 { 2 } else { 1 } + 1\n}",
-            // A diverging first arm leaves the later arms unread.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { panic!() } else if x > 0 { 2 } else { 1 }\n}",
-            // A nested block arm is not a plain branch value.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 3 } else if x > 0 { { 2 } } else { 1 }\n}",
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-
-            assert!(
-                !sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-                "`{body}` must not produce a return-value sink: {sinks:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn tail_if_sink_fails_closed_when_the_if_is_not_the_tail_or_branches_are_not_values() {
-        for body in [
-            // The `if` is a statement, not the tail expression.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { 20 } else { 0 };\n    do_work();\n    42\n}",
-            // A unit owner has no return value to flow to.
-            "pub fn check(x: i32) {\n    if x > 1 { foo(); } else { bar(); }\n}",
-            // A nested block branch is not a plain branch value.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { { 20 } } else { 0 }\n}",
-            // An arrow inside a parameter type is not an owner return type.
-            "pub fn dispatch(x: i32, callback: fn() -> i32) {\n    if x > 1 { notify() } else { log() }\n}",
-            // Both branches diverging produces no returned value.
-            "pub fn f(x: i32) -> i32 {\n    if x > 1 { panic!() } else { todo!() }\n}",
-            // The probe text inside a branch value is not the `if` condition.
-            "pub fn f(a: bool) -> bool {\n    if a { x > 1 } else { false }\n}",
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-
-            assert!(
-                !sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-                "`{body}` must not produce a return-value sink: {sinks:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn predicate_tail_with_a_trailing_comment_still_flows_to_the_returned_value() {
-        let owner = tail_owner(
-            "pub fn ships_free(items: u32) -> bool {\n    items >= 10 // free-shipping line\n}",
-        );
-        let mut probe = probe(
-            ProbeFamily::Predicate,
-            "items >= 10 // free-shipping line",
-            2,
-        );
-        probe.after = Some("items >= 10 // free-shipping line".to_string());
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "items >= 10");
-        assert_eq!(sinks[0].line, 2);
-    }
-
-    #[test]
-    fn predicate_tail_sink_fails_closed_off_the_bare_returned_comparison() {
-        // (owner body, probe expression, probe `after` text): a unit owner,
-        // a comparison continued by `&&` on the next line, a let-bound
-        // comparison, and a predicate retargeted from a changed `let`
-        // initializer (its changed text is the initializer, not the tail).
-        for (body, expression, after) in [
-            (
-                "pub fn check(items: u32) {\n    items >= 10\n}",
-                "items >= 10",
-                "items >= 10",
-            ),
-            (
-                "pub fn ships_free(items: u32, ready: bool) -> bool {\n    items >= 10\n        && ready\n}",
-                "items >= 10",
-                "items >= 10",
-            ),
-            (
-                "pub fn ships_free(items: u32) -> bool {\n    let free = items >= 10;\n    free\n}",
-                "items >= 10",
-                "let free = items >= 10;",
-            ),
-            (
-                "pub fn within(other: &str) -> bool {\n    size == 3\n}",
-                "size == 3",
-                "other.len()",
-            ),
-        ] {
-            let owner = tail_owner(body);
-            let mut probe = probe(ProbeFamily::Predicate, expression, 2);
-            probe.after = Some(after.to_string());
-
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-
-            assert!(
-                !sinks
-                    .iter()
-                    .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-                "`{body}` must not treat `{expression}` as the returned value: {sinks:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn error_path_flow_uses_exact_error_variant_text() {
-        let probe = probe(
-            ProbeFamily::ErrorPath,
-            "return Err(AuthError::RevokedToken);",
-            2,
-        );
-
-        let sinks = local_flow_sinks(&probe, None);
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ErrorVariant);
-        assert_eq!(sinks[0].text, "Result::Err(AuthError::RevokedToken)");
-    }
-
-    #[test]
-    fn propagation_names_first_visible_sink() {
-        let probe = probe(ProbeFamily::Predicate, "amount > 10", 2);
-        let sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::ReturnValue,
-            text: "amount - 1".to_string(),
-            line: 3,
-            owner: None,
-        }];
-
-        let evidence = propagation_evidence(&probe, &sinks);
-
-        assert_eq!(evidence.state, StageState::Yes);
-        assert_eq!(
-            evidence.summary,
-            "Changed behavior appears to influence returned value: amount - 1"
-        );
-    }
-
-    #[test]
-    fn direct_sink_propagation_requires_complete_owner_bound_witness() {
-        for (family, expression, kind) in [
-            (
-                ProbeFamily::ReturnValue,
-                "amount",
-                FlowSinkKind::ReturnValue,
-            ),
-            (
-                ProbeFamily::ErrorPath,
-                "Result::Err(error)",
-                FlowSinkKind::ErrorVariant,
-            ),
-            (
-                ProbeFamily::FieldConstruction,
-                "status: amount",
-                FlowSinkKind::StructField,
-            ),
-        ] {
-            let probe = probe(family, expression, 2);
-            let sinks = vec![FlowSinkFact {
-                kind,
-                text: expression.to_string(),
-                line: 3,
-                owner: probe.owner.clone(),
-            }];
-            let witness = super::super::propagation_witness::current_path_witness(&probe, &sinks);
-            let evidence = propagation_evidence_with_witness(&probe, &sinks, witness.as_ref());
-            assert_eq!(evidence.state, StageState::Yes);
-        }
-
-        let comma_probe = probe(ProbeFamily::FieldConstruction, "status: amount", 2);
-        let comma_sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::StructField,
-            text: "status: amount,".to_string(),
-            line: 3,
-            owner: comma_probe.owner.clone(),
-        }];
-        let comma_witness =
-            super::super::propagation_witness::current_path_witness(&comma_probe, &comma_sinks);
-        assert!(comma_witness.is_some());
-        let comma_evidence =
-            propagation_evidence_with_witness(&comma_probe, &comma_sinks, comma_witness.as_ref());
-        assert_eq!(comma_evidence.state, StageState::Yes);
-
-        let field_probe = probe(ProbeFamily::FieldConstruction, "status: amount", 2);
-        let sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::StructField,
-            text: "status: amount".to_string(),
-            line: 3,
-            owner: field_probe.owner.clone(),
-        }];
-        let witness = super::super::propagation_witness::current_path_witness(&field_probe, &sinks);
-
-        let mut invalid = witness.clone();
-        if let Some(witness) = invalid.as_mut() {
-            witness.semantic_digest = "sha256:invalid".to_string();
-        }
-        assert_eq!(
-            propagation_evidence_with_witness(&field_probe, &sinks, invalid.as_ref()).state,
-            StageState::Weak
-        );
-
-        let mut sibling = sinks.clone();
-        sibling[0].owner = Some(SymbolId("src/lib.rs::sibling".to_string()));
-        assert_eq!(
-            propagation_evidence_with_witness(&field_probe, &sibling, witness.as_ref()).state,
-            StageState::Weak
-        );
-
-        let probe = probe(ProbeFamily::ReturnValue, "amount", 2);
-        let sinks = vec![
-            FlowSinkFact {
-                kind: FlowSinkKind::ReturnValue,
-                text: "sibling".to_string(),
-                line: 3,
-                owner: probe.owner.clone(),
-            },
-            FlowSinkFact {
-                kind: FlowSinkKind::ReturnValue,
-                text: "amount".to_string(),
-                line: 4,
-                owner: probe.owner.clone(),
-            },
-        ];
-        let witness = super::super::propagation_witness::current_path_witness(&probe, &sinks);
-        assert_eq!(
-            propagation_evidence_with_witness(&probe, &sinks, witness.as_ref()).state,
-            StageState::Yes
-        );
-
-        let mut invalid_cases = Vec::new();
-        if let Some(witness) = witness {
-            let mut invalid_delta = witness.clone();
-            invalid_delta.behavior.delta = "effect".to_string();
-            invalid_delta.semantic_digest = invalid_delta.compute_semantic_digest();
-            invalid_cases.push(invalid_delta);
-
-            let mut invalid_schema = witness.clone();
-            invalid_schema.schema_version = 99;
-            invalid_schema.semantic_digest = invalid_schema.compute_semantic_digest();
-            invalid_cases.push(invalid_schema);
-
-            let mut invalid_family = witness.clone();
-            invalid_family.behavior.family = "error_path".to_string();
-            invalid_family.semantic_digest = invalid_family.compute_semantic_digest();
-            invalid_cases.push(invalid_family);
-
-            let mut invalid_completeness = witness;
-            invalid_completeness.completeness = PathCompleteness::Partial;
-            invalid_completeness.semantic_digest = invalid_completeness.compute_semantic_digest();
-            invalid_cases.push(invalid_completeness);
-        }
-        for invalid in invalid_cases {
-            let evidence = propagation_evidence_with_witness(&probe, &sinks, Some(&invalid));
-            assert_eq!(evidence.state, StageState::Weak);
-            assert!(
-                evidence
-                    .summary
-                    .starts_with("No complete owner-bound propagation witness")
-            );
-        }
-    }
-
-    #[test]
-    fn candidate_only_and_orthogonal_direct_sinks_do_not_propagate_yes() {
-        let probe = probe(ProbeFamily::ReturnValue, "amount", 2);
-        let sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::ReturnValue,
-            text: "Ok(amount)".to_string(),
-            line: 3,
-            owner: probe.owner.clone(),
-        }];
-        let witness = super::super::propagation_witness::current_path_witness(&probe, &sinks);
-        let evidence = propagation_evidence_with_witness(&probe, &sinks, witness.as_ref());
-        assert_eq!(evidence.state, StageState::Weak);
-        assert!(
-            evidence
-                .summary
-                .starts_with("Propagation witness is incomplete for")
-        );
-
-        let opaque = vec![FlowSinkFact {
-            kind: FlowSinkKind::ReturnValue,
-            text: "Box<dyn Handler>::amount".to_string(),
-            line: 3,
-            owner: probe.owner.clone(),
-        }];
-        assert_eq!(
-            propagation_evidence_with_witness(&probe, &opaque, None).state,
-            StageState::Weak
-        );
-    }
-
-    #[test]
-    fn propagation_is_unknown_for_static_unknown_probe() {
-        let probe = probe(ProbeFamily::StaticUnknown, "let value = total;", 2);
-
-        let evidence = propagation_evidence(&probe, &[]);
-
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "No propagation model is available for this changed syntax"
-        );
-    }
-
-    #[test]
-    fn propagation_is_unknown_when_only_unknown_flow_sink_exists() {
-        let probe = probe(ProbeFamily::ReturnValue, "opaque_value", 2);
-        let sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::Unknown,
-            text: "unknown sink".to_string(),
-            line: 2,
-            owner: None,
-        }];
-
-        let evidence = propagation_evidence(&probe, &sinks);
-
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "Propagation is not statically obvious from syntax-first analysis"
-        );
-    }
-
-    #[test]
-    fn static_unknown_flow_returns_unknown_sink() {
-        let probe = probe(ProbeFamily::StaticUnknown, "let value = total;", 2);
-
-        let sinks = local_flow_sinks(&probe, None);
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::Unknown);
-        assert_eq!(sinks[0].text, "unknown sink");
-    }
-
-    #[test]
-    fn side_effect_flow_distinguishes_error_return_and_call_effect() {
-        let error_probe = probe(
-            ProbeFamily::SideEffect,
-            "return Err(AuthError::ExpiredToken);",
-            2,
-        );
-        let call_probe = probe(ProbeFamily::SideEffect, "adapter.flush();", 2);
-
-        let error_sinks = local_flow_sinks(&error_probe, None);
-        let call_sinks = local_flow_sinks(&call_probe, None);
-
-        assert_eq!(error_sinks[0].kind, FlowSinkKind::ErrorVariant);
-        assert_eq!(error_sinks[0].text, "Result::Err(AuthError::ExpiredToken)");
-        assert_eq!(call_sinks[0].kind, FlowSinkKind::CallEffect);
-        assert_eq!(call_sinks[0].text, "adapter.flush()");
-    }
-
-    #[test]
-    fn side_effect_flow_names_event_state_persistence_log_and_config_sinks() {
-        let cases = [
-            ("events.publish(score);", FlowSinkKind::EventCall),
-            ("cache.insert(key, value);", FlowSinkKind::StateWrite),
-            ("repository.save(invoice);", FlowSinkKind::Persistence),
-            ("log::info!(\"saved\");", FlowSinkKind::LogMessage),
-            (
-                "config.set_option(\"mode\", mode);",
-                FlowSinkKind::ConfigChange,
-            ),
-        ];
-
-        for (expression, expected_kind) in cases {
-            let probe = probe(ProbeFamily::SideEffect, expression, 2);
-            let sinks = local_flow_sinks(&probe, None);
-
-            assert_eq!(sinks.len(), 1, "{expression}");
-            assert_eq!(sinks[0].kind, expected_kind, "{expression}");
-            assert_eq!(
-                sinks[0].text,
-                expression.trim_end_matches(';'),
-                "{expression}"
-            );
-        }
-    }
-
-    #[test]
-    fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
-        let cases = [
-            ("events.publish(score);", Some(FlowEffectKind::Event)),
-            (
-                "cache.insert(key, value);",
-                Some(FlowEffectKind::StateWrite),
-            ),
-            (
-                "repository.save(invoice);",
-                Some(FlowEffectKind::Persistence),
-            ),
-            ("log::info!(\"saved\");", Some(FlowEffectKind::Log)),
-            (
-                "config.set_option(\"mode\", mode);",
-                Some(FlowEffectKind::Config),
-            ),
-            ("calculate(score);", None),
-        ];
-
-        for (expression, expected_kind) in cases {
-            assert_eq!(
-                FlowEffectKind::from_text(&expression.to_ascii_lowercase()),
-                expected_kind,
-                "{expression}"
-            );
-        }
-
-        assert_eq!(
-            FlowEffectKind::from_text("log::info!(config.set_option(\"mode\", mode));"),
-            Some(FlowEffectKind::Log),
-            "log classification must retain the former precedence"
-        );
-    }
-
-    #[test]
-    fn call_deletion_flow_distinguishes_return_value() {
-        let probe = probe(ProbeFamily::CallDeletion, "return Ok(total);", 2);
-
-        let sinks = local_flow_sinks(&probe, None);
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(sinks[0].text, "Ok(total)");
-    }
-
-    #[test]
-    fn field_construction_flow_reports_struct_field() {
-        let probe = probe(ProbeFamily::FieldConstruction, "status: Status::Ready", 2);
-
-        let sinks = local_flow_sinks(&probe, None);
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::StructField);
-        assert_eq!(sinks[0].text, "status: Status::Ready");
-    }
-
-    #[test]
-    fn match_arm_flow_distinguishes_error_variant_and_match_result() {
-        let error_probe = probe(
-            ProbeFamily::MatchArm,
-            "State::Bad => Err(AuthError::Bad),",
-            2,
-        );
-        let value_probe = probe(ProbeFamily::MatchArm, "State::Good => total + 1,", 2);
-
-        let error_sinks = local_flow_sinks(&error_probe, None);
-        let value_sinks = local_flow_sinks(&value_probe, None);
-
-        assert_eq!(error_sinks[0].kind, FlowSinkKind::ErrorVariant);
-        assert_eq!(error_sinks[0].text, "Result::Err(AuthError::Bad)");
-        assert_eq!(value_sinks[0].kind, FlowSinkKind::MatchArm);
-        assert_eq!(value_sinks[0].text, "total + 1");
-    }
-
-    /// #14420: a head-only arm probe (`Size::Medium =>`, the parser's arm
-    /// shape) names the arm's same-line result as its sink, so the value a
-    /// test must pin reaches the gap row. Near misses keep the head.
-    #[test]
-    fn head_only_arm_sink_reads_the_same_line_result() {
-        let owner = function(
-            "pub fn price(size: Size) -> u32 {\n    match size {\n        Size::Small => 300,\n        Size::Medium => 450, // new tier\n        Size::Large => { 500 }\n        Size::Huge =>\n            900,\n        Size::Odd => compute(\"=>\", 1),\n        Size::Bad => Err(PriceError::Bad),\n    }\n}\n",
-        );
-        let sink_text = |expression: &str, line: usize| {
-            let sinks = local_flow_sinks(
-                &probe(ProbeFamily::MatchArm, expression, line),
-                Some(&owner),
-            );
-            assert_eq!(sinks[0].kind, FlowSinkKind::MatchArm, "{expression}");
-            sinks[0].text.clone()
-        };
-        assert_eq!(sink_text("Size::Small =>", 3), "300");
-        // A trailing line comment is not part of the result.
-        assert_eq!(sink_text("Size::Medium =>", 4), "450");
-        // A block body, a body on the next line and a head that is not this
-        // line's head keep the head too; a `=>` inside a string is not an arm.
-        assert_eq!(sink_text("Size::Large =>", 5), "Size::Large =>");
-        assert_eq!(sink_text("Size::Huge =>", 6), "Size::Huge =>");
-        assert_eq!(sink_text("Size::Odd =>", 8), "compute(\"=>\", 1)");
-        assert_eq!(sink_text("Size::Other =>", 3), "Size::Other =>");
-        // The kind still follows the probe text: a head-only `Err` arm stays a
-        // match-arm sink naming its head, as before.
-        assert_eq!(sink_text("Size::Bad =>", 9), "Size::Bad =>");
-        // A probe that already carries its body is unchanged.
-        assert_eq!(sink_text("Size::Small => 301,", 3), "301");
-        // Two arms on one line are not one arm's result.
-        let mut packed = function(
-            "pub fn price(size: Size) -> u32 {\n    match size { Size::Small => 1, Size::Large => 2 }\n}\n",
-        );
-        assert_eq!(
-            local_flow_sinks(
-                &probe(ProbeFamily::MatchArm, "Size::Small =>", 2),
-                Some(&packed)
-            )[0]
-            .text,
-            "Size::Small =>"
-        );
-        // An owner that starts deep in its file reads the probe's own line;
-        // a `//` inside a string is kept, and multibyte text slices cleanly.
-        packed = function(
-            "pub fn label(size: Size) -> &'static str {\n    match size {\n        Size::Small => \"http://s/é\", // ü\n        Size::Large => \"ü\",\n    }\n}\n",
-        );
-        packed.start_line = 40;
-        assert_eq!(
-            local_flow_sinks(
-                &probe(ProbeFamily::MatchArm, "Size::Small =>", 42),
-                Some(&packed)
-            )[0]
-            .text,
-            "\"http://s/é\""
-        );
-        assert_eq!(
-            local_flow_sinks(
-                &probe(ProbeFamily::MatchArm, "Size::Large =>", 43),
-                Some(&packed)
-            )[0]
-            .text,
-            "\"ü\""
-        );
-        assert_eq!(
-            local_flow_sinks(
-                &probe(ProbeFamily::MatchArm, "Size::Large =>", 3),
-                Some(&packed)
-            )[0]
-            .text,
-            "Size::Large =>"
-        );
-        // A result continued on the next line keeps the head: its first line
-        // alone (`base`, `a ||`, `"x"`) would name a wrong value. A last arm
-        // without a comma reads when the match closes on the next line, and
-        // a comment after a raw string holding a quote is cut.
-        packed = function(
-            "pub fn price(size: Size, base: u32) -> u32 {\n    match size {\n        Size::Small => base\n            + 1,\n        Size::Medium => a ||\n            b,\n        Size::Large => \"x\"\n            .len(),\n        Size::Raw => r#\"a\"b\"#.len(), // c\n        Size::Huge => 900\n        // last arm\n    }\n}\n",
-        );
-        let read = |head: &str, line: usize| {
-            local_flow_sinks(&probe(ProbeFamily::MatchArm, head, line), Some(&packed))[0]
-                .text
-                .clone()
-        };
-        assert_eq!(read("Size::Small =>", 3), "Size::Small =>");
-        assert_eq!(read("Size::Medium =>", 5), "Size::Medium =>");
-        assert_eq!(read("Size::Large =>", 7), "Size::Large =>");
-        assert_eq!(read("Size::Raw =>", 9), "r#\"a\"b\"#.len()");
-        assert_eq!(read("Size::Huge =>", 10), "900");
-        // A `=>` inside a string or comment pattern is not the arm arrow: the
-        // probe is head-only and the line's real result is read.
-        let literal = function(
-            "pub fn label(s: &str) -> u32 {\n    match s {\n        \"a=>b\" => 450,\n        _ => 0,\n    }\n}\n",
-        );
-        let read_literal = |head: &str| {
-            local_flow_sinks(&probe(ProbeFamily::MatchArm, head, 3), Some(&literal))[0]
-                .text
-                .clone()
-        };
-        assert_eq!(read_literal("\"a=>b\" =>"), "450");
-        assert_eq!(read_literal("\"a=>b\" => 451,"), "451");
-        // A turbofish `Err::<..>(..)` result is an error construction too, so
-        // the head is kept as for `Err(..)`.
-        let turbofish = function(
-            "pub fn state(s: State) -> Result<u32, E> {\n    match s {\n        State::Bad => Err::<u32, E>(E::Bad),\n        _ => Ok(0),\n    }\n}\n",
-        );
-        assert_eq!(
-            local_flow_sinks(
-                &probe(ProbeFamily::MatchArm, "State::Bad =>", 3),
-                Some(&turbofish)
-            )[0]
-            .text,
-            "State::Bad =>"
-        );
-        // Without an owner there is no source to read.
-        let sinks = local_flow_sinks(&probe(ProbeFamily::MatchArm, "Size::Small =>", 3), None);
-        assert_eq!(sinks[0].text, "Size::Small =>");
-    }
-
-    #[test]
-    fn return_value_flow_distinguishes_unknown_and_obvious_expression() {
-        let unknown_probe = probe(ProbeFamily::ReturnValue, "opaque_value", 2);
-        let value_probe = probe(ProbeFamily::ReturnValue, "total + 1", 2);
-
-        let unknown_sinks = local_flow_sinks(&unknown_probe, None);
-        let value_sinks = local_flow_sinks(&value_probe, None);
-
-        assert_eq!(unknown_sinks[0].kind, FlowSinkKind::Unknown);
-        assert_eq!(unknown_sinks[0].text, "unknown sink");
-        assert_eq!(value_sinks[0].kind, FlowSinkKind::ReturnValue);
-        assert_eq!(value_sinks[0].text, "total + 1");
-    }
-
-    #[test]
-    fn predicate_flow_uses_field_construction_when_no_return_is_available() {
-        let owner = FunctionSummary {
-            id: SymbolId("src/lib.rs::score".to_string()),
-            name: "score".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: 1,
-            end_line: 5,
-            body: "pub fn score(amount: i32) -> Response {\n    if amount > 10 {\n        status: amount,\n    }\n}"
-                .into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        };
-        let probe = probe(ProbeFamily::Predicate, "amount > 10", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::StructField);
-        assert_eq!(sinks[0].text, "status: amount");
-    }
-
-    // Regression for a false propagation claim: a `let`-bound predicate with
-    // no return in scope must not credit an unrelated struct field (one whose
-    // value expression shares no identifier with the predicate) as the flow
-    // sink. Picking the first colon-shaped line regardless of relevance
-    // reported a fabricated "propagation: yes" for a field that could never
-    // have been influenced by the changed comparison.
-    #[test]
-    fn predicate_flow_does_not_credit_unrelated_struct_field() {
-        let owner = FunctionSummary {
-            id: SymbolId("src/lib.rs::quote".to_string()),
-            name: "quote".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: 1,
-            end_line: 6,
-            body: "pub fn quote(amount: i32, threshold: i32) -> Quote {\n    let eligible = amount >= threshold;\n    Quote {\n        code: 200,\n        eligible,\n    }\n}"
-                .into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        };
-        let probe = probe(ProbeFamily::Predicate, "amount >= threshold", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert!(
-            sinks.is_empty(),
-            "an unrelated literal field must not be credited as the predicate's flow sink, got {sinks:?}"
-        );
-    }
-
-    #[test]
-    fn predicate_flow_credits_struct_field_that_references_predicate_operand() {
-        let owner = FunctionSummary {
-            id: SymbolId("src/lib.rs::quote".to_string()),
-            name: "quote".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: 1,
-            end_line: 6,
-            body: "pub fn quote(amount: i32, threshold: i32) -> Quote {\n    let eligible = amount >= threshold;\n    Quote {\n        code: 200,\n        remaining: threshold,\n    }\n}"
-                .into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        };
-        let probe = probe(ProbeFamily::Predicate, "amount >= threshold", 2);
-
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::StructField);
-        assert_eq!(sinks[0].text, "remaining: threshold");
-    }
-
-    fn function(body: &str) -> FunctionSummary {
-        FunctionSummary {
-            id: SymbolId("src/lib.rs::score".to_string()),
-            name: "score".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: 1,
-            end_line: body.lines().count(),
-            body: body.into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: vec![ReturnFact {
-                line: 3,
-                text: "amount - 1".to_string(),
-            }],
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-
-    /// #6694: `if c { a } else { b }` as a helper's whole body over two
-    /// distinct parameters sinks the condition at the first branch value;
-    /// every other shape keeps no sink.
-    #[test]
-    fn parameter_returning_tail_if_sinks_the_condition_only_when_whole_and_distinct() {
-        let sinks = |body: &str| {
-            let owner = function(body);
-            local_flow_sinks(
-                &probe(ProbeFamily::Predicate, "cap < value", 2),
-                Some(&owner),
-            )
-        };
-        let capped = |branches: &str, prefix: &str| {
-            format!(
-                "fn capped<T: PartialOrd + Copy>(value: T, cap: T) -> T {{\n{prefix}    if cap < value {{\n{branches}}}\n}}"
-            )
-        };
-        let found = sinks(&capped(
-            "        cap\n    } else {\n        value\n    ",
-            "",
-        ));
-        assert!(
-            found
-                .iter()
-                .any(|sink| sink.kind == FlowSinkKind::ReturnValue
-                    && sink.text == "cap"
-                    && sink.line == 3),
-            "{found:?}"
-        );
-        for (label, body) in [
-            (
-                "a statement before the if",
-                capped(
-                    "        cap\n    } else {\n        value\n    ",
-                    "    let value = value;\n",
-                ),
-            ),
-            (
-                "the same parameter in both branches",
-                capped("        value\n    } else {\n        value\n    ", ""),
-            ),
-            (
-                "a branch that is no parameter",
-                capped("        cap\n    } else {\n        other\n    ", ""),
-            ),
-            (
-                "a statement after the branches",
-                capped("        cap\n    } else {\n        value\n    ", "")
-                    .replace("    }\n}", "    }\n    ;\n}"),
-            ),
-        ] {
-            let found = sinks(&body);
-            assert!(
-                found
-                    .iter()
-                    .all(|sink| sink.text != "cap" && sink.text != "value"),
-                "{label}: {found:?}"
-            );
-        }
-        // A unit-returning function has no value to decide.
-        let unit = sinks(
-            "fn capped(value: u32, cap: u32) {\n    if cap < value {\n        cap\n    } else {\n        value\n    }\n}",
-        );
-        assert!(
-            unit.iter()
-                .all(|sink| sink.text != "cap" && sink.text != "value"),
-            "{unit:?}"
-        );
-    }
-
-    // ── #6695: `.ok_or(Variant)?` propagates that error from the owner ──
-
-    const OK_OR_LINE: &str = "let d = digit(c).ok_or_else(|| CodeError::NotDigit)?;";
-
-    fn ok_or_owner(body: &str) -> FunctionSummary {
-        FunctionSummary {
-            returns: Vec::new(),
-            ..function(body)
-        }
-    }
-
-    fn ok_or_propagation(body: &str, line: usize) -> (Vec<FlowSinkFact>, StageEvidence) {
-        let owner = ok_or_owner(body);
-        let probe = probe(ProbeFamily::ErrorPath, OK_OR_LINE, line);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        let witness = super::super::propagation_witness::current_path_witness(&probe, &sinks);
-        let evidence = propagation_evidence_with_witness(&probe, &sinks, witness.as_ref());
-        (sinks, evidence)
-    }
-
-    #[test]
-    fn question_mark_ok_or_in_the_owner_body_is_a_complete_error_witness() {
-        let (sinks, evidence) = ok_or_propagation(
-            "pub fn parse_code(s: &str) -> Result<u32, CodeError> {\n    let mut value = 0;\n    for c in s.chars().take(4) {\n        let d = digit(c).ok_or_else(|| CodeError::NotDigit)?;\n        value = value * 10 + d;\n    }\n    Ok(value)\n}",
-            4,
-        );
-        assert_eq!(sinks.len(), 1, "{sinks:?}");
-        assert_eq!(sinks[0].kind, FlowSinkKind::ErrorVariant);
-        assert_eq!(sinks[0].text, "Result::Err(CodeError::NotDigit)");
-        assert_eq!(evidence.state, StageState::Yes, "{}", evidence.summary);
-        assert!(
-            evidence
-                .summary
-                .contains("Complete propagation witness reaches error variant"),
-            "{}",
-            evidence.summary
-        );
-    }
-
-    #[test]
-    fn question_mark_ok_or_inside_a_closure_or_async_block_is_not_owner_propagation() {
-        for (body, line) in [
-            // A braced closure body: `?` returns from the closure.
-            (
-                "pub fn parse_code(s: &str) -> Result<Vec<u32>, CodeError> {\n    s.chars().map(|c| {\n        let d = digit(c).ok_or_else(|| CodeError::NotDigit)?;\n        Ok(d)\n    }).collect()\n}",
-                3,
-            ),
-            // A closure body without braces, continued on the next line.
-            (
-                "pub fn parse_code(s: &str) -> Result<Vec<u32>, CodeError> {\n    let all = s.chars().map(|c|\n        let d = digit(c).ok_or_else(|| CodeError::NotDigit)?;\n    );\n    Ok(all)\n}",
-                3,
-            ),
-            // An async block returns from the block's future.
-            (
-                "pub fn parse_code(s: &str) -> Result<u32, CodeError> {\n    let fut = async move {\n        let d = digit(c).ok_or_else(|| CodeError::NotDigit)?;\n        Ok(d)\n    };\n    Ok(0)\n}",
-                3,
-            ),
-            // The owner body line does not hold the changed expression.
-            (
-                "pub fn parse_code(s: &str) -> Result<u32, CodeError> {\n    let d = other(c).ok_or_else(|| CodeError::NotDigit)?;\n    Ok(d)\n}",
-                2,
-            ),
-        ] {
-            let (sinks, evidence) = ok_or_propagation(body, line);
-            assert!(
-                sinks
-                    .iter()
-                    .all(|sink| sink.text != "Result::Err(CodeError::NotDigit)"),
-                "no owner-level error sink for {body:?}: {sinks:?}"
-            );
-            assert_ne!(evidence.state, StageState::Yes, "{body:?}");
-        }
-    }
-
-    #[test]
-    fn question_mark_ok_or_scan_masks_char_literals_but_keeps_lifetimes() {
-        // A `'}'` char literal inside a closure must not pop the closure's
-        // delimiter: the `?` still returns from the closure (CodeRabbit,
-        // PR #6786). Without masking, the scan saw every delimiter closed
-        // and emitted an owner-level error sink.
-        let (sinks, evidence) = ok_or_propagation(
-            "pub fn parse_code(s: &str) -> Result<u32, CodeError> {\n    let f = |c: char| -> Result<u32, CodeError> {\n        if c == '}' { return Ok(0); }\n        let d = digit(c).ok_or_else(|| CodeError::NotDigit)?;\n        Ok(d)\n    };\n    f('1')\n}",
-            4,
-        );
-        assert!(
-            sinks
-                .iter()
-                .all(|sink| sink.text != "Result::Err(CodeError::NotDigit)"),
-            "a closure-local `?` after a '}}' literal is not owner propagation: {sinks:?}"
-        );
-        assert_ne!(evidence.state, StageState::Yes, "{}", evidence.summary);
-
-        // Positive control: a `'}'` literal and a lifetime/label in the
-        // owner body itself leave the line at owner level.
-        let (sinks, evidence) = ok_or_propagation(
-            "pub fn parse_code<'a>(s: &'a str) -> Result<u32, CodeError> {\n    let close = '}';\n    'outer: for c in s.chars() {\n        let d = digit(c).ok_or_else(|| CodeError::NotDigit)?;\n        if d == 0 { break 'outer; }\n    }\n    Ok(close as u32)\n}",
-            4,
-        );
-        assert_eq!(sinks.len(), 1, "{sinks:?}");
-        assert_eq!(sinks[0].text, "Result::Err(CodeError::NotDigit)");
-        assert_eq!(evidence.state, StageState::Yes, "{}", evidence.summary);
-    }
-
-    #[test]
-    fn question_mark_ok_or_sink_requires_the_owner_error_type_to_be_the_variant_enum() {
-        // Same type: the `?` returns the variant unchanged.
-        let owner = ok_or_owner(
-            "pub fn parse(x: Option<u8>) -> Result<u8, Inner> {\n    let v = x.ok_or(Inner::Bad)?;\n    Ok(v)\n}",
-        );
-        let probe = probe(ProbeFamily::ErrorPath, "let v = x.ok_or(Inner::Bad)?;", 2);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            sinks
-                .iter()
-                .any(|sink| sink.text == "Result::Err(Inner::Bad)"),
-            "{sinks:?}"
-        );
-        // Converting type: `?` turns `Inner::Bad` into whatever `From<Inner>
-        // for Outer` builds, so no exact owner-level variant is claimed.
-        for signature in [
-            "pub fn parse(x: Option<u8>) -> Result<u8, Outer> {",
-            "pub fn parse(x: Option<u8>) -> Result<u8> {",
-            "pub fn parse(x: Option<u8>) -> io::Result<u8> {",
-            "pub fn parse(x: Option<u8>) -> Result<u8, Box<dyn Error>> {",
-        ] {
-            let owner = ok_or_owner(&format!(
-                "{signature}\n    let v = x.ok_or(Inner::Bad)?;\n    Ok(v)\n}}"
-            ));
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert!(
-                sinks
-                    .iter()
-                    .all(|sink| sink.text != "Result::Err(Inner::Bad)"),
-                "{signature}: {sinks:?}"
-            );
-            // The fallback sink flow does emit cannot complete the witness
-            // through the generic identity rule either.
-            let witness = super::super::propagation_witness::current_path_witness(&probe, &sinks);
-            let evidence = propagation_evidence_with_witness(&probe, &sinks, witness.as_ref());
-            assert_ne!(
-                evidence.state,
-                StageState::Yes,
-                "{signature}: {}",
-                evidence.summary
-            );
-        }
-        // A same-named enum in another module, and a `fn`-level generic that
-        // shadows the crate enum's name, are different error types.
-        for (definition, variant) in [
-            (
-                "pub fn parse(x: Option<u8>) -> Result<u8, E> {\n    let v = x.ok_or(other::E::Bad)?;\n    Ok(v)\n}",
-                "other::E::Bad",
-            ),
-            (
-                "pub fn parse<E: From<crate::E>>(x: Option<u8>) -> Result<u8, E> {\n    let v = x.ok_or(crate::E::Bad)?;\n    Ok(v)\n}",
-                "crate::E::Bad",
-            ),
-            (
-                "pub fn parse<'a, E>(x: Option<&'a u8>) -> Result<u8, E> {\n    let v = x.ok_or(E::Bad)?;\n    Ok(*v)\n}",
-                "E::Bad",
-            ),
-            (
-                "pub fn parse<F: Fn(u8) -> u8, E>(x: Option<u8>, f: F) -> Result<u8, E> {\n    let v = x.ok_or(E::Bad)?;\n    Ok(f(v))\n}",
-                "E::Bad",
-            ),
-        ] {
-            let owner = ok_or_owner(definition);
-            assert!(
-                !owner_error_type_names_variant_enum(Some(&owner), variant),
-                "{definition}"
-            );
-        }
-        // `crate::` on either side is the same local path.
-        let owner = ok_or_owner(
-            "pub fn parse(x: Option<u8>) -> Result<u8, crate::E> {\n    let v = x.ok_or(E::Bad)?;\n    Ok(v)\n}",
-        );
-        assert!(owner_error_type_names_variant_enum(Some(&owner), "E::Bad"));
-        assert!(owner_error_type_names_variant_enum(
-            Some(&owner),
-            "crate::E::Bad"
-        ));
-        // Nested generics in the success type still split at the right comma.
-        let owner = ok_or_owner(
-            "pub fn parse(x: Option<u8>) -> Result<Vec<(u8, u8)>, crate::Inner> {\n    let v = x.ok_or(Inner::Bad)?;\n    Ok(vec![(v, v)])\n}",
-        );
-        assert!(owner_error_type_names_variant_enum(
-            Some(&owner),
-            "Inner::Bad"
-        ));
-    }
-
-    #[test]
-    fn question_mark_ok_or_in_a_braceless_next_line_closure_is_not_owner_propagation() {
-        // The closure head ends the previous line and its body is the probe
-        // line, with no brace between them: the `?` returns from the closure.
-        const LINE: &str = "c.ok_or(CodeError::NotDigit)?;";
-        let owner = ok_or_owner(
-            "pub fn parse_code(s: &str) -> Result<u32, CodeError> {\n    let f = |c: Option<Result<u32, CodeError>>|\n        c.ok_or(CodeError::NotDigit)?;\n    Ok(0)\n}",
-        );
-        let probe = probe(ProbeFamily::ErrorPath, LINE, 3);
-        assert!(!question_mark_returns_from_owner(&probe, Some(&owner)));
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            sinks
-                .iter()
-                .all(|sink| sink.text != "Result::Err(CodeError::NotDigit)"),
-            "{sinks:?}"
-        );
-        // Positive control: the same line directly in the owner body.
-        let owner = ok_or_owner(
-            "pub fn parse_code(c: Option<u32>) -> Result<u32, CodeError> {\n    let total = 1;\n    c.ok_or(CodeError::NotDigit)?;\n    Ok(total)\n}",
-        );
-        assert!(question_mark_returns_from_owner(&probe, Some(&owner)));
-    }
-
-    /// #10875: a comparison bound by a `let` whose name nothing reads cannot
-    /// influence the owner's value, so the later literal is not its sink.
-    #[test]
-    fn dead_let_bound_comparison_has_no_value_sink() {
-        for (body, expression) in [
-            (
-                "pub fn score(n: u32) -> u32 {\n    let _flag = n == 5;\n    7\n}",
-                "n == 5",
-            ),
-            (
-                "pub fn score(n: u32) -> u32 {\n    let _flag = n == 5;\n    7\n}",
-                "let _flag = n == 5;",
-            ),
-            (
-                "pub fn score(n: u32) -> u32 {\n    let mut unused = (n == 5);\n    7\n}",
-                "n == 5",
-            ),
-            (
-                "pub fn score(n: u32) -> u32 {\n    let _: bool = n == 5;\n    7\n}",
-                "n == 5",
-            ),
-            (
-                "pub fn score(n: u32) -> u32 {\n    let _ = n == 5;\n    7\n}",
-                "n == 5",
-            ),
-            (
-                "pub fn score(n: u32) -> u32 {\n    let _flag = n == 5;\n    let _other = 1;\n    7\n}",
-                "n == 5",
-            ),
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, expression, 2);
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert!(
-                !sinks.is_empty() && sinks.iter().all(|sink| sink.kind == FlowSinkKind::Unknown),
-                "{body}: {sinks:?}"
-            );
-            let evidence = propagation_evidence_with_witness(&probe, &sinks, None);
-            assert_eq!(evidence.state, StageState::Unknown, "{body}");
-        }
-    }
-
-    /// #10875 controls: any later occurrence of the name (a read, a shadowing
-    /// rebind, a macro or closure capture, an inline format argument) keeps the
-    /// binding live, as do shapes the dead-binding rule does not admit.
-    #[test]
-    fn read_or_unproven_let_bound_comparison_keeps_its_value_sink() {
-        for body in [
-            // `_`-prefixed but read.
-            "pub fn score(n: u32) -> u32 {\n    let _flag = n == 5;\n    if _flag { 7 } else { 8 }\n}",
-            "pub fn score(n: u32) -> u32 {\n    let flag = n == 5;\n    if flag { 7 } else { 8 }\n}",
-            // A rebind of the name counts as a use (conservative).
-            "pub fn score(n: u32) -> u32 {\n    let flag = n == 5;\n    let flag = 1;\n    flag + 6\n}",
-            // Macro and closure uses.
-            "pub fn score(n: u32) -> u32 {\n    let flag = n == 5;\n    assert!(flag);\n    7\n}",
-            "pub fn score(n: u32) -> u32 {\n    let flag = n == 5;\n    let f = || flag;\n    7\n}",
-            "pub fn score(n: u32) -> String {\n    let flag = n == 5;\n    format!(\"{flag}\")\n}",
-            // The initializer is not the bare comparison.
-            "pub fn score(n: u32) -> u32 {\n    let _g = guard(n == 5);\n    7\n}",
-            // A raw identifier is read as its plain spelling.
-            "pub fn score(n: u32) -> u32 {\n    let r#flag = n == 5;\n    if flag { 7 } else { 8 }\n}",
-            // The same comparison also guards the line, so the probe may be
-            // the `if` condition rather than the `let`.
-            "pub fn score(n: u32) -> u32 {\n    if n == 5 { let _t = n == 5; return 1; }\n    7\n}",
-        ] {
-            let owner = tail_owner(body);
-            let probe = probe(ProbeFamily::Predicate, "n == 5", 2);
-            let sinks = local_flow_sinks(&probe, Some(&owner));
-            assert!(
-                sinks.iter().all(|sink| !sink.text.contains("never read")),
-                "{body}: {sinks:?}"
-            );
-        }
-        // The `_`-prefixed-but-read binding keeps its returned-value sink.
-        let owner = tail_owner(
-            "pub fn score(n: u32) -> u32 {\n    let _flag = n == 5;\n    if _flag { 7 } else { 8 }\n}",
-        );
-        let probe = probe(ProbeFamily::Predicate, "n == 5", 2);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            sinks
-                .iter()
-                .any(|sink| sink.kind == FlowSinkKind::ReturnValue),
-            "{sinks:?}"
-        );
-    }
-
-    /// An enclosing block condition that holds a dead `let` keeps its own value
-    /// flow: the nested statement's dead binding is not the outer probe's sink.
-    #[test]
-    fn outer_condition_with_a_nested_dead_let_keeps_its_own_flow() {
-        let owner = tail_owner(
-            "pub fn score(n: u32) -> u32 {\n    if { let unused = n == 5; n > 0 } { 7 } else { 8 }\n}",
-        );
-        let probe = probe(ProbeFamily::Predicate, "{ let unused = n == 5; n > 0 }", 2);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert!(
-            sinks.iter().all(|sink| !sink.text.contains("never read")),
-            "{sinks:?}"
-        );
-        // Control: the nested statement's own comparison is still dead.
-        let inner = super::dead_let_bound_comparison(
-            &self::probe(ProbeFamily::Predicate, "n == 5", 2),
-            Some(&owner),
-        );
-        assert_eq!(inner.as_deref(), Some("unused"));
-    }
-
-    fn tail_owner(body: &str) -> FunctionSummary {
-        let mut owner = FunctionSummary {
-            returns: Vec::new(),
-            ..function(body)
-        };
-        if let Some(name) = body
-            .split_once("fn ")
-            .and_then(|(_, rest)| rest.split_once('('))
-        {
-            owner.name = name.0.to_string();
-        }
-        owner
-    }
-
-    // ── Fix B: value_is_swallowed ─────────────────────────────────────────
-
-    #[test]
-    fn swallowed_ok_tail_yields_unknown_sink() {
-        let probe = probe(ProbeFamily::SideEffect, "self.persist(amount * 9).ok();", 2);
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::Unknown);
-        assert!(sinks[0].text.contains("discarded"));
-    }
-
-    #[test]
-    fn wildcard_discard_binding_yields_unknown_sink() {
-        let probe = probe(ProbeFamily::SideEffect, "let _ = compute(x);", 2);
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::Unknown);
-    }
-
-    #[test]
-    fn typed_wildcard_discard_binding_yields_unknown_sink() {
-        // #2401: `let _: Ty = expr;` is a typed wildcard discard. The flow
-        // stage must flag it as swallowed, matching the infection stage's
-        // is_wildcard_discard (which already handles `let _:`).
-        let probe = probe(ProbeFamily::SideEffect, "let _: i32 = compute(x);", 2);
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(
-            sinks[0].kind,
-            FlowSinkKind::Unknown,
-            "typed wildcard `let _:` must be swallowed, matching infection stage"
-        );
-    }
-
-    #[test]
-    fn whitespace_padded_wildcard_discards_are_still_swallowed() {
-        // #3233: whitespace is not semantically meaningful between `let`,
-        // `_`, and the binding token. Both stages consume the shared
-        // predicate, so these tokenizations must not resurrect a flow sink.
-        for expression in [
-            "let _ : i32 = compute(x);",
-            "let _=compute(x);",
-            "let   _   =   compute(x);",
-        ] {
-            let probe = probe(ProbeFamily::SideEffect, expression, 2);
-            let sinks = local_flow_sinks(&probe, None);
-            assert_eq!(
-                sinks.len(),
-                1,
-                "`{expression}` must produce exactly one sink"
-            );
-            assert_eq!(
-                sinks[0].kind,
-                FlowSinkKind::Unknown,
-                "`{expression}` must be swallowed across whitespace shapes"
-            );
-        }
-    }
-
-    #[test]
-    fn drop_wrapper_yields_unknown_sink() {
-        let probe = probe(ProbeFamily::SideEffect, "drop(compute(x));", 2);
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::Unknown);
-    }
-
-    #[test]
-    fn returned_call_is_not_swallowed_stays_return_value() {
-        // Control: `return self.persist(amount*9)` is NOT swallowed — stays exposed
-        let probe = probe(
-            ProbeFamily::SideEffect,
-            "return self.persist(amount * 9);",
-            2,
-        );
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
-    }
-
-    #[test]
-    fn chained_ok_map_is_not_swallowed() {
-        // `x.ok().map(f)` is NOT a tail-discard: the value continues to flow
-        let probe = probe(
-            ProbeFamily::SideEffect,
-            "self.compute().ok().map(transform)",
-            2,
-        );
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        // Should NOT be Unknown — the value is not swallowed
-        assert_ne!(sinks[0].kind, FlowSinkKind::Unknown);
-    }
-
-    // ── Fix C: is_non_escaping_effect ────────────────────────────────────
-
-    #[test]
-    fn println_macro_yields_unknown_sink() {
-        let probe = probe(
-            ProbeFamily::SideEffect,
-            "println!(\"amount is {}\", amount * 9);",
-            2,
-        );
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::Unknown);
-    }
-
-    #[test]
-    fn eprintln_macro_yields_unknown_sink() {
-        let probe = probe(ProbeFamily::SideEffect, "eprintln!(\"err {}\", msg);", 2);
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::Unknown);
-    }
-
-    #[test]
-    fn log_info_macro_stays_log_message_not_downgraded() {
-        // Control: `log::info!` is a capturable sink — must NOT be downgraded
-        let probe = probe(
-            ProbeFamily::SideEffect,
-            "log::info!(\"amount is {}\", amount * 9);",
-            2,
-        );
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::LogMessage);
-    }
-
-    #[test]
-    fn local_vec_push_yields_unknown_sink() {
-        // A provably-local Vec receiver: `let mut items = Vec::new(); items.push(x)`
-        let owner = FunctionSummary {
-            id: SymbolId("src/lib.rs::collect".to_string()),
-            name: "collect".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: 1,
-            end_line: 5,
-            body:
-                "pub fn collect(x: i32) {\n    let mut items = Vec::new();\n    items.push(x);\n}"
-                    .into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        };
-        let probe = probe(ProbeFamily::SideEffect, "items.push(x * 9);", 3);
-        let sinks = local_flow_sinks(&probe, Some(&owner));
-        assert_eq!(sinks.len(), 1);
-        assert_eq!(sinks[0].kind, FlowSinkKind::Unknown);
-    }
-
-    #[test]
-    fn self_field_push_stays_state_write_not_downgraded() {
-        // Control: `self.items.push(x)` — `self` is not a local binding, must stay Yes
-        let probe = probe(ProbeFamily::SideEffect, "self.items.push(x * 9);", 2);
-        let sinks = local_flow_sinks(&probe, None);
-        assert_eq!(sinks.len(), 1);
-        // `self` receiver is NOT considered local-dropped — stays StateWrite
-        assert_eq!(sinks[0].kind, FlowSinkKind::StateWrite);
-    }
-
-    #[test]
-    fn direct_collection_state_write_requires_complete_witness() {
-        let probe = probe(ProbeFamily::SideEffect, "items.push(5)", 2);
-        let sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::StateWrite,
-            text: "items.push(5)".to_string(),
-            line: 3,
-            owner: probe.owner.clone(),
-        }];
-        let witness = super::super::propagation_witness::current_path_witness(&probe, &sinks);
-        let evidence = propagation_evidence_with_witness(&probe, &sinks, witness.as_ref());
-        assert_eq!(evidence.state, StageState::Yes);
-        assert!(evidence.summary.contains("Complete propagation witness"));
-
-        assert_eq!(
-            propagation_evidence_with_witness(&probe, &sinks, None).state,
-            StageState::Weak
-        );
-
-        let mut invalid = witness.clone();
-        if let Some(witness) = invalid.as_mut() {
-            witness.semantic_digest = "sha256:invalid".to_string();
-        }
-        assert_eq!(
-            propagation_evidence_with_witness(&probe, &sinks, invalid.as_ref()).state,
-            StageState::Weak
-        );
-    }
-
-    #[test]
-    fn event_call_side_effect_keeps_legacy_syntax_propagation() {
-        let probe = probe(ProbeFamily::SideEffect, "events.publish(score)", 2);
-        let sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::EventCall,
-            text: "events.publish(score)".to_string(),
-            line: 3,
-            owner: probe.owner.clone(),
-        }];
-        let evidence = propagation_evidence_with_witness(&probe, &sinks, None);
-        assert_eq!(evidence.state, StageState::Yes);
-        assert!(
-            evidence
-                .summary
-                .contains("Changed behavior appears to influence")
-        );
-    }
-
-    #[test]
-    fn cache_insert_call_deletion_keeps_legacy_syntax_propagation() {
-        // observation_verified_call_deletion: `cache.insert` shares a method
-        // name with Vec::insert and must not enter the #4575 push family.
-        let probe = probe(
-            ProbeFamily::CallDeletion,
-            "cache.insert(\"result_key\", result)",
-            2,
-        );
-        let sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::StateWrite,
-            text: "cache.insert(\"result_key\", result)".to_string(),
-            line: 3,
-            owner: probe.owner.clone(),
-        }];
-        let evidence = propagation_evidence_with_witness(&probe, &sinks, None);
-        assert_eq!(evidence.state, StageState::Yes);
-        assert!(
-            evidence
-                .summary
-                .contains("Changed behavior appears to influence")
-        );
-        assert!(
-            !evidence.summary.contains("Complete propagation witness"),
-            "admitting cache.insert would drift delivered CallDeletion goldens"
-        );
-    }
-
-    fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
-        Probe {
-            id: ProbeId("probe:test".to_string()),
-            location: SourceLocation::new("src/lib.rs", line, 1),
-            owner: Some(SymbolId("src/lib.rs::score".to_string())),
-            family,
-            delta: DeltaKind::Control,
-            before: None,
-            after: Some(expression.to_string()),
-            expression: expression.to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        }
-    }
-}
+mod tests;

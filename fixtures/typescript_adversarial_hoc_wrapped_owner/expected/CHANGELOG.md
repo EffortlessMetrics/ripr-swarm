@@ -643,3 +643,37 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_adversarial_hoc_wrapped_owner (40)
+
+Reason:
+RIPR-SPEC-0243 closure continuation (#13592): total = withLogging(computeTotal) relates the test with reach only, static_unknown, no oracle borrowed (re-bless on merged main)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_hoc_wrapped_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_adversarial_hoc_wrapped_owner (41)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_hoc_wrapped_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_adversarial_hoc_wrapped_owner (42)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_hoc_wrapped_owner --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

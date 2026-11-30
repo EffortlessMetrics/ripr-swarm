@@ -201,7 +201,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                     // The loaded change selects both the generated-source view
                     // and later change-first ranking, inside the same deadline.
                     let load_started = Instant::now();
-                    let change = load_pilot_current_change(&input, git_timeout);
+                    let change = load_pilot_current_change(&input, &cfg, git_timeout);
                     let load_ms = elapsed_ms(load_started);
                     let inventory_started = Instant::now();
                     // #10727: the inventory already reports its phases through
@@ -236,7 +236,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         )?
     } else {
         let load_started = Instant::now();
-        let change = load_pilot_current_change(&input, git_timeout);
+        let change = load_pilot_current_change(&input, &config, git_timeout);
         PilotAnalysisResult::Complete((
             analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
@@ -416,6 +416,21 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         .with_absent_file_limitations(absent_file_limitations)
         .with_evidence_limitations(folded.evidence_limitations)
         .with_seams_counted(&classified, folded.caveat_limit);
+    // #15278: a changed spot the inventory reads as gripped may still hold a
+    // gap `ripr check` reports for the changed lines. Check runs only when
+    // such a spot exists, inside what is left of pilot's deadline.
+    let check_reads_open = crate::app::task_first::count_gripped_seams_check_reads_open(
+        &classified,
+        |entry| current_change.touches(entry),
+        || {
+            check_findings_within_deadline(
+                &input.root,
+                &config,
+                spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
+            )
+        },
+    );
+    let current_change = current_change.with_check_reads_open(check_reads_open);
     let budget_started = Instant::now();
     let mut pilot_budget_info = analysis::apply_pilot_seam_budget(&mut classified, |entry| {
         current_change.keeps_past_budget(entry)
@@ -504,6 +519,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     )
     .with_rust_exclusion(rust_excluded)
     .with_declined_rust_files(declined_rust_files.clone());
+    let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,
@@ -580,8 +596,17 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         ),
     )?;
 
-    let summary_json = output::pilot::render_pilot_summary_json(&classified, context);
-    let (summary_md, terminal) = output::pilot::render_pilot_human_summaries(&classified, context);
+    // #16381/#16409: observe the before phase's own dirty-premise preflight
+    // (in `ripr check`'s order) once, for every surface, so a printed repair
+    // start is preceded by the commit it needs, or withheld with check's
+    // advisory where no commit can clear it, and the JSON (stdout and the
+    // saved summary alike) withholds `next.repair_command` from the same
+    // answer. The renderer asks it only when a start will be printed.
+    let output::pilot::PilotSummaries {
+        json: summary_json,
+        markdown: summary_md,
+        terminal,
+    } = output::pilot::render_pilot_summaries(&classified, context, true);
     write_pilot_file(&artifacts.pilot_summary_json, &summary_json)?;
     write_pilot_file(&artifacts.pilot_summary_md, summary_md)?;
     timings.record("write_artifacts", write_started, Some(classified.len()));
@@ -788,6 +813,36 @@ fn name_diff_only_files(
     }
 }
 
+/// The default `ripr check` findings for the #15278 follow-up, under the
+/// `remaining_ms` left of pilot's deadline. A late or failed check yields
+/// `None`, which pilot reports as unconfirmed rather than as agreement. The
+/// miss is reported on stderr even under `--quiet`.
+fn check_findings_within_deadline(
+    root: &Path,
+    config: &RiprConfig,
+    remaining_ms: u64,
+) -> Option<Vec<crate::domain::Finding>> {
+    let missed = || {
+        eprintln!(
+            "ripr pilot: could not run `ripr check` on the current change within its deadline"
+        );
+        None
+    };
+    if remaining_ms == 0 {
+        return missed();
+    }
+    let (root, config) = (root.to_path_buf(), config.clone());
+    match run_pilot_analysis_with_timeout(
+        remaining_ms,
+        None,
+        || {},
+        move || crate::app::task_first::default_check_findings(&root, &config),
+    ) {
+        Ok(PilotAnalysisResult::Complete(findings)) => Some(findings),
+        Ok(PilotAnalysisResult::TimedOut) | Err(_) => missed(),
+    }
+}
+
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -870,13 +925,16 @@ fn run_pilot_inventory(
 /// tracked changes, else `<base>...HEAD`. Plain `ripr check` reads committed
 /// history only, so a working-tree change is recorded as such and pilot's
 /// printed `ripr check` command carries `--worktree` to analyze the same
-/// diff. Keep this the one place pilot picks its diff. Pilot ranks seams on
+/// diff. With no `--base` on a clean checkout of the comparison base, the
+/// change is the last commit, as bare `ripr check` reads it (#16082). Keep
+/// this the one place pilot picks its diff. Pilot ranks seams on
 /// the changed lines first and says whether its top recommendation is part
 /// of the change. A load failure (not a Git work tree, no resolvable default
 /// base, a git error) never fails pilot: it is recorded as `unavailable` and
 /// the ranking stays repo-wide.
 fn load_pilot_current_change(
     input: &CheckInput,
+    config: &RiprConfig,
     git_timeout: Option<std::time::Duration>,
 ) -> output::pilot::PilotCurrentChange {
     let mut from_working_tree = false;
@@ -911,12 +969,53 @@ fn load_pilot_current_change(
                     None,
                     git_timeout,
                 )
+                .map(|mut loaded| {
+                    // #16082: on a clean checkout of the comparison base, a
+                    // bare `ripr check` analyzes the last commit; pilot's
+                    // change and its printed check command follow it.
+                    if input.base.is_none()
+                        && let Some(text) = app::diff_source::last_commit_fallback_diff(
+                            &input.root,
+                            &loaded.text,
+                            loaded.effective_base.as_deref(),
+                            config,
+                            git_timeout,
+                        )
+                    {
+                        loaded.text = text;
+                        loaded.effective_base =
+                            Some(app::diff_source::LAST_COMMIT_BASE.to_string());
+                    }
+                    loaded
+                })
             }
             .map_err(|err| current_change_unavailable_reason(&err, "git diff failed"))
         })
         .map(|loaded| (loaded.text, loaded.effective_base));
     output::pilot::PilotCurrentChange::from_diff_load(&input.root, loaded)
         .with_working_tree(from_working_tree)
+}
+
+/// `ripr check` refuses a root that is not a Git work tree (and a bare
+/// repository, or any root when Git is missing), so pilot must not print it as the follow-up there (#15297).
+/// Probed only when a route would otherwise print a check command.
+fn withhold_check_routes_without_work_tree(
+    routes: output::pilot::PilotLanguageRoutes,
+    root: &std::path::Path,
+) -> output::pilot::PilotLanguageRoutes {
+    use output::doctor::WorkTreeProbe;
+    use output::pilot::CheckBlocker;
+    if !routes.routes.iter().any(|route| route.command.is_some()) {
+        return routes;
+    }
+    match output::doctor::work_tree_probe(root) {
+        Some(WorkTreeProbe::Outside) => routes.with_check_blocker(root, CheckBlocker::NotWorkTree),
+        Some(WorkTreeProbe::Bare) => routes.with_check_blocker(root, CheckBlocker::BareRepository),
+        Some(WorkTreeProbe::GitMissing) => {
+            routes.with_check_blocker(root, CheckBlocker::GitMissing)
+        }
+        _ => routes,
+    }
 }
 
 /// A few fixed words for why the current change could not be loaded, shown
@@ -1061,14 +1160,28 @@ const DEFAULT_PILOT_OUT_DIR: &str = "target/ripr/pilot";
 /// #9922: a root with no `Cargo.toml` and no source file in any language ripr
 /// reads is not a workspace; `ripr pilot` there used to print "RIPR pilot
 /// complete" with no recommendation and write `target/ripr/` into the folder.
-/// Returns the refusal message, or `None` when the root has something to inspect.
+/// Returns the refusal message, or `None` when the root has something to
+/// inspect. #15297: a bare repository never holds source, because it has no
+/// work tree, so its refusal names the repository and the route to a work
+/// tree rather than another `--root`.
 fn pilot_root_without_workspace(root: &Path) -> Option<String> {
-    analysis::root_has_no_inspectable_workspace(root).then(|| {
-        format!(
-            "pilot root {} has no Cargo.toml and no source files to inspect; pass --root <dir> for the directory that contains your workspace (nothing was written)",
-            root.display()
-        )
-    })
+    if !analysis::root_has_no_inspectable_workspace(root) {
+        return None;
+    }
+    if matches!(
+        output::doctor::work_tree_probe(root),
+        Some(output::doctor::WorkTreeProbe::Bare)
+    ) {
+        return Some(format!(
+            "pilot root {} is a bare Git repository with no work tree, so there is no source to inspect and nothing was written. {}, then run `ripr pilot --root <path>`",
+            root.display(),
+            crate::work_tree_route::bare_root_work_tree_route_or_plain(root)
+        ));
+    }
+    Some(format!(
+        "pilot root {} has no Cargo.toml and no source files to inspect; pass --root <dir> for the directory that contains your workspace (nothing was written)",
+        root.display()
+    ))
 }
 
 /// The default packet directory sits under `--root`, where the cache already
@@ -1139,15 +1252,18 @@ where
     let mut on_extend = Some(on_extend);
     loop {
         let elapsed = started.elapsed();
-        let remaining = Duration::from_millis(total_budget_ms).saturating_sub(elapsed);
-        if remaining.is_zero() {
-            break;
-        }
+        // Announce the extension before the budget check: one wait that
+        // overshoots both boundaries (a descheduled thread on a loaded host,
+        // #16104) must still report that the run entered its extension.
         if extension_ms.is_some()
             && elapsed >= Duration::from_millis(timeout_ms)
             && let Some(callback) = on_extend.take()
         {
             callback();
+        }
+        let remaining = Duration::from_millis(total_budget_ms).saturating_sub(elapsed);
+        if remaining.is_zero() {
+            break;
         }
         let mut wait = remaining.min(PILOT_DEADLINE_POLL);
         if on_extend.is_some() {
@@ -1346,7 +1462,8 @@ mod tests {
             ..CheckInput::default()
         };
         let config = load_for_root(&root)?;
-        let change = load_pilot_current_change(&input, Some(std::time::Duration::from_secs(30)));
+        let change =
+            load_pilot_current_change(&input, &config, Some(std::time::Duration::from_secs(30)));
         assert!(
             change.is_working_tree(),
             "fixture must be read as a working-tree change: {change:?}"
@@ -1382,7 +1499,8 @@ mod tests {
             ..CheckInput::default()
         };
         let config = load_for_root(&root)?;
-        let change = load_pilot_current_change(&input, Some(std::time::Duration::from_secs(30)));
+        let change =
+            load_pilot_current_change(&input, &config, Some(std::time::Duration::from_secs(30)));
         assert!(
             matches!(change, output::pilot::PilotCurrentChange::NoChange { .. }),
             "restoring the base must leave an empty working-tree diff: {change:?}"
@@ -1446,6 +1564,38 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    /// #15297: a real bare repository holds no source file, because it has no
+    /// work tree. Pilot refuses it as bare, with the route to a work tree the
+    /// way doctor and init do, instead of asking for another `--root`.
+    #[test]
+    fn pilot_refuses_a_bare_repository_without_source_as_bare() -> Result<(), String> {
+        let bare = crate::cli::commands::tests::unique_command_test_dir("pilot-bare-no-source");
+        std::fs::create_dir_all(&bare).map_err(|error| error.to_string())?;
+        crate::git::run_git_output_with_deadline(
+            &bare,
+            &["init", "--bare", "-q", "."],
+            Some(std::time::Duration::from_secs(30)),
+        )
+        .map_err(|error| format!("git init --bare: {error}"))?;
+        let message = pilot_root_without_workspace(&bare)
+            .ok_or_else(|| "a bare repository must be refused".to_string())?;
+        assert!(message.contains("bare Git repository"), "{message}");
+        assert!(message.contains("nothing was written"), "{message}");
+        // An empty bare repository has nothing to check out: its route is a clone.
+        assert!(message.contains("has no commits yet"), "{message}");
+        assert!(message.contains("git clone"), "{message}");
+        assert!(!message.contains("worktree add"), "{message}");
+        assert!(message.contains("ripr pilot --root <path>"), "{message}");
+        assert!(!message.contains("pass --root <dir>"), "{message}");
+
+        let refused = pilot(&args(&["--root", &bare.to_string_lossy()]))
+            .err()
+            .unwrap_or_default();
+        assert!(refused.contains("bare Git repository"), "{refused}");
+        assert!(!bare.join("target").exists(), "refusal must write nothing");
         Ok(())
     }
 
@@ -1822,12 +1972,38 @@ mod tests {
     }
 
     #[test]
+    fn pilot_extension_notice_fires_when_one_wait_crosses_both_boundaries() {
+        // A zero-length extension puts both boundaries at the same instant,
+        // the shape of a wait that overshoots the whole budget at once
+        // (#16104). The notice must still fire before the run times out.
+        let extension_notice = std::cell::Cell::new(false);
+        let result = run_pilot_analysis_with_timeout::<(), _>(
+            20,
+            Some(0),
+            || extension_notice.set(true),
+            || {
+                loop {
+                    if crate::analysis::cancellation::checkpoint().is_err() {
+                        return Err("analysis cancelled".to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            },
+        );
+        assert!(matches!(result, Ok(PilotAnalysisResult::TimedOut)));
+        assert!(extension_notice.get());
+    }
+
+    #[test]
     fn pilot_extension_notice_fires_at_first_phase_boundary() -> Result<(), String> {
         // Negative control for a single long recv through the whole budget:
         // the extension callback must fire at the first-phase boundary, not
-        // only after the combined budget elapses (#5322).
+        // only after the combined budget elapses (#5322). The extension is
+        // long so the two outcomes stay hundreds of milliseconds apart: a
+        // loaded runner delayed a correct notice to 81 ms against a 60 ms
+        // bound (#16104), while the regression fires only after 640 ms.
         const FIRST_MS: u64 = 40;
-        const EXTENSION_MS: u64 = 60;
+        const EXTENSION_MS: u64 = 600;
         let started = Instant::now();
         let notice_at = std::cell::Cell::new(None::<Duration>);
         let result = run_pilot_analysis_with_timeout::<(), _>(
@@ -1848,7 +2024,7 @@ mod tests {
             "default-plus-extension run must emit the extension notice".to_string()
         })?;
         assert!(
-            notice <= Duration::from_millis(FIRST_MS + 20),
+            notice < Duration::from_millis(FIRST_MS + EXTENSION_MS / 2),
             "extension notice must fire at the first-phase boundary, not after the whole budget; got {notice:?}"
         );
         assert!(

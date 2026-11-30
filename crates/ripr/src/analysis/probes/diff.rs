@@ -30,7 +30,7 @@ use crate::analysis::facts::cfg_predicates::{attributes_require_test, split_lead
 use crate::analysis::language::changed_let_binding;
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::domain::{Probe, ProbeFamily, SourceLocation};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Test surface: the probe vec without the #3294 relations. Production
@@ -73,6 +73,9 @@ pub(crate) fn probes_for_file_with_relations(
     // added line at every step of the run, once per added line (#7524).
     let added_run_starts = changed.added_run_starts();
     let mut emitted_parser_shapes = std::collections::BTreeMap::<(usize, String), usize>::new();
+    let mut unsafe_boundaries = Vec::new();
+    let mut unsafe_context_lines = BTreeMap::new();
+    let counterparts = changed.replacement_counterparts();
     let propagation_subjects = super::propagation_boundary::closing_propagation_subjects(
         index,
         &changed.path,
@@ -122,12 +125,16 @@ pub(crate) fn probes_for_file_with_relations(
         .unwrap_or_default();
     // #14181: lines of a build-time `const { assert!(..) }` block, also when
     // rustfmt splits it, select no runtime family.
+    // #15933: lines of a `compile_error!` invocation are build-time too.
+    let build_time_lines = |source: &str| {
+        let mut lines = super::lexical::inline_const_assertion_lines(source);
+        lines.extend(super::lexical::compile_error_lines(source));
+        lines
+    };
     let added_const_assertions = find_file_facts(index, &changed.path)
-        .map(|facts| super::lexical::inline_const_assertion_lines(&facts.source))
+        .map(|facts| build_time_lines(&facts.source))
         .unwrap_or_default();
-    let removed_const_assertions = old_source
-        .map(super::lexical::inline_const_assertion_lines)
-        .unwrap_or_default();
+    let removed_const_assertions = old_source.map(build_time_lines).unwrap_or_default();
     // RIPR-SPEC-0368: contract attributes and ghost/logic items are read by a
     // verifier, never by a test; the run discloses them as a typed limitation
     // instead of probing them.
@@ -576,13 +583,15 @@ pub(crate) fn probes_for_file_with_relations(
                 }
             }
         }
-        let removed_counterpart = replaced_line_counterpart(added.new_side_line, changed);
+        let removed_counterpart = counterparts
+            .get(&added.new_side_line)
+            .map(|line| line.text.trim());
         let parser_shapes = parser_probe_shapes_for_changed_line_against(
             index,
             &changed.path,
             added.new_side_line,
             text,
-            removed_counterpart.as_deref(),
+            removed_counterpart,
         );
         let in_const_assertion = added_const_assertions.contains(&added.new_side_line);
         let parser_shapes = parser_shapes
@@ -608,7 +617,7 @@ pub(crate) fn probes_for_file_with_relations(
             // the whole edit, so the line keeps a probe for what did change.
             let unchanged_return = |shape: &super::classify::ParserProbeShape| {
                 shape.family == ProbeFamily::ReturnValue
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         let removed = removed.trim();
                         shape_outside_edit(text, &canonical_probe_text(text, shape.text), removed)
                             && canonical_shapes.iter().any(|other| {
@@ -630,7 +639,7 @@ pub(crate) fn probes_for_file_with_relations(
             // test notices it.
             let respelled_return = |shape: &super::classify::ParserProbeShape| {
                 shape.family == ProbeFamily::ReturnValue
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         let shape_text = canonical_probe_text(text, shape.text);
                         removed_span_of_shape(text, &shape_text, removed.trim())
                             .is_some_and(|before| is_integer_respelling(&shape_text, &before))
@@ -648,7 +657,7 @@ pub(crate) fn probes_for_file_with_relations(
             // on the line cannot hide an edit.
             let equal_constant_return = |shape: &super::classify::ParserProbeShape| {
                 shape.family == ProbeFamily::ReturnValue
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         let shape_text = canonical_probe_text(text, shape.text);
                         let bare = |line: &str| {
                             let line = line.trim();
@@ -695,7 +704,7 @@ pub(crate) fn probes_for_file_with_relations(
             // predicate inside its guard holds the whole edit.
             let guard_only_arm = |shape: &super::classify::ParserProbeShape| {
                 shape.family == ProbeFamily::MatchArm
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         let removed = removed.trim();
                         let arm = canonical_probe_text(text, shape.text);
                         let Some(guard) = arm.find(" if ").map(|at| &arm[at + 4..]) else {
@@ -730,7 +739,7 @@ pub(crate) fn probes_for_file_with_relations(
             // expression edit does on a plain line.
             let scrutinee_only_header = |shape: &super::classify::ParserProbeShape| {
                 shape.family == ProbeFamily::MatchArm
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         let header = canonical_probe_text(text, shape.text);
                         // A `=>` in a string literal (`match t.find("=>")`)
                         // is not an arm on the header line.
@@ -745,7 +754,7 @@ pub(crate) fn probes_for_file_with_relations(
             // and must survive the filters below as a probe of its own.
             let scrutinee_carried = |shape: &super::classify::ParserProbeShape| {
                 let header = canonical_probe_text(text, shape.text);
-                removed_counterpart.as_deref().is_some_and(|removed| {
+                removed_counterpart.is_some_and(|removed| {
                     canonical_shapes.iter().any(|other| {
                         let other_text = canonical_probe_text(text, other.text);
                         other.family != ProbeFamily::MatchArm
@@ -769,7 +778,7 @@ pub(crate) fn probes_for_file_with_relations(
                 let shape_text = canonical_probe_text(text, shape.text);
                 shape.family != ProbeFamily::MatchArm
                     && shape.family != ProbeFamily::StaticUnknown
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         match removed_span_of_shape(text, &shape_text, removed.trim()) {
                             Some(old) => old == shape_text,
                             // No locatable cut: unchanged only when the old
@@ -818,11 +827,13 @@ pub(crate) fn probes_for_file_with_relations(
                 })
                 .collect::<Vec<_>>();
             for shape in canonical_shapes {
-                let key = (shape.start_byte, shape.family.as_str().to_string());
-                if emitted_parser_shapes.contains_key(&key) {
-                    continue;
+                if shape.unsafe_boundary.is_none() {
+                    let key = (shape.start_byte, shape.family.as_str().to_string());
+                    if emitted_parser_shapes.contains_key(&key) {
+                        continue;
+                    }
+                    emitted_parser_shapes.insert(key, probes.len());
                 }
-                emitted_parser_shapes.insert(key, probes.len());
                 let canonical_text = canonical_probe_text(text, shape.text);
                 if shape.family == ProbeFamily::StaticUnknown
                     && skip_added_string_continuation(shape.start_line, text)
@@ -853,6 +864,11 @@ pub(crate) fn probes_for_file_with_relations(
                 // keeps reading it as unknown: which arm changed is not
                 // established there.
                 let before = before.map(|line| {
+                    // #15274: the old arm value of an inline tail `if` arm
+                    // edit, placed by the parser where a text cut cannot.
+                    if let Some(removed_arm) = &shape.removed_arm {
+                        return removed_arm.clone();
+                    }
                     if shape.family == ProbeFamily::MatchArm && line.matches("=>").count() > 1 {
                         return line;
                     }
@@ -903,13 +919,33 @@ pub(crate) fn probes_for_file_with_relations(
                 } else {
                     canonical_text.clone()
                 };
-                let probe = build_probe(
+                // #15420: a predicate whose `before` stayed the whole old
+                // line carries the old head's condition beside it, when
+                // this line's one head holds `after` as its condition.
+                let before_condition = (shape.family == ProbeFamily::Predicate)
+                    .then(|| {
+                        super::old_condition::old_condition_for_edit(
+                            text,
+                            &after,
+                            before.as_deref()?,
+                        )
+                    })
+                    .flatten();
+                let mut probe = build_probe(
                     &build_context,
                     &canonical_line,
                     shape.family,
                     before,
                     Some(after),
                 );
+                if let Some(boundary) = shape.unsafe_boundary {
+                    unsafe_boundaries.push((probes.len(), shape.start_byte, boundary));
+                    if boundary == super::classify::UnsafeBoundary::Enclosing {
+                        unsafe_context_lines
+                            .insert(added.new_side_line, (text, removed_counterpart));
+                    }
+                }
+                probe.before_condition = before_condition;
                 probes.push(SeededProbe::maybe_with_span(probe, parser_span));
             }
             continue;
@@ -949,7 +985,7 @@ pub(crate) fn probes_for_file_with_relations(
         {
             vec![ProbeFamily::StaticUnknown]
         } else {
-            classify_changed_line_against(text, removed_counterpart.as_deref())
+            classify_changed_line_against(text, removed_counterpart)
                 .into_iter()
                 .filter(|family| propagation_subject.is_none() || *family != ProbeFamily::ErrorPath)
                 .collect::<Vec<_>>()
@@ -1041,6 +1077,75 @@ pub(crate) fn probes_for_file_with_relations(
             seeded.binding_return = return_flow.clone();
             probes.push(seeded);
         }
+    }
+
+    // Only candidate-side probes actually emitted for this file can carry the
+    // edit. A parser shape that was filtered or downgraded cannot hide a note.
+    // Select the first surviving projection per boundary, so a classified edit
+    // cannot consume the fallback needed for a different line in the same body.
+    if !unsafe_boundaries.is_empty() {
+        let replacement_runs = changed
+            .removed_lines
+            .iter()
+            .map(|old| added_run_start(old.new_side_line, &added_run_starts))
+            .collect::<BTreeSet<_>>();
+        let carriers = probes
+            .iter()
+            .enumerate()
+            .map(|(index, seed)| (index, &seed.probe))
+            .filter(|(_, probe)| probe.family != ProbeFamily::StaticUnknown)
+            .filter_map(|(index, probe)| {
+                let line = probe.location.line;
+                let &(added, removed) = unsafe_context_lines.get(&line)?;
+                // A predicate can be present on an edited line even when only
+                // the statement beside it changed. Require the classified
+                // expression to carry the edit; an unpaired replacement is
+                // ambiguous, while every expression on a pure addition is new.
+                let carries_edit = match removed {
+                    Some(old) => {
+                        (added == probe.expression && added != old)
+                            || removed_span_of_shape(added, &probe.expression, old)
+                                .is_some_and(|before| before != probe.expression)
+                    }
+                    None => !replacement_runs.contains(&added_run_start(line, &added_run_starts)),
+                };
+                carries_edit.then_some((index, (line, probe.owner.clone()?)))
+            })
+            .collect::<Vec<_>>();
+        let classified = carriers
+            .iter()
+            .map(|(_, key)| key.clone())
+            .collect::<BTreeSet<_>>();
+        let mut retained = BTreeSet::new();
+        let mut keep = vec![true; probes.len()];
+        // #16302: a withdrawn boundary that carried an `unsafe_obligation`
+        // hands it to the classified probes that carry the edit on its line
+        // and owner; an unchanged predicate beside the edit gets nothing.
+        let mut obligations = BTreeSet::new();
+        for (index, boundary, context_only) in unsafe_boundaries {
+            let probe = &probes[index].probe;
+            let shadowed = context_only == super::classify::UnsafeBoundary::Enclosing
+                && probe.owner.as_ref().is_some_and(|owner| {
+                    classified.contains(&(probe.location.line, owner.clone()))
+                });
+            if shadowed
+                && crate::analysis::classify::is_unsafe_obligation(probe)
+                && let Some(owner) = probe.owner.clone()
+            {
+                obligations.insert((probe.location.line, owner));
+            }
+            keep[index] = !shadowed && retained.insert(boundary);
+        }
+        for (index, key) in &carriers {
+            if obligations.contains(key) {
+                probes[*index].enclosing_unsafe_obligation = true;
+            }
+        }
+        probes = probes
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(probe, keep)| keep.then_some(probe))
+            .collect();
     }
 
     let represented_short_lines = represented_short_replacements(changed, &probes);
@@ -2938,6 +3043,7 @@ fn build_probe(
         delta,
         before,
         after,
+        before_condition: None,
         expression: text.to_string(),
         expected_sinks,
         required_oracles,
@@ -2975,6 +3081,27 @@ pub(crate) fn resolve_probe_source_currentness(
         }
         (None, None) => SourceCurrentness::UnresolvedSubject,
     }
+}
+
+/// The old-file line of a removed-only probe's source (#15335).
+///
+/// A removed-only probe keeps the projected current-file coordinate in its
+/// location, and every line of one removed run shares that coordinate. The
+/// old line is read back from the diff: the removed line at the probe's
+/// coordinate whose trimmed text is the probe's `before`. Two removed lines
+/// with the same text in one run cannot be told apart from the probe, so
+/// that case, a candidate-side probe and a probe with no match all return
+/// `None` instead of guessing.
+pub(crate) fn resolve_probe_base_line(changed: &ChangedFile, probe: &Probe) -> Option<usize> {
+    if probe.after.is_some() {
+        return None;
+    }
+    let before = probe.before.as_deref()?.trim();
+    let mut matches = changed.removed_lines.iter().filter(|removed| {
+        removed.new_side_line == probe.location.line && removed.text.trim() == before
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first.line)
 }
 
 // A removed line and an added line are considered a plausible pairing only
@@ -6581,8 +6708,9 @@ mod tests {
             start_byte,
             text,
             standalone_call: false,
-            unsafe_boundary: false,
+            unsafe_boundary: None,
             unsafe_interior: false,
+            removed_arm: None,
         }
     }
 
@@ -8628,6 +8756,76 @@ mod source_currentness_tests {
         Ok(())
     }
 
+    /// #15335: the old line comes from the diff, not from the projected
+    /// current-file coordinate every line of a removed run shares.
+    #[test]
+    fn removed_probe_base_line_is_the_old_file_line() -> Result<(), String> {
+        let mut changed = removed_only_changed(29, 13, "events.publish(invoice);");
+        changed.removed_lines.push(ChangedLine {
+            line: 30,
+            new_side_line: 13,
+            text: "ledger.persist(invoice);".to_string(),
+        });
+        let index = RustIndex::default();
+        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
+        let line_of = |text: &str| {
+            probes
+                .iter()
+                .find(|probe| probe.after.is_none() && probe.before.as_deref() == Some(text))
+                .map(|probe| {
+                    (
+                        probe.location.line,
+                        resolve_probe_base_line(&changed, probe),
+                    )
+                })
+        };
+        assert_eq!(
+            line_of("events.publish(invoice);"),
+            Some((13, Some(29))),
+            "{probes:?}"
+        );
+        assert_eq!(
+            line_of("ledger.persist(invoice);"),
+            Some((13, Some(30))),
+            "{probes:?}"
+        );
+        Ok(())
+    }
+
+    /// Two removed lines with the same text in one run cannot be told apart
+    /// from the probe, and a candidate-side probe has no old line to name.
+    #[test]
+    fn base_line_is_withheld_when_it_cannot_be_singled_out() -> Result<(), String> {
+        let mut twice = removed_only_changed(29, 13, "events.publish(invoice);");
+        twice.removed_lines.push(ChangedLine {
+            line: 30,
+            new_side_line: 13,
+            text: "events.publish(invoice);".to_string(),
+        });
+        let index = RustIndex::default();
+        let probes = probes_for_file(Path::new("workspace"), &twice, &index);
+        let Some(removed) = probes.iter().find(|probe| probe.after.is_none()) else {
+            return Err("removed-only probe expected".to_string());
+        };
+        assert_eq!(resolve_probe_base_line(&twice, removed), None);
+
+        let added = ChangedFile {
+            path: PathBuf::from("src/lib.rs"),
+            added_lines: vec![ChangedLine {
+                line: 7,
+                new_side_line: 7,
+                text: "events.publish(invoice);".to_string(),
+            }],
+            removed_lines: vec![],
+        };
+        let probes = probes_for_file(Path::new("workspace"), &added, &index);
+        let Some(current) = probes.first() else {
+            return Err("added probe expected".to_string());
+        };
+        assert_eq!(resolve_probe_base_line(&added, current), None);
+        Ok(())
+    }
+
     #[test]
     fn moved_expression_resolves_moved_or_renamed() -> Result<(), String> {
         let mut changed = removed_only_changed(4, 4, "events.publish(invoice);");
@@ -8709,6 +8907,7 @@ mod source_currentness_tests {
         let path = PathBuf::from("src/lib.rs");
         let owner = SymbolId("src/lib.rs::collision".to_string());
         SeededProbe::from_probe(Probe {
+            before_condition: None,
             id: diff_probe_id(&path, &ProbeFamily::Predicate, Some(&owner), expression, 1),
             location: SourceLocation::new(path, 1, 1),
             owner: Some(owner),
@@ -8792,6 +8991,7 @@ mod source_currentness_tests {
             removed_lines: vec![],
         };
         let bare = Probe {
+            before_condition: None,
             id: diff_probe_id(
                 &changed.path,
                 &ProbeFamily::SideEffect,

@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Add `cargo xtask release-authority verify-event`, which re-verifies one authorization record against the event that claims it (the pushed annotated tag object, its tagger and annotation, the ref, the target commit and tree, the actor, the workflow file, and the consumption state) and writes an event receipt. It is read-only: it creates no ref, release or comment and requests no credential ([ripr#1652](https://github.com/EffortlessMetrics/ripr/issues/1652)).

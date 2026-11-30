@@ -18,10 +18,13 @@ use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, StageState
 use crate::output::gap_decision_ledger::{
     GapAnchor, GapRecord, GapRepairRoute, ProjectionEligibility, preview_receipt_write_command,
 };
+use observed_value::{ObservedOwnerValue, observed_owner_value};
 use ripr_contract::domain::language_capability::{
     CapabilityFamily, cell_state, state_establishes_capability,
 };
 use std::collections::BTreeMap;
+
+mod observed_value;
 
 /// The authority-boundary string carried by all TypeScript preview packets.
 const TS_AUTHORITY_BOUNDARY: &str = "preview_advisory_only";
@@ -102,6 +105,12 @@ pub(crate) enum TargetAssertionShape {
         discriminator: String,
         kind: String,
     },
+    /// The observed value is not the owner call's own value (#16502): it
+    /// reads a member of the result, formats it, combines two owner calls,
+    /// or holds a comment beside a `/` that cannot be told apart from it.
+    /// No concrete shape is built from it. `shape` names the owner call with
+    /// a placeholder input, and the packet fails closed.
+    NotWholeOwnerCall { shape: String, owner: String },
 }
 
 /// The analysis-side boundary input fact (`typescript_boundary_input:
@@ -239,7 +248,8 @@ impl TargetAssertionShape {
             | Self::UnresolvedBoundary { shape, .. }
             | Self::UnboundOperand { shape, .. }
             | Self::DerivedBoundary { shape, .. }
-            | Self::KindInput { shape, .. } => shape,
+            | Self::KindInput { shape, .. }
+            | Self::NotWholeOwnerCall { shape, .. } => shape,
         }
     }
 
@@ -249,6 +259,11 @@ impl TargetAssertionShape {
     fn packet_ineligibility_reason(&self) -> Option<String> {
         match self {
             Self::Observed { .. } | Self::DerivedBoundary { .. } | Self::KindInput { .. } => None,
+            Self::NotWholeOwnerCall { owner, .. } => Some(format!(
+                "write an assertion on the whole `{owner}(...)` result before this repair can \
+                 be handed to an agent: the related assertion does not assert that result \
+                 itself, so its expression is not reused as the shape"
+            )),
             Self::Unreachable {
                 observed_call,
                 discriminator,
@@ -256,7 +271,7 @@ impl TargetAssertionShape {
             } => Some(format!(
                 "derive an input that hits the boundary before this repair can be \
                  handed to an agent: observed call input `{observed_call}` does not \
-                 reach the missing discriminator `{discriminator}`"
+                 reach the missing check `{discriminator}`"
             )),
             Self::UnresolvedBoundary {
                 observed_call,
@@ -341,6 +356,11 @@ impl TargetAssertionShape {
                 "Do not reuse the observed call input; it is not shown to bind \
                  `{operand}` so that the missing discriminator `{discriminator}` \
                  holds. Derive an input where `{discriminator}` holds first."
+            )),
+            Self::NotWholeOwnerCall { owner, .. } => Some(format!(
+                "Do not reuse the related assertion's expression; it is not the whole \
+                 `{owner}(...)` result. Assert that result with an input that reaches the \
+                 changed behavior."
             )),
         }
     }
@@ -438,6 +458,31 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
         crate::domain::ProbeFamily::ErrorPath => ".toThrow(expected)",
         _ => ".toBe(expected)",
     };
+    // #16458, #16502: a shape repeats only the owner call's own value. A
+    // wrapper call (`Math.max(owner(100), 100)`) or an operator around the
+    // call (`owner(100) > 0`) gives the owner call; comments are removed; any
+    // other value that calls the owner gives no concrete shape.
+    let observed = match observed_owner_value(observed, owner_name) {
+        ObservedOwnerValue::Text(text) => text,
+        ObservedOwnerValue::NotWholeOwnerCall => {
+            let owner = owner_name
+                .map(str::trim)
+                .filter(|owner| !owner.is_empty())
+                .unwrap_or("owner");
+            let input = missing_discriminator
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map_or_else(
+                    || "input that reaches the changed behavior".to_string(),
+                    |d| format!("boundary input for {d}"),
+                );
+            return TargetAssertionShape::NotWholeOwnerCall {
+                shape: format!("expect({owner}(/* {input} */)){expected_clause}"),
+                owner: owner.to_string(),
+            };
+        }
+    };
+    let observed = observed.as_str();
     let observed_shape = TargetAssertionShape::Observed {
         shape: format!("expect({observed}){expected_clause}"),
     };
@@ -641,6 +686,20 @@ fn parse_static_call_expression(expr: &str) -> Option<StaticCall> {
     Some(StaticCall {
         callee: callee.to_string(),
         args,
+    })
+}
+
+/// The first argument of a non-owner call that is itself one direct owner
+/// call (#16458): `owner(100)` for `Math.max(owner(100), 100)`. `None` when
+/// `observed` is not a call, already calls the owner, or wraps no owner call.
+fn wrapped_owner_call_argument(observed: &str, owner_name: Option<&str>) -> Option<String> {
+    let call = parse_static_call_expression(observed)?;
+    if call_callee_is_owner(&call.callee, owner_name) {
+        return None;
+    }
+    call.args.into_iter().find(|argument| {
+        parse_static_call_expression(argument)
+            .is_some_and(|inner| call_callee_is_owner(&inner.callee, owner_name))
     })
 }
 
@@ -1475,8 +1534,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // #12953: a bare `toThrow()` packet pins the named thrown variant
     // instead of the generic `toThrow(expected)` placeholder.
     let bare_variant_shape = bare_variant.as_ref().and_then(|variant| {
-        evidence_value(finding, "typescript_oracle_observed: ")
-            .map(|observed| format!("expect({observed}).toThrow({variant})"))
+        evidence_value(finding, "typescript_oracle_observed: ").and_then(|observed| {
+            match observed_owner_value(observed, owner_name.as_deref()) {
+                ObservedOwnerValue::Text(observed) => {
+                    Some(format!("expect({observed}).toThrow({variant})"))
+                }
+                ObservedOwnerValue::NotWholeOwnerCall => None,
+            }
+        })
     });
     let assertion_shape = if bare_variant_shape.is_some() {
         bare_variant_shape.filter(|_| !unconfirmed_effect)
@@ -1817,6 +1882,7 @@ pub(crate) mod tests {
             id: "probe:src_discount.ts:typescript_preview:a1b2c3d4".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:src_discount.ts:typescript_preview:a1b2c3d4".to_string()),
                 location: SourceLocation::new("src/discount.ts", 3, 1),
                 owner: Some(SymbolId(
@@ -1914,6 +1980,7 @@ pub(crate) mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -2866,6 +2933,49 @@ pub(crate) mod tests {
             shape,
             TargetAssertionShape::Observed {
                 shape: "expect(limit(3)).toBe(expected)".to_string(),
+            }
+        );
+    }
+
+    /// #16458: the classifier refuses a wrapper around the owner call as a
+    /// discriminator, so the packet projects the wrapped direct owner call
+    /// rather than repeating the wrapper. A call with no owner inside keeps
+    /// its observed shape.
+    #[test]
+    fn target_shape_unwraps_a_wrapper_around_the_owner_call() {
+        let hit = typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            "Math.max(limit(3), 3)",
+            Some("amount == 3"),
+            Some("limit"),
+        );
+        assert_eq!(
+            hit,
+            TargetAssertionShape::Observed {
+                shape: "expect(limit(3)).toBe(expected)".to_string(),
+            }
+        );
+        let miss = typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            "Math.max(limit(5), 3)",
+            Some("amount == 3"),
+            Some("limit"),
+        );
+        assert!(
+            matches!(&miss, TargetAssertionShape::Unreachable { observed_call, .. } if observed_call == "limit(5)"),
+            "{miss:?}"
+        );
+        assert!(!miss.shape().contains("Math.max"), "{miss:?}");
+        let unrelated = typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            "format(total)",
+            Some("amount == 3"),
+            Some("limit"),
+        );
+        assert_eq!(
+            unrelated,
+            TargetAssertionShape::Observed {
+                shape: "expect(format(total)).toBe(expected)".to_string(),
             }
         );
     }

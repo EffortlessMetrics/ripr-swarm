@@ -5699,7 +5699,11 @@ mod tests {
                     })?;
                 let eligible = projection_eligible(record, "agent_packet");
                 match pair {
-                    (Some("direct"), Some("strong_oracle_observes_owner_name")) => {
+                    (Some("direct"), Some("strong_oracle_observes_owner_name"))
+                    | (
+                        Some("direct"),
+                        Some("strong_oracle_observes_owner_method_on_bound_receiver"),
+                    ) => {
                         direct += 1;
                         if !eligible {
                             return Err(format!("direct fixture denied: {name}"));
@@ -5880,6 +5884,10 @@ mod tests {
         // the diff did not change (or could not establish) weakly exposed;
         // each weak finding carries one orthogonal card, fourteen more in
         // total.
+        // #15357: a changed entry of a multi-line `return {` now names an
+        // exact key read, so two weak findings gain a repair card:
+        // `python_literal_value_inside_longer_number` (no strong oracle) and
+        // `python_multiline_literal_sibling_read` (orthogonal sibling read).
         // #15250: `assert check_balance(5) is False` is now a strong exact pin,
         // which a logging-only edit passes over, so the
         // `python_caplog_alias_in_literal` card moves from no-strong-oracle to
@@ -5895,7 +5903,49 @@ mod tests {
         // strong assertions that carry no literal telling the old message
         // from the new; its weak card is one more direct-aligned card. The
         // multi-line conjunct control is `exposed` and carries none.
-        if (direct, no_strong, orthogonal, family_selection) != (26, 36, 49, 2) {
+        // #16009: `python_class_attr_value_unread_weakly_exposed` keeps a class
+        // attribute value no test reads through its readers weakly exposed;
+        // its card names `_PER_YEAR` and stays direct-aligned.
+        // #16011: `python_positional_only_marker_no_exposed_credit` keeps a
+        // `/` marker edit no related call passes by keyword weakly exposed;
+        // its card names the keyword call and stays direct-aligned.
+        // #16203: `python_connective_swap_no_exposed_credit` keeps an `and`/`or`
+        // swap whose operands agree on every related call weakly exposed; its
+        // card names a call where they differ and stays direct-aligned.
+        // `python_strip_side_no_exposed_credit` keeps a `strip` -> `lstrip`
+        // edit no related call separates weakly exposed; its card names a
+        // string with trailing whitespace, one more direct-aligned card.
+        // `python_round_digits_no_exposed_credit` and
+        // `python_sort_direction_no_exposed_credit` do the same for a `round`
+        // digit count and a sort direction, two more direct-aligned cards.
+        // #15691: python_match_or_missing_alternative asserts the owner result
+        // but misses "y", so its weak finding adds one direct-aligned repair card.
+        // `python_get_fallback_no_exposed_credit` keeps a `get` fallback edit
+        // whose calls all hold the key weakly exposed; its card names a dict
+        // without the key, one more direct-aligned card.
+        // #14083: `python_parent_collected_test_shadow` withholds owner credit
+        // from an import a helper in the parent test directory shadows; its
+        // strong assertion observes the helper, one more orthogonal card.
+        // #15287: `python_slice_comparison_no_witness` passes only inputs the
+        // old and the new `!=` comparison treat alike; its weak card names the
+        // pair of comparisons, one more direct-aligned card. The `"musx"`
+        // control is `exposed` and carries none.
+        // #15646: `python_class_attr_text_unrelated_operand` compares the old
+        // message on a local bound to a literal; its weak card names the
+        // class attribute text, one more direct-aligned card.
+        // #16010: `python_self_container_record_unread_no_exposed_credit`
+        // downgrades a recorded value no test reads back; its weak card
+        // names the values `tick` records in `self._seen`; its strong oracle
+        // observes `tick` on a bound receiver, one more direct-aligned card.
+        // #15970: `python_guarded_statement_unreached_arm_no_exposed_credit`
+        // downgrades an assignment in an arm no test enters; its weak card
+        // names the `months >= 1 and diff < 1000` guard, one more
+        // direct-aligned card.
+        // `python_public_container_record_unread_no_exposed_credit` (bound
+        // receiver) and `python_module_container_record_unread_no_exposed_credit`
+        // (owner name) are the same gap for `self.seen` and the module `LOG`,
+        // two more direct-aligned cards.
+        if (direct, no_strong, orthogonal, family_selection) != (40, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));
@@ -6210,7 +6260,7 @@ mod tests {
             finding["preview_actionability"]["why_not_actionable"].as_str()
         );
         assert!(record.static_limit_detail.as_deref().is_some_and(|detail| detail
-            .contains("validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `login('alice')` does not reach the missing discriminator `user.length == 3`")));
+            .contains("validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `login('alice')` does not reach the missing check `user.length == 3`")));
         assert!(record.static_limits.iter().any(|limit| {
             limit["kind"] == "not_delegatable_target_shape"
                 && limit["detail"] == "Add an exact boundary assertion for `user.length == 3`."

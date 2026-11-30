@@ -5,8 +5,8 @@ id = "RIPR-SPEC-0369"
 name = "verus macro region limit and verification prelude globs"
 spec = "docs/specs/RIPR-SPEC-0369-verus-macro-region-and-verification-prelude-globs.md"
 tests = [
-  "crates/ripr/src/analysis/facts/drop_in.rs::spec_audited_version_table_matches_the_code_authority",
-  "crates/ripr/src/analysis/facts/drop_in.rs::a_nested_workspace_is_judged_by_its_own_lockfile",
+  "crates/ripr/src/analysis/facts/drop_in/tests.rs::spec_audited_version_table_matches_the_code_authority",
+  "crates/ripr/src/analysis/facts/drop_in/tests.rs::a_nested_workspace_is_judged_by_its_own_lockfile",
   "crates/ripr/src/analysis/syntax/owner_pin.rs::every_trusted_prelude_glob_has_an_audit_row_and_back",
   "crates/ripr/src/analysis/probes/macro_definition.rs::verus_regions_cover_the_token_tree_and_ignore_lookalikes",
   "crates/ripr/src/analysis/probes/macro_definition.rs::a_verus_region_braces_in_comments_strings_and_chars_do_not_unbalance_it",

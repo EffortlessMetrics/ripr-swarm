@@ -149,7 +149,7 @@ const AFTER_TEST_EDIT_STEPS: &[&str] = &[
 ];
 
 /// Human note printed with a next command that belongs after the test edit.
-pub(crate) const AFTER_TEST_EDIT_NOTE: &str = "Run this after the focused test edit, not before: it needs a snapshot taken after the edit. Inside a repair transaction, the `--attempt ... --phase after` command runs this step instead.";
+pub(crate) const AFTER_TEST_EDIT_NOTE: &str = "Run this after the focused test edit, not before: it needs a snapshot taken after the edit. Inside a repair transaction, the after-phase command the before phase prints runs this step instead.";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AgentStatusReport {
@@ -257,7 +257,7 @@ pub(crate) enum AgentStatusAttemptReceipt {
     /// receipt owner. `path` is the exact artifact that was read.
     Issued {
         path: String,
-        reading: AgentReceiptReading,
+        reading: Box<AgentReceiptReading>,
     },
 }
 
@@ -350,7 +350,7 @@ impl AgentStatusReport {
             .iter()
             .filter_map(|attempt| match &attempt.receipt {
                 AgentStatusAttemptReceipt::Issued { reading, .. } if reading.test_not_run() => {
-                    Some((attempt.attempt_id.as_str(), reading))
+                    Some((attempt.attempt_id.as_str(), &**reading))
                 }
                 _ => None,
             })
@@ -612,7 +612,7 @@ fn attempt_receipt(
     match load_attempt_terminal_receipt(root, manifest) {
         AttemptTerminalReceipt::Issued { path, value } => AgentStatusAttemptReceipt::Issued {
             path,
-            reading: test_run::issued_reading(manifest, &value),
+            reading: Box::new(test_run::issued_reading(manifest, &value)),
         },
         AttemptTerminalReceipt::Unavailable { path, reason } => {
             AgentStatusAttemptReceipt::Unavailable { path, reason }
@@ -708,7 +708,7 @@ fn legacy_workflow_attempt_receipt(
     }
     AgentStatusAttemptReceipt::Issued {
         path: WORKFLOW_AGENT_RECEIPT_ARTIFACT.to_string(),
-        reading: AgentReceiptReading::from_value(receipt),
+        reading: Box::new(AgentReceiptReading::from_value(receipt)),
     }
 }
 
@@ -1441,6 +1441,7 @@ fn select_next_command(
                     attempt.attempt_id, attempt.seam_id
                 ),
             };
+            let reason = with_focused_result_requirement(reason, attempt.command.as_deref());
             return Some(AgentStatusCommand {
                 step: "repair_attempt_after".to_string(),
                 artifact: attempt.manifest.clone(),
@@ -1632,6 +1633,9 @@ pub(crate) fn pilot_select_command(root: &str) -> String {
 /// verbatim. Pilot fills `next.repair_command` only past the repair-packet
 /// flip, so status repeats that decision instead of re-deriving it. A missing,
 /// unreadable, `null`, or non-repair value leaves status on `select_seam`.
+/// A start pilot withheld over its dirty premise (#16409) is never read here:
+/// pilot's own gate refused it, so status does not offer it as runnable
+/// ([`pilot_withheld_repair_start`] names why instead).
 fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
     let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
@@ -1647,6 +1651,96 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
         .and_then(Value::as_str)
         .map(str::to_string);
     Some(PilotRepairStart { command, seam_id })
+}
+
+/// The warning for a repair start the last `ripr pilot` run withheld over its
+/// dirty premise (#16409): `next.repair_command` is `null` and
+/// `next.repair_start_premise.state` withholds the start. Status repeats
+/// pilot's decision and never the withheld start. For `commit_required` it
+/// names the commit prerequisite pilot printed, then a pilot rerun, which
+/// records the start once the premise is clean. The files may have changed
+/// since pilot ran, so status rechecks them with one read per file
+/// (`edit_cage::safe_paths_differing_from_head`): the commit is echoed only
+/// while the path-commit law pilot ran finds no hazard, and only over the
+/// listed files that still differ from HEAD. A hazard, a check that cannot
+/// run, or every file committed or reverted since names a pilot rerun and no
+/// commit; a later unstaged edit keeps the commit. Both forms name the pilot
+/// rerun for the selected root ([`pilot_select_command`]). The
+/// echoed commit is rebuilt from the current root and exactly those files, with pilot's own builder
+/// ([`crate::app::commit_prerequisite_command`]), never copied from the
+/// artifact, so the command and the check cannot name different files or
+/// roots. `None` for any other summary, including
+/// `no_known_block` and `not_observed`, whose start stays in
+/// `next.repair_command`.
+fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentStatusWarning> {
+    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let summary = serde_json::from_str::<Value>(&text).ok()?;
+    if !summary
+        .pointer("/next/repair_command")
+        .is_some_and(Value::is_null)
+    {
+        return None;
+    }
+    let premise = summary.pointer("/next/repair_start_premise")?;
+    let text_field = |name: &str| premise.get(name).and_then(Value::as_str);
+    let state = text_field("state")?;
+    let message = match state {
+        "commit_required" => {
+            let files = premise
+                .get("files")
+                .and_then(Value::as_array)
+                .and_then(|files| {
+                    files
+                        .iter()
+                        .map(|file| file.as_str().map(str::to_string))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .filter(|files| {
+                    // Pilot prints a commit only for files inside the exact
+                    // root, each on one line.
+                    !files.is_empty()
+                        && files.iter().all(|file| {
+                            !file.is_empty()
+                                && file != ".."
+                                && !file.starts_with("../")
+                                && !Path::new(file).is_absolute()
+                                && !file.contains(['\n', '\r'])
+                        })
+                });
+            let commit = files.as_ref().and_then(|files| {
+                let root = std::fs::canonicalize(root).ok()?;
+                // One read per file answers both questions: no hazard, and
+                // something left to record. Files already committed or
+                // reverted (equal to HEAD) are left out; none left, or any
+                // hazard, means a rerun.
+                let pending = crate::edit_cage::safe_paths_differing_from_head(&root, files)?;
+                crate::app::commit_prerequisite_command(
+                    &bound_root(&crate::agent::loop_commands::root_path_display(&root)),
+                    &pending,
+                )
+            });
+            match commit {
+                Some(commit) => format!(
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes are committed: run `{commit}`, then rerun `{}` to record the start",
+                    pilot_select_command(root_display)
+                ),
+                _ => format!(
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes were committed, but the commit it printed no longer applies to those files as they are (a recheck found a file a path commit would not record as you have it, could not read them, or found every file committed or reverted since): rerun `{}` before committing anything",
+                    pilot_select_command(root_display)
+                ),
+            }
+        }
+        "path_commit_unsafe" | "start_withheld" | "premise_unknown" => {
+            let advisory = text_field("advisory")?;
+            format!("the last `ripr pilot` run withheld its repair start: {advisory}")
+        }
+        _ => return None,
+    };
+    Some(AgentStatusWarning {
+        kind: "pilot_repair_start_premise_withheld".to_string(),
+        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+        message,
+    })
 }
 
 /// The repair start `ripr pilot` recorded and the seam it was recorded for.
@@ -2348,6 +2442,10 @@ fn legacy_next_command(
                 command,
             });
         }
+        if let Some(withheld) = pilot_withheld_repair_start(root, root_display) {
+            warnings.push(withheld);
+            return None;
+        }
         if pilot_found_no_repair_target(root) {
             warnings.push(AgentStatusWarning {
                 kind: "pilot_found_no_repair_target".to_string(),
@@ -2901,7 +2999,7 @@ fn attempt_receipt_json(receipt: &AgentStatusAttemptReceipt) -> Value {
             Some(reason.as_str()),
         ),
         AgentStatusAttemptReceipt::Issued { path, reading } => {
-            (path.as_str(), Some(reading), None, false, None)
+            (path.as_str(), Some(&**reading), None, false, None)
         }
     };
     serde_json::json!({
@@ -3240,7 +3338,7 @@ pub(crate) fn build_agent_attempt_status(
     );
     let test_run = match &view.receipt {
         AgentStatusAttemptReceipt::Issued { reading, .. } if reading.test_not_run() => {
-            Some(reading.clone())
+            Some((**reading).clone())
         }
         _ => None,
     };
@@ -3702,8 +3800,25 @@ fn after_attempt_command(
     AgentStatusCommand {
         step: "repair_attempt_after".to_string(),
         artifact: manifest_label.to_string(),
-        reason,
+        reason: with_focused_result_requirement(reason, view.command.as_deref()),
         command: view.command.clone().unwrap_or_default(),
+    }
+}
+
+/// #16164: an attempt that follows a new-test proposal committed an after
+/// command naming `--test-result FILE` when it began; the after-phase reason
+/// then says how to produce FILE, in the finish gate's own words. Any other
+/// attempt's reason is returned unchanged.
+fn with_focused_result_requirement(reason: String, command: Option<&str>) -> String {
+    if command.is_some_and(|command| {
+        command.ends_with(crate::app::focused_run::PROPOSAL_FOCUSED_RESULT_FLAG)
+    }) {
+        format!(
+            "{reason}. {}",
+            crate::app::focused_run::proposal_focused_result_requirement("This attempt", None)
+        )
+    } else {
+        reason
     }
 }
 
@@ -7026,9 +7141,9 @@ mod tests {
             "{cleaned}"
         );
 
-        // Receipt recommended action: the generic `--phase after` mention
+        // Receipt recommended action: the generic after-phase command mention
         // belongs to the new attempt and goes with it.
-        let receipt = "This receipt is not review evidence; rerun agent verify and agent receipt; in the repair loop, start a new attempt with `ripr agent repair --seam-id <seam-id> --phase before` and run the `--phase after` command it prints.";
+        let receipt = "This receipt is not review evidence; rerun agent verify and agent receipt; in the repair loop, start a new attempt with `ripr agent repair --seam-id <seam-id> --phase before` and run the after-phase command it prints.";
         let cleaned = without_start_recipe(receipt);
         assert!(
             !cleaned.contains("--phase before")
@@ -7199,6 +7314,101 @@ mod tests {
         assert_eq!(next.step, "repair_attempt_before");
         assert_eq!(next.command, command);
         assert_eq!(next.artifact, PILOT_SUMMARY_ARTIFACT);
+
+        // #16409: a start pilot withheld over its dirty premise is never
+        // offered as runnable; status names pilot's reason instead (and, for
+        // `commit_required`, the commit prerequisite), not "no repair target".
+        let commit = "git -C . --literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
+        let advisory = "no repair start offered: no commit ripr can print records your files as they are: `src/lib.rs` has staged changes that differ from its working copy";
+        // This root is not a Git repository, so status cannot re-check that
+        // the recorded commit still records the files: it names a pilot
+        // rerun, never the commit (an integration test covers the echo).
+        let rerun = format!("rerun `{}`", pilot_select_command(&bound_root(".")));
+        for (state, prerequisite, expected) in [
+            ("commit_required", Some(commit), rerun.as_str()),
+            ("path_commit_unsafe", None, advisory),
+            ("start_withheld", None, advisory),
+            ("premise_unknown", None, advisory),
+        ] {
+            write_file(
+                &root.join(PILOT_SUMMARY_ARTIFACT),
+                &serde_json::json!({
+                    "status": "complete",
+                    "top_actionable_seams": [{"seam_id": "8f7fa8644fd12280"}],
+                    "next": {
+                        "repair_start_premise": {
+                            "state": state,
+                            "commit_prerequisite_command": prerequisite,
+                            "advisory": (state != "commit_required").then_some(advisory),
+                            "withheld_repair_command": command,
+                        },
+                        "repair_command": null,
+                    }
+                })
+                .to_string(),
+            )?;
+            let report = build_agent_status_report(&root, Path::new("."));
+            assert_eq!(
+                report.next_command, None,
+                "{state}: {:?}",
+                report.next_command
+            );
+            let warning = report
+                .warnings
+                .iter()
+                .find(|warning| warning.kind == "pilot_repair_start_premise_withheld")
+                .ok_or_else(|| {
+                    format!(
+                        "{state}: expected a withheld warning: {:?}",
+                        report.warnings
+                    )
+                })?;
+            assert!(
+                warning.message.contains(expected),
+                "{state}: {}",
+                warning.message
+            );
+            assert!(
+                !warning.message.contains("ripr agent repair"),
+                "{state}: the withheld start is not offered: {}",
+                warning.message
+            );
+            assert!(
+                !report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.kind == "pilot_found_no_repair_target"),
+                "{state}: {:?}",
+                report.warnings
+            );
+            let rendered = render_agent_status_markdown(&report);
+            assert!(!rendered.contains(command), "{state}: {rendered}");
+        }
+        // Negative: `no_known_block` keeps the start in `repair_command`, and
+        // status repeats it unchanged.
+        write_file(
+            &root.join(PILOT_SUMMARY_ARTIFACT),
+            &serde_json::json!({"next": {
+                "repair_start_premise": {"state": "no_known_block"},
+                "repair_command": command,
+            }})
+            .to_string(),
+        )?;
+        let report = build_agent_status_report(&root, Path::new("."));
+        let next = report
+            .next_command
+            .as_ref()
+            .ok_or_else(|| "expected a next command".to_string())?;
+        assert_eq!(next.step, "repair_attempt_before");
+        assert_eq!(next.command, command);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.kind == "pilot_repair_start_premise_withheld"),
+            "{:?}",
+            report.warnings
+        );
 
         write_file(
             &root.join(PILOT_SUMMARY_ARTIFACT),
@@ -8309,7 +8519,7 @@ mod tests {
             attempt.command = None;
             attempt.receipt = AgentStatusAttemptReceipt::Issued {
                 path: "receipt.json".to_string(),
-                reading: improved(),
+                reading: Box::new(improved()),
             };
             attempt
         };
@@ -8357,17 +8567,17 @@ mod tests {
         let mut not_advisory = finished();
         not_advisory.receipt = AgentStatusAttemptReceipt::Issued {
             path: "receipt.json".to_string(),
-            reading: AgentReceiptReading {
+            reading: Box::new(AgentReceiptReading {
                 status: Some("invalid".to_string()),
                 ..improved()
-            },
+            }),
         };
         assert_eq!(report(not_advisory).status(), "incomplete");
 
         let mut open_gap = finished();
         open_gap.receipt = AgentStatusAttemptReceipt::Issued {
             path: "receipt.json".to_string(),
-            reading: open_gap_reading(),
+            reading: Box::new(open_gap_reading()),
         };
         assert_eq!(report(open_gap).status(), "incomplete");
     }
@@ -8426,7 +8636,7 @@ mod tests {
                 manifest_state: RepairAttemptState::ReadyToFinish,
                 receipt: || AgentStatusAttemptReceipt::Issued {
                     path: "receipt.json".to_string(),
-                    reading: open_gap_reading(),
+                    reading: Box::new(open_gap_reading()),
                 },
                 dto_class: crate::domain::NextActionClass::RetryCurrentSubject,
                 step: Some("repair_attempt_before"),
@@ -8457,7 +8667,7 @@ mod tests {
                 manifest_state: RepairAttemptState::ReadyToFinish,
                 receipt: || AgentStatusAttemptReceipt::Issued {
                     path: "receipt.json".to_string(),
-                    reading: open_gap_reading(),
+                    reading: Box::new(open_gap_reading()),
                 },
                 dto_class: crate::domain::NextActionClass::InspectDetails,
                 step: None,
@@ -8467,7 +8677,7 @@ mod tests {
                 manifest_state: RepairAttemptState::ReadyToFinish,
                 receipt: || AgentStatusAttemptReceipt::Issued {
                     path: "receipt.json".to_string(),
-                    reading: open_gap_reading(),
+                    reading: Box::new(open_gap_reading()),
                 },
                 dto_class: crate::domain::NextActionClass::TerminalNoAction,
                 step: None,
@@ -8477,7 +8687,7 @@ mod tests {
                 manifest_state: RepairAttemptState::ReadyToFinish,
                 receipt: || AgentStatusAttemptReceipt::Issued {
                     path: "receipt.json".to_string(),
-                    reading: open_gap_reading(),
+                    reading: Box::new(open_gap_reading()),
                 },
                 dto_class: crate::domain::NextActionClass::TerminalNoAction,
                 step: None,
@@ -8734,7 +8944,7 @@ mod tests {
                     path:
                         "target/ripr/repair-attempts/repair-attempt-01/artifacts/agent-receipt.json"
                             .to_string(),
-                    reading: open_gap_reading(),
+                    reading: Box::new(open_gap_reading()),
                 }),
             },
             Row {
@@ -8865,7 +9075,7 @@ mod tests {
             let mut attempt = synthetic_attempt(id, &format!("seam-{id}"), "finished", None);
             attempt.receipt = AgentStatusAttemptReceipt::Issued {
                 path: format!("{id}/receipt.json"),
-                reading,
+                reading: Box::new(reading),
             };
             attempt
         };
@@ -8883,6 +9093,7 @@ mod tests {
             ran: 1,
             passed: 0,
             failed: 1,
+            edited_test: None,
         };
 
         // A (earlier, no run recorded) and B (reported failure): the reading
@@ -8933,6 +9144,7 @@ mod tests {
         let passing = ReportedTestRun {
             passed: 1,
             failed: 0,
+            edited_test: None,
             ..failing
         };
         let report = report_of(vec![issued("a", Some(passing)), issued("b", None)]);

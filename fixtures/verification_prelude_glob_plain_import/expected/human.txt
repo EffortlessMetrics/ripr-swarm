@@ -13,8 +13,7 @@ Start here:
   File: ./src/lib.rs:9
   Static exposure: unknown (severity: note, confidence 0.64)
   Why unknown: the analysis could not determine a static exposure state
-  Not credited: `assert_eq!` in weighs at src/lib.rs:14: `use prusti_contracts::*;` at src/lib.rs:6
-    glob-imports from outside the workspace, which may bring in a different `assert_eq!`
+  Not credited: `assert_eq!` in weighs at src/lib.rs:15: `use prusti_contracts::*;` at src/lib.rs:6 glob-imports from outside the workspace, which may bring in a different `vec!`
   Changed behavior: input * 3
   Analyzer limit: A related Rust test has an `assert_eq!`, but ripr could not read whether it runs
     as the standard macro on the path that reaches this change (for example the file did not parse,
@@ -31,7 +30,8 @@ Start here:
     States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
       missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
     Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
