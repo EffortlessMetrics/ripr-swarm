@@ -894,6 +894,11 @@ fn routed_result_with_vscode(
     assert!(env.len() >= 20, "actual result env is initialized");
     env.extend([
         ("EVENT_NAME", event),
+        // The absent protected-base capability keeps the bootstrap H and all
+        // merge groups on the existing full-qualification verdict matrix.
+        ("PROOF_PHASE", "qualification"),
+        ("TRUSTED_ADMISSION_GENERATION", ""),
+        ("SOURCE_REVIEW_RESULT", "success"),
         // A pull_request result is a qualification only for an explicit
         // merge-ready request; other labels are exercised separately.
         (
@@ -1469,25 +1474,28 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
             ("push", "", "success", "admitted", false),
             ("workflow_dispatch", "", "success", "admitted", false),
         ] {
-            // These production predicates use only string equality, conjunction,
-            // disjunction and parentheses, whose decisions match Bash [[ ... ]].
-            let expression = condition
-                .replace("needs.admission.result", &format!("'{result}'"))
-                .replace("needs.admission.outputs.status", &format!("'{status}'"))
-                .replace("github.event_name", &format!("'{event}'"))
-                .replace("github.event.label.name", &format!("'{label}'"));
-            assert!(!expression.contains("needs.") && !expression.contains("github."));
-            let output = fixture.run(
-                &format!("if [[ {expression} ]]; then exit 0; else exit 1; fi"),
-                &[],
-                None,
-            )?;
-            assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
-            assert_eq!(
-                output.status.success(),
-                expected,
-                "{condition}: {event}/{label}/{result}/{status}"
-            );
+            for phase in ["qualification", "admission", ""] {
+                // These production predicates use only string equality, conjunction,
+                // disjunction and parentheses, whose decisions match Bash [[ ... ]].
+                let expression = condition
+                    .replace("needs.admission.result", &format!("'{result}'"))
+                    .replace("needs.admission.outputs.status", &format!("'{status}'"))
+                    .replace("needs.admission.outputs.proof_phase", &format!("'{phase}'"))
+                    .replace("github.event_name", &format!("'{event}'"))
+                    .replace("github.event.label.name", &format!("'{label}'"));
+                assert!(!expression.contains("needs.") && !expression.contains("github."));
+                let output = fixture.run(
+                    &format!("if [[ {expression} ]]; then exit 0; else exit 1; fi"),
+                    &[],
+                    None,
+                )?;
+                assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+                assert_eq!(
+                    output.status.success(),
+                    expected && phase == "qualification",
+                    "{condition}: {event}/{label}/{result}/{status}/{phase}"
+                );
+            }
         }
     }
     Ok(())
