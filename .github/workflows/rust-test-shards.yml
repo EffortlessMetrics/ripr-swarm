@@ -140,6 +140,7 @@ jobs:
           free -m
 
       - name: Build the test binaries one memory-heavy crate at a time
+        id: dependency-build
         timeout-minutes: 30
         env:
           CARGO_BUILD_JOBS: "3"
@@ -173,9 +174,10 @@ jobs:
             if : > "$metrics/$phase.time" && [ -x "$time_tool" ]; then
               timer=("$time_tool" -q -f 'elapsed_seconds=%e\nlargest_process_max_rss_kib=%M' -o "$metrics/$phase.time")
             fi
-            local output_fd; if ! exec {output_fd}>"$metrics/$phase.artifacts.jsonl"; then echo "::warning::Cargo artifact messages unavailable: $phase"; exec {output_fd}>&1; fi
-            if "${timer[@]}" "$@" >&"$output_fd"; then native_exit=0; else native_exit=$?; fi
-            exec {output_fd}>&-
+            local -a outcomes=()
+            if "${timer[@]}" "$@" | python3 -I tools/ci/dependency-seed.py capture --capture-output "$metrics/$phase.artifacts.jsonl"; then outcomes=("${PIPESTATUS[@]}"); else outcomes=("${PIPESTATUS[@]}"); fi
+            native_exit="${outcomes[0]}"
+            if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture_%s=%s\n' "${phase//-/_}" "$metrics/$phase.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
             if ! {
               printf 'native_exit=%s\ncommand=' "$native_exit"; printf '%q ' "$@"; printf '\n'
               awk -F= '/^elapsed_seconds=[0-9]+([.][0-9]+)?$/ {elapsed=$2; e++}
@@ -198,18 +200,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CARGO_BUILD_JOBS: "3"
           RIPR_SEED_SHARD: ${{ matrix.shard }}
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: >-
           python3 -I tools/ci/dependency-seed.py snapshot
           --read-receipt "$RUNNER_TEMP/ripr-deps-read.json"
           --receipt "$RUNNER_TEMP/ripr-deps-snapshot.json"
-          --messages target/nextest/ci/build-metrics/without-xtask.artifacts.jsonl target/nextest/ci/build-metrics/workspace.artifacts.jsonl
+          --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
 
       - name: Retain dependency seed observations
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 1
+        env:
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages target/nextest/ci/build-metrics/without-xtask.artifacts.jsonl target/nextest/ci/build-metrics/workspace.artifacts.jsonl
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi

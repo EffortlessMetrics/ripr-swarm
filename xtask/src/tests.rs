@@ -54776,13 +54776,51 @@ fn routed_rust_precommit_invocation_count_matches_delegated_owner() -> Result<()
     let workflow = routed_rust_workflow_text()?;
     let reusable = reusable_rust_workflow_text()?;
     let routed_count = workflow.matches("cargo xtask precommit").count();
-    let reusable_count = reusable.matches("cargo xtask ci-policy").count();
+    let reusable_count = required_ci_policy_invocation_count(&reusable);
     if routed_count != 1 || reusable_count != 1 {
         return Err(format!(
             "delegated Rust proof must invoke `cargo xtask precommit` once in routed-rust.yml (docs-gate) and once as ci-policy in rust-gates.yml, found routed={routed_count}, reusable={reusable_count}"
         ));
     }
     Ok(())
+}
+
+fn required_ci_policy_invocation_count(workflow: &str) -> usize {
+    workflow
+        .lines()
+        .map(str::trim)
+        .map(|line| line.strip_prefix("run: ").unwrap_or(line))
+        .filter(|line| {
+            matches!(
+                *line,
+                "cargo xtask ci-policy"
+                    | "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy"
+            )
+        })
+        .count()
+}
+
+#[test]
+fn ci_policy_invocation_count_requires_one_exact_workflow_command() {
+    let workflow = include_str!("../../.github/workflows/rust-gates.yml");
+    let measured = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+    assert_eq!(workflow.matches(measured).count(), 1);
+    assert_eq!(required_ci_policy_invocation_count(workflow), 1);
+    let canonical = workflow.replace(measured, "cargo xtask ci-policy");
+    assert_eq!(required_ci_policy_invocation_count(&canonical), 1);
+    for replacement in [
+        "echo omitted".to_string(),
+        format!("# {measured}"),
+        format!("{measured} || true"),
+        format!("{measured} --skip"),
+        measured.replace("-p xtask", "-p other"),
+    ] {
+        let changed = workflow.replace(measured, &replacement);
+        assert_ne!(changed, workflow);
+        assert_eq!(required_ci_policy_invocation_count(&changed), 0);
+    }
+    let duplicated = workflow.replace(measured, &format!("{measured}\n          {measured}"));
+    assert_eq!(required_ci_policy_invocation_count(&duplicated), 2);
 }
 
 /// Pins the drift-check expansion table to the precommit report so the two

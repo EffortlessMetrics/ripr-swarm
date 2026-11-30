@@ -359,15 +359,17 @@ jobs:
       - name: Agent skill contracts
         id: agent_skills
         # Expand the locked policy alias only to observe its native compilation.
-        # GNU tee keeps draining after an observation-file error; PIPESTATUS[0]
-        # remains the required command's exit, including a failed preflight.
+        # Bounded capture keeps draining after storage failure. Both pipeline
+        # exits are retained; only a complete current capture is observable.
         run: |
           set +e
           {
             cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight
-          } | tee --output-error=warn "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl"
-          native_exit=${PIPESTATUS[0]}
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
           set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
           exit "$native_exit"
 
       - name: Prepare locked owner-return fixture dependencies
@@ -516,9 +518,11 @@ jobs:
           set +e
           {
             cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
-          } | tee --output-error=warn "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
-          native_exit=${PIPESTATUS[0]}
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
           set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
           exit "$native_exit"
 
       - name: Evidence promotion honesty
@@ -1012,8 +1016,11 @@ jobs:
         if: ${{ !cancelled() && !inputs.use-scratch }}
         continue-on-error: true
         timeout-minutes: 1
+        env:
+          CAPTURE_POLICY: ${{ steps.agent_skills.outputs.capture }}
+          CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl" "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$CAPTURE_POLICY" "$CAPTURE_XTASK"
           mkdir -p target/ripr/reports/dependency-seed/
           for receipt in "$RUNNER_TEMP"/ripr-gate-deps-*.json "$RUNNER_TEMP"/ripr-gate-*.artifacts.jsonl; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/ripr/reports/dependency-seed/; fi

@@ -87,6 +87,72 @@ class SourceFixture(unittest.TestCase):
 
 
 class SourceControls(SourceFixture):
+    def test_capture_drains_bounded_chunks_and_retains_only_complete_output(self):
+        raw = b'native diagnostic\n' * 10000 + b'{"reason":"build-finished","success":true}\n'
+        class Source(io.BytesIO):
+            def read(self, size):
+                if not 0 < size <= 65536:
+                    raise AssertionError(f"unbounded capture read: {size}")
+                return super().read(size)
+        source, mirror = Source(raw), io.BytesIO()
+        path = self.root / "capture.jsonl"
+        self.assertEqual(SEED.capture_cargo_messages(path, source, mirror), 0)
+        self.assertEqual(source.tell(), len(raw))
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(mirror.getvalue(), raw)
+        self.assertEqual(SEED.cargo_messages([path]), [{"reason": "build-finished", "success": True}])
+
+    def test_capture_storage_failure_drains_through_write_flush_close_and_limit(self):
+        raw = b'x' * (3 * 65536) + b'{"reason":"build-finished","success":true}\n'
+        for failure in ("open", "write", "short-write", "flush", "close", "limit"):
+            with self.subTest(failure=failure):
+                class Sink:
+                    def __init__(self):
+                        self.data = bytearray()
+                        self.closed = False
+                    def write(self, chunk):
+                        if failure == "write":
+                            raise OSError("ENOSPC after successful open")
+                        if failure == "short-write":
+                            self.data.extend(chunk[:3])
+                            return 3
+                        self.data.extend(chunk)
+                        return len(chunk)
+                    def flush(self):
+                        if failure == "flush":
+                            raise OSError("flush failed")
+                    def close(self):
+                        self.closed = True
+                        if failure == "close":
+                            raise OSError("close failed")
+                sink, path = Sink(), mock.Mock()
+                path.open.side_effect = OSError("open denied") if failure == "open" else None
+                path.open.return_value = sink
+                source, mirror = io.BytesIO(raw), io.BytesIO()
+                limit = 65536 if failure == "limit" else SEED.CARGO_MESSAGES_LIMIT
+                with mock.patch.object(SEED, "CARGO_MESSAGES_LIMIT", limit), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(SEED.capture_cargo_messages(path, source, mirror), 1)
+                self.assertEqual(source.tell(), len(raw), "optional capture failure must not close the native pipe early")
+                self.assertEqual(mirror.getvalue(), raw)
+                self.assertLessEqual(len(sink.data), limit)
+                self.assertEqual(sink.closed, failure != "open")
+
+    def test_unavailable_capture_cannot_be_credited_from_stale_successful_bytes(self):
+        path = self.root / "stale.jsonl"
+        raw = b'{"reason":"build-finished","success":true}\n'
+        path.write_bytes(raw)
+        source, mirror = io.BytesIO(raw), io.BytesIO()
+        with mock.patch.object(Path, "open", side_effect=PermissionError("cannot open or delete stale capture")), \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(SEED.capture_cargo_messages(path, source, mirror), 1)
+        self.assertEqual(path.read_bytes(), raw, "unavailability cannot depend on deleting old bytes")
+        self.assertEqual(source.tell(), len(raw))
+        self.assertEqual(mirror.getvalue(), raw)
+        # The workflow publishes paths only after both native and capture success.
+        # Withheld outputs cannot fall back to these otherwise valid fixed paths.
+        with self.assertRaisesRegex(ValueError, "missing_completed_native_capture"):
+            SEED.build_observations([Path(""), Path("")])
+
     def test_registry_selection_excludes_workspace_and_unrelated_target_state(self):
         selected = self.selection()
         self.assertEqual(set(selected), set(self.files))
@@ -310,6 +376,14 @@ class WorkflowControls(unittest.TestCase):
         caller = re.split(r"\n  [^ ]", (ROOT / ".github/workflows/routed-rust.yml").read_text().split("  rust-github-tests:\n", 1)[1], maxsplit=1)[0]
         self.assertIn("      checks: read\n", caller)
         retain = self.step(shard, "Retain dependency seed observations")
+        build = self.step(shard, names[1])
+        self.assertIn("        id: dependency-build\n", build)
+        self.assertIn('if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then', build)
+        for step in (freeze, retain):
+            self.assertIn("CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}", step)
+            self.assertIn("CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}", step)
+            self.assertIn('--messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"', step)
+            self.assertNotIn("--messages target/nextest/", step)
         self.assertIn("target/nextest/ci/build-metrics/", retain)
         self.assertIn("            target/nextest/ci/build-metrics/\n", workflow)
         self.assertNotIn("            ${{ runner.temp }}", workflow)
@@ -345,22 +419,32 @@ class WorkflowControls(unittest.TestCase):
             binary = root / "bin"
             binary.mkdir()
             for name, body in {
-                "cargo": '#!/bin/bash\nprintf "%s\\n" "$*" >> "$TRACE"\nprintf \'{"reason":"build-finished","success":true}\\n\'\nif [[ "$*" == *--exclude* ]]; then exit "$FIRST_EXIT"; else exit "$SECOND_EXIT"; fi\n',
+                "cargo": '#!/usr/bin/python3\nimport os,sys\nwith open(os.environ["TRACE"], "a") as trace: trace.write(" ".join(sys.argv[1:]) + "\\n")\ntry:\n os.write(1, b\'{"reason":"build-finished","success":true}\\n\' + b"native trailing output\\n" * 5000)\nexcept OSError:\n sys.exit(74)\nsys.exit(int(os.environ["FIRST_EXIT" if "--exclude" in sys.argv else "SECOND_EXIT"]))\n',
                 "git": '#!/bin/bash\nprintf "%s\\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n',
                 "sleep": '#!/bin/bash\nexit 1\n',
             }.items():
                 path = binary / name
                 path.write_text(body)
                 path.chmod(0o700)
-            for first, second, unavailable in ((0, 0, False), (37, 0, False), (0, 37, False), (0, 0, True)):
+            for first, second, unavailable in ((0, 0, ""), (37, 0, ""), (0, 37, ""),
+                                               (0, 0, "open"), (37, 0, "open"),
+                                               (0, 0, "write"), (37, 0, "write")):
                 case = root / f"{first}-{second}-{unavailable}"
                 case.mkdir()
                 metrics = case / "target/nextest/ci/build-metrics"
-                if unavailable:
+                helpers = case / "tools/ci"
+                helpers.mkdir(parents=True)
+                for name in ("dependency-seed.py", "main-qualification.py"):
+                    shutil.copyfile(ROOT / "tools/ci" / name, helpers / name)
+                if unavailable == "open":
                     (metrics / "without-xtask.artifacts.jsonl").mkdir(parents=True)
+                elif unavailable == "write":
+                    metrics.mkdir(parents=True)
+                    (metrics / "without-xtask.artifacts.jsonl").symlink_to("/dev/full")
                 env = {**SEED.clean_environment(), "PATH": str(binary) + os.pathsep + os.environ["PATH"],
                        "TRACE": str(case / "trace"), "FIRST_EXIT": str(first), "SECOND_EXIT": str(second),
-                       "GITHUB_REPOSITORY": "fixture/repo", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}
+                       "GITHUB_REPOSITORY": "fixture/repo", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1",
+                       "GITHUB_OUTPUT": str(case / "step-outputs")}
                 for name in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"):
                     env.pop(name, None)
                 result = subprocess.run(["bash", "-e", "-c", script], cwd=case, env=env,
@@ -368,12 +452,16 @@ class WorkflowControls(unittest.TestCase):
                 self.assertEqual(result.returncode, first or second, result.stderr.decode(errors="replace"))
                 self.assertEqual((case / "trace").read_text().splitlines(), expected[:1] if first else expected)
                 self.assertIn(f"native_exit={first}", (metrics / "without-xtask.txt").read_text())
+                outputs = (case / "step-outputs").read_text() if (case / "step-outputs").exists() else ""
+                self.assertEqual("capture_without_xtask=" in outputs, first == 0 and not unavailable)
+                self.assertEqual("capture_workspace=" in outputs, first == second == 0)
+                self.assertIn(b"native trailing output", result.stdout, "the consumer must drain after an observation write error")
                 if unavailable:
-                    self.assertIn(b"::warning::Cargo artifact messages unavailable", result.stdout)
+                    self.assertIn(b"::warning::Cargo artifact messages unavailable", result.stderr)
                 else:
-                    self.assertEqual(json.loads((metrics / "without-xtask.artifacts.jsonl").read_bytes()),
-                                     {"reason": "build-finished", "success": True})
-                    self.assertNotIn(b"build-finished", result.stdout)
+                    self.assertEqual(SEED.cargo_messages([metrics / "without-xtask.artifacts.jsonl"]),
+                                     [{"reason": "build-finished", "success": True}])
+                    self.assertIn(b"build-finished", result.stdout)
 
 
 
@@ -415,6 +503,9 @@ class GateWorkflowControls(unittest.TestCase):
         self.assertIn("        timeout-minutes: 1\n", retain)
         self.assertIn("target/ripr/reports/dependency-seed/", retain)
         self.assertNotIn("upload-artifact", retain, "reuse existing failure/manual artifacts")
+        self.assertIn("CAPTURE_POLICY: ${{ steps.agent_skills.outputs.capture }}", retain)
+        self.assertIn("CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}", retain)
+        self.assertIn('--messages "$CAPTURE_POLICY" "$CAPTURE_XTASK"', retain)
 
     def test_each_literal_gate_build_preserves_native_exit_when_observation_output_fails(self):
         workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
@@ -424,19 +515,26 @@ class GateWorkflowControls(unittest.TestCase):
         ):
             script = self.script(self.step(workflow, name))
             for native_exit in (0, 23, 101, 143):
-                for unavailable in (False, True):
+                for unavailable in ("", "open", "write"):
                     with self.subTest(phase=phase, native_exit=native_exit, unavailable=unavailable), tempfile.TemporaryDirectory(prefix="gate-seed-exit-") as temporary:
                         root = Path(temporary)
                         binary = root / "bin"
                         binary.mkdir()
+                        helpers = root / "tools/ci"
+                        helpers.mkdir(parents=True)
+                        for helper in ("dependency-seed.py", "main-qualification.py"):
+                            shutil.copyfile(ROOT / "tools/ci" / helper, helpers / helper)
                         cargo = binary / "cargo"
                         cargo.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$TRACE"\nprintf \'{"reason":"build-finished","success":true}\\n\'\nprintf "native output\\n"\nprintf "native diagnostic\\n" >&2\nexit "$NATIVE_EXIT"\n')
                         cargo.chmod(0o755)
                         messages = root / f"ripr-gate-{phase}.artifacts.jsonl"
-                        if unavailable:
+                        if unavailable == "open":
                             messages.mkdir()
+                        elif unavailable == "write":
+                            messages.symlink_to("/dev/full")
                         env = {**SEED.clean_environment(), "PATH": str(binary) + os.pathsep + os.environ["PATH"],
-                               "TRACE": str(root / "trace"), "NATIVE_EXIT": str(native_exit), "RUNNER_TEMP": str(root)}
+                               "TRACE": str(root / "trace"), "NATIVE_EXIT": str(native_exit), "RUNNER_TEMP": str(root),
+                               "GITHUB_OUTPUT": str(root / "step-outputs")}
                         for variable in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"):
                             env.pop(variable, None)
                         result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root, env=env,
@@ -445,15 +543,20 @@ class GateWorkflowControls(unittest.TestCase):
                         self.assertEqual((root / "trace").read_text(), command + "\n")
                         self.assertIn(b"native output\n", result.stdout)
                         self.assertIn(b"native diagnostic\n", result.stderr)
-                        if unavailable:
+                        outputs = (root / "step-outputs").read_text() if (root / "step-outputs").exists() else ""
+                        self.assertEqual("capture=" in outputs, native_exit == 0 and not unavailable)
+                        if unavailable == "open":
                             self.assertTrue(messages.is_dir())
+                        elif unavailable == "write":
+                            self.assertTrue(messages.is_symlink())
+                            self.assertIn(b"::warning::Cargo artifact messages unavailable", result.stderr)
                         else:
                             self.assertIn(b'"reason":"build-finished"', messages.read_bytes())
 
     def test_literal_gate_report_discloses_missing_and_failed_phase_without_running_cargo(self):
         workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
         script = self.script(self.step(workflow, "Retain gate dependency seed observations"))
-        for outcome in ("success", "failure", "missing"):
+        for outcome in ("success", "failure", "missing", "stale"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory(prefix="gate-seed-report-") as temporary:
                 root = Path(temporary)
                 binary = root / "bin"
@@ -476,6 +579,8 @@ class GateWorkflowControls(unittest.TestCase):
                 result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root,
                                         env={**SEED.clean_environment(), "RUNNER_TEMP": str(root),
                                              "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+                                             "CAPTURE_POLICY": str(root / "ripr-gate-agent-skills.artifacts.jsonl") if outcome != "stale" else "",
+                                             "CAPTURE_XTASK": str(root / "ripr-gate-ci-policy.artifacts.jsonl") if outcome != "stale" else "",
                                              "TRACE": str(root / "trace")},
                                         capture_output=True, check=False, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
