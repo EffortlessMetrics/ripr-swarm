@@ -64,6 +64,10 @@ pub(super) fn verify_retained_inputs(args: &[String]) -> Result<(), String> {
     workflow_admission::verify_retained_inputs(args)
 }
 
+pub(super) fn verify_publication_route(args: &[String]) -> Result<(), String> {
+    workflow_admission::verify_publication_route(args)
+}
+
 #[derive(Clone)]
 struct RecordInputs {
     locator: Locator,

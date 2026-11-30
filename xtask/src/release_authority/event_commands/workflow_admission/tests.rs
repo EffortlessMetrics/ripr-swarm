@@ -98,6 +98,12 @@ fn workflow_verifier_refuses_caller_substituted_event_facts() {
             }),
             "retained input verifier: {forbidden}"
         );
+        assert!(
+            verify_publication_route(&args).is_err_and(|error| {
+                error.starts_with(&format!("unknown argument `{forbidden}`\n"))
+            }),
+            "publication route verifier: {forbidden}"
+        );
     }
 }
 

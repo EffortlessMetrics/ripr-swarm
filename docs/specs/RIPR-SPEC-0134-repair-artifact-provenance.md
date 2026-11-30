@@ -597,8 +597,9 @@ UTF-8 JSON object with no duplicate fields, bounded to 1 MiB; complete member
 bytes are bounded to 4 MiB and the archive to 8 MiB. All existing ZIP identity,
 inventory and regular-member checks apply. These are byte bounds, not a claim
 about peak memory or runtime. Original input bytes are written without execution
-and the receipt is written last. A failed invocation invalidates its own prior
-receipt while retaining sibling reports.
+and the receipt is written last. After successful argument parsing, the command
+invalidates its own prior receipt before observation while retaining sibling
+reports. Argument-parsing failures leave the previous receipt untouched.
 
 The receipt describes data capture only. Authorization and qualification remain
 unevaluated, artifact creation-attempt origin is unestablished, and execution
@@ -608,3 +609,30 @@ current process-local capabilities from the captured documents; neither this
 receipt nor an eligibility-job output can replace that admission. Preparation
 and invocation are documented in
 [RELEASE_WORKFLOW_INPUTS.md](../RELEASE_WORKFLOW_INPUTS.md).
+
+### Fixed publication route admission
+
+The read-only `verify-publication-route` command uses the actual workflow,
+authenticated ship-input and complete retained-origin owners before emitting
+scheduling data. The closed route policy admits public RC GitHub prereleases,
+stable GitHub releases and stable crates.io transactions only. Each requires
+its exact publication channel set, durable consumption and environment
+permissions, one statically named environment and one credential identifier.
+Unsupported profiles, cross-channel names, extra credentials/environments and
+superseding packets without verified predecessor history refuse. GitHub routes
+additionally bind the exact UTF-8 release body and complete public-subject set
+to the authenticated request and the already captured bytes. Retained controls
+cannot become uploads. The [payload-custody contract](../reference/release-github-payload.md)
+retains exact names, sizes, digests, resource bounds and request identity.
+
+The route metadata names no secret value and is not a lease or write capability.
+Its receipt preserves the complete captured-input diagnostic and explicitly
+leaves write authority, execution start, external mutation and publication
+credential requests false. After successful argument parsing, the command
+invalidates only its own prior receipt before observation; parsing failures
+leave that receipt untouched. The workflow may schedule the corresponding fixed
+environment job from fresh admission output; execution must independently reconstruct current live
+capabilities and check the same route before durable start and credential use.
+No installed environment, account permission, native execution or publication
+is inferred from this source policy. Exact mappings and invocation are in
+[RELEASE_PUBLICATION_ROUTES.md](../RELEASE_PUBLICATION_ROUTES.md).

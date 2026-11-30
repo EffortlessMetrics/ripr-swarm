@@ -82,7 +82,9 @@ The command checks the exact comment location/body/edit state, captures the
 specified artifact through the existing fixed-host GET owner, requires the
 complete four-file inventory, and re-reads the record and runtime observations.
 It writes the original data bytes and `workflow-inputs-receipt.json` only after
-those checks. A new invocation invalidates its previous named receipt first.
+those checks. After successful argument parsing, a new invocation invalidates
+its previous named receipt before observation. Parsing failures leave that
+receipt untouched; it cannot stand in for a successful invocation.
 Sibling reports are retained. The outputs belong under an ignored evidence
 directory or outside tracked source, because live execution requires a clean
 source checkout.

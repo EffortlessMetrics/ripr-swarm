@@ -1,0 +1,11 @@
+# Fixed workflow scheduling data; process-local authority remains separate.
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "xtask/src/release_authority/event_commands/workflow_admission/route/tests.rs::publication_route_binds_the_complete_profile_channel_and_environment",
+  "xtask/src/release_authority/event_commands/workflow_admission/route/tests.rs::publication_route_refuses_changed_credentials_channels_and_successor_history",
+]
+code = [
+  "xtask/src/release_authority/event_commands/workflow_admission.rs::verify_publication_route",
+  "xtask/src/release_authority/event_commands/workflow_admission/route.rs::for_packet",
+]

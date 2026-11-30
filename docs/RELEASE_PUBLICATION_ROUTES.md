@@ -1,0 +1,85 @@
+# Read-only publication route admission
+
+`release-authority verify-publication-route` verifies the actual live workflow
+event, authenticated ship inputs and complete captured origin bytes before
+emitting a scheduling diagnostic. It shares the existing live admission and
+retained-input owners; it does not parse a saved receipt into authority.
+
+## Reviewed routes
+
+The following names are source contracts for workflow wiring. This change does
+not establish that the environments or secrets exist in GitHub and does not
+create or alter them.
+
+| Profile | Transaction | Publication channel | Environment | Credential identifier |
+| --- | --- | --- | --- | --- |
+| `public_rc` | `github` | `github_prerelease` | `github-prerelease-publish` | `RIPR_GITHUB_RELEASE_TOKEN` |
+| `stable_core` | `github` | `github_release` | `github-release-publish` | `RIPR_GITHUB_RELEASE_TOKEN` |
+| `stable_core` | `crates_io` | `crates_io` | `crates-io-publish` | `CARGO_REGISTRY_TOKEN` |
+
+GitHub packets must authorize exactly the selected publication channel and
+`git_tag`; crates packets must authorize exactly `crates_io`. Every route requires
+durable consumption-record and named-environment permission, exactly one matching
+environment and exactly one matching credential identifier. Arbitrary names,
+another channel's credential, control-token identifiers, extra environments or
+credentials, and unsupported profile/transaction pairs refuse. Superseding
+packets remain held pending independently verified predecessor history.
+
+The pure route value is metadata only. It cannot start execution, read a secret,
+construct a publication lease or authorize a write. The live controller must
+authenticate the packet and selected inputs again, use the same route validator,
+and compare its observed `RIPR_RELEASE_ENVIRONMENT` before starting execution or
+reading the publication credential.
+
+## Command and receipt
+
+After the [input bootstrap](RELEASE_WORKFLOW_INPUTS.md), supply the exact record
+locator and four prepared documents to the live verifier:
+
+```bash
+cargo xtask release-authority verify-publication-route \
+  --repository OWNER/REPOSITORY --issue ISSUE --comment COMMENT \
+  --expected-body-sha256 COMPLETE_COMMENT_BODY_SHA256 \
+  --bindings target/release-inputs/bindings.json --remote origin \
+  --ship-packet target/release-inputs/ship.json \
+  --retained-catalog target/release-inputs/catalog.json \
+  --transaction-request target/release-inputs/request.json \
+  --out target/release-route
+```
+
+The uppercase values above are placeholders for the actual event-bound locator;
+the command independently re-fetches that record. There is no fixture, caller
+event, channel or environment override. After successful argument parsing, each
+invocation invalidates its own previous `publication-route-receipt.json` before
+observation, preserving sibling evidence. Argument-parsing failures leave that
+previous receipt untouched; it must never substitute for a successful invocation.
+
+The successful receipt contains the complete retained-input diagnostic and the
+fixed channel/environment/credential identifier. For GitHub routes it also
+checks the [exact body and public-subject custody](reference/release-github-payload.md)
+from the same captured bytes; retained controls cannot become uploads. Its
+outcome is `eligible_for_environment`; its write authority, execution start, external
+mutation and publication-credential requests remain false. It does not claim
+artifact creation-attempt provenance, product qualification, installed secrets
+or completed publication.
+
+## Workflow and execution contract
+
+The workflow may use this freshly generated diagnostic to schedule only the
+corresponding statically named environment job. It must not evaluate an arbitrary
+dispatch string or copied receipt as an environment selector. The selected job
+must check out the same authorized source and reconstruct current live admission,
+sealed inputs, captured bytes and durable start in the execution process. Job
+outputs and cross-job artifacts carry data only.
+
+Build the executable before injecting a channel credential into its execution
+step. The control credential used for durable GitHub records remains separate
+from the publication credential; the live controller observes its actual user
+or bot account rather than substituting the event actor or an App identifier.
+This source change configures no credential values or account permissions.
+
+Reserved-probe execution, marketplace/Open VSX continuation, actual workflow
+wiring and native reserved-event proof remain with the
+[#1646 controller](https://github.com/EffortlessMetrics/ripr/issues/1646).
+The npm continuation is not an implemented v1 transaction. This command does not
+silently promote those routes into the three supported publication cases.
