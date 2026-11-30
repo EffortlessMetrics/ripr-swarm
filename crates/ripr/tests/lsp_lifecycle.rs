@@ -4056,6 +4056,50 @@ fn a_dirty_selected_test_file_names_its_commit_before_the_editor_start() -> Resu
     shutdown_exit_and_wait(&mut session)
 }
 
+/// An existing snapshot can outlive its readable Git premise.
+#[test]
+fn editor_start_requires_a_readable_premise() -> Result<(), String> {
+    let (_base, root) = boundary_change_fixture("repair-start-unreadable", true)?;
+    let (mut session, uri, diagnostic) = refreshed_seam_session(&root, "HEAD~1")?;
+    expect_runnable_editor_start(&mut session, &uri, &diagnostic, "clean")?;
+    let head = root.join(".git/HEAD");
+    let saved = fs::read(&head).map_err(|err| err.to_string())?;
+    fs::write(&head, "ref: refs/heads/unborn\n").map_err(|err| err.to_string())?;
+
+    let actions = session.request(
+        "textDocument/codeAction",
+        serde_json::json!({
+            "textDocument": {"uri": uri}, "range": diagnostic["range"],
+            "context": {"diagnostics": [diagnostic]},
+        }),
+    )?;
+    let actions = expect_result(&actions, "textDocument/codeAction")?
+        .as_array()
+        .ok_or("expected code actions")?;
+    let hover = seam_hover_text(&mut session, &uri, &diagnostic)?;
+    if actions
+        .iter()
+        .any(|action| action["title"] == "Start repair: copy repair command")
+        || !hover.contains("could not validate the prerequisites for the repair start")
+        || hover.contains("ripr agent repair ")
+    {
+        return Err(format!(
+            "unreadable premise: actions {actions:?}, hover {hover}"
+        ));
+    }
+    fs::write(head, saved).map_err(|err| err.to_string())?;
+    expect_runnable_editor_start(&mut session, &uri, &diagnostic, "restored")?;
+    touch_test_file(&root, "tests/discount.rs")?;
+    expect_commit_before_editor_start(
+        &mut session,
+        &uri,
+        &diagnostic,
+        "tests/discount.rs",
+        "dirty",
+    )?;
+    shutdown_exit_and_wait(&mut session)
+}
+
 /// #16645 warm same-seam row (review on the issue): a clean observation is
 /// never served from the editor's one-second memo. The code action and the
 /// hover offer the runnable start twice on an unchanged clean tree (the

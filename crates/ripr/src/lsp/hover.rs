@@ -1484,6 +1484,9 @@ fn push_editor_commands(
                 "- repair: no start offered while a dirty file whose name holds a line break is uncommitted"
                     .to_string(),
             ),
+            super::actions::SeamStartStep::Unreadable => lines.push(
+                "- repair: could not validate the prerequisites for the repair start".to_string(),
+            ),
             super::actions::SeamStartStep::Runnable => {
                 lines.push(format!("- repair (start here): `{repair}`"));
             }
