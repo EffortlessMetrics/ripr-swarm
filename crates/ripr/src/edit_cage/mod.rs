@@ -5151,9 +5151,8 @@ mod tests {
             HeadMovement::RequireBaselineHead,
         )?;
         let digest = format!("{:x}", Sha256::digest(b"prior"));
-        let executable = is_executable(
-            &fs::metadata(fixture.root.join(path)).map_err(|error| error.to_string())?,
-        );
+        let metadata = fs::metadata(fixture.root.join(path)).map_err(|error| error.to_string())?;
+        let executable = is_executable(&metadata);
         let mut wrong = delta.clone();
         omit_owned_workflow_backups(
             &mut wrong,
@@ -5769,9 +5768,8 @@ mod tests {
                 fs::read(&path).map_err(|err| format!("read ignored fixture before: {err}"))?,
             );
             let write = fs::OpenOptions::new().write(true).open(&path);
-            let error = write.err().ok_or_else(|| {
-                "unknown ignored file remained writable during attempt".to_string()
-            })?;
+            let writable = "unknown ignored file remained writable during attempt";
+            let error = write.err().ok_or_else(|| writable.to_string())?;
             if error.kind() != std::io::ErrorKind::PermissionDenied
                 && error.raw_os_error() != Some(32)
             {
@@ -5934,12 +5932,8 @@ mod tests {
         Ok(())
     }
 
-    fn write_fixture_file(
-        fixture: &GitFixture,
-        relative: &str,
-        contents: &str,
-    ) -> Result<(), String> {
-        let path = fixture.root.join(relative);
+    fn write_fixture_file(fixture: &GitFixture, rel: &str, contents: &str) -> Result<(), String> {
+        let path = fixture.root.join(rel);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("create fixture parent {}: {err}", parent.display()))?;
@@ -8135,10 +8129,9 @@ mod tests {
 
     #[test]
     fn deserialized_path_rules_reuse_the_repository_path_validator() -> Result<(), String> {
-        let normalized = serde_json::from_str::<CagePathRule>(
-            r#"{"path":"./tests/pricing.rs","scope":"exact"}"#,
-        )
-        .map_err(|error| error.to_string())?;
+        let rule = r#"{"path":"./tests/pricing.rs","scope":"exact"}"#;
+        let normalized =
+            serde_json::from_str::<CagePathRule>(rule).map_err(|error| error.to_string())?;
         assert_eq!(normalized.path, "tests/pricing.rs");
         assert_eq!(normalized.scope, CagePathScope::Exact);
         // A backslash is a separator on Windows and a file-name byte on Unix
