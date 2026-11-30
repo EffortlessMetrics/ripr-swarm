@@ -807,8 +807,8 @@ fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
         ),
     ] {
         let test = test_with(&[(&format!("price({argument})"), expected)]).replace(
-            "test(\"",
-            "const opts = { kind: 7 };\nconst key = 'kind';\ntest(\"",
+            "  expect(",
+            "  const opts = { kind: 7 };\n  const key = 'kind';\n  expect(",
         );
         let finding = finding_at(
             &format!("member-{label}"),
