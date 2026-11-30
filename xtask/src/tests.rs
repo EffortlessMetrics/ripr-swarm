@@ -10003,7 +10003,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         );
     }
     let cancellation_disabled = workflow.replace(
-        ROUTED_RUST_READY_CANCEL_SNIPPET,
+        super::ROUTED_RUST_READY_CANCEL_SNIPPET,
         "  cancel-in-progress: false",
     );
     assert_ne!(
