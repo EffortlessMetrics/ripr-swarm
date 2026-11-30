@@ -1404,7 +1404,9 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         return None;
     }
 
-    if has_named_typescript_limitation(finding) {
+    if evidence_value(finding, "typescript_repair_owner_identity: ") == Some("unresolved")
+        || has_named_typescript_limitation(finding)
+    {
         return None;
     }
 

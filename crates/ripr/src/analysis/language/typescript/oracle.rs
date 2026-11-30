@@ -4246,6 +4246,9 @@ pub(crate) fn oracle_metadata_evidence_lines(
 /// Returns an empty `Vec` when no candidate observes an owner call or no
 /// family-matching assertions with metadata exist.
 pub(crate) fn collect_oracle_metadata_evidence_lines(
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
     probe_family: &ProbeFamily,
     candidates: &[TypeScriptRelatedCandidate<'_>],
 ) -> Vec<String> {
@@ -4269,10 +4272,67 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
 
     match strongest_assertion_with_file {
         Some((assertion, test)) => {
-            oracle_metadata_evidence_lines(assertion, &test.file, test.evidence_line(assertion))
+            let mut lines = oracle_metadata_evidence_lines(
+                assertion,
+                &test.file,
+                test.evidence_line(assertion),
+            );
+            if assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|observed| {
+                    repair_owner_identity_is_ambiguous(
+                        observed,
+                        test,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    )
+                })
+            {
+                lines.push("typescript_repair_owner_identity: unresolved".to_string());
+            }
+            lines
         }
         None => Vec::new(),
     }
+}
+
+/// Projection uses the exported name. An alias-only import gives that spelling
+/// no authority in the test, even if the selected assertion calls it directly.
+fn repair_owner_identity_is_ambiguous(
+    observed: &str,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let binds_owner = |import: &TypeScriptImport| {
+        !import.namespace
+            && import.imported.as_deref() == Some(owner.name.as_str())
+            && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    };
+    let mut aliases = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.local != owner.name && binds_owner(import))
+        .peekable();
+    if aliases.peek().is_none() {
+        return false;
+    }
+    let code = ts_mask_literals_and_comments(observed);
+    let mentions: usize = aliases
+        .map(|import| identifier_occurrences(&code, &import.local))
+        .sum();
+    mentions > 1
+        || (identifier_occurrences(&code, &owner.name) > 0
+            && (mentions > 0
+                || !test
+                    .imports_in_file
+                    .iter()
+                    .any(|import| import.local == owner.name && binds_owner(import))
+                || enclosing_scope_shadows(test, &owner.name)
+                || local_identifier_declared_in_test_body(&test.body_text, &owner.name)))
 }
 
 /// Pick the highest-rank assertion from a test body. Used to summarise a
