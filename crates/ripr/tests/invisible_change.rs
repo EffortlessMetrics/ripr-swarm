@@ -1145,3 +1145,23 @@ fn a_whole_function_arm_edit_credits_only_calls_taking_that_arm() -> Result<(), 
     }
     Ok(())
 }
+
+/// The guard and the returned arm spell the same value. Only the guard
+/// changed, so the call inside it cannot borrow the unchanged arm's sink.
+#[test]
+fn a_guard_operand_cannot_claim_an_identically_spelled_return_arm() -> Result<(), String> {
+    let after =
+        "pub fn f(n: u32) -> Option<u32> { if Some(n) == Some(3) { Some(3) } else { None } }";
+    let before = after.replace("== Some(3)", "== Some(1)");
+    let test = "use invisible::f;\n#[test]\nfn pins() {\n    assert_eq!(f(3), Some(3));\n}\n";
+    let found = findings_at(after, 1, &before, test)?;
+    let call = return_value(&found)?;
+    assert_eq!(call.probe.expression, "Some(3)");
+    let sinks: Vec<_> = call
+        .flow_sinks
+        .iter()
+        .map(|sink| sink.text.as_str())
+        .collect();
+    assert_eq!(sinks, [after.trim_start_matches("pub ")]);
+    Ok(())
+}
