@@ -17,7 +17,7 @@
 //!   read as "the receipt is valid/fresh" (fail-closed honesty rule). A
 //!   named `--ledger` that cannot be read or parsed is an error (#4727).
 //! - All error paths are fail-closed: on any validation failure nothing is
-//!   written and a non-zero exit is triggered via `Err(String)`.
+//!   written and the CLI exits non-zero.
 
 use crate::agent::loop_commands::shell_arg;
 use crate::output::gap_decision_ledger::parse_gap_records_json;
@@ -178,6 +178,23 @@ pub(crate) fn write_receipt(opts: &ReceiptWriteOptions) -> Result<String, String
     json::render_pretty_with_newline(&value, "receipt")
 }
 
+/// Diagnostic for a refused canonical receipt check. A known foreign family
+/// can supply its own review route without becoming a valid gap receipt.
+#[derive(Debug)]
+pub(crate) struct ReceiptCheckError {
+    pub(crate) message: String,
+    pub(crate) next_command: Option<&'static str>,
+}
+
+impl From<String> for ReceiptCheckError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            next_command: None,
+        }
+    }
+}
+
 /// Validate the structural integrity of a receipt JSON file, optionally
 /// cross-referencing it against a gap-decision-ledger (RIPR-SPEC-0110).
 ///
@@ -194,7 +211,7 @@ pub(crate) fn write_receipt(opts: &ReceiptWriteOptions) -> Result<String, String
 /// absence of a ledger is not evidence of validity.
 pub(crate) fn check_receipt(
     opts: &ReceiptCheckOptions,
-) -> Result<(String, ReceiptCrossRefResult), String> {
+) -> Result<(String, ReceiptCrossRefResult), ReceiptCheckError> {
     let path = resolve_check_path(opts)?;
     // The path as ripr opens it. `display_path` is a stable identity encoding
     // that escapes `%` again, and a default receipt file name already contains
@@ -225,7 +242,18 @@ pub(crate) fn check_receipt(
         )
     })?;
 
-    validate_receipt_structure(&value, &path)?;
+    if let Err(message) = validate_receipt_structure(&value, &path) {
+        if crate::output::agent_receipt::is_agent_workflow_receipt(&value) {
+            let next = "ripr agent review-summary";
+            return Err(ReceiptCheckError {
+                message: format!(
+                    "receipt at {displayed} is an agent workflow receipt; run `{next}` in the workflow root to review target/ripr/reports/agent-receipt.json"
+                ),
+                next_command: Some(next),
+            });
+        }
+        return Err(message.into());
+    }
 
     // Extract the canonical_gap_id from the validated receipt.
     let canonical_gap_id = value["canonical_gap_id"].as_str().unwrap_or("").to_string();
@@ -238,7 +266,7 @@ pub(crate) fn check_receipt(
         return Err(format!(
             "receipt at {} is for canonical_gap_id `{canonical_gap_id}`, not the requested --gap `{gap}`",
             path.display()
-        ));
+        ).into());
     }
 
     // Cross-reference against the ledger when provided.
@@ -781,6 +809,12 @@ fn is_leap(year: u64) -> bool {
 mod tests {
     use super::*;
 
+    fn check_receipt_text(
+        opts: &ReceiptCheckOptions,
+    ) -> Result<(String, ReceiptCrossRefResult), String> {
+        super::check_receipt(opts).map_err(|error| error.message)
+    }
+
     fn write_opts(gap: &str, status: &str) -> ReceiptWriteOptions {
         ReceiptWriteOptions {
             canonical_gap_id: gap.to_string(),
@@ -990,7 +1024,7 @@ mod tests {
             ledger: None,
             json: false,
         };
-        let (result, cross_ref) = check_receipt(&check_opts)?;
+        let (result, cross_ref) = check_receipt_text(&check_opts)?;
         assert!(
             result.contains("structurally valid"),
             "should report valid, got: {result}"
@@ -1018,7 +1052,7 @@ mod tests {
             ledger: None,
             json: false,
         };
-        match check_receipt(&opts) {
+        match check_receipt_text(&opts) {
             Ok(_) => Err("check_receipt should have failed for missing file".to_string()),
             Err(err) => {
                 if !(err.contains("not found") || err.contains("unreadable")) {
@@ -1070,7 +1104,7 @@ mod tests {
             ledger: Some(dir.join("missing-ledger.json")),
             json: false,
         };
-        match check_receipt(&opts) {
+        match check_receipt_text(&opts) {
             Ok(_) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 Err("check_receipt should have failed for a missing --ledger".to_string())
@@ -1112,7 +1146,7 @@ mod tests {
             ledger: None,
             json: false,
         };
-        match check_receipt(&check_opts) {
+        match check_receipt_text(&check_opts) {
             Ok(_) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 Err("check_receipt should have failed for malformed JSON".to_string())
@@ -1153,7 +1187,7 @@ mod tests {
             ledger: None,
             json: false,
         };
-        match check_receipt(&check_opts) {
+        match check_receipt_text(&check_opts) {
             Ok(_) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 Err("check_receipt should have failed for missing field".to_string())
@@ -1192,7 +1226,7 @@ mod tests {
             let path = dir.join(format!("{name}.json"));
             std::fs::write(&path, value.to_string())
                 .map_err(|e| format!("write receipt failed: {e}"))?;
-            Ok::<_, String>(check_receipt(&ReceiptCheckOptions {
+            Ok::<_, String>(check_receipt_text(&ReceiptCheckOptions {
                 gap: None,
                 path: Some(path),
                 ledger: None,
@@ -1314,7 +1348,7 @@ mod tests {
         // repairs an explicit `--path` receipt instead of writing elsewhere.
         let out_arg = format!("--out {}", shell_arg(&path.display().to_string()));
 
-        let result = check_receipt(&ReceiptCheckOptions {
+        let result = check_receipt_text(&ReceiptCheckOptions {
             gap: None,
             path: Some(path),
             ledger: None,
@@ -1363,7 +1397,7 @@ mod tests {
         });
         std::fs::write(&path, json.to_string()).map_err(|e| format!("write json failed: {e}"))?;
 
-        let result = check_receipt(&ReceiptCheckOptions {
+        let result = check_receipt_text(&ReceiptCheckOptions {
             gap: None,
             path: Some(path),
             ledger: None,
@@ -1403,7 +1437,7 @@ mod tests {
             ledger: None,
             json: false,
         };
-        match check_receipt(&check_opts) {
+        match check_receipt_text(&check_opts) {
             Ok(_) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 Err("check_receipt should have failed for invalid status".to_string())
@@ -1429,7 +1463,7 @@ mod tests {
             ledger: None,
             json: false,
         };
-        match check_receipt(&opts) {
+        match check_receipt_text(&opts) {
             Ok(_) => Err("check_receipt should have failed with no path and no gap".to_string()),
             Err(err) => {
                 if err.contains("--path") || err.contains("--gap") {
@@ -1505,7 +1539,7 @@ mod tests {
             ledger: Some(ledger_path),
             json: false,
         };
-        let (msg, cross_ref) = check_receipt(&opts)?;
+        let (msg, cross_ref) = check_receipt_text(&opts)?;
         assert_eq!(
             cross_ref,
             ReceiptCrossRefResult::OrphanReceipt,
@@ -1536,7 +1570,7 @@ mod tests {
             ledger: None, // ← no ledger
             json: false,
         };
-        let (msg, cross_ref) = check_receipt(&opts)?;
+        let (msg, cross_ref) = check_receipt_text(&opts)?;
 
         // Must be not_available, NEVER receipt_ok.
         assert_eq!(
@@ -1577,7 +1611,7 @@ mod tests {
         let garbage = dir.join("garbage.json");
         std::fs::write(&garbage, "not json").map_err(|e| format!("write garbage: {e}"))?;
         let check = |ledger: PathBuf| {
-            check_receipt(&ReceiptCheckOptions {
+            check_receipt_text(&ReceiptCheckOptions {
                 gap: None,
                 path: Some(receipt_path.clone()),
                 ledger: Some(ledger),
@@ -1612,7 +1646,7 @@ mod tests {
         std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
         let receipt_path = make_receipt_file(&dir, "gap:one:aabbccdd")?;
         let check = |gap: &str| {
-            check_receipt(&ReceiptCheckOptions {
+            check_receipt_text(&ReceiptCheckOptions {
                 gap: Some(gap.to_string()),
                 path: Some(receipt_path.clone()),
                 ledger: None,
@@ -1651,7 +1685,7 @@ mod tests {
             ledger: Some(ledger_path),
             json: false,
         };
-        let (msg, cross_ref) = check_receipt(&opts)?;
+        let (msg, cross_ref) = check_receipt_text(&opts)?;
         assert_eq!(
             cross_ref,
             ReceiptCrossRefResult::ReceiptOk,
@@ -1988,7 +2022,7 @@ mod tests {
     #[test]
     fn receipt_check_not_found_prints_the_path_it_looked_at() -> Result<(), String> {
         let gap = "gap:rust:src/absent_15899.rs:f:predicate:a==b";
-        let Err(err) = check_receipt(&gap_check_opts(gap)) else {
+        let Err(err) = check_receipt_text(&gap_check_opts(gap)) else {
             return Err("a missing receipt must not check".to_string());
         };
         let looked_at =

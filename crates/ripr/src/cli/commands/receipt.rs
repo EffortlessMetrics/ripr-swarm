@@ -100,11 +100,15 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     // The missing-selector refusal is a required-flag error, not an unusable
     // input, and stays with the required-flag owner.
     let names_a_receipt = opts.path.is_some() || opts.gap.is_some();
-    let (msg, cross_ref) = check_receipt(&opts).map_err(|message| {
+    let (msg, cross_ref) = check_receipt(&opts).map_err(|error| {
         if names_a_receipt {
-            crate::cli::usage_refusal::input_unusable(None, &message)
+            crate::cli::usage_refusal::input_unusable_with_next(
+                None,
+                &error.message,
+                error.next_command,
+            )
         } else {
-            message
+            error.message
         }
     })?;
     if opts.json {

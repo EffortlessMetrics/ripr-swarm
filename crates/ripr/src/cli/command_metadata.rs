@@ -2211,7 +2211,7 @@ const METADATA: &[CommandMetadata] = &[
         },
         state_target: None,
         accepts_json_flag: JsonFlag::Json,
-        writes_json_artifacts: false,
+        writes_json_artifacts: true,
         example: "ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json --out target/ripr/reports/agent-receipt.json",
         next_routes: &["agent review-summary"],
         stop_states: &[],

@@ -14002,10 +14002,41 @@ fn agent_receipt_writes_one_seam_handoff_json() -> Result<(), Box<dyn std::error
     assert!(text.contains(r#""test_changed": "pricing_boundary""#));
     assert!(text.contains(r#""cargo test pricing_boundary""#));
 
-    let check = run_ripr(&["receipt", "check", "--path", &receipt.display().to_string()]);
+    let path = receipt.display().to_string();
+    let check = run_ripr(&["receipt", "check", "--path", &path]);
     assert_eq!(check.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&check.stderr);
-    assert!(stderr.contains("missing required field `kind`"), "{stderr}");
+    assert!(check.stdout.is_empty());
+    let stderr = String::from_utf8(check.stderr)?;
+    assert!(stderr.contains("ripr agent review-summary"), "{stderr}");
+    assert!(!stderr.contains("rewrite"), "{stderr}");
+
+    let workflow: serde_json::Value = serde_json::from_str(&text)?;
+    let mut foreign = workflow.clone();
+    foreign["kind"] = "other".into();
+    let mut partial = workflow.clone();
+    partial["provenance"]["verify_artifact"] = serde_json::Value::Null;
+    let lookalike =
+        serde_json::json!({"schema_version":"0.5","tool":"ripr","seam":{},"provenance":{}});
+    for (case, document, command) in [
+        ("workflow", workflow, "ripr agent review-summary"),
+        ("lookalike", lookalike, "ripr receipt check --help"),
+        ("foreign kind", foreign, "ripr receipt check --help"),
+        ("missing provenance", partial, "ripr receipt check --help"),
+    ] {
+        std::fs::write(&receipt, serde_json::to_vec(&document)?)?;
+        let output = run_ripr(&["receipt", "check", "--path", &path, "--json"]);
+        assert_eq!(output.status.code(), Some(2), "{case}");
+        let refusal: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(refusal["error"]["code"], "input_unusable", "{case}");
+        assert_eq!(refusal["error"]["next"]["command"], command, "{case}");
+        assert_eq!(
+            refusal["error"]["message"]
+                .as_str()
+                .map(|m| format!("ripr: {m}")),
+            Some(String::from_utf8(output.stderr)?.trim_end().to_string()),
+            "{case}"
+        );
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

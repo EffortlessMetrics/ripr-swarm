@@ -79,14 +79,14 @@ This spec writes that contract.
 The canonical receipt command is:
 
 ```
-ripr receipt write --gap <canonical_gap_id> --packet <packet_id> \
+ripr receipt write --gap <canonical_gap_id> [--packet <packet_id>] \
   --verify-command "<cmd>" --status <verify_status> [--out <path>]
 ```
 
 | Argument | Required | Description |
 | --- | --- | --- |
 | `--gap <canonical_gap_id>` | required | Identifies the gap this receipt closes. Must be a `canonical_gap_id` as defined below. |
-| `--packet <packet_id>` | required | Identifies the repair packet the agent acted on. |
+| `--packet <packet_id>` | optional | Identifies the repair packet the agent acted on. |
 | `--verify-command "<cmd>"` | required | The exact shell command that was run to verify the repair (e.g. `cargo test -p ripr`). Quoted. |
 | `--status <verify_status>` | required | The outcome of the verify command. See valid values below. |
 | `--out <path>` | optional | Write the receipt JSON to this path. When omitted, writes to `target/ripr/receipts/<canonical_gap_id>.json` with filename-unsafe characters percent-encoded (see default path portability below). |
@@ -245,7 +245,7 @@ given `--out`. The repair loop saves its workflow receipt at
 [receipt map](../AGENT_DISPATCH_WORKFLOW.md#where-receipts-live).
 
 For a canonical gap receipt, use `ripr receipt write` and validate the
-result with `ripr receipt check`. The checker rejects workflow receipts.
+result with `ripr receipt check`. The checker rejects recognized workflow receipts with exit 2 and directs the caller to `ripr agent review-summary` in the workflow root.
 
 ### `ripr outcome` is not a receipt command
 
@@ -318,7 +318,7 @@ this alignment across all emitters and updates golden fixtures.
 `ripr receipt write`:
 
 - `--gap <canonical_gap_id>` (required)
-- `--packet <packet_id>` (required; null recorded if genuinely unavailable)
+- `--packet <packet_id>` (optional; omission records a null packet ID)
 - `--verify-command "<cmd>"` (required)
 - `--status <verify_status>` (required)
 - `--out <path>` (optional)
@@ -342,6 +342,7 @@ Receipt JSON written to `--out` or `target/ripr/receipts/<canonical_gap_id>.json
   "packet_id_available": true,
   "verify_command": "cargo test -p ripr",
   "verify_status": "passed",
+  "current_head": "0123456789abcdef0123456789abcdef01234567",
   "written_at": "2026-06-11T00:00:00Z",
   "limits_note": "Static evidence only. Receipt records what was run; does not certify semantic correctness."
 }
