@@ -160,10 +160,19 @@ fn workflow_start_resume_requires_the_exact_event_tag_and_run() -> Result<(), St
             .ok_or("current run's valid start was not retained")?;
         assert_eq!(current.comment.id, 9001);
         assert_eq!(current.record.run_id, 202);
-        assert!(owned_start(&index, &policy, &packet, &sha('b'), tag.as_deref(), 203).is_err());
-        assert!(owned_start(&index, &policy, &packet, &sha('c'), tag.as_deref(), 202).is_err());
+        assert!(
+            owned_start(&index, &policy, &packet, &sha('b'), tag.as_deref(), 203)
+                .is_err_and(|error| error == "execution start belongs to another event, tag or run")
+        );
+        assert!(
+            owned_start(&index, &policy, &packet, &sha('c'), tag.as_deref(), 202)
+                .is_err_and(|error| error == "execution start belongs to another event, tag or run")
+        );
         let changed_tag = oid('c');
-        assert!(owned_start(&index, &policy, &packet, &sha('b'), Some(&changed_tag), 202).is_err());
+        assert!(
+            owned_start(&index, &policy, &packet, &sha('b'), Some(&changed_tag), 202)
+                .is_err_and(|error| error == "execution start belongs to another event, tag or run")
+        );
         let missing = owned_start(&[], &policy, &packet, &sha('b'), tag.as_deref(), 202)?;
         // Revalidation compares the retained full observation; a deleted start
         // cannot silently become a fresh execution in the same capability.
@@ -182,7 +191,9 @@ fn workflow_start_refuses_ambiguous_or_invalid_owned_records() -> Result<(), Str
     };
     let mut duplicate = comment.clone();
     duplicate.id += 1;
-    assert!(check(&[comment.clone(), duplicate]).is_err());
+    assert!(check(&[comment.clone(), duplicate]).is_err_and(|error| {
+        error == "execution start is ambiguous in the complete comment index"
+    }));
     for change in ["edited", "malformed", "wrong_issue", "wrong_named_issuer"] {
         let mut changed = comment.clone();
         match change {

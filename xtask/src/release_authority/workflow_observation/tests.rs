@@ -100,7 +100,9 @@ fn release_workflow_observation_binds_the_exact_live_attempt() -> Result<(), Str
         .as_object_mut()
         .ok_or("attempt is not an object")?
         .remove("conclusion");
-    assert!(facts.check_attempt(&missing).is_err());
+    assert!(facts.check_attempt(&missing).is_err_and(|error| {
+        error == "live Actions attempt disagrees with the running workflow"
+    }));
     let mut rerun = attempt();
     rerun["run_attempt"] = json!(2);
     rerun["triggering_actor"]["id"] = json!(404);
@@ -129,9 +131,15 @@ fn release_workflow_observation_uses_delivered_continuation_bytes() -> Result<()
             observe(&env, &payload)?.request.as_deref(),
             Some(envelope.as_bytes())
         );
-        assert!(observe(&env, &json!({})).is_err());
-        assert!(observe(&env, &json!({"inputs": {"release_authorization": true}})).is_err());
-        assert!(observe(&env, &json!({"request": envelope})).is_err());
+        for invalid in [
+            json!({}),
+            json!({"inputs": {"release_authorization": true}}),
+            json!({"request": envelope}),
+        ] {
+            assert!(observe(&env, &invalid).is_err_and(|error| {
+                error == "event did not carry an exact release_authorization string"
+            }));
+        }
     }
     Ok(())
 }
@@ -170,7 +178,11 @@ fn release_workflow_observation_refuses_unavailable_or_foreign_runtime() -> Resu
     }
     let mut env = environment();
     env.insert("GITHUB_WORKFLOW_SHA".to_string(), "b".repeat(40));
-    assert!(observe(&env, &payload)?.check_attempt(&attempt()).is_err());
-    assert!(observe(&environment(), &Json::Null).is_err());
+    assert!(observe(&env, &payload)?.check_attempt(&attempt()).is_err_and(|error| {
+        error == "the controller is not running the source workflow commit"
+    }));
+    assert!(observe(&environment(), &Json::Null).is_err_and(|error| {
+        error == "runner event payload is not an object"
+    }));
     Ok(())
 }
