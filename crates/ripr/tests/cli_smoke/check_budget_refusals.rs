@@ -106,3 +106,83 @@ fn check_budget_flag_and_environment_reach_analysis_timeout() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// #16696: a healthier lower-priority ref is not evidence that the unanswered
+/// preferred comparison base was absent. All uninjected probes use real Git.
+#[test]
+fn check_json_partial_default_base_timeout_refuses_each_priority_boundary()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = FixtureRoot(init_check_refusal_repo("partial-default-base-timeout", 2)?);
+    run_git(
+        &root.0,
+        &["update-ref", "refs/remotes/origin/integration", "HEAD"],
+    )?;
+    run_git(
+        &root.0,
+        &["update-ref", "refs/remotes/origin/main", "HEAD~1"],
+    )?;
+    run_git(
+        &root.0,
+        &["update-ref", "refs/remotes/origin/master", "HEAD"],
+    )?;
+    run_git(
+        &root.0,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/integration",
+        ],
+    )?;
+
+    // Exec the stalled process instead of orphaning a sleeping shell child.
+    let shim_dir = tempfile::tempdir()?;
+    let shim = shim_dir.path().join("git");
+    std::fs::write(
+        &shim,
+        r#"#!/bin/sh
+case " $* " in
+    *" $RIPR_TEST_STALLED_PROBE ") exec sleep 15 ;;
+esac
+PATH="$RIPR_TEST_ORIGINAL_PATH" exec git "$@"
+"#,
+    )?;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+    let original_path = std::env::var_os("PATH").ok_or("missing PATH")?;
+    let search_path = std::env::join_paths(
+        std::iter::once(shim_dir.path().to_path_buf()).chain(std::env::split_paths(&original_path)),
+    )?;
+    for (probe, has_symref) in [
+        ("symbolic-ref --quiet refs/remotes/origin/HEAD", true),
+        ("rev-parse --verify --quiet origin/integration", true),
+        ("rev-parse --verify --quiet origin/main", false),
+    ] {
+        if !has_symref {
+            run_git(
+                &root.0,
+                &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+            )?;
+        }
+        let mut cmd = probe_command(env!("CARGO_BIN_EXE_ripr"));
+        cmd.current_dir(&root.0)
+            .args(["check", "--root"])
+            .arg(&root.0)
+            .args(["--worktree", "--json", "--git-timeout", "1"])
+            .env("PATH", &search_path)
+            .env("RIPR_TEST_ORIGINAL_PATH", &original_path)
+            .env("RIPR_TEST_STALLED_PROBE", probe)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = run_owned_stdin_probe(cmd, &[], std::time::Duration::from_secs(60))?;
+        let refusal =
+            assert_check_json_refusal(&output, "git_invocation_timeout", "analysis/git-timeout")?;
+        assert!(
+            refusal["run_limitations"][0]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains(probe)),
+            "expected original higher-priority probe {probe}: {refusal}"
+        );
+    }
+    Ok(())
+}
