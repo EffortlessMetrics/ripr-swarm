@@ -68,7 +68,7 @@ fn completed_response(output: &TimedBytesOutput) -> Result<Response, String> {
     // statuses for the existing observer's 404/visibility classification.
     // A successful prefix followed by a process/stream failure is not a
     // completed response, even when that prefix is valid JSON or exact bytes.
-    if !status.success() && !(status.code() == Some(1) && (400..=599).contains(&response.status)) {
+    if !(status.success() || status.code() == Some(1) && (400..=599).contains(&response.status)) {
         return Err("GitHub process failed; response completion is not established".into());
     }
     Ok(response)
