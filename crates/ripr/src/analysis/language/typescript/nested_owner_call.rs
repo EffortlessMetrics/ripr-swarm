@@ -95,7 +95,18 @@ fn parsed_nested_owner_callee(
         fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
             walk::walk_new_expression(self, new);
             let mut callee = new.callee.get_inner_expression();
+            let mut inherited = false;
             while let Expression::ClassExpression(class) = callee {
+                let explicit_derived = class.super_class.is_some()
+                    && class.body.body.iter().any(|element| {
+                        element.method_definition_kind()
+                            == Some(oxc_ast::ast::MethodDefinitionKind::Constructor)
+                    });
+                // An inherited derived constructor can return before super() initializes its fields.
+                // An ordinary base class initializes its fields before its constructor body.
+                if inherited && explicit_derived {
+                    break;
+                }
                 // Class definition work was already visited. Only instance values run here.
                 for element in &class.body.body {
                     let value = match element {
@@ -107,17 +118,13 @@ fn parsed_nested_owner_callee(
                         self.visit_expression(value);
                     }
                 }
-                // A default derived constructor forwards to its base. An explicit constructor
-                // can return an object without constructing the base.
-                if class.body.body.iter().any(|element| {
-                    element.method_definition_kind()
-                        == Some(oxc_ast::ast::MethodDefinitionKind::Constructor)
-                }) {
+                if explicit_derived {
                     break;
                 }
                 let Some(base) = &class.super_class else {
                     break;
                 };
+                inherited = true;
                 callee = base.get_inner_expression();
             }
         }
