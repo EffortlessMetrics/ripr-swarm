@@ -80,7 +80,7 @@ fn result_step(source: &str) -> Result<&str, String> {
     let (_, step) = job
         .split_once("      - name: Summarize routed result\n")
         .ok_or("missing actual Result step")?;
-    Ok(step)
+    Ok(step.split_once("\n      - ").map_or(step, |(body, _)| body))
 }
 
 fn result_shell(step: &str) -> Result<String, String> {

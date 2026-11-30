@@ -1326,8 +1326,10 @@ jobs:
           DIGEST: ${{ needs.rust-github.outputs.group_digest }}
         run: |
           printf 'Hosted group checkout receipt: %s\n' "$DIGEST"
+      # Status functions belong in conditions. The terminal cancellation step
+      # refuses a request whose summary is skipped or interrupted by cancellation.
       - name: Summarize routed result
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           ADMISSION_RESULT: ${{ needs.admission.result }}
           PROOF_PHASE: ${{ needs.admission.outputs.proof_phase }}
@@ -1341,7 +1343,7 @@ jobs:
           DISPATCH_PR: ${{ inputs.pr_number }}
           DISPATCH_HEAD: ${{ inputs.expected_head }}
           EVENT_SHA: ${{ github.sha }}
-          RUN_CANCELLED: ${{ cancelled() }}
+          RUN_CANCELLED: ${{ job.status == 'cancelled' }}
           ADMISSION_STATUS: ${{ needs.admission.outputs.status }}
           ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
           ADMISSION_DETAIL: ${{ needs.admission.outputs.detail }}
@@ -1474,3 +1476,8 @@ jobs:
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"
           done
           [ "$status" = "pass" ]
+      - name: Refuse cancelled routed request
+        if: cancelled()
+        run: |
+          echo "::error::cancelled invocation cannot qualify its request"
+          exit 1

@@ -1449,6 +1449,18 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
             "fail the Result when the selected extension e2e did not succeed (#12122)",
             "[ \"$VSCODE_CHECK_RESULT\" != success ]",
         ),
+        (
+            "withhold the summary during cancellation",
+            "      - name: Summarize routed result\n        if: ${{ !cancelled() }}\n",
+        ),
+        (
+            "read cancellation state from the supported job context",
+            "          RUN_CANCELLED: ${{ job.status == 'cancelled' }}\n",
+        ),
+        (
+            "refuse cancellation after the summary",
+            "          [ \"$status\" = \"pass\" ]\n      - name: Refuse cancelled routed request\n        if: cancelled()\n        run: |\n          echo \"::error::cancelled invocation cannot qualify its request\"\n          exit 1\n",
+        ),
     ] {
         if !workflow.contains(snippet) {
             violations.push(format!(

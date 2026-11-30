@@ -415,10 +415,16 @@ class ExplicitWiringControls(NativeFixture):
         self.assertIn("NATIVE_WORKFLOW_REF: ${{ github.workflow_ref }}", self.source)
         self.assertIn("EXPECTED_HEAD_REF: ${{ needs.admission.outputs.head_ref }}", self.source)
         self.assertIn("DOCS_ONLY: ${{ steps.entry.outputs.tip_docs_only || needs.detect-docs-only.outputs.docs_only }}", self.source)
-        self.assertIn("RUN_CANCELLED: ${{ cancelled() }}", self.source)
+        self.assertIn("RUN_CANCELLED: ${{ job.status == 'cancelled' }}", self.source)
         self.assertNotIn("checks: write", self.source)
         self.assertNotIn("actions: write", self.source)
         self.assertNotIn("statuses: write", self.source)
+
+    def test_cancelled_request_has_a_terminal_native_failure(self) -> None:
+        guard = controls.step_block(self.source, "Refuse cancelled routed request")
+        self.assertEqual(controls.execute(guard, {})[0], 1)
+        self.assertEqual(guard.count("exit 1"), 1)
+        self.assertEqual(controls.execute(guard.replace("exit 1", "true"), {})[0], 0)
 
     def test_dispatch_generation_comes_only_from_the_verified_base_action(self) -> None:
         action = (controls.ROOT / ".github/actions/pr-candidate-admission/action.yml").read_text()
