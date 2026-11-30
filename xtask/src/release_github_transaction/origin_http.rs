@@ -31,13 +31,13 @@ fn read_with_program(program: &Path, path: &str, accept: &str) -> Result<Respons
             &["GH_DEBUG", "GH_HOST", "GH_FORCE_TTY"],
         ),
         ByteCaptureBudget {
-            timeout: Duration::from_secs(120),
+            timeout: Duration::from_mins(2),
             stdout_bytes: limit + HEADER_ALLOWANCE,
             stderr_bytes: 64 * 1024,
         },
         "retained origin GET",
     )
-    .map_err(|_| "retained origin GET produced no complete bounded response".to_string())?;
+    .map_err(|_error| "retained origin GET produced no complete bounded response".to_string())?;
     if output.timed_out {
         return Err("retained origin GET timed out".into());
     }

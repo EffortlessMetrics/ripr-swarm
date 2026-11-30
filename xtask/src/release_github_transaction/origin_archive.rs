@@ -77,7 +77,7 @@ pub(super) fn read_with_limits(
             return Err("retained artifact has a non-regular or unsupported member".into());
         }
         let size = usize::try_from(file.size())
-            .map_err(|_| "retained artifact member size does not fit")?;
+            .map_err(|_error| "retained artifact member size does not fit")?;
         total = total
             .checked_add(size)
             .filter(|total| *total <= total_limit)
@@ -86,11 +86,11 @@ pub(super) fn read_with_limits(
             return Err("retained artifact exceeds the member byte bound".into());
         }
         let header = usize::try_from(file.header_start())
-            .map_err(|_| "retained artifact header offset does not fit")?;
+            .map_err(|_error| "retained artifact header offset does not fit")?;
         let start = usize::try_from(file.data_start().ok_or("artifact has no data offset")?)
-            .map_err(|_| "retained artifact data offset does not fit")?;
+            .map_err(|_error| "retained artifact data offset does not fit")?;
         let central_header = usize::try_from(file.central_header_start())
-            .map_err(|_| "retained artifact central header offset does not fit")?;
+            .map_err(|_error| "retained artifact central header offset does not fit")?;
         let local = bytes
             .get(header..start)
             .ok_or("retained artifact local header range is invalid")?;
@@ -100,7 +100,7 @@ pub(super) fn read_with_limits(
             .ok_or("retained artifact central header range is invalid")?;
         reject_zip64_entry(local, inventory)?;
         let compressed = usize::try_from(file.compressed_size())
-            .map_err(|_| "retained artifact compressed size does not fit")?;
+            .map_err(|_error| "retained artifact compressed size does not fit")?;
         let mut end = start
             .checked_add(compressed)
             .filter(|end| *end <= central && start > header)
@@ -209,9 +209,9 @@ fn footer(bytes: &[u8], limit: usize) -> Result<(usize, usize), String> {
         .ok_or("retained artifact has no ZIP footer")?;
     let count = usize::from(u16_at(bytes, at + 10)?);
     let length = usize::try_from(u32_at(bytes, at + 12)?)
-        .map_err(|_| "retained artifact inventory length does not fit")?;
+        .map_err(|_error| "retained artifact inventory length does not fit")?;
     let central = usize::try_from(u32_at(bytes, at + 16)?)
-        .map_err(|_| "retained artifact inventory offset does not fit")?;
+        .map_err(|_error| "retained artifact inventory offset does not fit")?;
     if u32_at(bytes, at)? != 0x0605_4b50
         || u16_at(bytes, at + 4)? != 0
         || u16_at(bytes, at + 6)? != 0
@@ -275,7 +275,7 @@ fn word<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], String> {
         .get(at..end)
         .ok_or_else(|| "retained artifact metadata is truncated".to_string())?
         .try_into()
-        .map_err(|_| "retained artifact metadata width differs".to_string())
+        .map_err(|_error| "retained artifact metadata width differs".to_string())
 }
 
 fn safe_name(name: &str) -> bool {

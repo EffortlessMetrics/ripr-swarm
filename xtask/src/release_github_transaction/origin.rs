@@ -374,7 +374,7 @@ fn json(api: &mut dyn GitHubRead, path: &str) -> Result<Value, String> {
     if bytes.len() > 16 * 1024 * 1024 {
         return Err("retained source JSON exceeds its byte bound".into());
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| "retained source JSON is not UTF-8")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_error| "retained source JSON is not UTF-8")?;
     crate::python_judged_panel::parse_json_without_duplicate_keys(text)
-        .map_err(|_| "retained source metadata is not one unambiguous JSON document".into())
+        .map_err(|_error| "retained source metadata is not one unambiguous JSON document".into())
 }
