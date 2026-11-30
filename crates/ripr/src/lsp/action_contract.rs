@@ -57,9 +57,10 @@ pub(super) enum ActionDisabledReason {
     RepairRouteNotReady,
     /// The seam repair start would be refused right now because tracked
     /// source files differ from HEAD (#13636): the shared before-phase
-    /// dirty-premise preflight
-    /// (`app::repair_attempt::seam_start_dirty_premise`) names them. The
-    /// emitted human text carries the commit step.
+    /// checks (`app::repair_attempt::seam_start_refused_files`) name them.
+    /// That is the dirty production premise and, since #16645, the files the
+    /// start's exact surface check refuses over, such as a dirty selected
+    /// test file. The emitted human text carries the commit step.
     UncommittedProductionChange,
     /// The committed snapshot came from an interactive refresh that deferred
     /// the full spot inventory (`seams_deferred`, #13636), so no seam-bound
