@@ -203,7 +203,9 @@ fn artifact_group<'a>(
             && *id == artifact_id
         {
             let current = (*repository_id, *run_id, head_sha, artifact_sha256);
-            if identity.replace(current).is_some_and(|prior| prior != current)
+            if identity
+                .replace(current)
+                .is_some_and(|prior| prior != current)
                 || group.insert(path.as_str(), member).is_some()
             {
                 return Err("one retained artifact has contradictory origin identities".into());
@@ -253,15 +255,12 @@ fn artifact(api: &mut dyn GitHubRead, source: &RetainedSource) -> Result<Vec<u8>
         head_sha,
         artifact_sha256,
         ..
-    } = source else {
+    } = source
+    else {
         return Err("retained source is not an Actions artifact".into());
     };
     repository(api, repo, *repository_id)?;
-    if *run_id == 0
-        || *artifact_id == 0
-        || !is_hex(head_sha, 40)
-        || !is_hex(artifact_sha256, 64)
-    {
+    if *run_id == 0 || *artifact_id == 0 || !is_hex(head_sha, 40) || !is_hex(artifact_sha256, 64) {
         return Err("retained artifact locator is malformed".into());
     }
     let run = json(api, &format!("repos/{repo}/actions/runs/{run_id}"))?;
@@ -305,9 +304,9 @@ fn git_blob(
     if !is_hex(commit, 40)
         || !is_hex(blob, 40)
         || parts.len() > 32
-        || parts.iter().any(|part| {
-            matches!(*part, "" | "." | "..") || part.contains(['\\', '\r', '\n', '\0'])
-        })
+        || parts
+            .iter()
+            .any(|part| matches!(*part, "" | "." | "..") || part.contains(['\\', '\r', '\n', '\0']))
     {
         return Err("retained Git source has an invalid exact locator".into());
     }
@@ -345,8 +344,7 @@ fn git_blob(
             {
                 return Err("retained Git path is not the exact regular blob".into());
             }
-        } else if entry["type"].as_str() != Some("tree")
-            || entry["mode"].as_str() != Some("040000")
+        } else if entry["type"].as_str() != Some("tree") || entry["mode"].as_str() != Some("040000")
         {
             return Err("retained Git path traverses a non-directory object".into());
         }

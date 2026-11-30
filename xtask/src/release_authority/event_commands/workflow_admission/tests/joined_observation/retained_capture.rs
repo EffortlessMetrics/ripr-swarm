@@ -142,7 +142,10 @@ fn sealed_ship_inputs_capture_members_without_publication_claims() -> Result<(),
     assert_eq!(members[2].0.role(), RetainedRole::RetainedControl);
     assert_eq!(members[2].1, b"retained control");
     assert_eq!(
-        api.calls.iter().filter(|path| path.ends_with("/zip")).count(),
+        api.calls
+            .iter()
+            .filter(|path| path.ends_with("/zip"))
+            .count(),
         1
     );
     assert!(api.calls.iter().all(|path| !path.contains("/attempts/")));
@@ -165,7 +168,9 @@ fn sealed_ship_inputs_capture_members_without_publication_claims() -> Result<(),
     assert_eq!(receipt["execution_observation"]["run_id"], 202);
     assert_eq!(receipt["execution_observation"]["run_attempt"], 2);
     assert_eq!(
-        receipt["capture"]["captured_members"].as_array().map(Vec::len),
+        receipt["capture"]["captured_members"]
+            .as_array()
+            .map(Vec::len),
         Some(3)
     );
     assert_eq!(

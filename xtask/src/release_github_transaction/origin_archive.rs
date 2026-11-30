@@ -265,7 +265,9 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<u32, String> {
 }
 
 fn word<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], String> {
-    let end = at.checked_add(N).ok_or("retained artifact range overflow")?;
+    let end = at
+        .checked_add(N)
+        .ok_or("retained artifact range overflow")?;
     bytes
         .get(at..end)
         .ok_or_else(|| "retained artifact metadata is truncated".to_string())?

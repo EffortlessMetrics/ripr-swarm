@@ -57,9 +57,9 @@ fn read_with_program(program: &Path, path: &str, accept: &str) -> Result<Respons
 fn request(path: &str, accept: &str) -> Result<(Vec<String>, usize), String> {
     if !path.starts_with("repos/")
         || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-        || !path.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-')
-        })
+        || !path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
     {
         return Err("retained origin GET is outside the fixed repository API".into());
     }
@@ -95,7 +95,8 @@ mod tests {
             ("application/vnd.github.raw+json", BYTE_LIMIT),
             ("application/octet-stream", BYTE_LIMIT),
         ] {
-            let (args, observed_limit) = request("repos/owner/source/actions/artifacts/23/zip", accept)?;
+            let (args, observed_limit) =
+                request("repos/owner/source/actions/artifacts/23/zip", accept)?;
             assert_eq!(observed_limit, limit);
             assert_eq!(
                 args,
@@ -125,12 +126,18 @@ mod tests {
             let error = request(path, "application/vnd.github+json")
                 .err()
                 .ok_or("foreign retained origin path was admitted")?;
-            assert_eq!(error, "retained origin GET is outside the fixed repository API");
+            assert_eq!(
+                error,
+                "retained origin GET is outside the fixed repository API"
+            );
         }
         let error = request("repos/owner/source", "text/other")
             .err()
             .ok_or("foreign retained origin media type was admitted")?;
-        assert_eq!(error, "retained origin GET has an unsupported response media type");
+        assert_eq!(
+            error,
+            "retained origin GET has an unsupported response media type"
+        );
         Ok(())
     }
 

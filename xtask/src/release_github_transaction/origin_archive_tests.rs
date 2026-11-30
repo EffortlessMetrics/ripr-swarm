@@ -107,7 +107,8 @@ fn retained_artifact_rejects_hidden_duplicate_and_disagreeing_entries() -> Resul
 }
 
 #[test]
-fn retained_artifact_refuses_surplus_central_records_omitted_from_the_count() -> Result<(), String> {
+fn retained_artifact_refuses_surplus_central_records_omitted_from_the_count() -> Result<(), String>
+{
     let original = fixture(&[("a.bin", b"retained")])?;
     assert_eq!(read(&original)?["a.bin"], b"retained");
     let (central, count) = footer(&original, MEMBERS)?;
@@ -184,7 +185,9 @@ fn retained_artifact_refuses_aliases_nonregular_members_and_bounds() -> Result<(
         ([4096, 4096, 6, 2], "member byte bound"),
         ([4096, 4096, 4096, 0], "ZIP inventory"),
     ] {
-        let error = read_with_limits(&original, limits).err().unwrap_or_default();
+        let error = read_with_limits(&original, limits)
+            .err()
+            .unwrap_or_default();
         assert!(error.contains(expected), "{error}");
     }
     let mut trailing = original.clone();
@@ -246,7 +249,8 @@ fn retained_artifact_rejects_local_zip64_with_an_ordinary_footer() -> Result<(),
 }
 
 #[test]
-fn retained_artifact_rejects_zip64_sentinels_and_extra_tags_on_both_headers() -> Result<(), String> {
+fn retained_artifact_rejects_zip64_sentinels_and_extra_tags_on_both_headers() -> Result<(), String>
+{
     let ordinary = fixed_zip(false)?;
     let (central_at, _) = footer(&ordinary, MEMBERS)?;
     let local = ordinary[..35].to_vec();
@@ -306,7 +310,8 @@ fn retained_artifact_rejects_nonzero_member_disk_with_an_ordinary_footer() -> Re
     other_disk[central + 34..central + 36].copy_from_slice(&1_u16.to_le_bytes());
     assert_ne!(other_disk, ordinary);
     assert_eq!(footer(&other_disk, MEMBERS)?, (central, count));
-    let mut indexed = ZipArchive::new(Cursor::new(&other_disk)).map_err(|error| error.to_string())?;
+    let mut indexed =
+        ZipArchive::new(Cursor::new(&other_disk)).map_err(|error| error.to_string())?;
     assert_eq!(indexed.len(), 1);
     indexed
         .validate_header_consistency()
@@ -314,7 +319,10 @@ fn retained_artifact_rejects_nonzero_member_disk_with_an_ordinary_footer() -> Re
     let error = read(&other_disk)
         .err()
         .ok_or("foreign member disk bypassed the closed single-disk format")?;
-    assert_eq!(error, "retained artifact multi-disk entries are unsupported");
+    assert_eq!(
+        error,
+        "retained artifact multi-disk entries are unsupported"
+    );
     assert_eq!(read(&ordinary)?["a.bin"], b"payload");
     Ok(())
 }

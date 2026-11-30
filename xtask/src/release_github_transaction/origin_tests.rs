@@ -123,7 +123,11 @@ fn fixture() -> Result<(Api, Vec<Value>), String> {
             ]
         }),
     )?;
-    api.bytes(&format!("repos/{REPO}/git/blobs/{BLOB}"), RAW, body.to_vec());
+    api.bytes(
+        &format!("repos/{REPO}/git/blobs/{BLOB}"),
+        RAW,
+        body.to_vec(),
+    );
     let mut members = vec![json!({
         "name":"release-body.md","role":"release_body","channel":"github",
         "size":body.len(),"sha256":sha256_hex(body),"source":{
@@ -200,7 +204,11 @@ fn origin_captures_all_members_without_attempt_qualification() -> Result<(), Str
             .count(),
         1
     );
-    assert!(api.calls.iter().all(|(path, _)| !path.contains("/attempts/")));
+    assert!(
+        api.calls
+            .iter()
+            .all(|(path, _)| !path.contains("/attempts/"))
+    );
     // The latest attempt in this fixture failed; this reader establishes
     // bytes/origin only and returns no qualification or creation-attempt fact.
     api.bytes(&format!("{ARTIFACT}/zip"), BYTES, b"changed later".to_vec());
@@ -223,7 +231,10 @@ fn origin_refuses_rebound_repository_run_artifact_and_bytes() -> Result<(), Stri
                 ("/id", json!(23)),
                 ("/repository/id", json!(18)),
                 ("/repository/full_name", json!("fixture/other")),
-                ("/head_sha", json!("5555555555555555555555555555555555555555")),
+                (
+                    "/head_sha",
+                    json!("5555555555555555555555555555555555555555"),
+                ),
             ],
             "retained artifact run repository or head differs",
         ),
@@ -258,14 +269,18 @@ fn origin_refuses_rebound_repository_run_artifact_and_bytes() -> Result<(), Stri
     let (mut api, values) = fixture()?;
     let members = metadata(&values)?;
     api.bytes(&format!("{ARTIFACT}/zip"), BYTES, b"other archive".to_vec());
-    let error = capture_members(&mut api, &members).err().unwrap_or_default();
+    let error = capture_members(&mut api, &members)
+        .err()
+        .unwrap_or_default();
     assert!(error.contains("archive digest differs"), "{error}");
     api.bytes(
         "repos/fixture/source",
         JSON,
         b"{\"id\":17,\"id\":17,\"full_name\":\"fixture/source\"}".to_vec(),
     );
-    let error = capture_members(&mut api, &members).err().unwrap_or_default();
+    let error = capture_members(&mut api, &members)
+        .err()
+        .unwrap_or_default();
     assert!(error.contains("unambiguous JSON"), "{error}");
     Ok(())
 }
