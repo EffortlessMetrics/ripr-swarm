@@ -73,6 +73,30 @@ history refuses. Admission is per constituent PR in `merge_group.base_sha..merge
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
+Hosted gate and shard jobs recheck their own exact native queue ref before
+their next expensive phase (#16731). The shared `queue-group-current` action
+binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
+SHA, native SHA and actual checkout. Only a complete authenticated HTTP 200
+matching-ref response proving that this exact ref is absent or names a different
+SHA withholds the next phase. Matching prefixes are not exact matches. Another
+live queue group never revokes this one. HTTP errors, unavailable credentials or
+checkout, partial or ambiguous responses, duplicate JSON keys, pagination
+headers and malformed metadata are reported as `unknown` and retain the existing
+proof. The action has no qualification or cancellation authority: a withheld
+phase fails its job, preserving the required Result's refusal of incomplete
+proof. Work already running and diagnostic artifact retention are unchanged.
+
+The checks precede gate setup, repository policy, Clippy, verdict corpora and
+PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
+Clippy. Ordinary test failure still reaches that lint; an earlier guard's
+supersession cannot be cleared by a later unknown read. Each invocation makes
+at most one GET, limited to five seconds plus one second of termination grace,
+with no retries. A full two-shard qualification therefore adds at most ten
+reads and 60 raw runner-seconds of API wait; local validation is additional.
+Logs and step summaries report the decision, reason, call count and measured
+API seconds. This is a phase-boundary cost limit; savings require native
+measurement after deployment and are not implied by a passing fixture.
+
 The terminal Result now pins the initially admitted PR/head and native
 run/attempt. After the children finish, it rechecks the open, non-draft,
 same-repository destination and head, the request label for label requests,

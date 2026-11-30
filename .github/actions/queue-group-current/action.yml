@@ -1,0 +1,111 @@
+name: Check current native queue group
+description: Stop the next proof phase only when a complete native ref read proves this queue composition obsolete.
+runs:
+  using: composite
+  steps:
+    - name: Read exact native queue ref
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        QUEUE_EVENT: ${{ github.event_name }}
+        QUEUE_ACTION: ${{ github.event.action }}
+        QUEUE_SERVER: ${{ github.server_url }}
+        QUEUE_REPOSITORY: ${{ github.repository }}
+        QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        QUEUE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        QUEUE_NATIVE_REF: ${{ github.ref }}
+        QUEUE_NATIVE_SHA: ${{ github.sha }}
+      run: |
+        # This is a cost guard, not a source of qualification. Unavailable
+        # metadata retains the existing proof and terminal eligibility checks.
+        set +e
+        set -uo pipefail
+        api_reads=0 api_seconds=0
+        report() {
+          printf 'queue_group_currentness=%s reason=%s api_reads=%s api_seconds=%s\n' "$1" "$2" "$api_reads" "$api_seconds" || true
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'Queue phase guard: **%s** (%s); API reads: %s; API seconds: %s.\n' "$1" "$2" "$api_reads" "$api_seconds" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          return 0
+        }
+        unknown() { report unknown "$1"; exit 0; }
+        [ "${QUEUE_EVENT:-}" = merge_group ] || { report not_applicable non_queue_event; exit 0; }
+        [ "${QUEUE_ACTION:-}" = checks_requested ] || unknown native_action
+        [ -n "${GH_TOKEN:-}" ] || unknown missing_native_token
+        [ "${QUEUE_SERVER:-}" = https://github.com ] &&
+          [ "${QUEUE_REPOSITORY:-}" = EffortlessMetrics/ripr-swarm ] &&
+          [ "${QUEUE_BASE_REF:-}" = refs/heads/main ] || unknown native_repository_or_base
+        [[ "${QUEUE_HEAD_REF:-}" =~ ^refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]] &&
+          [[ "${QUEUE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
+          [ "${QUEUE_NATIVE_REF:-}" = "$QUEUE_HEAD_REF" ] &&
+          [ "${QUEUE_NATIVE_SHA:-}" = "$QUEUE_HEAD_SHA" ] || unknown native_subject
+        checkout=$(git rev-parse --verify HEAD 2>/dev/null) || unknown checkout_unavailable
+        [ "$checkout" = "$QUEUE_HEAD_SHA" ] || unknown checkout_subject
+        frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-queue-ref.XXXXXX") || unknown capture_unavailable
+        trap 'rm -f -- "$frame" >/dev/null 2>&1 || true' EXIT
+        started=$SECONDS
+        api_reads=1
+        timeout --kill-after=1s 5s gh api --hostname github.com --method GET --include \
+          "repos/$QUEUE_REPOSITORY/git/matching-refs/${QUEUE_HEAD_REF#refs/}" > "$frame" 2>/dev/null
+        native=$?
+        api_seconds=$((SECONDS - started))
+        [ "$native" -eq 0 ] || unknown api_read_failed
+        bytes=$(wc -c < "$frame") || unknown capture_unavailable
+        [ "$bytes" -le 65536 ] || unknown response_too_large
+        iconv -f UTF-8 -t UTF-8 "$frame" >/dev/null 2>&1 || unknown response_encoding
+        # Bash strings discard NUL bytes; reject them before reading the frame.
+        jq -Rse 'contains("\u0000") | not' "$frame" >/dev/null 2>&1 || unknown response_encoding
+        response=$(cat "$frame"; code=$?; printf '.'; exit "$code") || unknown capture_unavailable
+        response=${response%.}
+        response=${response//$'\r\n'/$'\n'}
+        [[ "$response" != *$'\r'* && "$response" == *$'\n'* ]] || unknown http_frame
+        status=${response%%$'\n'*}
+        [[ "$status" =~ ^HTTP/(1\.[01]|2(\.0)?)\ 200(\ [[:print:]]*)?$ ]] || unknown http_status
+        remainder=${response#*$'\n'}
+        if [[ "$remainder" == $'\n'* ]]; then
+          headers= body=${remainder#$'\n'}
+        elif [[ "$remainder" == *$'\n\n'* ]]; then
+          headers=${remainder%%$'\n\n'*} body=${remainder#*$'\n\n'}
+        else
+          unknown http_frame
+        fi
+        if [ -n "$headers" ]; then
+          printf '%s' "$headers" | jq -Rse '
+            split("\n") | all(test("^[A-Za-z0-9-]+:[\\t -~]*$") and (test("^link:"; "i") | not))
+          ' >/dev/null 2>&1 || unknown incomplete_or_invalid_headers
+        fi
+        # A normal JSON parse keeps only the last duplicate key. Streaming
+        # closes each leaf/container path and rejects any later re-entry.
+        printf '%s' "$body" | jq --stream -se '
+          reduce .[] as $item ({closed: {}, valid: true};
+            $item[0] as $path |
+            if ($item | length) == 2 then
+              . as $state |
+              if any(range(0; ($path | length) + 1);
+                . as $depth | $state.closed[($path[:$depth] | tojson)] == true)
+              then .valid = false else .closed[($path | tojson)] = true end
+            else .closed[($path[:-1] | tojson)] = true end) | .valid
+        ' >/dev/null 2>&1 || unknown ambiguous_ref_json
+        # The matching-ref endpoint is prefix-based. Validate the whole returned
+        # collection, then select exact equality; another prefix is not this G.
+        observed=$(printf '%s' "$body" | jq -rse --arg ref "$QUEUE_HEAD_REF" --arg repo "$QUEUE_REPOSITORY" '
+          if length != 1 then error("multiple JSON values") else .[0] end |
+          if type != "array" then error("not a ref collection") else . end |
+          if (all(.[];
+            type == "object" and (.ref | type == "string" and startswith($ref)) and
+            (.object | type == "object" and .type == "commit" and (.sha | type == "string" and test("^[0-9a-f]{40}$"))) and
+            .url == ("https://api.github.com/repos/" + $repo + "/git/refs/" + (.ref | ltrimstr("refs/"))) and
+            .object.url == ("https://api.github.com/repos/" + $repo + "/git/commits/" + .object.sha)) and
+            ([.[].ref] | length == (unique | length)))
+          then map(select(.ref == $ref)) else error("invalid ref collection") end |
+          if length == 0 then "absent" elif length == 1 then .[0].object.sha else error("ambiguous exact ref") end
+        ' 2>/dev/null) || unknown invalid_ref_collection
+        if [ "$observed" = "$QUEUE_HEAD_SHA" ]; then
+          report current exact_ref_and_sha
+          exit 0
+        fi
+        [ "$observed" = absent ] && reason=exact_ref_absent || reason=exact_ref_changed
+        report superseded "$reason"
+        echo '::error::The native queue ref no longer names this composition; the next proof phase is withheld.' || true
+        exit 1
