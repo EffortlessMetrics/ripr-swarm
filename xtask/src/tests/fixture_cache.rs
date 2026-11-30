@@ -988,10 +988,7 @@ fn fixture_cache_wrong_waiter_owner_fails_closed_then_recovers() -> Result<(), S
             error.contains("reaped status=") && error.contains("timed_out=true"),
             "{error}"
         );
-        assert!(
-            error.contains(selected.wait_diagnostic),
-            "{error}"
-        );
+        assert!(error.contains(selected.wait_diagnostic), "{error}");
         assert!(
             !owned_cargo_waiter(&key, &actual_marker)?,
             "reaped capture group may not retain Cargo waiter"
@@ -1085,10 +1082,7 @@ fn fixture_cache_late_readiness_cannot_grant_a_fresh_abort_phase() -> Result<(),
             error.contains("reaped status=") && error.contains("timed_out=true"),
             "{error}"
         );
-        assert!(
-            error.contains(selected.wait_diagnostic),
-            "{error}"
-        );
+        assert!(error.contains(selected.wait_diagnostic), "{error}");
         assert!(!owned_cargo_waiter(&key, &marker)?);
         assert!(snapshot(&case.output)?.is_empty());
         assert_eq!(snapshot(&warm.cache)?, facts);
