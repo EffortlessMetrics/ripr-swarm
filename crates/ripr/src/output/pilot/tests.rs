@@ -4006,8 +4006,15 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
                 "{terminal}"
             );
         }
+        assert!(
+            terminal.contains("Not scanned by pilot (it scans Rust):\n  typescript: 1 file"),
+            "{terminal}"
+        );
+        assert!(
+            md.contains("## Languages Outside The Rust Seam Scan\n\n- `typescript`: 1 file"),
+            "{md}"
+        );
         for text in [&terminal, &md] {
-            assert!(text.contains("TypeScript"), "{text}");
             assert!(
                 text.contains("no snapshot comparison applies yet"),
                 "{text}"
