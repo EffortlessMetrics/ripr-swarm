@@ -17,8 +17,7 @@ runs:
         QUEUE_NATIVE_REF: ${{ github.ref }}
         QUEUE_NATIVE_SHA: ${{ github.sha }}
       run: |
-        # This is a cost guard, not a source of qualification. Unavailable
-        # metadata retains the existing proof and terminal eligibility checks.
+        # Unavailable metadata retains normal proof and terminal eligibility checks.
         set +e
         set -uo pipefail
         api_reads=0 api_seconds=0
@@ -75,8 +74,7 @@ runs:
             split("\n") | all(test("^[A-Za-z0-9-]+:[\\t -~]*$") and (test("^link:"; "i") | not))
           ' >/dev/null 2>&1 || unknown incomplete_or_invalid_headers
         fi
-        # A normal JSON parse keeps only the last duplicate key. Streaming
-        # closes each leaf/container path and rejects any later re-entry.
+        # Detect duplicate keys before ordinary JSON parsing drops earlier values.
         printf '%s' "$body" | jq --stream -se '
           reduce .[] as $item ({closed: {}, valid: true};
             $item[0] as $path |
@@ -87,20 +85,22 @@ runs:
               then .valid = false else .closed[($path | tojson)] = true end
             else .closed[($path[:-1] | tojson)] = true end) | .valid
         ' >/dev/null 2>&1 || unknown ambiguous_ref_json
-        # The matching-ref endpoint is prefix-based. Validate the whole returned
-        # collection, then select exact equality; another prefix is not this G.
+        # Validate every row of the prefix response before relying on an exact match.
         observed=$(printf '%s' "$body" | jq -rse --arg ref "$QUEUE_HEAD_REF" --arg repo "$QUEUE_REPOSITORY" '
           if length != 1 then error("multiple JSON values") else .[0] end |
           if type != "array" then error("not a ref collection") else . end |
           if (all(.[];
-            type == "object" and (.ref | type == "string" and startswith($ref)) and
-            (.object | type == "object" and .type == "commit" and (.sha | type == "string" and test("^[0-9a-f]{40}$"))) and
+            type == "object" and (.ref | type == "string" and startswith($ref) and all(explode[]; . >= 32)) and
+            (.object | type == "object" and .type == "commit" and (.sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))) and
             .url == ("https://api.github.com/repos/" + $repo + "/git/refs/" + (.ref | ltrimstr("refs/"))) and
             .object.url == ("https://api.github.com/repos/" + $repo + "/git/commits/" + .object.sha)) and
             ([.[].ref] | length == (unique | length)))
           then map(select(.ref == $ref)) else error("invalid ref collection") end |
           if length == 0 then "absent" elif length == 1 then .[0].object.sha else error("ambiguous exact ref") end
         ' 2>/dev/null) || unknown invalid_ref_collection
+        printf '%s' "$body" | jq -r --arg ref "$QUEUE_HEAD_REF" '.[] | .ref | select(. != $ref)' |
+          while IFS= read -r neighbor; do git check-ref-format "$neighbor" || exit 1; done ||
+          unknown invalid_ref_collection
         if [ "$observed" = "$QUEUE_HEAD_SHA" ]; then
           report current exact_ref_and_sha
           exit 0

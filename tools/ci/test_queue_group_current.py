@@ -224,6 +224,16 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row(ref=f.ref + "-other")])
         self.assert_withheld(f, f.run(), "exact_ref_absent")
 
+    def test_malformed_ref_or_sha_cannot_withhold_proof(self):
+        f = Fixture()
+        for row in (f.row(sha="d" * 40 + "\n"), f.row(ref=f.ref + "..foo"),
+                    f.row(ref=f.ref + "\nrefs/heads/other"), f.row(ref=f.ref + "\0other")):
+            with self.subTest(row=row):
+                f.respond([row])
+                result = f.run()
+                self.assert_continues(f, result)
+                self.assertIn("reason=invalid_ref_collection", result.stdout)
+
     def test_two_independent_native_groups_both_continue(self):
         for number in (16694, 16719):
             with self.subTest(number=number):
