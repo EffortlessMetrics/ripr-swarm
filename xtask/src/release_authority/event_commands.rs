@@ -52,6 +52,10 @@ pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
     workflow_admission::verify_ship_inputs(args)
 }
 
+pub(super) fn verify_retained_inputs(args: &[String]) -> Result<(), String> {
+    workflow_admission::verify_retained_inputs(args)
+}
+
 #[derive(Clone)]
 struct RecordInputs {
     locator: Locator,

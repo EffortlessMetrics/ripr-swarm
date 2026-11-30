@@ -34,7 +34,8 @@ cargo xtask release-authority verify-record --repository <owner/name> --issue <n
 cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
-cargo xtask release-authority verify-ship-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]";
+cargo xtask release-authority verify-ship-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
+cargo xtask release-authority verify-retained-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]";
 
 const DEFAULT_OUT: &str = "target/ripr/reports/release-authority";
 
@@ -49,6 +50,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((sub, rest)) if sub == "verify-workflow" => event_commands::verify_workflow(rest),
         Some((sub, rest)) if sub == "verify-ship-inputs" => {
             event_commands::verify_ship_inputs(rest)
+        }
+        Some((sub, rest)) if sub == "verify-retained-inputs" => {
+            event_commands::verify_retained_inputs(rest)
         }
         Some((flag, [])) if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
