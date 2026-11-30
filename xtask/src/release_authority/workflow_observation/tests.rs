@@ -178,11 +178,16 @@ fn release_workflow_observation_refuses_unavailable_or_foreign_runtime() -> Resu
     }
     let mut env = environment();
     env.insert("GITHUB_WORKFLOW_SHA".to_string(), "b".repeat(40));
-    assert!(observe(&env, &payload)?.check_attempt(&attempt()).is_err_and(|error| {
-        error == "the controller is not running the source workflow commit"
-    }));
-    assert!(observe(&environment(), &Json::Null).is_err_and(|error| {
-        error == "runner event payload is not an object"
-    }));
+    assert!(
+        observe(&env, &payload)?
+            .check_attempt(&attempt())
+            .is_err_and(|error| {
+                error == "the controller is not running the source workflow commit"
+            })
+    );
+    assert!(
+        observe(&environment(), &Json::Null)
+            .is_err_and(|error| { error == "runner event payload is not an object" })
+    );
     Ok(())
 }
