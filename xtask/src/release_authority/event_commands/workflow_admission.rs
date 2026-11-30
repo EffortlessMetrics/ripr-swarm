@@ -17,6 +17,16 @@ use super::{
     POLICY_PATH, Packet, RecordInputs, TagRead, decide_event, finish, observe_durable,
 };
 
+mod bootstrap;
+
+pub(super) fn bootstrap_workflow(args: &[String]) -> Result<(), String> {
+    bootstrap::run(args)
+}
+
+pub(super) fn render_workflow_input_locator(args: &[String]) -> Result<(), String> {
+    bootstrap::render(args)
+}
+
 const WORKFLOW_FLAGS: [&str; 7] = [
     "--repository",
     "--issue",

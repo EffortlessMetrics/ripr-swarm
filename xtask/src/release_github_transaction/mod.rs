@@ -25,12 +25,14 @@ mod plan;
 mod simulate;
 #[cfg(test)]
 mod tests;
+mod workflow_input_bundle;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 pub(crate) use origin::CapturedRetained;
+pub(crate) use workflow_input_bundle::capture_workflow_input_bundle;
 
 /// Capture the complete retained catalog through fixed-host GETs. The
 /// authorizer's sealed input value is required; a diagnostic receipt or
