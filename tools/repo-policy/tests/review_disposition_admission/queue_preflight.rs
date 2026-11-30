@@ -31,13 +31,13 @@ fn both_request_guards_include_admitted_merge_groups() -> TestResult {
         let (metadata, _) = step
             .split_once("        run: |\n")
             .ok_or("literal run block required")?;
-        for value in metadata
+        for value in step
             .lines()
             .filter_map(|line| line.strip_prefix("        continue-on-error:"))
         {
             assert_eq!(value.trim(), "false", "{name} must propagate refusal");
         }
-        let condition = metadata
+        let condition = step
             .lines()
             .find_map(|line| line.strip_prefix("        if: "))
             .ok_or_else(|| format!("missing if on {name}"))?;
