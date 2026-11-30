@@ -1473,6 +1473,24 @@ reason = "#14500: native-fact fixtures exercise the production observer and actu
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
 
 [[allow]]
+glob = "tools/ci/dependency-seed.py"
+kind = "dependency_seed_bootstrap"
+owner = "ci/dependency-seed"
+surface = "ci"
+classification = "tooling"
+reason = "#7827: the optional reader validates landed native provenance and dependency payloads before Cargo builds workspace binaries; runner-provided stdlib Python avoids a Rust bootstrap to read the build seed. Every miss retains ordinary Cargo and full required proof."
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-network-policy"]
+
+[[allow]]
+glob = "tools/ci/test_dependency_seed.py"
+kind = "dependency_seed_bootstrap_controls"
+owner = "ci/dependency-seed"
+surface = "ci"
+classification = "test"
+reason = "#7827: controls execute the real selector, archive reader, provenance judgment and workflow shell; the Linux repo-policy integration target also requires an offline native Cargo dependency-freshness discriminator in ordinary workspace qualification."
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
 glob = "tools/python/installed-wheel-identity/*.py"
 kind = "installed_wheel_identity"
 owner = "release-engineering"

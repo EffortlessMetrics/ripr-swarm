@@ -149,6 +149,10 @@ jobs:
     name: Rust gates
     runs-on: ${{ fromJSON(inputs.runner-config) }}
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     outputs:
       group_digest: ${{ steps.group_receipt.outputs.digest }}
       scratch_status: ${{ steps.scratch.outputs.status }}
@@ -336,12 +340,37 @@ jobs:
           mkdir -p "$CARGO_TARGET_DIR" "$SCCACHE_DIR"
           sccache --start-server || true
 
+      # #7827: only a native-qualified landed seed can populate an empty target.
+      # This optional reader never changes whether the required commands run.
+      - name: Restore gate dependency seed
+        id: gate-dependency-seed
+        if: ${{ !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -I tools/ci/dependency-seed.py restore
+          --receipt "$RUNNER_TEMP/ripr-gate-deps-read.json"
+
       # The two extracted policy checks fail before allocating the product build.
       # ci-policy verifies their source/toolchain/input-bound receipt and retains
       # every other policy obligation without executing workflow checks twice.
       - name: Agent skill contracts
         id: agent_skills
-        run: cargo policy preflight
+        # Expand the locked policy alias only to observe its native compilation.
+        # Bounded capture keeps draining after storage failure. Both pipeline
+        # exits are retained; only a complete current capture is observable.
+        run: |
+          set +e
+          {
+            cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
+          set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
+          exit "$native_exit"
 
       - name: Prepare locked owner-return fixture dependencies
         run: |
@@ -484,7 +513,17 @@ jobs:
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
         # Includes dependency, process (with CLI exit vocabulary), and network
         # policy. Preserve their original reports without launching them twice.
-        run: cargo xtask ci-policy
+        # This records the outer xtask build, not nested coverage builds.
+        run: |
+          set +e
+          {
+            cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
+          set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
+          exit "$native_exit"
 
       - name: Evidence promotion honesty
         id: promotion_honesty
@@ -972,6 +1011,20 @@ jobs:
             echo "Dependency, process and network policies run inside precommit (ci-policy); their leaf reports retain individual diagnostics."
             echo "This summary is diagnostic; Ripr Rust Small Result remains the required check."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain gate dependency seed observations
+        if: ${{ !cancelled() && !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          CAPTURE_POLICY: ${{ steps.agent_skills.outputs.capture }}
+          CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}
+        run: |
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$CAPTURE_POLICY" "$CAPTURE_XTASK"
+          mkdir -p target/ripr/reports/dependency-seed/
+          for receipt in "$RUNNER_TEMP"/ripr-gate-deps-*.json "$RUNNER_TEMP"/ripr-gate-*.artifacts.jsonl; do
+            if [ -f "$receipt" ]; then cp -- "$receipt" target/ripr/reports/dependency-seed/; fi
+          done
 
       - name: Remove RIPR analysis cache before artifact upload
         if: failure() || inputs.upload-success-artifacts
