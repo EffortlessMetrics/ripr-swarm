@@ -366,6 +366,10 @@ Incomplete package attribution also keeps its existing recovery: mixed-language
 counts remain lower bounds within the Rust scope, and language routes do not
 replace the incomplete-scope close or restore a snapshot comparison. An empty
 Rust seam inventory does not clear that package-attribution limit.
+The language inventory also withholds the check command and guidance that
+repeats it at that incomplete root, while retaining file counts and enablement
+disclosures. Typed JSON route metadata remains available for diagnosis. A
+work-tree blocker retains its separate saved-patch remedy.
 An empty actionable ranking does not justify adding an unnamed focused test
 or a whole-repository clean claim. Markdown says the Rust scan did not run
 when Rust is absent or disabled; a numeric zero requires an actual Rust scan.

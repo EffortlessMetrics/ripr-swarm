@@ -1060,7 +1060,12 @@ fn render_pilot_summary_md_with_target(
     let unranked_languages = unanalyzed_languages(context);
     let disclosed_routes = disclosure_routes(context).unwrap_or_default();
     if !disclosed_routes.is_empty() || !unranked_languages.is_empty() {
-        push_language_routes_md(&mut out, disclosed_routes, unranked_languages);
+        push_language_routes_md(
+            &mut out,
+            disclosed_routes,
+            unranked_languages,
+            scope_is_incomplete(context),
+        );
     }
 
     out.push_str("## Outputs\n\n");
@@ -1615,7 +1620,12 @@ fn render_pilot_terminal_unescaped(
     }
     let routes = next_language_routes(context, top.is_empty(), withheld);
     if !unscanned.is_empty() || !unranked_languages.is_empty() {
-        push_language_routes_terminal(&mut out, &unscanned, unranked_languages);
+        push_language_routes_terminal(
+            &mut out,
+            &unscanned,
+            unranked_languages,
+            scope_is_incomplete(context),
+        );
     }
 
     out.push_str("Full report (Markdown):\n");
@@ -2954,19 +2964,40 @@ fn unscanned_scope_note(
     format!("pilot did not scan {}", files.join(", "))
 }
 
+/// Keep route metadata visible without repeating a command at an incomplete
+/// root. A work-tree blocker has no command and keeps its saved-patch remedy.
+fn withheld_language_route_label(
+    route: &PilotLanguageRoute,
+    incomplete_scope: bool,
+) -> Option<&'static str> {
+    if !incomplete_scope || route.command.is_none() {
+        return None;
+    }
+    Some(if route.enabled {
+        "preview; check route withheld until analysis scope is complete"
+    } else {
+        "preview; check route withheld until analysis scope is complete; not enabled in ripr.toml [languages]"
+    })
+}
+
 fn push_language_routes_terminal(
     out: &mut String,
     routes: &[PilotLanguageRoute],
     unanalyzed: &[(&'static str, usize)],
+    incomplete_scope: bool,
 ) {
     out.push_str("Not scanned by pilot (it scans Rust):\n");
     for route in routes {
+        let withheld = withheld_language_route_label(route, incomplete_scope);
         out.push_str(&format!(
             "  {}: {} ({})\n",
             route.language.as_str(),
             file_count_label(route.file_count),
-            terminal_route_status_label(route)
+            withheld.unwrap_or_else(|| terminal_route_status_label(route))
         ));
+        if withheld.is_some() {
+            continue;
+        }
         // One label for every language: the guidance category id stays in
         // `pilot-summary.json` and the Markdown guidance line, not the label.
         if let Some(command) = route.command.as_deref() {
@@ -3011,15 +3042,20 @@ fn push_language_routes_md(
     out: &mut String,
     routes: &[PilotLanguageRoute],
     unanalyzed: &[(&'static str, usize)],
+    incomplete_scope: bool,
 ) {
     out.push_str("## Languages Outside The Rust Seam Scan\n\n");
     for route in routes {
+        let withheld = withheld_language_route_label(route, incomplete_scope);
         out.push_str(&format!(
             "- `{}`: {} ({})\n",
             route.language.as_str(),
             file_count_label(route.file_count),
-            route_status_label(route)
+            withheld.unwrap_or_else(|| route_status_label(route))
         ));
+        if withheld.is_some() {
+            continue;
+        }
         if let Some(command) = route.command.as_deref() {
             out.push_str(&format!("  - Route: `{command}`\n"));
         }

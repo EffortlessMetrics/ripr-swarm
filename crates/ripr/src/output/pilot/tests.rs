@@ -3960,18 +3960,21 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
     }]);
     assert_eq!(change.scope_limitations().len(), 1);
     let files = discovered_files(&[(LanguageId::TypeScript, "web/pricing.ts")]);
-    for (class, expected_total, expected_state) in [
+    for (class, expected_total, expected_state, typescript_enabled) in [
         (
             Some(SeamGripClass::StronglyGripped),
             0,
             PilotLanguageRoutesState::Supplementary,
+            true,
         ),
         (
             Some(SeamGripClass::Ungripped),
             1,
             PilotLanguageRoutesState::Supplementary,
+            true,
         ),
-        (None, 0, PilotLanguageRoutesState::Required),
+        (None, 0, PilotLanguageRoutesState::Required, true),
+        (None, 0, PilotLanguageRoutesState::Required, false),
     ] {
         // A changed Rust constant can produce no seam, while the TS file
         // makes the route Required. That does not clear its package limit.
@@ -3986,10 +3989,15 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
         );
         assert_eq!(withheld_static_limitations(&entries), 0);
         assert!(entries.iter().all(|entry| !has_repair_route(entry)));
+        let enabled: &[LanguageId] = if typescript_enabled {
+            &[LanguageId::Rust, LanguageId::TypeScript]
+        } else {
+            &[LanguageId::Rust]
+        };
         let routes = PilotLanguageRoutes::from_discovered(
             Path::new("."),
             !entries.is_empty(),
-            &[LanguageId::Rust, LanguageId::TypeScript],
+            enabled,
             false,
             &files,
         )
@@ -4008,6 +4016,14 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
         assert_eq!(parsed["actionable_seams_total"], expected_total);
         assert_eq!(parsed["actionable_seams_total_is_lower_bound"], true);
         assert_eq!(parsed["language_routes"]["state"], expected_state.as_str());
+        let route = &parsed["language_routes"]["routes"][0];
+        assert_eq!(route["language"], "typescript");
+        assert_eq!(route["file_count"], 1);
+        assert_eq!(
+            route["enabled"],
+            typescript_enabled && LanguageId::TypeScript.is_available()
+        );
+        assert_eq!(route["command"].as_str(), routes.routes[0].command.as_deref());
         assert!(parsed["next"]["repair_command"].is_null());
         assert!(parsed["next"]["after_snapshot_command"].is_null());
         assert!(parsed["next"]["outcome_command"].is_null());
@@ -4045,6 +4061,43 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
             assert!(!text.contains("analyze the TypeScript diff"), "{text}");
             assert!(!text.contains("Analyze the TypeScript diff"), "{text}");
             assert!(!text.contains("ripr outcome --before"), "{text}");
+            if let Some(command) = routes.routes[0].command.as_deref() {
+                assert!(!text.contains(command), "{text}");
+                assert!(
+                    text.contains("check route withheld until analysis scope is complete"),
+                    "{text}"
+                );
+                assert!(!text.contains("run the command below"), "{text}");
+                if !typescript_enabled {
+                    assert!(
+                        text.contains("not enabled in ripr.toml [languages]"),
+                        "{text}"
+                    );
+                }
+            }
+        }
+        if class.is_none() && typescript_enabled && LanguageId::TypeScript.is_available() {
+            let blocked = routes
+                .clone()
+                .with_check_blocker(Path::new("."), CheckBlocker::NotWorkTree);
+            assert!(blocked.routes[0].command.is_none());
+            let blocked_context = PilotSummaryContext {
+                language_routes: Some(&blocked),
+                ..context
+            };
+            let check = route_command();
+            for text in [
+                render_pilot_terminal(&entries, blocked_context),
+                render_pilot_summary_md(&entries, blocked_context),
+            ] {
+                assert!(text.contains(&format!("`{check} --diff PATH`")), "{text}");
+                assert!(!text.contains(&format!("route: {check}\n")), "{text}");
+                assert!(!text.contains(&format!("- Route: `{check}`")), "{text}");
+                assert!(
+                    text.contains("no snapshot comparison applies yet"),
+                    "{text}"
+                );
+            }
         }
     }
     Ok(())
