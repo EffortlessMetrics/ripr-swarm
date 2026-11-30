@@ -440,15 +440,23 @@ fn path_module_declarations(text: &str) -> Vec<(String, String)> {
             .map(str::trim_start)
             .and_then(|value| value.strip_prefix('"'))
             .and_then(|value| value.split_once("\"]"))
-            .map(|(literal, _)| literal)
         else {
             continue;
         };
+        let (literal, same_line) = (literal.0, literal.1.trim());
         if literal.is_empty() || literal.starts_with('/') || literal.contains("..") {
             continue;
         }
+        // `#[path = "x.rs"] mod x;` on one line binds to that `mod` alone, never
+        // to a later line's declaration.
+        if !same_line.is_empty() {
+            if let Some(name) = brace_less_module(same_line) {
+                found.push((literal.to_string(), name));
+            }
+            continue;
+        }
         for next in lines.iter().skip(index + 1).take(MAX_FN_LOOKAHEAD) {
-            if next.starts_with("#[") {
+            if next.is_empty() || next.starts_with("//") || next.starts_with("#[") {
                 continue;
             }
             if let Some(name) = brace_less_module(next) {
@@ -853,6 +861,21 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn path_attribute_binds_only_its_own_module_declaration() {
+        let same_line = super::path_module_declarations("#[path = \"a.rs\"] mod a;\nmod b;\n");
+        assert_eq!(same_line, vec![("a.rs".to_string(), "a".to_string())]);
+        let unbound = super::path_module_declarations("#[path = \"a.rs\"] fn f() {}\nmod b;\n");
+        assert!(unbound.is_empty(), "{unbound:?}");
+        let commented = super::path_module_declarations(
+            "#[cfg(test)]\n#[path = \"t.rs\"]\n\n// moved out of line\n/// tests\nmod tests;\n",
+        );
+        assert_eq!(commented, vec![("t.rs".to_string(), "tests".to_string())]);
+        let other_item =
+            super::path_module_declarations("#[path = \"t.rs\"]\nfn f() {}\nmod tests;\n");
+        assert!(other_item.is_empty(), "{other_item:?}");
     }
 
     #[test]
