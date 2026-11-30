@@ -35,10 +35,18 @@ fn step_script(source: &str, name: &str) -> Result<String, String> {
 
 struct Fixture(PathBuf);
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+impl Fixture {
+    fn cleanup(self) -> Result<(), String> {
+        std::fs::remove_dir_all(&self.0)
+            .map_err(|error| format!("cleaning fixture {}: {error}", self.0.display()))
     }
+}
+
+fn cleanup(fixtures: Vec<Fixture>) -> Result<(), String> {
+    for fixture in fixtures {
+        fixture.cleanup()?;
+    }
+    Ok(())
 }
 
 struct Outcome {
@@ -48,6 +56,7 @@ struct Outcome {
 }
 
 fn run(
+    fixtures: &mut Vec<Fixture>,
     script: &str,
     reference: &str,
     purpose: &str,
@@ -57,14 +66,18 @@ fn run(
 ) -> Result<Outcome, String> {
     use std::os::unix::fs::PermissionsExt;
 
-    let fixture = Fixture(std::env::temp_dir().join(format!(
+    let root = std::env::temp_dir().join(format!(
         "ripr-cut-watch-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    )));
-    let root = &fixture.0;
+    ));
+    std::fs::create_dir(&root)
+        .map_err(|error| format!("creating fixture {}: {error}", root.display()))?;
+    eprintln!("Hard-cut audit fixture: {}", root.display());
+    fixtures.push(Fixture(root.clone()));
+    let root = &root;
     let setup = || -> std::io::Result<()> {
-        std::fs::create_dir(root)?;
+        std::fs::write(root.join("audit.sh"), script)?;
         std::fs::create_dir(root.join("policy"))?;
         std::fs::create_dir_all(root.join(".github/actions/pr-candidate-admission"))?;
         std::fs::write(
@@ -136,6 +149,12 @@ cat "$FIXTURE_ROOT/compare.json"
         .env("API_FAILURE", if api_failure { "true" } else { "false" })
         .output()
         .map_err(|error| error.to_string())?;
+    for (name, bytes) in [
+        ("stdout.log", &output.stdout),
+        ("stderr.log", &output.stderr),
+    ] {
+        std::fs::write(root.join(name), bytes).map_err(|error| error.to_string())?;
+    }
     Ok(Outcome {
         code: output
             .status
@@ -185,6 +204,7 @@ fn audit_is_explicit_and_preserves_the_exact_control_tip_check() {
 
 #[test]
 fn purpose_guard_executes_before_the_audit_and_refuses_unselected_runs() -> Result<(), String> {
+    let mut fixtures = Vec::new();
     let purpose_position = WORKFLOW.find(PURPOSE_STEP).ok_or("missing purpose guard")?;
     let watch_position = WORKFLOW.find(WATCH_STEP).ok_or("missing audit")?;
     assert!(purpose_position < watch_position);
@@ -208,7 +228,15 @@ fn purpose_guard_executes_before_the_audit_and_refuses_unselected_runs() -> Resu
         ("refs/heads/main", "", 1),
         ("refs/heads/main", " \t\n", 1),
     ] {
-        let observed = run(&guard, reference, purpose, false, false, false)?;
+        let observed = run(
+            &mut fixtures,
+            &guard,
+            reference,
+            purpose,
+            false,
+            false,
+            false,
+        )?;
         assert_eq!(observed.code, expected, "{reference} {purpose:?}");
         assert_eq!(observed.requests, 0);
     }
@@ -216,6 +244,7 @@ fn purpose_guard_executes_before_the_audit_and_refuses_unselected_runs() -> Resu
     assert_ne!(no_main_guard, guard);
     assert_eq!(
         run(
+            &mut fixtures,
             &no_main_guard,
             "refs/heads/topic",
             "selected",
@@ -230,6 +259,7 @@ fn purpose_guard_executes_before_the_audit_and_refuses_unselected_runs() -> Resu
     assert_ne!(no_purpose_guard, guard);
     assert_eq!(
         run(
+            &mut fixtures,
             &no_purpose_guard,
             "refs/heads/main",
             "",
@@ -240,22 +270,40 @@ fn purpose_guard_executes_before_the_audit_and_refuses_unselected_runs() -> Resu
         .code,
         0
     );
-    Ok(())
+    cleanup(fixtures)
 }
 
 #[test]
 fn real_whole_range_checker_and_native_failure_remain_required() -> Result<(), String> {
+    let mut fixtures = Vec::new();
     let script = step_script(WORKFLOW, WATCH_STEP)?;
-    let inactive = run(&script, "refs/heads/main", "selected", false, false, false)?;
+    let inactive = run(
+        &mut fixtures,
+        &script,
+        "refs/heads/main",
+        "selected",
+        false,
+        false,
+        false,
+    )?;
     assert_eq!(inactive.code, 0);
     assert_eq!(inactive.requests, 0);
     assert!(inactive.summary.contains("cut_inactive"));
-    let control = run(&script, "refs/heads/main", "selected", true, false, false)?;
+    let control = run(
+        &mut fixtures,
+        &script,
+        "refs/heads/main",
+        "selected",
+        true,
+        false,
+        false,
+    )?;
     assert_eq!(control.code, 0);
     assert_eq!(control.requests, 1);
     assert!(control.summary.contains("cut_packet_control_update"));
     for api_failure in [false, true] {
         let refused = run(
+            &mut fixtures,
             &script,
             "refs/heads/main",
             "selected",
@@ -271,6 +319,7 @@ fn real_whole_range_checker_and_native_failure_remain_required() -> Result<(), S
     assert_ne!(discarded_exit, script);
     assert_eq!(
         run(
+            &mut fixtures,
             &discarded_exit,
             "refs/heads/main",
             "selected",
@@ -281,5 +330,38 @@ fn real_whole_range_checker_and_native_failure_remain_required() -> Result<(), S
         .code,
         0
     );
+    cleanup(fixtures)
+}
+
+#[test]
+fn fixtures_survive_returned_errors_and_panics_until_explicit_cleanup() -> Result<(), String> {
+    let mut paths = Vec::new();
+    for panics in [false, true] {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-cut-watch-retention-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+        eprintln!("Hard-cut audit retention fixture: {}", root.display());
+        let result = std::panic::catch_unwind(|| -> Result<(), String> {
+            let _fixture = Fixture(root.clone());
+            if panics {
+                panic!("deliberate fixture-retention control");
+            }
+            Err("deliberate returned fixture error".to_string())
+        });
+        if panics {
+            assert!(result.is_err());
+        } else {
+            assert!(
+                matches!(result, Ok(Err(ref error)) if error == "deliberate returned fixture error")
+            );
+        }
+        paths.push(root);
+    }
+    assert!(paths.iter().all(|path| path.is_dir()));
+    cleanup(paths.iter().cloned().map(Fixture).collect())?;
+    assert!(paths.iter().all(|path| !path.exists()));
     Ok(())
 }
