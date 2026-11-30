@@ -499,7 +499,13 @@ fn fixture_artifact_lock_tracks_the_active_cargo_version() -> Result<(), String>
     for version in ["cargo 1.100.0 (fixture)", "cargo 1.100.1 (fixture)"] {
         assert_eq!(artifact_lock_name(version)?, ".cargo-artifact-lock");
     }
-    for invalid in ["", "rustc 1.100.0", "cargo 1.100", "cargo 2.0.0", "cargo nightly"] {
+    for invalid in [
+        "",
+        "rustc 1.100.0",
+        "cargo 1.100",
+        "cargo 2.0.0",
+        "cargo nightly",
+    ] {
         assert!(artifact_lock_name(invalid).is_err(), "{invalid}");
     }
     Ok(())

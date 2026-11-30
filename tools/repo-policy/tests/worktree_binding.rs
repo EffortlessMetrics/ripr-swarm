@@ -159,7 +159,9 @@ fn artifact<'a>(messages: &'a [Value], kind: &str) -> Result<&'a Value, String> 
 /// The stdout moved in 1.100; do not search unrelated units or silently choose
 /// between two receipts. Unreadable output is not an absent legacy layout.
 fn build_script_stdout(out_dir: &Path) -> Result<String, String> {
-    let unit = out_dir.parent().ok_or("missing build-script output parent")?;
+    let unit = out_dir
+        .parent()
+        .ok_or("missing build-script output parent")?;
     let mut observed: Option<(PathBuf, String)> = None;
     for path in [unit.join("output"), unit.join("run/stdout")] {
         match fs::read_to_string(&path) {
@@ -193,8 +195,7 @@ fn build_script_stdout_selects_one_readable_receipt_in_the_reported_unit() -> Re
     fs::create_dir_all(unit.join("run")).map_err(|error| error.to_string())?;
     let out_dir = unit.join("out");
     // A neighboring unit's stdout is never a fallback for this unit.
-    fs::write(fixture.0.join("output"), "unrelated unit")
-        .map_err(|error| error.to_string())?;
+    fs::write(fixture.0.join("output"), "unrelated unit").map_err(|error| error.to_string())?;
     assert!(
         build_script_stdout(&out_dir)
             .is_err_and(|error| error.contains("missing build-script stdout"))
