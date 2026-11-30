@@ -176,6 +176,30 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
     let fixture = workspace_root().join("fixtures/typescript_vitest_class_method_boundary");
     for (observed, setup, ready_shape) in [
         (
+            "new Cart(class { value = new Cart().discount<number>(50) }).discount<number>(90)",
+            "",
+            Some(
+                "expect(new Cart(class { value = new Cart().discount<number>(50) }).discount<number>(90)).toBe(expected)",
+            ),
+        ),
+        (
+            "new Cart(class { static value = new Cart().discount<number>(50) }).discount<number>(90)",
+            "",
+            None,
+        ),
+        (
+            "new Cart(new (class { value = new Cart().discount<number>(50) })()).discount<number>(90)",
+            "",
+            None,
+        ),
+        (
+            "new Cart(new (class { value = class { value = new Cart().discount<number>(50) } })()).discount<number>(90)",
+            "",
+            Some(
+                "expect(new Cart(new (class { value = class { value = new Cart().discount<number>(50) } })()).discount<number>(90)).toBe(expected)",
+            ),
+        ),
+        (
             "new carts.Cart().discount<number>(90, new carts.Cart().discount<number>(100))",
             "",
             None,
@@ -222,7 +246,7 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
         for directory in ["src", "test"] {
             fs::create_dir(root.path().join(directory))?;
         }
-        let signature = if ready_shape.is_some() {
+        let signature = if ready_shape.is_some() && !observed.contains("class {") {
             "discount<T = number>(total: number, tier?: number)"
         } else {
             "discount<T = number>(total: number)"
@@ -233,16 +257,19 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
         ] {
             let mut text = fs::read_to_string(fixture.join(source))?
                 .replace("discount(total: number)", signature);
-            if observed.contains("new Cart(new Cart()") {
-                let constructor = if source == "diff.patch" {
-                    "   constructor(public tier = 0) {}"
-                } else {
-                    "  constructor(public tier = 0) {}"
-                };
+            let constructor = if observed.contains("class {") {
+                Some("constructor(public stored?: unknown) {}")
+            } else if observed.contains("new Cart(new Cart()") {
+                Some("constructor(public tier = 0) {}")
+            } else {
+                None
+            };
+            if let Some(constructor) = constructor {
+                let context = if source == "diff.patch" { " " } else { "" };
                 text = text
                     .replace(
                         "export class Cart {",
-                        &format!("export class Cart {{\n{constructor}"),
+                        &format!("export class Cart {{\n{context}  {constructor}"),
                     )
                     .replace("@@ -1,6 +1,6 @@", "@@ -1,7 +1,7 @@");
             }

@@ -31,7 +31,9 @@ fn parsed_nested_owner_callee(
     observed: &oxc_ast::ast::Expression<'_>,
     identity: &NestedOwnerIdentity<'_>,
 ) -> Option<String> {
-    use oxc_ast::ast::{ArrowFunctionExpression, CallExpression, Expression, Function};
+    use oxc_ast::ast::{
+        ArrowFunctionExpression, CallExpression, ClassElement, Expression, Function, NewExpression,
+    };
     use oxc_ast_visit::{Visit, walk};
     use oxc_syntax::scope::ScopeFlags;
 
@@ -72,6 +74,38 @@ fn parsed_nested_owner_callee(
             }
             if !self.found {
                 walk::walk_call_expression(self, call);
+            }
+        }
+
+        fn visit_class_element(&mut self, element: &ClassElement<'a>) {
+            // Defining an instance field evaluates decorators and its key, but defers its value.
+            let (decorators, key) = match element {
+                ClassElement::PropertyDefinition(field) if !field.r#static => {
+                    (&field.decorators, &field.key)
+                }
+                ClassElement::AccessorProperty(field) if !field.r#static => {
+                    (&field.decorators, &field.key)
+                }
+                _ => return walk::walk_class_element(self, element),
+            };
+            self.visit_decorators(decorators);
+            self.visit_property_key(key);
+        }
+
+        fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+            walk::walk_new_expression(self, new);
+            if let Expression::ClassExpression(class) = new.callee.get_inner_expression() {
+                // Only this class is constructed. A class returned by an initializer is still deferred.
+                for element in &class.body.body {
+                    let value = match element {
+                        ClassElement::PropertyDefinition(field) if !field.r#static => &field.value,
+                        ClassElement::AccessorProperty(field) if !field.r#static => &field.value,
+                        _ => continue,
+                    };
+                    if let Some(value) = value {
+                        self.visit_expression(value);
+                    }
+                }
             }
         }
 
@@ -166,4 +200,24 @@ fn parsed_nested_owner_callee(
         })?;
         repeats(inner, &callee).then_some(callee)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_owner_packet_evaluates_computed_class_keys() {
+        for observed in [
+            "discount(class { [discount(50)] = 0 })",
+            "discount(class { [discount(50)]() {} })",
+            "discount(class { accessor [discount(50)] = 0 })",
+        ] {
+            assert_eq!(
+                nested_owner_call(observed, NestedOwnerIdentity::Selected(&["discount"])),
+                Ok(Some("discount".to_string())),
+                "{observed}"
+            );
+        }
+    }
 }
