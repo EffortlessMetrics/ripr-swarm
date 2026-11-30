@@ -4,7 +4,6 @@
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
 crates/ripr/src/analysis/facts/build.rs|4
-crates/ripr/src/analysis/facts/mod.rs|1
 crates/ripr/src/analysis/language/typescript/package.rs|1
 crates/ripr/src/analysis/language/typescript/parse.rs|3
 crates/ripr/src/analysis/language/typescript/related_tests.rs|7
