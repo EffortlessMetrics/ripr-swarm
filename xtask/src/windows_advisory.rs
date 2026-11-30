@@ -3123,7 +3123,10 @@ mod tests {
     /// `a/b.rs` or `a/b/mod.rs` with a `tests::` control keeps the moved
     /// body in `a/b/tests.rs`; crate roots keep it in `a/tests.rs`.
     fn owner_tests_file(owner: &str, test: &str) -> Option<String> {
-        if !test.contains("::tests::") {
+        // Only a control directly in `tests` (`...::tests::<name>`); a nested
+        // module under `tests` names no function of that file.
+        let (module, _) = test.rsplit_once("::")?;
+        if !(module == "tests" || module.ends_with("::tests")) {
             return None;
         }
         let dir = ["/mod.rs", "/lib.rs", "/main.rs"]
@@ -3149,6 +3152,10 @@ mod tests {
         );
         assert_eq!(
             owner_tests_file("crates/ripr/tests/native_path_roots.rs", "spaced_root_case"),
+            None
+        );
+        assert_eq!(
+            owner_tests_file("crates/ripr/src/lsp/mod.rs", "lsp::tests::nested::x"),
             None
         );
     }
