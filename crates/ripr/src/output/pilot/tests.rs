@@ -3829,10 +3829,13 @@ fn pilot_strongly_gripped_rust_keeps_supplementary_language_follow_up() -> Resul
         "the Rust scan ran and its zero remains measured: {md}"
     );
     if LanguageId::TypeScript.is_available() {
+        let check = route_command();
+        assert!(routes.routes[0].enabled);
+        assert!(!routes.routes[0].blocked_by_work_tree);
+        assert_eq!(routes.routes[0].command.as_deref(), Some(check.as_str()));
         assert!(
             terminal.ends_with(&format!(
-                "Next, analyze the changed code in these languages:\n  {}\n",
-                route_command()
+                "Next, analyze the changed code in these languages:\n  {check}\n"
             )),
             "{terminal}"
         );
@@ -3840,12 +3843,14 @@ fn pilot_strongly_gripped_rust_keeps_supplementary_language_follow_up() -> Resul
             md.contains("Analyze the changed code in the languages outside the Rust seam scan"),
             "{md}"
         );
-        assert!(md.contains(&route_command()), "{md}");
+        assert!(md.contains(&format!("```bash\n{check}\n```")), "{md}");
         let blocked = routes
             .clone()
             .with_check_blocker(Path::new("."), CheckBlocker::NotWorkTree);
         assert!(blocked.routes[0].blocked_by_work_tree);
         assert!(blocked.routes[0].command.is_none());
+        assert!(PilotLanguageRoutes::commands(&blocked.routes).is_empty());
+        assert_eq!(blocked.routes[0].route(), "needs_git_work_tree");
         let blocked_context = PilotSummaryContext {
             language_routes: Some(&blocked),
             ..context
@@ -3855,9 +3860,24 @@ fn pilot_strongly_gripped_rust_keeps_supplementary_language_follow_up() -> Resul
             render_pilot_summary_md(&entries, blocked_context),
         ] {
             assert!(text.contains("commit the files there"), "{text}");
-            assert!(text.contains("--diff PATH"), "{text}");
-            assert!(!text.contains(&route_command()), "{text}");
+            // The saved-patch remedy includes the bare check as a prefix;
+            // reject a runnable bare check, not its valid --diff alternative.
+            assert!(text.contains(&format!("`{check} --diff PATH`")), "{text}");
+            assert!(!text.lines().any(|line| line.trim() == check), "{text}");
+            assert!(!text.contains(&format!("route: {check}\n")), "{text}");
+            assert!(!text.contains(&format!("- Route: `{check}`")), "{text}");
+            assert!(!text.contains("Next, analyze the changed code"), "{text}");
         }
+        let blocked_json = render_pilot_summary_json(&entries, blocked_context);
+        let blocked_json: serde_json::Value = serde_json::from_str(&blocked_json)
+            .map_err(|err| format!("blocked summary JSON must parse: {err}\n{blocked_json}"))?;
+        assert_eq!(blocked_json["language_routes"]["state"], "supplementary");
+        let blocked_route = &blocked_json["language_routes"]["routes"][0];
+        assert_eq!(blocked_route["language"], "typescript");
+        assert_eq!(blocked_route["file_count"], 1);
+        assert_eq!(blocked_route["enabled"], true);
+        assert_eq!(blocked_route["route"], "needs_git_work_tree");
+        assert!(blocked_route["command"].is_null());
     } else {
         for text in [&terminal, &md] {
             assert!(
