@@ -24,6 +24,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../../tools/repo-policy/src/qualification_subject.rs"]
+mod qualification_subject;
+
 const BASELINE_PATH: &str = "policy/user-text-baseline.toml";
 const REPORT_PATH: &str = "target/ripr/reports/user-text.md";
 const GOLDEN_SURFACE: &str = "golden-human";
@@ -720,6 +723,8 @@ pub(crate) struct CiEvent {
 pub(crate) enum Mode {
     /// Developer machine: `upstream` ref, working-tree head.
     Local,
+    /// Native history dispatch H explicitly qualifies the immutable P tree against B.
+    QualifiedHistory(qualification_subject::Subject),
     /// Hosted CI: pull_request and merge_group runs bind the base to the event's
     /// immutable sha and verify the checkout; head is HEAD's blobs; a dirty
     /// golden path or an unusable event identity fails closed.
@@ -748,6 +753,11 @@ impl Mode {
 
     /// Environment-free core of `from_env`, so every branch is testable.
     pub(crate) fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Mode {
+        match qualification_subject::from_lookup(lookup) {
+            Ok(Some(subject)) => return Mode::QualifiedHistory(subject),
+            Err(reason) => return Mode::Ci { event: Err(reason) },
+            Ok(None) => {}
+        }
         let github = lookup("GITHUB_ACTIONS").is_some_and(|value| !value.is_empty());
         let ci = github || lookup("CI").is_some_and(|value| value == "true");
         if !ci {
@@ -895,6 +905,13 @@ fn merge_base_golden_counts(root: &Path, upstream: &str, mode: &Mode) -> Result<
     }) || ignored.split('\0').any(is_golden_human_path);
     let bound = match mode {
         Mode::Local => None,
+        Mode::QualifiedHistory(subject) => {
+            if dirty_goldens {
+                return Err("golden working tree is dirty under CI".into());
+            }
+            subject.verify_checkout(&|args| git_text(root, args))?;
+            Some(subject.base.clone())
+        }
         Mode::Ci { event } => match event {
             Ok(event) => event_base(root, event, dirty_goldens)?,
             Err(reason) => return Err(reason.clone()),
@@ -904,7 +921,11 @@ fn merge_base_golden_counts(root: &Path, upstream: &str, mode: &Mode) -> Result<
         Some(base) => (
             "event base".to_string(),
             base.clone(),
-            "verified GitHub event identity".to_string(),
+            if matches!(mode, Mode::QualifiedHistory(_)) {
+                "verified explicit history qualification subject".to_string()
+            } else {
+                "verified GitHub event identity".to_string()
+            },
             base,
         ),
         None => {
@@ -918,7 +939,7 @@ fn merge_base_golden_counts(root: &Path, upstream: &str, mode: &Mode) -> Result<
     };
     let (counts, files) = golden_counts_at(root, &base)?;
     let head_counts = match mode {
-        Mode::Ci { .. } => Some(golden_counts_at(root, &head_sha)?.0),
+        Mode::Ci { .. } | Mode::QualifiedHistory(_) => Some(golden_counts_at(root, &head_sha)?.0),
         Mode::Local => None,
     };
     Ok(BaseRead {
@@ -982,7 +1003,7 @@ pub(crate) fn gate_goldens(
     match merge_base_golden_counts(root, upstream, mode) {
         Ok(read) => {
             let note = read.describe();
-            if matches!(mode, Mode::Ci { .. }) && read.dirty_goldens {
+            if !matches!(mode, Mode::Local) && read.dirty_goldens {
                 let evaluation = Evaluation {
                     violations: vec![
                         "golden files have uncommitted changes under CI; the head side is not an immutable commit"
@@ -1001,7 +1022,7 @@ pub(crate) fn gate_goldens(
             let head = read.head_counts.as_ref().unwrap_or(head_paths);
             let mut evaluation = evaluate_delta(counts, baseline, head, &base, &read.files);
             let mut note = note;
-            let in_ci = matches!(mode, Mode::Ci { .. });
+            let in_ci = !matches!(mode, Mode::Local);
             match base_needles(root, &base_sha) {
                 Ok(needles) => {
                     for lost in lost_needles(&needles) {
@@ -1035,7 +1056,7 @@ pub(crate) fn gate_goldens(
         }
         Err(reason) => {
             let fetch = "Run `git fetch --deepen=200 origin main` (or `git fetch origin main`) so the per-PR delta gate can run.";
-            if matches!(mode, Mode::Ci { .. }) {
+            if !matches!(mode, Mode::Local) {
                 let note = format!(
                     "Gate: {BASE_UNAVAILABLE_LABEL} ({reason}). Failing closed under CI. {fetch}"
                 );
@@ -1827,6 +1848,7 @@ pub(crate) fn live_trigger_path(path: &str) -> bool {
         || path.starts_with(".cargo/")
         || path == MATCHER_SOURCE
         || path == "xtask/src/policy/user_text_frontdoor.rs"
+        || path == "tools/repo-policy/src/qualification_subject.rs"
         || path == BASELINE_PATH
 }
 
@@ -2581,6 +2603,243 @@ mod tests {
         }
     }
 
+    fn explicit_history_environment(
+        root: &Path,
+        base: &str,
+        head: &str,
+        merge: &str,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let tree = git_text(root, &["rev-parse", &format!("{merge}^{{tree}}")])?;
+        qualification_subject::test_support::environment(root, base, head, merge, tree.trim())
+    }
+
+    #[test]
+    fn explicit_history_binds_goldens_to_b_and_keeps_inherited_warnings() -> Result<(), String> {
+        for growth in [false, true] {
+            let text = if growth {
+                "a seam\nmore seam\n"
+            } else {
+                "a seam\n"
+            };
+            let (root, base, head, merge) = pr_event_repo(
+                if growth {
+                    "explicit-growth"
+                } else {
+                    "explicit-untouched"
+                },
+                &[(A, "a seam\n")],
+                &[(A, text)],
+            )?;
+            let values = explicit_history_environment(&root, &base, &head, &merge)?;
+            let mode = Mode::from_lookup(&|key| values.get(key).cloned());
+            run_git(&root, &["branch", "-f", "main", "HEAD"])?;
+            let mut counts = Counts::new();
+            scan_goldens(&root, &mut counts)?;
+            let paths = scan_golden_paths(&root)?;
+            let baseline = if growth {
+                BTreeMap::from([((GOLDEN_SURFACE.into(), "seam".into()), 5)])
+            } else {
+                Baseline::new()
+            };
+            let (evaluation, note) = gate_goldens(&root, "main", &mode, &counts, &paths, &baseline);
+            if growth {
+                assert_eq!(evaluation.violations.len(), 1, "{evaluation:?}");
+                assert!(
+                    evaluation.violations[0].contains("at the merge-base (+1)"),
+                    "{evaluation:?}"
+                );
+                assert!(
+                    gate_goldens(&root, "main", &Mode::Local, &counts, &paths, &baseline)
+                        .0
+                        .violations
+                        .is_empty(),
+                    "the ref-fallback counterexample must hide this growth"
+                );
+            } else {
+                assert!(
+                    evaluation.violations.is_empty(),
+                    "inherited warnings are not a history delta: {evaluation:?}"
+                );
+                assert!(
+                    !evaluation.warnings.is_empty(),
+                    "must retain the inherited warning"
+                );
+            }
+            assert_eq!(
+                merge_base_golden_counts(&root, "main", &mode)?.base_sha,
+                base
+            );
+            assert!(
+                note.contains(&base[..12])
+                    && note.contains("verified explicit history qualification subject"),
+                "{note}"
+            );
+            fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_history_refuses_missing_unknown_and_foreign_native_bindings() -> Result<(), String>
+    {
+        let (root, base, head, merge) =
+            pr_event_repo("explicit-identities", &[(A, "plain\n")], &[(A, "plain\n")])?;
+        let values = explicit_history_environment(&root, &base, &head, &merge)?;
+        let refuse = |values: &BTreeMap<String, String>| -> Result<(), String> {
+            let mode = Mode::from_lookup(&|key| values.get(key).cloned());
+            let (evaluation, _) = gate_in_ci(&root, "main", &mode)?;
+            assert!(
+                !evaluation.violations.is_empty(),
+                "malformed explicit context fell through: {mode:?}"
+            );
+            Ok(())
+        };
+        for key in [
+            "RIPR_QUALIFICATION_SUBJECT_JSON",
+            "RIPR_QUALIFICATION_SUBJECT_IDENTITY",
+            "GITHUB_ACTIONS",
+            "GITHUB_SHA",
+            "GITHUB_REF",
+            "GITHUB_WORKFLOW_SHA",
+            "GITHUB_WORKFLOW_REF",
+            "GITHUB_REPOSITORY",
+            "GITHUB_EVENT_PATH",
+        ] {
+            let mut changed = values.clone();
+            changed.remove(key);
+            refuse(&changed)?;
+        }
+        let mut omitted = values.clone();
+        omitted.remove("RIPR_QUALIFICATION_SUBJECT_JSON");
+        omitted.remove("RIPR_QUALIFICATION_SUBJECT_IDENTITY");
+        refuse(&omitted)?;
+        for (key, wrong) in [
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_SHA", base.as_str()),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_REF", "refs/tags/history"),
+            ("GITHUB_WORKFLOW_SHA", merge.as_str()),
+            ("RIPR_QUALIFICATION_SUBJECT_JSON", "not-json"),
+            ("RIPR_QUALIFICATION_SUBJECT_IDENTITY", "wrong"),
+        ] {
+            let mut changed = values.clone();
+            changed.insert(key.into(), wrong.into());
+            refuse(&changed)?;
+        }
+        for malformed in [
+            format!(" {}", values["RIPR_QUALIFICATION_SUBJECT_JSON"]),
+            values["RIPR_QUALIFICATION_SUBJECT_JSON"].replacen('{', "{\"version\":2,", 1),
+        ] {
+            let mut changed = values.clone();
+            changed.insert("RIPR_QUALIFICATION_SUBJECT_JSON".into(), malformed);
+            refuse(&changed)?;
+        }
+        let original: serde_json::Value =
+            serde_json::from_str(&values["RIPR_QUALIFICATION_SUBJECT_JSON"])
+                .map_err(|error| error.to_string())?;
+        for (key, wrong) in [
+            ("version", serde_json::json!(3)),
+            ("request_kind", serde_json::json!("pr-admission")),
+            ("tree", serde_json::json!(base)),
+            ("base", serde_json::json!(head)),
+            ("pr_number", serde_json::json!(124)),
+            ("pr_id", serde_json::json!("")),
+            ("destination_repository_id", serde_json::json!("other")),
+            ("extra", serde_json::json!(true)),
+        ] {
+            let mut subject = original.clone();
+            subject[key] = wrong;
+            let mut changed = values.clone();
+            qualification_subject::test_support::set_subject(&mut changed, &subject)?;
+            refuse(&changed)?;
+        }
+        let path = &values["GITHUB_EVENT_PATH"];
+        let payload: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(path).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        for pointer in [
+            "/inputs/mode",
+            "/inputs/pr_number",
+            "/inputs/expected_head",
+            "/repository/full_name",
+            "/repository/node_id",
+        ] {
+            let mut changed = payload.clone();
+            *changed
+                .pointer_mut(pointer)
+                .ok_or("fixture pointer missing")? = serde_json::json!("wrong");
+            fs::write(path, changed.to_string()).map_err(|error| error.to_string())?;
+            refuse(&values)?;
+        }
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_history_requires_exact_p_parents_tree_and_selected_checkout() -> Result<(), String>
+    {
+        let (root, base, head, merge) =
+            pr_event_repo("explicit-shape", &[(A, "plain\n")], &[(A, "still plain\n")])?;
+        let tree = git_text(&root, &["rev-parse", "HEAD^{tree}"])?
+            .trim()
+            .to_string();
+        for parents in [
+            vec![head.as_str(), base.as_str()],
+            vec![base.as_str()],
+            vec![base.as_str(), head.as_str(), merge.as_str()],
+        ] {
+            let mut args = vec!["commit-tree", tree.as_str()];
+            for parent in parents {
+                args.extend(["-p", parent]);
+            }
+            args.extend(["-m", "wrong parent shape"]);
+            let wrong_merge = git_text(&root, &args)?.trim().to_string();
+            run_git(&root, &["checkout", "--detach", &wrong_merge])?;
+            let values = explicit_history_environment(&root, &base, &head, &wrong_merge)?;
+            let mode = Mode::from_lookup(&|key| values.get(key).cloned());
+            assert!(!gate_in_ci(&root, "main", &mode)?.0.violations.is_empty());
+        }
+        let values = explicit_history_environment(&root, &base, &head, &merge)?;
+        let mode = Mode::from_lookup(&|key| values.get(key).cloned());
+        run_git(&root, &["checkout", "--detach", &head])?;
+        assert!(
+            !gate_in_ci(&root, "main", &mode)?.0.violations.is_empty(),
+            "native H is not the tested P"
+        );
+        run_git(&root, &["checkout", "--detach", &merge])?;
+        assert!(gate_in_ci(&root, "main", &mode)?.0.violations.is_empty());
+        write_file(&root.join(A), "dirty golden\n")?;
+        assert!(!gate_in_ci(&root, "main", &mode)?.0.violations.is_empty());
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_history_pins_original_matcher_even_when_ref_points_at_p() -> Result<(), String> {
+        let (root, base, head, merge) = pr_event_repo(
+            "explicit-matcher",
+            &[
+                (A, "plain\n"),
+                (MATCHER_SOURCE, &matcher_source("\"seam\", \"frobnicate\"")),
+            ],
+            &[(A, "plain\n")],
+        )?;
+        let values = explicit_history_environment(&root, &base, &head, &merge)?;
+        run_git(&root, &["branch", "-f", "main", "HEAD"])?;
+        let mode = Mode::from_lookup(&|key| values.get(key).cloned());
+        let (evaluation, note) = gate_in_ci(&root, "main", &mode)?;
+        assert!(
+            evaluation
+                .violations
+                .iter()
+                .any(|text| text.contains("frobnicate")),
+            "{evaluation:?}"
+        );
+        assert!(note.contains(&base[..12]), "{note}");
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     /// Every needle the head lists must itself stay detectable in the probe
     /// contexts, or the base-vs-head pin would false-red on an untouched tree.
     #[test]
@@ -2740,6 +2999,13 @@ mod tests {
             &["merge", "-q", "--no-ff", "pr", "-m", "integration"],
         )?;
         let merge = git_text(&root, &["rev-parse", "HEAD"])?.trim().to_string();
+        let values = explicit_history_environment(&root, &base, &pr, &merge)?;
+        let explicit = Mode::from_lookup(&|key| values.get(key).cloned());
+        let result = merge_base_golden_counts(&root, "main", &explicit);
+        assert!(
+            matches!(result, Err(ref reason) if reason.contains("not a regular Git blob")),
+            "explicit history must reject the committed symlink"
+        );
         let mode = pr_mode(&base, &pr, &merge);
         let result = merge_base_golden_counts(&root, "main", &mode);
         assert!(
@@ -3835,6 +4101,9 @@ mod tests {
     fn shared_owner_and_facade_are_live_triggers_and_keep_tree_capability() -> Result<(), String> {
         assert!(live_trigger_path(MATCHER_SOURCE));
         assert!(live_trigger_path("xtask/src/policy/user_text_frontdoor.rs"));
+        assert!(live_trigger_path(
+            "tools/repo-policy/src/qualification_subject.rs"
+        ));
         let matcher =
             fs::read_to_string(repo_root()?.join(MATCHER_SOURCE)).map_err(|e| e.to_string())?;
         assert!(matcher.contains("\"--tree\""));

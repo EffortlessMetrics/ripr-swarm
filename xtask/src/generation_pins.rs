@@ -17,10 +17,11 @@
 //! passes unconditionally (unrelated main movement invalidates nothing), and
 //! every unresolvable or unparseable state fails closed instead of passing.
 //!
-//! The hosted synthetic-merge correction requires GitHub Actions pull-request
-//! merge context bound to this checkout's HEAD. Ordinary local merges always
-//! keep working-tree reads, including local edits and merge-result changes.
-//! Single-parent merge-queue shapes remain outside this PR-ref correction.
+//! A synthetic merge is recognized through native pull-request context or a
+//! validated explicit full-history subject. Dispatch keeps native H and binds
+//! the tested P checkout to B/H/T. Ordinary local merges keep working-tree reads,
+//! including local edits and merge-result changes. Single-parent merge-queue
+//! shapes remain outside this PR-merge correction.
 //!
 //! The gate compares registry constants only — never fixture values (the
 //! historical 1.74/1.78/1.119 pins in the stale-cache-rejection fixtures are
@@ -40,6 +41,9 @@ use std::cmp::Ordering;
 use std::path::Path;
 
 use crate::{FixKind, PolicyReportSpec, finish_policy_report, repo_root};
+
+#[path = "../../tools/repo-policy/src/qualification_subject.rs"]
+mod qualification_subject;
 
 /// One registry row: the family identity, the file that defines the
 /// generation constant, and the constant name. Values are never stored here —
@@ -186,8 +190,7 @@ pub(crate) fn check_generation_pins() -> Result<(), String> {
 }
 
 fn check_generation_pins_in(root: &Path) -> Result<(), String> {
-    let base = resolve_base(root, None)?;
-    let points = resolve_evaluation_points(root, &base)?;
+    let (base, points) = resolve_check_context(root, &|key| std::env::var(key).ok())?;
     let reader = production_blob_reader(root);
     let violations = claimed_generation_violations(
         &reader,
@@ -291,18 +294,39 @@ fn hosted_pr_merge_commit(
     }
 }
 
-fn resolve_evaluation_points(root: &Path, base: &ResolvedBase) -> Result<EvaluationPoints, String> {
-    let actions = std::env::var("GITHUB_ACTIONS").ok();
-    let event = std::env::var("GITHUB_EVENT_NAME").ok();
-    let reference = std::env::var("GITHUB_REF").ok();
-    let commit = std::env::var("GITHUB_SHA").ok();
+fn resolve_check_context(
+    root: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<(ResolvedBase, EvaluationPoints), String> {
+    if let Some(subject) = qualification_subject::from_lookup(lookup)? {
+        subject
+            .verify_checkout(&|args| git_capture(root, args, "explicit qualification git read"))?;
+        let fork_commit = git_merge_base_commit(root, &subject.head, &subject.base)?;
+        return Ok((
+            ResolvedBase {
+                base_ref: subject.base.clone(),
+                base_tip_commit: subject.base.clone(),
+                head_merge_base: subject.base,
+            },
+            EvaluationPoints {
+                head_ref: Some(subject.head),
+                fork_commit,
+            },
+        ));
+    }
+    let base = resolve_base(root, None)?;
+    let actions = lookup("GITHUB_ACTIONS");
+    let event = lookup("GITHUB_EVENT_NAME");
+    let reference = lookup("GITHUB_REF");
+    let commit = lookup("GITHUB_SHA");
     let hosted_merge = hosted_pr_merge_commit(
         actions.as_deref(),
         event.as_deref(),
         reference.as_deref(),
         commit.as_deref(),
     )?;
-    resolve_evaluation_points_with_hosted_merge(root, base, hosted_merge.as_deref())
+    let points = resolve_evaluation_points_with_hosted_merge(root, &base, hosted_merge.as_deref())?;
+    Ok((base, points))
 }
 
 fn resolve_evaluation_points_with_hosted_merge(
@@ -1061,15 +1085,28 @@ mod tests {
     /// claiming the same 7.7 must fail as a collision, not pass as NoClaim.
     #[test]
     fn merge_ref_resolution_surfaces_sibling_collision_in_a_real_repo() -> Result<(), String> {
-        assert_merge_ref_sibling_collision(false)
+        assert_merge_ref_sibling_collision(false, false)
     }
 
     #[test]
     fn merge_ref_resolution_keeps_collision_when_base_advances() -> Result<(), String> {
-        assert_merge_ref_sibling_collision(true)
+        assert_merge_ref_sibling_collision(true, false)
     }
 
-    fn assert_merge_ref_sibling_collision(advance_base: bool) -> Result<(), String> {
+    #[test]
+    fn explicit_history_resolution_keeps_sibling_collision_red() -> Result<(), String> {
+        assert_merge_ref_sibling_collision(false, true)
+    }
+
+    #[test]
+    fn explicit_history_keeps_bound_base_when_tracking_ref_moves() -> Result<(), String> {
+        assert_merge_ref_sibling_collision(true, true)
+    }
+
+    fn assert_merge_ref_sibling_collision(
+        advance_base: bool,
+        explicit_history: bool,
+    ) -> Result<(), String> {
         use super::{
             EvaluationPoints, ResolvedBase, production_blob_reader, resolve_base,
             resolve_evaluation_points_with_hosted_merge,
@@ -1159,8 +1196,20 @@ mod tests {
             Some("refs/pull/123/merge"),
             Some(&merge_commit),
         )?;
-        let points: EvaluationPoints =
-            resolve_evaluation_points_with_hosted_merge(&root, &resolved, hosted.as_deref())?;
+        let explicit = super::qualification_subject::test_support::environment(
+            &root,
+            &main_tip,
+            &pr_head,
+            &merge_commit,
+            &tree,
+        )?;
+        let (resolved, points): (ResolvedBase, EvaluationPoints) = if explicit_history {
+            super::resolve_check_context(&root, &|key| explicit.get(key).cloned())?
+        } else {
+            let points =
+                resolve_evaluation_points_with_hosted_merge(&root, &resolved, hosted.as_deref())?;
+            (resolved, points)
+        };
         let reader = production_blob_reader(&root);
         let violations = claimed_generation_violations(
             &reader,
@@ -1195,6 +1244,17 @@ mod tests {
         // A ref that shares history but does not contain the admitted base
         // parent is not a valid advanced base. It must fail closed too.
         run(&["update-ref", "refs/remotes/origin/main", &pr_head])?;
+        if explicit_history {
+            let (bound, points) =
+                super::resolve_check_context(&root, &|key| explicit.get(key).cloned())?;
+            assert_eq!(
+                bound.base_ref, main_tip,
+                "the admitted B must ignore a rewritten origin/main"
+            );
+            assert_eq!(points.head_ref.as_deref(), Some(pr_head.as_str()));
+            let _ = std::fs::remove_dir_all(&root);
+            return Ok(());
+        }
         let incompatible_base = resolve_base(&root, None)?;
         let refusal = resolve_evaluation_points_with_hosted_merge(
             &root,
@@ -1262,6 +1322,66 @@ mod tests {
         run(&["checkout", "-"])?;
         run(&["merge", "--no-ff", "feature", "-m", "ordinary local merge"])?;
         Ok(root)
+    }
+
+    #[test]
+    fn explicit_history_accepts_fresh_and_untouched_claims_without_tracking_ref()
+    -> Result<(), String> {
+        for fresh in [false, true] {
+            let root = ordinary_merge_fixture(if fresh {
+                "explicit-fresh"
+            } else {
+                "explicit-untouched"
+            })?;
+            let run = |args: &[&str]| {
+                super::git_capture(&root, args, "explicit fixture")
+                    .map(|text| text.trim().to_string())
+            };
+            let base = run(&["rev-parse", "HEAD^1"])?;
+            if fresh {
+                let old_head = run(&["rev-parse", "HEAD^2"])?;
+                run(&["checkout", "--detach", &old_head])?;
+                write_fixture_generations(&root, "7.7")?;
+                run(&["add", "-A"])?;
+                run(&["commit", "-m", "fresh claim"])?;
+                let new_head = run(&["rev-parse", "HEAD"])?;
+                run(&["checkout", "--detach", &base])?;
+                run(&["merge", "--no-ff", &new_head, "-m", "explicit integration"])?;
+            }
+            let head = run(&["rev-parse", "HEAD^2"])?;
+            let merge = run(&["rev-parse", "HEAD"])?;
+            let tree = run(&["rev-parse", "HEAD^{tree}"])?;
+            run(&["update-ref", "-d", "refs/remotes/origin/main"])?;
+            let values = super::qualification_subject::test_support::environment(
+                &root, &base, &head, &merge, &tree,
+            )?;
+            let (resolved, points) =
+                super::resolve_check_context(&root, &|key| values.get(key).cloned())?;
+            assert_eq!(resolved.base_ref, base);
+            assert_eq!(points.head_ref.as_deref(), Some(head.as_str()));
+            let reader = super::production_blob_reader(&root);
+            assert_eq!(
+                super::read_generation(&reader, points.head_ref.as_deref(), &GENERATION_PINS[0])?,
+                if fresh { "7.7" } else { "5.5" }
+            );
+            let failures = claimed_generation_violations(
+                &reader,
+                &resolved.base_ref,
+                &points.fork_commit,
+                points.head_ref.as_deref(),
+            );
+            assert!(failures.is_empty(), "{failures:?}");
+            let mut partial = values.clone();
+            partial.remove("RIPR_QUALIFICATION_SUBJECT_IDENTITY");
+            assert!(super::resolve_check_context(&root, &|key| partial.get(key).cloned()).is_err());
+            run(&["checkout", "--detach", &head])?;
+            assert!(
+                super::resolve_check_context(&root, &|key| values.get(key).cloned()).is_err(),
+                "H checkout is not P"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        Ok(())
     }
 
     fn assert_ordinary_merge_stale_claim(root: &std::path::Path) -> Result<(), String> {
