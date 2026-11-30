@@ -19069,7 +19069,7 @@ tests = [
   "crates/ripr/tests/match_arm_helper_selection.rs::a_macro_defined_same_named_fn_does_not_expose_the_arm",
   "crates/ripr/tests/match_arm_helper_selection.rs::a_macro_defining_an_unrelated_fn_still_exposes_the_arm",
   "crates/ripr/tests/match_arm_helper_selection.rs::the_macro_alone_defeats_the_helper_credit",
-  "crates/ripr/src/analysis/classify/macro_item_names.rs::tests::a_std_expression_macro_mentioning_the_name_defines_nothing",
+  "crates/ripr/src/analysis/classify/macro_item_names/tests.rs::a_std_expression_macro_mentioning_the_name_defines_nothing",
   "crates/ripr/src/analysis/classify/macro_item_names.rs::tests",
   "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::test_call_is_shadowed_by_a_macro_defined_same_named_fn",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::macro_defined_same_name_is_a_foreign_rebind_for_every_gate_caller",
@@ -23244,9 +23244,9 @@ id = "RIPR-SPEC-0411"
 name = "Stop reason emission contract"
 spec = "docs/specs/RIPR-SPEC-0411-stop-reason-contract.md"
 tests = [
-  "crates/ripr/src/analysis/classify/stop_reason_contract.rs::tests::stop_reason_contract_registry_is_exhaustive_and_unique",
-  "crates/ripr/src/analysis/classify/stop_reason_contract.rs::tests::reserved_wire_stop_reasons_have_no_production_push_sites",
-  "crates/ripr/src/analysis/classify/stop_reason_contract.rs::tests::stop_reason_contract_spec_documents_every_wire_value",
+  "crates/ripr/src/analysis/classify/stop_reason_contract/tests.rs::stop_reason_contract_registry_is_exhaustive_and_unique",
+  "crates/ripr/src/analysis/classify/stop_reason_contract/tests.rs::reserved_wire_stop_reasons_have_no_production_push_sites",
+  "crates/ripr/src/analysis/classify/stop_reason_contract/tests.rs::stop_reason_contract_spec_documents_every_wire_value",
   "crates/ripr/tests/compile_error_probe_family.rs::a_changed_compile_error_is_one_build_time_finding",
   "crates/ripr/tests/compile_error_probe_family.rs::a_changed_message_line_of_a_split_compile_error_is_build_time",
 ]

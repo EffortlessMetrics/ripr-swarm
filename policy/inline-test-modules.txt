@@ -3,8 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/analysis/classify/macro_item_names.rs|1
-crates/ripr/src/analysis/classify/stop_reason_contract.rs|1
 crates/ripr/src/analysis/diff/load.rs|1
 crates/ripr/src/analysis/diff/load/base_advice.rs|1
 crates/ripr/src/analysis/diff/model.rs|1
@@ -439,7 +437,6 @@ crates/ripr/src/output/gap_decision_ledger/markdown.rs|1
 crates/ripr/src/output/gap_decision_ledger_live.rs|1
 crates/ripr/src/output/gap_source_subject.rs|1
 crates/ripr/src/output/gap_source_subject/corpus.rs|1
-crates/ripr/src/output/gap_vocabulary.rs|1
 crates/ripr/src/output/gate/causal.rs|1
 crates/ripr/src/output/gate/exception_policy.rs|1
 crates/ripr/src/output/gate/presentation.rs|1
