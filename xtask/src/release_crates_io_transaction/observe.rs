@@ -164,59 +164,6 @@ fn get_with(
     split_status(&output.stdout).ok_or_else(|| TRANSFER_ERROR.into())
 }
 
-#[cfg(test)]
-mod endpoint_tests {
-    use super::*;
-
-    #[test]
-    fn registry_get_admits_only_literal_fixed_host_paths() -> Result<(), String> {
-        for url in [
-            "https://crates.io/api/v1/crates/a/1.0.0+meta",
-            "https://index.crates.io/ri/pr/ripr",
-            "https://static.crates.io/crates/a/a-1.0.0.crate",
-        ] {
-            let args = get_args(url)?;
-            assert_eq!(args.first().map(String::as_str), Some("--disable"));
-            assert_eq!(args.last().map(String::as_str), Some(url));
-            assert!(args.windows(2).any(|pair| pair == ["--proto", "=https"]));
-            assert!(args.windows(2).any(|pair| pair == ["--max-redirs", "0"]));
-            for forbidden in [
-                "--location",
-                "--location-trusted",
-                "--retry",
-                "--insecure",
-                "--config",
-                "--netrc",
-                "--data",
-                "--header",
-            ] {
-                assert!(!args.iter().any(|arg| arg == forbidden));
-            }
-        }
-        for url in [
-            "http://crates.io/api/v1/crates/a/1.0.0",
-            "https://crates.io.evil/api/v1/crates/a/1.0.0",
-            "https://index.crates.io@else/ri/pr/ripr",
-            "https://index.crates.io/../else",
-            "https://index.crates.io/%2e%2e/else",
-            "https://index.crates.io/a//b",
-            "https://index.crates.io/a?redirect=else",
-            "https://index.crates.io/a#fragment",
-            "https://index.crates.io/a\\b",
-            "https://index.crates.io/{a,b}",
-            "https://index.crates.io/a\nb",
-            "https://index.crates.io/",
-        ] {
-            assert!(
-                get_args(url).is_err_and(|error| error
-                    == "registry GET endpoint is outside the fixed HTTPS registry paths"),
-                "{url:?}"
-            );
-        }
-        Ok(())
-    }
-}
-
 /// Sparse-index path of a crate name, which the index stores lowercase.
 pub(crate) fn index_path(name: &str) -> String {
     let name = name.to_ascii_lowercase();
@@ -363,5 +310,58 @@ pub(crate) fn observe(
             })
             .collect(),
         attempted: BTreeSet::new(),
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn registry_get_admits_only_literal_fixed_host_paths() -> Result<(), String> {
+        for url in [
+            "https://crates.io/api/v1/crates/a/1.0.0+meta",
+            "https://index.crates.io/ri/pr/ripr",
+            "https://static.crates.io/crates/a/a-1.0.0.crate",
+        ] {
+            let args = get_args(url)?;
+            assert_eq!(args.first().map(String::as_str), Some("--disable"));
+            assert_eq!(args.last().map(String::as_str), Some(url));
+            assert!(args.windows(2).any(|pair| pair == ["--proto", "=https"]));
+            assert!(args.windows(2).any(|pair| pair == ["--max-redirs", "0"]));
+            for forbidden in [
+                "--location",
+                "--location-trusted",
+                "--retry",
+                "--insecure",
+                "--config",
+                "--netrc",
+                "--data",
+                "--header",
+            ] {
+                assert!(!args.iter().any(|arg| arg == forbidden));
+            }
+        }
+        for url in [
+            "http://crates.io/api/v1/crates/a/1.0.0",
+            "https://crates.io.evil/api/v1/crates/a/1.0.0",
+            "https://index.crates.io@else/ri/pr/ripr",
+            "https://index.crates.io/../else",
+            "https://index.crates.io/%2e%2e/else",
+            "https://index.crates.io/a//b",
+            "https://index.crates.io/a?redirect=else",
+            "https://index.crates.io/a#fragment",
+            "https://index.crates.io/a\\b",
+            "https://index.crates.io/{a,b}",
+            "https://index.crates.io/a\nb",
+            "https://index.crates.io/",
+        ] {
+            assert!(
+                get_args(url).is_err_and(|error| error
+                    == "registry GET endpoint is outside the fixed HTTPS registry paths"),
+                "{url:?}"
+            );
+        }
+        Ok(())
     }
 }
