@@ -6774,7 +6774,10 @@ fn dependency_seed_bootstrap_retention_is_exact() -> Result<(), String> {
         "tools/ci/dependency-seed.py.extra.py",
     ] {
         assert!(is_non_rust_programming_candidate(path), "{path}");
-        assert!(non_rust_programming_retention_reason(path).is_none(), "{path}");
+        assert!(
+            non_rust_programming_retention_reason(path).is_none(),
+            "{path}"
+        );
     }
     Ok(())
 }
