@@ -2713,6 +2713,8 @@ mod tests {
         omitted.remove("RIPR_QUALIFICATION_SUBJECT_JSON");
         omitted.remove("RIPR_QUALIFICATION_SUBJECT_IDENTITY");
         refuse(&omitted)?;
+        omitted.remove("GITHUB_ACTIONS");
+        refuse(&omitted)?;
         for (key, wrong) in [
             ("GITHUB_EVENT_NAME", "pull_request"),
             ("GITHUB_SHA", base.as_str()),
@@ -3305,6 +3307,17 @@ mod tests {
             event: Err("GITHUB_EVENT_NAME is missing or invalid under GitHub Actions".into()),
         };
         assert_eq!(Mode::from_lookup(&lookup_of(&[])), Mode::Local);
+        assert_eq!(
+            Mode::from_lookup(&lookup_of(&[("GITHUB_EVENT_NAME", "workflow_dispatch")])),
+            Mode::Local
+        );
+        assert!(matches!(
+            Mode::from_lookup(&lookup_of(&[
+                ("CI", "true"),
+                ("GITHUB_EVENT_NAME", "workflow_dispatch")
+            ])),
+            Mode::Ci { event: Ok(_) }
+        ));
         assert_eq!(
             Mode::from_lookup(&lookup_of(&[("GITHUB_ACTIONS", "")])),
             Mode::Local

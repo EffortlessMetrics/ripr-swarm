@@ -31,17 +31,20 @@ fn full_sha(value: &str, size: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// No bindings preserves local/legacy behavior only after a dispatch's native
-/// payload identifies its mode. Lost history metadata cannot select maintenance.
+/// A native dispatch must identify its mode before the no-subject fallback.
+/// Local leftovers stay local; lost history metadata cannot select maintenance.
 pub(crate) fn from_lookup(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<Subject>, String> {
     let json = lookup(JSON_KEY).filter(|value| !value.is_empty());
     let identity = lookup(IDENTITY_KEY).filter(|value| !value.is_empty());
     let dispatch = lookup("GITHUB_EVENT_NAME").as_deref() == Some("workflow_dispatch");
-    let payload = if dispatch {
-        let path = lookup("GITHUB_EVENT_PATH")
-            .filter(|value| !value.is_empty())
+    let native_dispatch = dispatch && lookup("GITHUB_ACTIONS").as_deref() == Some("true");
+    let event_path = lookup("GITHUB_EVENT_PATH").filter(|value| !value.is_empty());
+    let payload = if dispatch
+        && (native_dispatch || json.is_some() || identity.is_some() || event_path.is_some())
+    {
+        let path = event_path
             .ok_or("workflow_dispatch requires GITHUB_EVENT_PATH before selecting policy mode")?;
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("read explicit qualification event: {error}"))?;
@@ -59,7 +62,7 @@ pub(crate) fn from_lookup(
         .and_then(|value| value.pointer("/inputs/mode"))
         .and_then(serde_json::Value::as_str);
     let requested = mode == Some("history-sync");
-    if dispatch
+    if native_dispatch
         && !requested
         && lookup("GITHUB_REF").as_deref() != Some("refs/heads/main")
         && mode != Some("pr-admission")
