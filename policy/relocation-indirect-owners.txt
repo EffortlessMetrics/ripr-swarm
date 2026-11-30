@@ -14,6 +14,7 @@ crates/ripr/src/analysis/classifier/evidence/tuple_match/derived_admission/retur
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived_tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
+crates/ripr/src/analysis/facts/index_build_probe_tests.rs
 crates/ripr/src/analysis/facts/index_tests.rs
 crates/ripr/src/analysis/file_guidance_inventory_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
@@ -53,6 +54,7 @@ crates/ripr/src/cli/commands/check_gap_ledger_legend_tests.rs
 crates/ripr/src/cli/commands/check_json_compact_tests.rs
 crates/ripr/src/cli/commands/check_member_selector_tests.rs
 crates/ripr/src/cli/commands/ci_packet.rs
+crates/ripr/src/cli/commands/ci_packet_tests.rs
 crates/ripr/src/cli/commands/ci_summary.rs
 crates/ripr/src/cli/commands/completions.rs
 crates/ripr/src/cli/commands/config.rs
