@@ -5866,12 +5866,17 @@ pub(crate) fn import_alias_owner_locals<'t>(
                 && !owner.commonjs_whole_function
                 && import.local != owner.name
                 && contains_call_name(&test.body_text, &import.local)
-                && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
-                && !local_destructured_in_test_body(&test.body_text, &import.local)
-                && !enclosing_scope_shadows(test, &import.local)
+                && import_local_is_unshadowed(test, &import.local)
         })
         .map(|import| import.local.as_str())
         .collect()
+}
+
+/// The imported binding must still be visible at calls in this test.
+pub(super) fn import_local_is_unshadowed(test: &TypeScriptTest, local: &str) -> bool {
+    !local_identifier_declared_in_test_body(&test.body_text, local)
+        && !local_destructured_in_test_body(&test.body_text, local)
+        && !enclosing_scope_shadows(test, local)
 }
 
 /// Whether a body-local destructuring declaration (`const { cost } = h`,
@@ -5995,9 +6000,7 @@ pub(crate) fn default_import_owner_locals<'t>(
                 && import.local != owner.name
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && contains_call_name(&test.body_text, &import.local)
-                && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
-                && !local_destructured_in_test_body(&test.body_text, &import.local)
-                && !enclosing_scope_shadows(test, &import.local)
+                && import_local_is_unshadowed(test, &import.local)
         })
         .map(|import| import.local.as_str())
         .collect()

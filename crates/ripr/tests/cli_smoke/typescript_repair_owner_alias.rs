@@ -57,6 +57,19 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
         )?;
         assert_repair(root, expression, expected)?;
     }
+    for (setup, expected) in [
+        ("const { discount } = helpers;", None),
+        ("const { round: discount } = helpers;", None),
+        ("", Some("expect(discount(100)).toBe(expected)")),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\nimport {{ discount, discount as d }} from '../src/price';\nconst helpers = {{ discount: Math.round, round: Math.round }};\nit('checks price', () => {{\n  {setup}\n  d(90);\n  expect(discount(90)).toBe(90);\n}});\n"
+            ),
+        )?;
+        assert_repair(root, setup, expected)?;
+    }
     Ok(())
 }
 

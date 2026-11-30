@@ -4354,8 +4354,7 @@ fn repair_callable_evidence(
         }
         let verified = if callee == owner.name {
             imports.iter().any(|import| import.local == callee)
-                && !enclosing_scope_shadows(test, &callee)
-                && !local_identifier_declared_in_test_body(&test.body_text, &callee)
+                && import_local_is_unshadowed(test, &callee)
         } else {
             defaults.contains(&callee.as_str())
                 || import_alias_owner_locals(test, owner, alias_map, workspace_root)
