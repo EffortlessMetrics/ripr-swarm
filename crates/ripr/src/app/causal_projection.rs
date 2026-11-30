@@ -10,6 +10,9 @@ use std::fs;
 use std::path::Path;
 
 pub(crate) const DEFAULT_CANONICAL_DELTA: &str = "target/ripr/pr/canonical-delta.json";
+pub(crate) const CANONICAL_DELTA_RECOVERY: &str = "Run `cargo xtask ripr-pr` in the ripr source repository to regenerate its delta. \
+     The installed CLI has no regeneration command. In any workspace, remove \
+     `target/ripr/pr/canonical-delta.json` to omit the causal projection.";
 const SCHEMA_VERSION: &str = "0.1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,31 +42,36 @@ impl CausalDeltaArtifact {
     }
 
     pub(crate) fn load(root: &Path) -> Result<Option<Self>, String> {
+        Self::read(root).map_err(|error| format!("{error}. {CANONICAL_DELTA_RECOVERY}"))
+    }
+
+    // The LSP carries the recovery text in its own typed outcome field.
+    pub(crate) fn read(root: &Path) -> Result<Option<Self>, String> {
         let path = root.join(DEFAULT_CANONICAL_DELTA);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
                 return Err(format!(
-                    "read canonical delta failed: {error}; check the file is readable or delete it"
+                    "read canonical delta failed: {error}. Check that the file is readable"
                 ));
             }
         };
         let value: Value = serde_json::from_str(&text)
-            .map_err(|error| format!("parse canonical delta failed: {error}; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it"))?;
+            .map_err(|error| format!("parse canonical delta failed: {error}"))?;
         let schema_version = value
             .get("schema_version")
             .and_then(Value::as_str)
-            .ok_or_else(|| "canonical delta missing schema_version; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it".to_string())?;
+            .ok_or_else(|| "canonical delta missing schema_version".to_string())?;
         if schema_version != SCHEMA_VERSION {
             return Err(format!(
-                "unsupported canonical delta schema_version `{schema_version}`; this ripr reads `{SCHEMA_VERSION}`; regenerate it with `cargo xtask ripr-pr` from the same build"
+                "unsupported canonical delta schema_version `{schema_version}`; this ripr reads `{SCHEMA_VERSION}`"
             ));
         }
 
         let coverage_value = value
             .get("coverage")
-            .ok_or_else(|| "canonical delta missing coverage; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it".to_string())?;
+            .ok_or_else(|| "canonical delta missing coverage".to_string())?;
         let counts = ComparisonCoverage {
             base_items: required_count(coverage_value, "base_items")?,
             head_items: required_count(coverage_value, "head_items")?,
@@ -86,10 +94,10 @@ impl CausalDeltaArtifact {
         for value in value
             .get("deltas")
             .and_then(Value::as_array)
-            .ok_or_else(|| "canonical delta missing deltas array; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it".to_string())?
+            .ok_or_else(|| "canonical delta missing deltas array".to_string())?
         {
             let delta: CanonicalDelta = serde_json::from_value(value.clone())
-                .map_err(|error| format!("canonical delta contains invalid delta: {error}; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it"))?;
+                .map_err(|error| format!("canonical delta contains invalid delta: {error}"))?;
             if delta.canonical_gap_id.trim().is_empty() {
                 return Err("canonical delta contains an empty canonical_gap_id".to_string());
             }
@@ -185,7 +193,7 @@ fn required_count(value: &Value, field: &str) -> Result<usize, String> {
         .get(field)
         .and_then(Value::as_u64)
         .map(|value| value as usize)
-        .ok_or_else(|| format!("canonical delta coverage missing {field}; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it"))
+        .ok_or_else(|| format!("canonical delta coverage missing {field}"))
 }
 
 fn evidence_state_json(state: Option<&CanonicalEvidenceState>) -> Value {
@@ -264,6 +272,51 @@ mod tests {
         if CausalDeltaArtifact::load(&root)?.is_some() {
             return Err("missing artifact unexpectedly loaded".to_string());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_artifact_names_the_producer_and_optional_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("target/ripr/pr");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("canonical-delta.json");
+        for (input, reason) in [
+            ("{", "parse canonical delta failed"),
+            ("{}", "canonical delta missing schema_version"),
+            (r#"{"schema_version":"9"}"#, "this ripr reads `0.1`"),
+        ] {
+            fs::write(&path, input)?;
+            let (artifact, warning) = CausalDeltaArtifact::load_optional(root.path());
+            assert!(artifact.is_none());
+            let warning = warning.ok_or("expected a warning for an invalid artifact")?;
+            assert!(warning.contains(reason), "{warning}");
+            assert!(
+                warning.contains("in the ripr source repository"),
+                "{warning}"
+            );
+            assert!(warning.contains("`cargo xtask ripr-pr`"), "{warning}");
+            assert!(
+                warning.contains("installed CLI has no regeneration command"),
+                "{warning}"
+            );
+            assert!(
+                !warning.contains("ripr check") && !warning.contains("ripr pr-evidence"),
+                "{warning}"
+            );
+            assert!(
+                warning.contains(
+                    "remove `target/ripr/pr/canonical-delta.json` to omit the causal projection"
+                ),
+                "{warning}"
+            );
+        }
+        fs::remove_file(path)?;
+        assert_eq!(
+            CausalDeltaArtifact::load_optional(root.path()),
+            (None, None)
+        );
         Ok(())
     }
 
