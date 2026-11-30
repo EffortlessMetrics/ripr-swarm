@@ -332,6 +332,10 @@ pub(crate) struct ClassifiedSeamsReport {
     /// its consumed corpus identity avoids a later renderer hashing new
     /// workspace bytes for old classifications. Synthetic reports have none.
     pub(crate) corpus_key: Option<RepoSeamCacheKey>,
+    /// Source content is still comparable when cache policy disables reuse.
+    pub(crate) files_content_hash: String,
+    /// Per-path raw byte commitments. Repair requests these on stat-only cache hits too.
+    pub(crate) consumed_sources: super::consumed_source::ConsumedRustSources,
     /// Production-role files admitted by this run's discovery, independent of
     /// surviving seams. Recomputed before cache lookup, never inferred from gaps.
     pub(crate) analyzed_production_files: Vec<PathBuf>,
@@ -403,7 +407,7 @@ pub(crate) fn inventory_classified_seams_report_at_with_config(
     root: &Path,
     config: &RiprConfig,
 ) -> Result<ClassifiedSeamsReport, String> {
-    inventory_classified_seams_report_inner(root, config, None, None)
+    inventory_classified_seams_report_inner(root, config, None, None, false)
 }
 
 /// Repair may lift a default cut when every file was admitted and the exact
@@ -413,8 +417,9 @@ pub(crate) fn inventory_repair_seams_report(
     root: &Path,
     config: &RiprConfig,
     ceiling: usize,
+    capture_sources: bool,
 ) -> Result<ClassifiedSeamsReport, String> {
-    inventory_classified_seams_report_inner(root, config, None, Some(ceiling))
+    inventory_classified_seams_report_inner(root, config, None, Some(ceiling), capture_sources)
 }
 
 /// Diff-aware pilot selection, using ordinary selected-path/byte cache identity.
@@ -423,7 +428,7 @@ pub(crate) fn inventory_pilot_seams_report_at_with_config(
     config: &RiprConfig,
     changed_paths: &[PathBuf],
 ) -> Result<ClassifiedSeamsReport, String> {
-    inventory_classified_seams_report_inner(root, config, Some(changed_paths), None)
+    inventory_classified_seams_report_inner(root, config, Some(changed_paths), None, false)
 }
 
 fn inventory_classified_seams_report_inner(
@@ -431,6 +436,7 @@ fn inventory_classified_seams_report_inner(
     config: &RiprConfig,
     changed_paths: Option<&[PathBuf]>,
     repair_ceiling: Option<usize>,
+    capture_sources: bool,
 ) -> Result<ClassifiedSeamsReport, String> {
     #[cfg(test)]
     WORKSPACE_CLASSIFIED_INVENTORIES.with(|count| count.set(count.get() + 1));
@@ -444,6 +450,7 @@ fn inventory_classified_seams_report_inner(
         config,
         changed_paths,
         repair_ceiling,
+        capture_sources,
         &mut family_store_failures,
     );
     trace_cache_family_store_failures(&family_store_failures, result.as_ref().ok());
@@ -455,6 +462,7 @@ fn inventory_classified_seams_report_collect(
     config: &RiprConfig,
     changed_paths: Option<&[PathBuf]>,
     repair_ceiling: Option<usize>,
+    capture_sources: bool,
     family_store_failures: &mut FileFactCacheStats,
 ) -> Result<ClassifiedSeamsReport, String> {
     let total_started = Instant::now();
@@ -558,8 +566,22 @@ fn inventory_classified_seams_report_collect(
                 // stored its SeamLimitInfo in the envelope; a complete run
                 // stored None. Skipped generated paths come from this walk so
                 // a warm hit still discloses files added after the cache write.
+                // A stat-only hit has no per-path observations. Admit this
+                // cached classification only against the aggregate from the
+                // same raw buffers that supplied repair's commitments.
+                let consumed_sources = if capture_sources {
+                    let state = collect_workspace_state_from_files(root, config, rust_files)?;
+                    if state.files_content_hash != key.files_content_hash {
+                        return Err("The Rust inventory changed while loading the cached repair. Retry the same repair command.".to_owned());
+                    }
+                    state.consumed
+                } else {
+                    Default::default()
+                };
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
+                    files_content_hash: key.files_content_hash.clone(),
+                    consumed_sources,
                     corpus_key: Some(widened_key.unwrap_or(key)),
                     analyzed_production_files,
                     diff_bound_corpus,
@@ -685,6 +707,8 @@ fn inventory_classified_seams_report_collect(
                 // its SeamLimitInfo in the envelope; a complete run stored None.
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
+                    files_content_hash: key.files_content_hash.clone(),
+                    consumed_sources: state.consumed,
                     corpus_key: Some(widened_key.unwrap_or(key)),
                     analyzed_production_files,
                     diff_bound_corpus,
@@ -819,6 +843,8 @@ fn inventory_classified_seams_report_collect(
         // The key names the corpus inputs (provenance stamping), not this
         // result, and no consumer replays a result by it, so a failed-closed
         // walk keeps it even though its result was not stored (#13340).
+        files_content_hash: key.files_content_hash.clone(),
+        consumed_sources: state.consumed,
         corpus_key: key.is_reusable().then_some(key),
         analyzed_production_files,
         diff_bound_corpus,
@@ -883,6 +909,23 @@ pub(crate) fn workspace_cache_key_at_with_config(
     config: &RiprConfig,
 ) -> Result<super::seam_cache::RepoSeamCacheKey, String> {
     workspace_cache_key_for_corpus(root, config, scan_corpus_fingerprint(root, config)?)
+}
+
+/// Compare the actual Rust corpus independently of cache admission. A miss
+/// reads the files without publishing a mapping for the changed state.
+pub(crate) fn current_rust_files_content_hash(
+    root: &Path,
+    config: &RiprConfig,
+) -> Result<String, String> {
+    let corpus = scan_corpus_fingerprint(root, config)?;
+    if let Some(hash) = corpus
+        .fingerprint
+        .as_deref()
+        .and_then(|fingerprint| RepoCorpusFingerprintCache::at(root).lookup(root, fingerprint))
+    {
+        return Ok(hash);
+    }
+    Ok(collect_workspace_state_from_files(root, config, corpus.analyzable)?.files_content_hash)
 }
 
 /// Current corpus identity and production membership from the same discovery
@@ -13471,6 +13514,7 @@ marker = "libtest_mimic::Trial"
             &RiprConfig::default(),
             None,
             None,
+            false,
             &mut failures,
         )?;
         Ok((report, failures))

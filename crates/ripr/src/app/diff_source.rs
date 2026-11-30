@@ -121,26 +121,34 @@ pub(crate) struct DefaultBranchCheck {
     root: std::path::PathBuf,
     config: crate::config::RiprConfig,
     default_base: String,
-    output: Box<crate::CheckOutput>,
+    reading: Box<super::gap_bound_repair::RepairCheck>,
 }
 
 impl DefaultBranchCheck {
     /// A move of HEAD or the default base, an edit, or new excluded source
     /// invalidates the earlier reading. Failed identity probes are misses.
-    fn into_current_output(
+    fn into_current_reading(
         self,
         root: &Path,
         config: &crate::config::RiprConfig,
-    ) -> Option<crate::CheckOutput> {
+    ) -> Option<super::gap_bound_repair::RepairCheck> {
         if self.root != root || &self.config != config {
             return None;
         }
         let timeout = Some(super::default_cli_git_timeout());
-        let revisions = self.output.analyzed_revisions.as_ref()?;
+        let revisions = self.reading.output.analyzed_revisions.as_ref()?;
         let (base, commit) = crate::analysis::resolve_default_base_commit(root, timeout).ok()?;
-        if self.output.unanalyzed_working_tree
-            || !self.output.untracked_working_tree_source_paths.is_empty()
-            || !self.output.ignored_working_tree_source_paths.is_empty()
+        if self.reading.output.unanalyzed_working_tree
+            || !self
+                .reading
+                .output
+                .untracked_working_tree_source_paths
+                .is_empty()
+            || !self
+                .reading
+                .output
+                .ignored_working_tree_source_paths
+                .is_empty()
             || revisions.working_tree
             || base != self.default_base
             || Some(&commit) != revisions.head_commit.as_ref()
@@ -152,7 +160,7 @@ impl DefaultBranchCheck {
         let (untracked, ignored) =
             crate::analysis::committed_source::untracked_and_ignored_routed_paths(root, timeout)
                 .ok()?;
-        (untracked.is_empty() && ignored.is_empty()).then_some(*self.output)
+        (untracked.is_empty() && ignored.is_empty()).then_some(*self.reading)
     }
 }
 
@@ -164,12 +172,21 @@ pub(crate) fn check_for_loaded_change(
     config: &crate::config::RiprConfig,
     prior: Option<DefaultBranchCheck>,
 ) -> Result<crate::CheckOutput, String> {
+    check_for_loaded_change_with_sources(root, base, config, prior).map(|reading| reading.output)
+}
+
+pub(crate) fn check_for_loaded_change_with_sources(
+    root: &Path,
+    base: Option<&str>,
+    config: &crate::config::RiprConfig,
+    prior: Option<DefaultBranchCheck>,
+) -> Result<super::gap_bound_repair::RepairCheck, String> {
     if base.is_none()
-        && let Some(output) = prior.and_then(|check| check.into_current_output(root, config))
+        && let Some(output) = prior.and_then(|check| check.into_current_reading(root, config))
     {
         return Ok(output);
     }
-    super::gap_bound_repair::default_check_output(root, base, config)
+    super::gap_bound_repair::default_check_with_sources(root, base, config)
 }
 
 /// Let check decide whether an empty default range on a clean comparison
@@ -191,7 +208,8 @@ pub(crate) fn apply_last_commit_fallback(
         return None;
     }
     let default_base = base.to_owned();
-    let output = check_for_loaded_change(root, None, config, prior).ok()?;
+    let reading = check_for_loaded_change_with_sources(root, None, config, prior).ok()?;
+    let output = &reading.output;
     if output.base.as_deref() == Some(LAST_COMMIT_BASE) {
         *loaded = crate::analysis::load_diff_with_effective_base_core(
             root,
@@ -211,7 +229,7 @@ pub(crate) fn apply_last_commit_fallback(
         root: root.to_path_buf(),
         config: config.clone(),
         default_base,
-        output: Box::new(output),
+        reading: Box::new(reading),
     })
 }
 

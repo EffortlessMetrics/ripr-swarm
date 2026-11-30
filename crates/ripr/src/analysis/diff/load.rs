@@ -2746,16 +2746,14 @@ pub(crate) fn working_tree_has_uncommitted_changes(
     root: &Path,
     git_timeout: Option<std::time::Duration>,
 ) -> bool {
-    matches!(
-        uncommitted_changes_probe(root, git_timeout),
-        WorkingTreeProbe::Dirty
-    )
+    probe_uncommitted_changes(root, git_timeout).unwrap_or(false)
 }
 
-fn uncommitted_changes_probe(
+/// The source selector with status errors preserved for a final identity check.
+pub(crate) fn probe_uncommitted_changes(
     root: &Path,
     git_timeout: Option<std::time::Duration>,
-) -> WorkingTreeProbe {
+) -> Result<bool, String> {
     // The caller's `--git-timeout` caps this probe like every other git
     // invocation; without one the probe keeps its own one-minute deadline so
     // a hung git cannot stall source selection forever (#5997: the fixed
@@ -2789,21 +2787,17 @@ fn uncommitted_changes_probe(
                     git_timeout.or(Some(WORKING_TREE_PROBE_DEADLINE)),
                 )
                 .is_ok_and(|head| !head.status.success());
-                if head_unresolved {
-                    WorkingTreeProbe::Clean
-                } else {
-                    WorkingTreeProbe::Dirty
-                }
+                Ok(!head_unresolved)
             } else {
-                WorkingTreeProbe::Clean
+                Ok(false)
             }
         }
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             let detail = stderr.lines().next().unwrap_or("unknown git error");
-            WorkingTreeProbe::Error(format!("git status exited with {}: {detail}", out.status))
+            Err(format!("git status exited with {}: {detail}", out.status))
         }
-        Err(err) => WorkingTreeProbe::Error(format!("git could not be run: {err}")),
+        Err(err) => Err(format!("git could not be run: {err}")),
     }
 }
 

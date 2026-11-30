@@ -243,6 +243,8 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                files_content_hash: String::new(),
+                consumed_sources: Default::default(),
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
@@ -1979,6 +1981,8 @@ mod tests {
                 Ok(analysis::ClassifiedSeamsReport {
                     classified: Vec::new(),
                     corpus_key: None,
+                    files_content_hash: String::new(),
+                    consumed_sources: Default::default(),
                     analyzed_production_files: Vec::new(),
                     diff_bound_corpus: false,
                     limit_info: None,

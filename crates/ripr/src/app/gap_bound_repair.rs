@@ -127,6 +127,19 @@ pub(crate) fn default_check_output(
     base: Option<&str>,
     config: &crate::config::RiprConfig,
 ) -> Result<super::CheckOutput, String> {
+    default_check_with_sources(root, base, config).map(|reading| reading.output)
+}
+
+pub(crate) struct RepairCheck {
+    pub(crate) output: super::CheckOutput,
+    pub(crate) sources: crate::analysis::consumed_source::ConsumedRustSources,
+}
+
+pub(crate) fn default_check_with_sources(
+    root: &std::path::Path,
+    base: Option<&str>,
+    config: &crate::config::RiprConfig,
+) -> Result<RepairCheck, String> {
     let mut input = super::CheckInput {
         root: root.to_path_buf(),
         base: base.map(str::to_string),
@@ -144,43 +157,44 @@ pub(crate) fn default_check_output(
         input.git_timeout,
     )
     .is_working_tree();
-    let scope = if worktree_run {
-        super::AnalysisProgressScope::Worktree
-    } else {
-        super::AnalysisProgressScope::Diff
-    };
     let rescope_input = (base.is_none() && !worktree_run).then(|| {
         let mut retry = input.clone();
         retry.base = Some(super::diff_source::LAST_COMMIT_BASE.to_string());
         retry
     });
     let git_timeout = input.git_timeout;
-    let mut output = super::check_with_progress_core(input, config, scope, None)
-        .map_err(|error| error.to_string())?;
+    let run = |input| {
+        let (output, _, sources) = if worktree_run {
+            super::check_workspace_worktree_with_config_typed(input, config)?
+        } else {
+            super::check_workspace_with_config_typed(input, config)?
+        };
+        Ok::<_, crate::core_error::CoreError>(RepairCheck { output, sources })
+    };
+    let mut reading = run(input).map_err(|error| error.to_string())?;
     if let Some(retry) = rescope_input
-        && super::diff_source::last_commit_fallback_applies(&output, root, git_timeout)
+        && super::diff_source::last_commit_fallback_applies(&reading.output, root, git_timeout)
     {
         // Check prints the retry's own stderr notes only when it replaces
         // the shown output; this caller shows none of check's stderr, so
         // they are dropped either way.
-        let (retried, _disclosures) = crate::analysis::capture_disclosures(|| {
-            super::check_with_progress_core(retry, config, scope, None)
-        });
+        let (retried, _disclosures) = crate::analysis::capture_disclosures(|| run(retry));
         if let Ok(retried) = retried
             && retried
+                .output
                 .analysis_outcome
                 .as_ref()
                 .is_some_and(|outcome| outcome.counts.changed_file_count > 0)
         {
-            output = retried;
+            reading = retried;
         }
     }
     // The same disclosure normalization `ripr check` applies: a working-tree
     // read analyzed the live files, so the committed-history flag is off.
     if worktree_run {
-        output.unanalyzed_working_tree = false;
+        reading.output.unanalyzed_working_tree = false;
     }
-    Ok(output)
+    Ok(reading)
 }
 
 /// The gap-bound start the next default `ripr check --root` would print for
