@@ -52,7 +52,7 @@ fn publication_route_binds_the_complete_profile_channel_and_environment() -> Res
         assert_eq!(diagnostic["live_write_authority"], false);
     }
     for kind in [Kind::Probe, Kind::VsMarketplace, Kind::OpenVsx] {
-        assert!(for_packet(&packet(kind)?).is_err());
+        for_packet(&packet(kind)?).unwrap_err();
     }
     Ok(())
 }
@@ -159,7 +159,7 @@ fn publication_concurrency_binds_release_identity_without_splitting_new_grants()
         .collect::<Result<std::collections::BTreeSet<_>, String>>()?;
     assert_eq!(keys.len(), 3);
     for kind in [Kind::Probe, Kind::VsMarketplace, Kind::OpenVsx] {
-        assert!(concurrency_key(&packet(kind)?).is_err());
+        concurrency_key(&packet(kind)?).unwrap_err();
     }
     another_grant.environments[0].name = "caller-selected".into();
     assert_eq!(

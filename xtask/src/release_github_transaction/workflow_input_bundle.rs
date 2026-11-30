@@ -63,16 +63,16 @@ mod tests {
                 Some(payload.as_slice())
             );
         }
-        assert!(read_bundle(&archive(&entries[..3])?).is_err());
+        read_bundle(&archive(&entries[..3])?).unwrap_err();
         entries[0].0 = "execute.sh";
-        assert!(read_bundle(&archive(&entries)?).is_err());
+        read_bundle(&archive(&entries)?).unwrap_err();
         entries[0].0 = "bindings.json";
         entries.push(("extra.json", payload));
-        assert!(read_bundle(&archive(&entries)?).is_err());
+        read_bundle(&archive(&entries)?).unwrap_err();
         entries.pop();
         let oversized = vec![b' '; MIB + 1];
         entries[0].1 = &oversized;
-        assert!(read_bundle(&archive(&entries)?).is_err());
+        read_bundle(&archive(&entries)?).unwrap_err();
         assert_eq!(read_bundle(&healthy)?, captured);
         Ok(())
     }

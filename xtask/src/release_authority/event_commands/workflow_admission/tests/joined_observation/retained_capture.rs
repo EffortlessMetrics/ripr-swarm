@@ -156,12 +156,10 @@ fn sealed_ship_inputs_capture_members_without_publication_claims() -> Result<(),
     let mut rebound = case.request.clone();
     rebound["candidate_tree"] = json!(oid('f'));
     let rebound = serde_json::to_vec(&rebound).map_err(|error| error.to_string())?;
-    assert!(
-        crate::release_github_transaction::inspect_retained_github_payload(
-            &selected, &captured, &rebound
-        )
-        .is_err()
-    );
+    crate::release_github_transaction::inspect_retained_github_payload(
+        &selected, &captured, &rebound,
+    )
+    .unwrap_err();
     assert_eq!(
         crate::release_github_transaction::inspect_retained_github_payload(
             &selected, &captured, &request
