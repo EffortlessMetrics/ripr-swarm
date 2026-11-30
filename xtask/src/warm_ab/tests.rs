@@ -334,7 +334,7 @@ mod stub {
             r#"set -eu
 marker="${{RIPR_CACHE_DIR:?}}/warm-check-started"
 if [ -f "$marker" ]; then
-    sleep {seconds}
+    command -p sleep {seconds}
 else
     : > "$marker"
 fi
