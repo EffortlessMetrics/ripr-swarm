@@ -5787,6 +5787,15 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
+        Self::establish_for_diff(probe, owner, index, None)
+    }
+
+    pub(in crate::analysis) fn establish_for_diff(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        paired_old_function: Option<&str>,
+    ) -> Option<Self> {
         if matches!(probe.family, ProbeFamily::FieldConstruction) {
             // A `clone` owner is #6692's alone: which `Clone` impl a call
             // runs is that path's question, not one this one asks.
@@ -5823,6 +5832,15 @@ impl OwnerReturnPin {
             probe.before.as_deref(),
             changed_line,
         ) {
+            _ if let Some(old_line) = paired_old_function => ReturnPathGate::ClosedGuardReturn {
+                change: super::owner_value::ClosedChange::read(
+                    &owner.body,
+                    name,
+                    changed_line,
+                    old_line,
+                )?,
+                old_line: old_line.to_owned(),
+            },
             Some(path) => path,
             // #9870: an exact Result.map rewrite needs an Ok pin, which
             // establishes that its callback ran. SPEC-0265's iterator tail
@@ -5882,8 +5900,8 @@ impl OwnerReturnPin {
                         // an owner the closed subset reads in both versions.
                         .or_else(|| {
                             closed_guard_return(
-                                owner,
-                                index,
+                                &owner.body,
+                                name,
                                 changed_line,
                                 &probe.expression,
                                 probe.before.as_deref(),
@@ -9938,8 +9956,8 @@ fn constructor_call_span(text: &str, head: &str) -> Option<usize> {
 /// guard condition and every other exit are then the same in both, and the
 /// pin's literal arguments decide per call which exit runs.
 fn closed_guard_return(
-    owner: &FunctionSummary,
-    index: &RustIndex,
+    body: &str,
+    name: &str,
     changed_line: usize,
     expression: &str,
     before: Option<&str>,
@@ -9947,7 +9965,7 @@ fn closed_guard_return(
     let (expression, before) = (expression.trim(), before?.trim());
     let value = |text: &str| !text.trim().is_empty() && !text.contains([';', '{', '}']);
     let returned = |text: &str| text.strip_prefix("return ").is_some_and(value);
-    let after = owner.body.lines().nth(changed_line)?;
+    let after = body.lines().nth(changed_line)?;
     // A guard's `return <value>;`, or a tail branch's bare `<value>` on its
     // own line (`if c { .. } else { .. }`, probed since #14385): the closed subset then
     // reads both versions, so the line's place in the owner is its reading.
@@ -9965,29 +9983,14 @@ fn closed_guard_return(
     // #15274: a value arm of a one-line tail `if` (`if c { None } else
     // { Some(0) }`) is read like the same arm on a line of its own, when the
     // line spells the value exactly once, so the old line is unambiguous.
-    let old_line = if after.trim() == statement {
-        after.replacen(&statement, &old_statement, 1)
-    } else {
-        let arm = super::flow::inline_tail_if_arm(after, &statement)?;
-        if returned(expression) || !arm.unique {
-            return None;
-        }
-        let mut old_line = after.to_owned();
-        old_line.replace_range(arm.range, &old_statement);
-        old_line
-    };
-    let change =
-        super::owner_value::ClosedChange::read(&owner.body, &owner.name, changed_line, &old_line)?;
-    // The owner slice begins at `fn` and ends at its closing brace. The
-    // sole-change witness compares the complete removed physical line.
-    let old_line = if owner.start_line == owner.end_line {
-        let file = index.files().get(&owner.file)?;
-        let full_line = file.source.lines().nth(owner.start_line.checked_sub(1)?)?;
-        let (prefix, suffix) = full_line.split_once(after)?;
-        format!("{prefix}{old_line}{suffix}")
-    } else {
-        old_line
-    };
+    let inline_arm = !returned(expression)
+        && super::flow::inline_tail_if_has_arm(after, &statement)
+        && after.matches(statement.as_str()).count() == 1;
+    if after.trim() != statement && !inline_arm {
+        return None;
+    }
+    let old_line = after.replacen(&statement, &old_statement, 1);
+    let change = super::owner_value::ClosedChange::read(body, name, changed_line, &old_line)?;
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }
 

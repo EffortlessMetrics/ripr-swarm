@@ -133,6 +133,23 @@ fn integrated_direct_family(family: &ProbeFamily) -> bool {
     )
 }
 
+/// A paired whole-function arm already carries the parser's return location.
+pub(in crate::analysis) fn diff_flow_sinks(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+    paired_whole_function_arm: bool,
+) -> Vec<FlowSinkFact> {
+    if paired_whole_function_arm && !constructs_result_error(&probe.expression) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&probe.expression),
+            probe.location.line,
+            owner.map(|function| function.id.clone()),
+        )];
+    }
+    local_flow_sinks(probe, owner)
+}
+
 pub(in crate::analysis) fn local_flow_sinks(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -665,74 +682,47 @@ fn return_value_reading(
 /// #15274: whether `returned` is one `if`/`else` (no `else if`) whose
 /// then-arm or else-arm block holds only `arm` as its value.
 pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> bool {
-    inline_tail_if_arm(returned, arm).is_some()
-}
-
-pub(super) struct InlineTailIfArm {
-    pub range: std::ops::Range<usize>,
-    pub unique: bool,
-}
-
-/// Locate the value in the original line, including when the signature
-/// contains the same digits as the value (e.g. `3` in `u32`).
-pub(super) fn inline_tail_if_arm(line: &str, arm: &str) -> Option<InlineTailIfArm> {
     use crate::analysis::syntax::parse_clean_source_file;
-    use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem};
+    use ra_ap_syntax::{AstNode, ast};
 
+    let returned = returned.trim();
     let arm = arm.trim();
-    let standalone = line.trim_start().starts_with("if ");
-    if line.contains('\n')
-        || arm.is_empty()
-        || !(standalone || (line.contains("fn ") && line.contains("if ") && line.contains("else")))
-    {
-        return None;
+    if !returned.starts_with("if ") || returned.contains('\n') || arm.is_empty() {
+        return false;
     }
-    const WRAPPER: &str = "fn __ripr_tail() { ";
-    let (parse, offset) = if standalone {
-        (
-            parse_clean_source_file(&format!("{WRAPPER}{line}\n}}"))?,
-            WRAPPER.len(),
-        )
-    } else {
-        (parse_clean_source_file(line)?, 0)
+    let Some(parse) = parse_clean_source_file(&format!("fn __ripr_tail() {{ {returned}\n}}"))
+    else {
+        return false;
     };
-    let tree = parse.tree();
-    let mut items = tree.items();
-    let ast::Item::Fn(function) = items.next()? else {
-        return None;
+    let Some(ast::Expr::IfExpr(if_expr)) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .next()
+        .and_then(|function| function.body()?.tail_expr())
+    else {
+        return false;
     };
-    let body = function.body()?.stmt_list()?;
-    if items.next().is_some() || (!standalone && body.statements().next().is_some()) {
-        return None;
-    }
-    let ast::Expr::IfExpr(if_expr) = body.tail_expr()? else {
-        return None;
+    let Some(ast::ElseBranch::Block(else_block)) = if_expr.else_branch() else {
+        return false;
     };
-    let ast::ElseBranch::Block(else_block) = if_expr.else_branch()? else {
-        return None;
+    let only_value = |block: ast::BlockExpr| {
+        block.stmt_list().and_then(|list| {
+            if list.statements().next().is_some() {
+                return None;
+            }
+            list.tail_expr()
+                .map(|value| value.syntax().text().to_string())
+        })
     };
-    let if_range = if_expr.syntax().text_range();
-    let unique_in = if standalone {
-        line
-    } else {
-        line.get(usize::from(if_range.start())..usize::from(if_range.end()))?
-    };
-    for block in [if_expr.then_branch()?, else_block] {
-        let list = block.stmt_list()?;
-        if list.statements().next().is_some() {
-            continue;
-        }
-        if let Some(value) = list.tail_expr()
-            && value.syntax().text() == arm
-        {
-            let range = value.syntax().text_range();
-            return Some(InlineTailIfArm {
-                range: usize::from(range.start()) - offset..usize::from(range.end()) - offset,
-                unique: unique_in.matches(arm).count() == 1,
-            });
-        }
-    }
-    None
+    [
+        if_expr.then_branch().and_then(only_value),
+        only_value(else_block),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| value.trim() == arm)
 }
 
 /// Whether a comparison tail orders its operands (`<`, `<=`, `>`, `>=`). An

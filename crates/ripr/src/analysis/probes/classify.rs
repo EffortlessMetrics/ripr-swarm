@@ -183,7 +183,13 @@ pub(crate) struct ParserProbeShape<'a> {
     /// (`Some(x)` before `None`), when the arm shares its line with the
     /// unchanged condition. A text cut cannot place it when the new arm's
     /// text repeats on the line (`{ None } else { None }`).
-    pub(crate) removed_arm: Option<String>,
+    pub(crate) removed_arm: Option<RemovedInlineArm>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RemovedInlineArm {
+    pub text: String,
+    pub whole_function: Option<super::WholeFunctionArm>,
 }
 
 pub(crate) fn parser_probe_shapes_for_changed_line<'a>(
@@ -378,7 +384,20 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
                     standalone_call: true,
                     unsafe_boundary: None,
                     unsafe_interior: false,
-                    removed_arm: Some(arm.removed),
+                    removed_arm: Some(RemovedInlineArm {
+                        text: arm.removed,
+                        whole_function: (!changed_text.trim_start().starts_with("if ")).then(
+                            || {
+                                // Only the returned expression matters here: `3` in
+                                // a signature's `u32` is outside the decision.
+                                if facts.source[edit.if_range.clone()].matches(text).count() == 1 {
+                                    super::WholeFunctionArm::UniqueValue
+                                } else {
+                                    super::WholeFunctionArm::RepeatedValue
+                                }
+                            },
+                        ),
+                    }),
                 },
                 None,
             ));
