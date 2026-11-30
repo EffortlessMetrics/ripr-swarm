@@ -185,6 +185,22 @@ impl LiveReader {
         Self
     }
 
+    /// One exact Actions attempt, never a latest-run or display-name lookup.
+    pub(super) fn workflow_attempt(
+        &self,
+        repository: &str,
+        run_id: u64,
+        attempt: u64,
+    ) -> Result<Value, String> {
+        if !valid_repository_name(repository) || run_id == 0 || attempt == 0 {
+            return Err("workflow attempt locator is malformed".to_string());
+        }
+        self.get(&format!(
+            "repos/{repository}/actions/runs/{run_id}/attempts/{attempt}"
+        ))
+        .map_err(|error| format!("Actions attempt: {}: {}", error.kind, error.detail))
+    }
+
     fn get(&self, path: &str) -> Result<Value, Unavailable> {
         let output = crate::run::capture_bytes_in_dir_with_budget(
             Path::new("gh"),
