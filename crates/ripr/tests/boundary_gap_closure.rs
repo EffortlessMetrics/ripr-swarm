@@ -1250,7 +1250,7 @@ fn enum_branch_existing_import_and_module_forms_observe_mutant() -> Result<(), S
     for (label, tests, selector) in [
         (
             "unrelated_glob",
-            format!("mod unrelated {{ pub const OTHER: i32 = 1; }}\nuse unrelated::*;\nuse boundary_gap_closure::{{discounted_total, wrapper, Outcome}};\n{body}"),
+            format!("mod unrelated {{ pub const OTHER: i32 = 1; }}\nuse crate::unrelated::*;\nuse boundary_gap_closure::{{discounted_total, wrapper, Outcome}};\n{body}"),
             "boundary",
         ),
         (

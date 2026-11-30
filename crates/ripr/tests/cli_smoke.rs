@@ -1467,6 +1467,11 @@ fn normalize_agent_receipt_fixture_for_root(
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
         && !diagnostic.trim_end_matches('.').is_empty()
+        // The "Analysis outcome artifact <path> is unavailable:" shape is
+        // owned by the root-scoped normalizer above: it rewrites the path
+        // under the workspace root and deliberately leaves a path outside
+        // the root visible, so the blanket scrub below must not hide it.
+        && !diagnostic.starts_with("Analysis outcome artifact ")
     {
         for pointer in [
             "/summary/next_action/recommended_action",
