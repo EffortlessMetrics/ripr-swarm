@@ -4313,24 +4313,17 @@ fn selected_calls_nested_owner(
     alias_map: Option<&TsAliasMap>,
     root: Option<&Path>,
 ) -> bool {
-    use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
-
     if let Some(receivers) = method_call_receivers(test, owner, alias_map, root) {
-        let rewritten = rewrite_inline_new_receivers(observed, &receivers.constructors);
-        let mut names: Vec<String> = receivers
-            .bound
-            .iter()
-            .map(|receiver| format!("{receiver}.{}", owner.name))
-            .collect();
-        if rewritten != observed {
-            names.push(format!("{INLINE_NEW_RECEIVER}.{}", owner.name));
-        }
-        let names: Vec<_> = names.iter().map(String::as_str).collect();
-        return !names.is_empty()
-            && nested_owner_call(&rewritten, NestedOwnerIdentity::Selected(&names))
-                .ok()
-                .flatten()
-                .is_some();
+        return nested_owner_call(
+            observed,
+            NestedOwnerIdentity::Method {
+                name: &owner.name,
+                receivers: &receivers,
+            },
+        )
+        .ok()
+        .flatten()
+        .is_some();
     }
     let mut names = named_import_owner_locals(test, owner, alias_map, root);
     names.extend(reexport_owner_call_locals(

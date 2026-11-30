@@ -176,6 +176,28 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
     let fixture = workspace_root().join("fixtures/typescript_vitest_class_method_boundary");
     for (observed, setup, ready_shape) in [
         (
+            "new carts.Cart().discount<number>(90, new carts.Cart().discount<number>(100))",
+            "",
+            None,
+        ),
+        (
+            "new Cart().discount<number>(90, new Cart(new Cart().discount<number>(100)).tier)",
+            "",
+            None,
+        ),
+        (
+            "new Cart(new Cart().discount<number>(100)).discount<number>(90)",
+            "",
+            None,
+        ),
+        (
+            "new Cart().discount<number>(100, $riprNew$.discount<number>(100))",
+            "const $riprNew$ = { discount: <T>(n: number) => n };",
+            Some(
+                "expect(new Cart().discount<number>(100, $riprNew$.discount<number>(100))).toBe(expected)",
+            ),
+        ),
+        (
             "new Cart().discount<number>(90, new Cart().discount<number>(100))",
             "",
             None,
@@ -209,11 +231,22 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
             ("input/src/cart.ts", "src/cart.ts"),
             ("diff.patch", "diff.patch"),
         ] {
-            fs::write(
-                root.path().join(destination),
-                fs::read_to_string(fixture.join(source))?
-                    .replace("discount(total: number)", signature),
-            )?;
+            let mut text = fs::read_to_string(fixture.join(source))?
+                .replace("discount(total: number)", signature);
+            if observed.contains("new Cart(new Cart()") {
+                let constructor = if source == "diff.patch" {
+                    "   constructor(public tier = 0) {}"
+                } else {
+                    "  constructor(public tier = 0) {}"
+                };
+                text = text
+                    .replace(
+                        "export class Cart {",
+                        &format!("export class Cart {{\n{constructor}"),
+                    )
+                    .replace("@@ -1,6 +1,6 @@", "@@ -1,7 +1,7 @@");
+            }
+            fs::write(root.path().join(destination), text)?;
         }
         let tests = fs::read_to_string(fixture.join("input/test/cart.test.ts"))?
             .replace(
@@ -224,6 +257,17 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
                 "expect(new Cart().discount(50))",
                 &format!("{setup}\n    new Cart().discount(50);\n    expect({observed})"),
             );
+        let tests = tests.replace(
+            &format!("expect({observed}).toBe(50)"),
+            &format!("expect({observed}).toBe(90)"),
+        );
+        let tests = if observed.contains("new carts.Cart(") {
+            tests
+                .replace("import { Cart }", "import * as carts")
+                .replace("new Cart(", "new carts.Cart(")
+        } else {
+            tests
+        };
         fs::write(root.path().join("test/cart.test.ts"), tests)?;
         assert_packet(root.path(), observed, ready_shape, true)?;
     }

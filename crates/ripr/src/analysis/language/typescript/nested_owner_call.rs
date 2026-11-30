@@ -10,6 +10,10 @@ pub(crate) enum NestedOwnerIdentity<'a> {
     Spelling(Option<&'a str>),
     /// Only names the selected test's relation resolves to this owner.
     Selected(&'a [&'a str]),
+    Method {
+        name: &'a str,
+        receivers: &'a super::related_tests::MethodCallReceivers,
+    },
 }
 
 pub(crate) fn nested_owner_call(
@@ -44,15 +48,13 @@ fn parsed_nested_owner_callee(
     }
 
     struct NestedCall<'s> {
-        matches: &'s dyn Fn(&str) -> bool,
+        matches: &'s dyn Fn(&Expression<'_>) -> bool,
         found: bool,
     }
 
     impl<'a> Visit<'a> for NestedCall<'_> {
         fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            self.found |= callee_spelling(&call.callee)
-                .as_deref()
-                .is_some_and(self.matches);
+            self.found |= (self.matches)(&call.callee);
             if self.found {
                 return;
             }
@@ -78,44 +80,76 @@ fn parsed_nested_owner_callee(
         fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
     }
 
-    fn calls_nested(call: &CallExpression<'_>, matches: impl Fn(&str) -> bool) -> bool {
+    fn calls_nested(
+        call: &CallExpression<'_>,
+        inspect_receiver: bool,
+        matches: impl Fn(&Expression<'_>) -> bool,
+    ) -> bool {
         let mut nested = NestedCall {
             matches: &matches,
             found: false,
         };
+        // Constructing the method receiver evaluates its constructor arguments.
+        if inspect_receiver {
+            nested.visit_expression(&call.callee);
+        }
         for argument in &call.arguments {
             nested.visit_argument(argument);
             if nested.found {
                 return true;
             }
         }
-        false
+        nested.found
     }
 
     let Expression::CallExpression(outer) = observed.get_inner_expression() else {
         return None;
     };
-    let callee = callee_spelling(&outer.callee)?;
-    let is_owner = |callee: &str| match identity {
-        NestedOwnerIdentity::Spelling(owner) => owner.is_some_and(|owner| {
-            !owner.trim().is_empty() && callee.rsplit('.').next() == Some(owner.trim())
-        }),
-        NestedOwnerIdentity::Selected(names) => names.contains(&callee),
+    let owner_callee = |expr: &Expression<'_>| -> Option<String> {
+        match identity {
+            NestedOwnerIdentity::Method { name, receivers } => {
+                let Expression::StaticMemberExpression(member) = expr.get_inner_expression() else {
+                    return None;
+                };
+                if member.property.name.as_str() != *name {
+                    return None;
+                }
+                let (receiver, candidates) = match member.object.get_inner_expression() {
+                    Expression::NewExpression(new) => (&new.callee, &receivers.constructors),
+                    receiver => (receiver, &receivers.bound),
+                };
+                let receiver = callee_spelling(receiver)?;
+                candidates.contains(&receiver).then(|| (*name).to_string())
+            }
+            NestedOwnerIdentity::Selected(names) => {
+                callee_spelling(expr).filter(|callee| names.contains(&callee.as_str()))
+            }
+            NestedOwnerIdentity::Spelling(owner) => callee_spelling(expr).filter(|callee| {
+                owner.is_some_and(|name| {
+                    !name.trim().is_empty() && callee.rsplit('.').next() == Some(name.trim())
+                })
+            }),
+        }
     };
     let repeats = |call: &CallExpression<'_>, callee: &str| {
-        calls_nested(call, |inner| match identity {
-            NestedOwnerIdentity::Spelling(_) => inner == callee,
-            NestedOwnerIdentity::Selected(_) => is_owner(inner),
-        })
+        calls_nested(
+            call,
+            matches!(identity, NestedOwnerIdentity::Method { .. }),
+            |inner| match identity {
+                NestedOwnerIdentity::Spelling(_) => {
+                    callee_spelling(inner).as_deref() == Some(callee)
+                }
+                _ => owner_callee(inner).is_some(),
+            },
+        )
     };
+    if let Some(callee) = owner_callee(&outer.callee) {
+        return repeats(outer, &callee).then_some(callee);
+    }
+    let callee = callee_spelling(&outer.callee)?;
     let spelling_only = matches!(identity, NestedOwnerIdentity::Spelling(_));
-    if is_owner(&callee) || (spelling_only && !callee.contains('.')) {
-        if repeats(outer, &callee) {
-            return Some(callee);
-        }
-        if is_owner(&callee) {
-            return None;
-        }
+    if spelling_only && !callee.contains('.') && repeats(outer, &callee) {
+        return Some(callee);
     }
     // Only a direct argument of the wrapper can supply the borrowed call.
     // Without binding evidence, restrict an unknown bare alias to qualified
@@ -126,9 +160,10 @@ fn parsed_nested_owner_callee(
         else {
             return None;
         };
-        let callee = callee_spelling(&inner.callee)?;
-        let borrowed =
-            is_owner(&callee) || (spelling_only && qualified_wrapper && !callee.contains('.'));
-        (borrowed && repeats(inner, &callee)).then_some(callee)
+        let callee = owner_callee(&inner.callee).or_else(|| {
+            callee_spelling(&inner.callee)
+                .filter(|callee| spelling_only && qualified_wrapper && !callee.contains('.'))
+        })?;
+        repeats(inner, &callee).then_some(callee)
     })
 }
