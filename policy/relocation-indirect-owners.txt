@@ -23,12 +23,14 @@ crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.r
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/rust/injected_classify_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
+crates/ripr/src/analysis/language/typescript/parse/injected_worker_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7483_masker_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7813_alias_member_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7815_typeof_mixed_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/snapshot_subject_binding_tests.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_finder_tests.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_hook_identity.rs
+crates/ripr/src/analysis/pipeline/injected_adapter_panic_tests.rs
 crates/ripr/src/analysis/scip/generated/scip.rs
 crates/ripr/src/app/agent_review_summary/root_tests.rs
 crates/ripr/src/app/test_stub_inventory_tests.rs
