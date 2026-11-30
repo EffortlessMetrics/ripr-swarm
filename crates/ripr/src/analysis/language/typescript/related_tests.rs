@@ -8235,18 +8235,13 @@ pub(crate) fn scan_body_lexical_facts(body_text: &str, identifier: &str) -> Body
     let mut uses: Vec<usize> = Vec::new();
     let mut declarations: Vec<BodyDeclaration> = Vec::new();
     let scopes = walk_body_lexical(body_text, |event| match event {
-        BodyWalkEvent::DeclarationLine {
-            line,
-            line_start,
+        BodyWalkEvent::Declaration {
+            name,
+            name_start,
             scope,
         } => {
-            for (name, offset) in declaration_line_declarators(line) {
-                if name == identifier {
-                    declarations.push(BodyDeclaration {
-                        name_start: line_start + offset,
-                        scope,
-                    });
-                }
+            if name == identifier {
+                declarations.push(BodyDeclaration { name_start, scope });
             }
         }
         BodyWalkEvent::CodePosition { idx } => {
@@ -8279,17 +8274,10 @@ pub(crate) fn scan_body_lexical_facts(body_text: &str, identifier: &str) -> Body
 
 /// An identifier-independent event from [`walk_body_lexical`].
 pub(super) enum BodyWalkEvent<'a> {
-    /// A `const|let|var|function` declaration at a statement position: the
-    /// start of the body or the first token after a `{`, `}` or `;` (or a
-    /// line start, or a multi-line comment). `line` runs from the keyword to
-    /// the end of its physical line, continued over following lines while the
-    /// line ends in a top-level comma, so it may span several statements
-    /// (`const a = 1; const f = 2;`); a consumer reads each declarator up to
-    /// the first top-level `;`.
-    DeclarationLine {
-        line: &'a str,
-        /// Byte offset of `line` within the walked body.
-        line_start: usize,
+    /// A declared name and its byte offset in the test body.
+    Declaration {
+        name: &'a str,
+        name_start: usize,
         scope: Option<usize>,
     },
     /// A byte offset the walk visited in plain code (not a comment, string
@@ -8301,7 +8289,7 @@ pub(super) enum BodyWalkEvent<'a> {
 /// per-body shadow index (#10925): one definition of comments, strings,
 /// templates, brace scopes and statement-position declarations (after `{`, `}`
 /// or `;`, not only at a line start), with the identifier
-/// left to the visitor. `DeclarationLine` fires before `CodePosition` for the
+/// left to the visitor. `Declaration` fires before `CodePosition` for the
 /// same offset. Returns the scope table (see [`BodyLexicalScan::scopes`]).
 pub(super) fn walk_body_lexical<'a>(
     body_text: &'a str,
@@ -8394,17 +8382,29 @@ pub(super) fn walk_body_lexical<'a>(
                     at_declaration_start = true;
                 }
                 _ => {
-                    if at_declaration_start
-                        && ["const ", "let ", "var ", "function "]
-                            .into_iter()
-                            .any(|keyword| body_text[idx..].starts_with(keyword))
-                    {
-                        let line_end = declaration_extent_end(body_text, idx);
-                        visit(BodyWalkEvent::DeclarationLine {
-                            line: &body_text[idx..line_end],
-                            line_start: idx,
-                            scope: open_scopes.last().copied(),
-                        });
+                    if at_declaration_start {
+                        let rest = &body_text[idx..];
+                        let scope = open_scopes.last().copied();
+                        if let Some((name, offset)) = function_declaration_name(rest) {
+                            visit(BodyWalkEvent::Declaration {
+                                name,
+                                name_start: idx + offset,
+                                scope,
+                            });
+                        } else if ["const ", "let ", "var "]
+                            .iter()
+                            .any(|kw| rest.starts_with(kw))
+                        {
+                            let end = declaration_extent_end(body_text, idx);
+                            for (name, offset) in declaration_line_declarators(&body_text[idx..end])
+                            {
+                                visit(BodyWalkEvent::Declaration {
+                                    name,
+                                    name_start: idx + offset,
+                                    scope,
+                                });
+                            }
+                        }
                     }
                     visit(BodyWalkEvent::CodePosition { idx });
                     at_declaration_start = false;
@@ -8477,6 +8477,31 @@ fn declaration_extent_end(body_text: &str, idx: usize) -> usize {
     end
 }
 
+/// Read the declaration's binding token before any type parameters or arguments.
+fn function_declaration_name(source: &str) -> Option<(&str, usize)> {
+    use super::call_lexer::skip_trivia;
+    use super::instance_class_guard::leading_identifier;
+
+    let mut rest = source;
+    if let Some(after_async) = rest.strip_prefix("async") {
+        rest = skip_trivia(after_async);
+        if rest.len() == after_async.len() {
+            return None;
+        }
+    }
+    let after_keyword = rest.strip_prefix("function")?;
+    let after_trivia = skip_trivia(after_keyword);
+    let name_text = if let Some(after_star) = after_trivia.strip_prefix('*') {
+        skip_trivia(after_star)
+    } else if after_trivia.len() < after_keyword.len() {
+        after_trivia
+    } else {
+        return None;
+    };
+    let name = leading_identifier(name_text)?;
+    Some((name, source.len() - name_text.len()))
+}
+
 fn declaration_line_declares_identifier(line: &str, identifier: &str) -> bool {
     declaration_line_declarators(line)
         .iter()
@@ -8489,7 +8514,7 @@ fn declaration_line_declares_identifier(line: &str, identifier: &str) -> bool {
 /// per-body shadow index (#10925) reads it once per line instead of once per
 /// candidate identifier. The offset keeps a declarator's own name from
 /// counting as a use of itself, including a non-first declarator.
-pub(super) fn declaration_line_declarators(line: &str) -> Vec<(&str, usize)> {
+fn declaration_line_declarators(line: &str) -> Vec<(&str, usize)> {
     // #7507: every PLAIN declarator of the list counts, not just the first:
     // `const x = 1, cost = (a) => 140` rebinds `cost` exactly like a
     // single-declarator `const cost = ...`. Destructuring patterns
@@ -8499,7 +8524,7 @@ pub(super) fn declaration_line_declarators(line: &str) -> Vec<(&str, usize)> {
     // `owner_name_destructured_from_owner_source` (and, for rename locals,
     // `local_destructured_in_test_body`) already decide. Treating them here
     // would collapse an owner-module-anchored destructure into a shadow.
-    ["const ", "let ", "var ", "function "]
+    ["const ", "let ", "var "]
         .into_iter()
         .filter_map(|keyword| line.strip_prefix(keyword).map(|after| (keyword, after)))
         .flat_map(|(keyword, after)| {

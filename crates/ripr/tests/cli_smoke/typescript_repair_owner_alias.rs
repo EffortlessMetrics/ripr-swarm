@@ -70,6 +70,38 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
         )?;
         assert_repair(root, setup, expected)?;
     }
+    for (name, production) in [("discount", "d"), ("d", "discount")] {
+        for (declaration, shadowed) in [
+            ("function NAME(value: number) { return value; }", true),
+            ("function NAME<T>(value: T): T { return value; }", true),
+            ("async function NAME(value: number) { return value; }", true),
+            ("function* NAME(value: number) { yield value; }", true),
+            (
+                "async function /* note */ * NAME<T>(value: T) { yield value; }",
+                true,
+            ),
+            ("function\n NAME(value: number) { return value; }", true),
+            (
+                "const helper = function NAME<T>(value: T) { return value; };",
+                false,
+            ),
+            ("", false),
+        ] {
+            let setup = declaration.replace("NAME", name);
+            let expected = format!("expect({name}(100)).toBe(expected)");
+            fs::write(
+                root.join("test/price.test.ts"),
+                format!(
+                    "import {{ it, expect }} from 'vitest';\nimport {{ discount, discount as d }} from '../src/price';\nit('checks price', () => {{\n  {setup}\n  {production}(90);\n  expect({name}(90)).toBe(90);\n}});\n"
+                ),
+            )?;
+            assert_repair(
+                root,
+                &format!("{setup} / {name}"),
+                (!shadowed).then_some(expected.as_str()),
+            )?;
+        }
+    }
     Ok(())
 }
 
