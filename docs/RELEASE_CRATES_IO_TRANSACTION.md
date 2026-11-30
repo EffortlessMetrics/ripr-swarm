@@ -1,7 +1,8 @@
 # crates.io release transaction
 
 Owner: [ripr#1649](https://github.com/EffortlessMetrics/ripr/issues/1649).
-Status: decision core, read-only observer, driver and offline rehearsal. Nothing here uploads to crates.io.
+Status: retained-package preparation, decision core, read-only observer, driver
+and offline rehearsal. Nothing here uploads to crates.io.
 
 crates.io publication is not atomic across packages, and a published version
 can never be replaced. The transaction therefore uploads one package at a
@@ -13,6 +14,12 @@ twice under one authorization.
 `xtask/src/release_crates_io_transaction/plan.rs` holds the typed request, the
 classification of observed registry state and `decide`. `observe.rs` holds
 the read-only registry observer.
+
+`cargo xtask release-crates-io-transaction-prepare --source <root> --stage
+<root> --packages <directory> --ship-packet <file> --stable-decision <file>`
+derives the existing request from the complete publishable workspace roster
+and the exact retained archives. It prints a preparation receipt to stdout;
+it neither reads registry state nor grants execution authority.
 
 `cargo xtask release-crates-io-transaction-observe --request <request.json>`
 reads the registry and prints the inventory. `cargo xtask
@@ -30,6 +37,75 @@ record. It waits for the release authorization verifier
 ([ripr#1651](https://github.com/EffortlessMetrics/ripr/issues/1651)): until an
 authorization is a verified receipt rather than a supplied file, nothing here
 is allowed to upload.
+
+## Retained-package preparation
+
+The package roster is owned by `publish_rehearsal::roster`, alongside the
+existing package/rehearsal producer. It runs
+[Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) with
+`--format-version=1 --no-deps --offline --locked`, so Cargo supplies workspace
+membership, inherited fields and dependency origins. The command has no
+package-selection option. Source and stage must be explicit Git workspace
+roots at one exact commit and tree. Every member manifest, including a
+`publish=false` member, and the root manifest must equal their committed
+bytes in both inputs. Cargo's workspace root is independently canonicalized;
+its path spelling does not substitute another filesystem root.
+
+The projection includes every member that admits crates.io publication and
+orders it after its first-party dependencies. A first-party edge must name
+the exact workspace package and version, use an unconditional, non-optional
+normal or development dependency, and retain its observed workspace origin.
+Its observed path must equal that member's workspace directory and its source
+must be null: a same-name Git or registry-only dependency is not evidence of
+that local origin. Path dependencies outside the complete workspace,
+unsupported registry sets, cycles, optional/conditional/build first-party
+edges and ambiguous names refuse preparation. This bounded graph is sufficient
+for the selected support-package/facade route; future graph shapes need an
+explicit owner change. Normalized `.crate` manifests do not decide first-party
+origin.
+
+The retained directory must contain exactly one `<name>-<version>.crate`
+file for each publishable member. Missing, extra, non-regular and symlink
+entries refuse. Each file is read once into bounded memory. Those captured
+compressed bytes drive the request size/digest, the closed archive inventory
+and the eventual upload payload; the preparation never silently repacks or
+reopens a pathname to assemble the payload.
+
+The closed reader admits one gzip stream and one complete tar archive with
+regular files under the exact package root. It rejects concatenated streams,
+hidden content after the tar trailer, duplicate or unsafe paths, file/parent
+collisions, links, extended PAX members and unsupported permissions. The
+archive's original manifest must equal the roster's committed manifest, its
+Cargo VCS commit must equal the candidate, and its repository path must equal
+the roster path. The Cargo dirty bit is recorded. This reader does not itself
+prove the allowed publish-stage strip or every ordinary source member;
+those remain with the existing selected package qualification owner.
+
+Registry metadata is derived from the captured normalized manifest and its
+captured README/license members. Package name/version and the complete
+first-party dependency set must match the request. Renamed dependencies keep
+their actual package name and explicit TOML alias. The retained upload body
+uses the [Cargo registry framing](https://doc.rust-lang.org/cargo/reference/registry-web-api.html#publish): a four-byte little-endian JSON length, the
+metadata JSON, a four-byte little-endian archive length, then the original
+compressed archive bytes. No upload is performed by this command.
+
+Resource bounds are 64 workspace members, 16 publishable packages, 16 MiB per
+compressed archive, 64 MiB for the retained set, 256 MiB decompressed per
+archive, 30,000 regular members, 16 MiB per member, and 1 MiB of upload
+metadata per package. Individual manifest reads are bounded to 1 MiB;
+ship-packet and stable-decision inputs are each bounded to 4 MiB. Git/Cargo
+observations use the existing owned byte-capture process helper, a 30-second
+deadline, bounded stdout and 16 KiB stderr. There is no new direct process
+spawn site or network allowance. The actual-package fixtures use the same
+helper with offline Cargo packaging and isolated temporary Git repositories.
+
+The `ripr.release.crates_io_transaction.preparation.v1` receipt contains the
+canonical request and `request_id`, manifest roster, and per-package archive,
+inventory, metadata and payload identities. Ship-packet and stable-decision
+bytes are hashed, not authenticated here. Later live admission must bind the
+same request and retained bytes to the accepted ship inputs, current durable
+authorization and package-attempt law. A supplied preparation receipt is not
+a capability, qualification result, attestation or permission to publish.
 
 ## Observation
 
@@ -181,7 +257,7 @@ does not show that crates.io behaves like the simulated registry.
 
 ## Proof
 
-`cargo test -p xtask release_crates_io_transaction` runs 21 tests. One sweeps
+The original transaction suite has 21 decision, observer and driver tests. One sweeps
 all 144 combinations of six registry states for each of two packages and four
 attempt records, and checks that an upload is proposed only for an absent,
 unattempted package whose dependency is exact, while every other package
@@ -189,6 +265,28 @@ reads as absent or exact.
 
 The decision tests use stand-in inventories. The observer tests use scripted
 HTTP answers and check each row of the observation table.
+
+The preparation controls add actual unpublished Cargo packages with generic
+names, a glob-selected facade, inherited workspace fields, a renamed exact
+support dependency and a non-publishable workspace member. They check full
+roster conservation, exact original manifests, distinct normal/development
+dependency features, independent decoding of the upload framing, and
+unchanged captured payloads after pathname mutation. An actual committed
+manifest change from the workspace path to a same-name/version Git source
+must fail the origin check; restoring the path restores the complete roster.
+Missing/extra/symlink archives, changed private-member manifests, omitted or
+foreign origins, unsupported first-party edges and cycles refuse. Coherently
+rehashed archives with altered package version, dependency requirement,
+original manifest or VCS commit also refuse; restored inputs regain the
+original request. Closed-reader controls cover gzip/tar boundaries, path
+aliases, duplicate/link/collision entries and resource limits.
+
+Focused native commands are `cargo test -p xtask release_crates_io_transaction`,
+`cargo test -p xtask publish_rehearsal::roster` and
+`cargo test -p xtask source_package_contents::retained`. The new preparation
+controls require native execution through the current candidate's hosted
+qualification route; source inspection and static preparation do not claim
+that execution. No test publishes a fixture to a registry.
 
 Observed against crates.io on 2026-11-22, read-only: the command reported a
 published version as present with a downloaded hash equal to the registry's

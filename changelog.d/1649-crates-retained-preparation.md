@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Add read-only crates transaction preparation from the full committed workspace package roster and a closed retained archive set. The same captured bytes bind package identities, original manifests, registry metadata and upload framing; missing packages, altered first-party edges and coherent archive substitutions refuse. Preparation grants no publication authority and performs no registry write ([ripr#1649](https://github.com/EffortlessMetrics/ripr/issues/1649)).

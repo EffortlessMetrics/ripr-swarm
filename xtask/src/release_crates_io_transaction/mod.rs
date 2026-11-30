@@ -2,6 +2,8 @@
 //!
 //! A typed request naming the ordered package set, classification of
 //! observed registry state per package, and the single next step.
+//! `release-crates-io-transaction-prepare` derives that request from the full
+//! committed workspace roster and a closed set of retained package bytes.
 //! `release-crates-io-transaction-plan` evaluates supplied files.
 //! `release-crates-io-transaction-observe` reads the registry with GET
 //! requests only and prints the inventory the plan consumes.
@@ -9,16 +11,24 @@
 //! against an in-memory registry. Nothing here uploads, and nothing here
 //! holds a credential.
 
+mod custody;
 mod driver;
 #[cfg(test)]
 mod driver_tests;
+mod metadata;
 mod observe;
 #[cfg(test)]
 mod observe_tests;
 mod plan;
+mod prepare;
 mod simulate;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use plan::{
+    CratesIoTransactionRequest, PackageNode, package_set_sha256, registry_name,
+};
+pub(crate) use prepare::prepare_command;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -55,7 +65,7 @@ fn paths(args: &[String]) -> Result<BTreeMap<&'static str, String>, String> {
 pub(crate) fn plan_command(args: &[String]) -> Result<(), String> {
     let paths = paths(args)?;
     let path = |name: &str| paths.get(name).map(String::as_str).unwrap_or_default();
-    let request: plan::CratesIoTransactionRequest = read_json(path("--request"), "request")?;
+    let request: CratesIoTransactionRequest = read_json(path("--request"), "request")?;
     let authorization: plan::VerifiedAuthorization =
         read_json(path("--authorization"), "authorization")?;
     let inventory: plan::RegistryInventory = read_json(path("--inventory"), "inventory")?;
@@ -81,7 +91,7 @@ pub(crate) fn observe_command(args: &[String]) -> Result<(), String> {
     if flag != "--request" {
         return Err(format!("unexpected argument `{flag}`"));
     }
-    let request: plan::CratesIoTransactionRequest = read_json(path, "request")?;
+    let request: CratesIoTransactionRequest = read_json(path, "request")?;
     let violations = request.violations();
     if !violations.is_empty() {
         // A rejected request is never turned into registry reads.
@@ -108,7 +118,7 @@ pub(crate) fn rehearse_command(args: &[String]) -> Result<(), String> {
         }
         _ => return Err(USAGE.to_string()),
     };
-    let request: plan::CratesIoTransactionRequest = read_json(request, "request")?;
+    let request: CratesIoTransactionRequest = read_json(request, "request")?;
     let authorization: plan::VerifiedAuthorization = read_json(authorization, "authorization")?;
     let mut registry = match option {
         [] => simulate::SimulatedRegistry::new(simulate::Fault::None),
