@@ -1,4 +1,4 @@
-//! Typed request for one GitHub tag/release publication transaction (ripr#1644).
+//! Typed request for one GitHub release publication transaction (ripr#1644).
 //!
 //! The request is immutable input. Nothing here reads or writes GitHub.
 
@@ -29,7 +29,6 @@ pub(crate) enum Mode {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Operation {
-    CreateAnnotatedTag,
     GithubPrereleaseCreate,
     GithubReleaseCreate,
     GithubAssetUpload,
@@ -38,7 +37,6 @@ pub(crate) enum Operation {
 impl Operation {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::CreateAnnotatedTag => "create_annotated_tag",
             Self::GithubPrereleaseCreate => "github_prerelease_create",
             Self::GithubReleaseCreate => "github_release_create",
             Self::GithubAssetUpload => "github_asset_upload",

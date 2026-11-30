@@ -102,17 +102,14 @@ fn authorization(
     })
 }
 
-const RC_OPERATIONS: [&str; 3] = [
-    "create_annotated_tag",
-    "github_prerelease_create",
-    "github_asset_upload",
-];
+const RC_OPERATIONS: [&str; 2] = ["github_prerelease_create", "github_asset_upload"];
 
-fn empty_remote_for(request: &GitHubReleaseTransactionRequest) -> RemoteInventory {
+fn reserved_remote_for(request: &GitHubReleaseTransactionRequest) -> RemoteInventory {
     let mut remote = empty_remote();
     remote.repository = request.repository.clone();
     remote.tag_name = request.tag.clone();
     remote.provenance = request.provenance.clone();
+    remote.tag = exact_tag();
     remote
 }
 
@@ -414,7 +411,6 @@ fn request_json_refuses_unknown_and_missing_fields() -> Result<(), String> {
 /// A stand-in remote that applies exactly the step it is given.
 fn apply(remote: &mut RemoteInventory, request: &GitHubReleaseTransactionRequest, step: &Step) {
     match step {
-        Step::CreateTag => remote.tag = exact_tag(),
         Step::CreateDraftRelease => {
             remote.releases = ReleasesObservation::Listed {
                 releases: vec![release(request, true, Vec::new())],
@@ -452,21 +448,38 @@ fn attest_all(remote: &mut RemoteInventory, request: &GitHubReleaseTransactionRe
 }
 
 #[test]
+fn an_absent_reserved_tag_refuses_even_with_tag_creation_authority() -> Result<(), String> {
+    let request = rc_request()?;
+    let authorization = authorization(
+        &request,
+        &[
+            "create_annotated_tag",
+            "github_prerelease_create",
+            "github_asset_upload",
+        ],
+    )?;
+    let planned = decide(&request, &authorization, &empty_remote());
+    assert_eq!(stop_of(&planned.decision)?, StopKind::RemoteConflict);
+    assert!(matches!(
+        planned.decision,
+        Decision::Stop { stop } if stop.detail.contains("never creates tags")
+    ));
+    assert_eq!(
+        step_of(&decide(&request, &authorization, &reserved_remote_for(&request)).decision)?,
+        &Step::CreateDraftRelease
+    );
+    Ok(())
+}
+
+#[test]
 fn a_fresh_transaction_takes_each_step_once_in_order_and_then_only_verifies() -> Result<(), String>
 {
     for (request, release_operation) in [
         (rc_request()?, "github_prerelease_create"),
         (stable_request()?, "github_release_create"),
     ] {
-        let authorization = authorization(
-            &request,
-            &[
-                "create_annotated_tag",
-                release_operation,
-                "github_asset_upload",
-            ],
-        )?;
-        let mut remote = empty_remote_for(&request);
+        let authorization = authorization(&request, &[release_operation, "github_asset_upload"])?;
+        let mut remote = reserved_remote_for(&request);
         attest_all(&mut remote, &request);
         let mut taken = Vec::new();
         for _ in 0..16 {
@@ -481,7 +494,6 @@ fn a_fresh_transaction_takes_each_step_once_in_order_and_then_only_verifies() ->
         assert_eq!(
             taken,
             vec![
-                Step::CreateTag,
                 Step::CreateDraftRelease,
                 Step::UploadSubject {
                     name: request.subjects[0].name.clone()
@@ -539,7 +551,6 @@ fn each_step_needs_its_own_authorized_operation() -> Result<(), String> {
     let draft = remote_with(&request, true, Vec::new(), true);
     let full_draft = remote_with(&request, true, all_exact(&request), true);
     for (label, remote, missing) in [
-        ("tag", empty_remote(), "create_annotated_tag"),
         ("draft", tag_only.clone(), "github_prerelease_create"),
         ("upload", draft, "github_asset_upload"),
         ("finalize", full_draft, "github_prerelease_create"),
@@ -557,7 +568,7 @@ fn each_step_needs_its_own_authorized_operation() -> Result<(), String> {
         );
     }
     // Prerelease authority does not create a stable release.
-    let mut stable_tag_only = empty_remote_for(&stable);
+    let mut stable_tag_only = reserved_remote_for(&stable);
     stable_tag_only.tag = exact_tag();
     let planned = decide(
         &stable,
@@ -573,7 +584,7 @@ fn an_authorization_for_another_request_or_subject_set_is_refused() -> Result<()
     let request = rc_request()?;
     let exact = authorization(&request, &RC_OPERATIONS)?;
     assert!(matches!(
-        decide(&request, &exact, &empty_remote()).decision,
+        decide(&request, &exact, &reserved_remote_for(&request)).decision,
         Decision::Proceed { .. }
     ));
     type Change = fn(&mut VerifiedAuthorization) -> Result<(), String>;
@@ -914,10 +925,6 @@ fn no_combination_of_remote_states_yields_a_replacing_or_premature_step() -> Res
                             .all(|(_, state)| *state == AssetState::ExactPublicBytes);
                         assert!(clean, "{step:?} proposed over {classified:?}");
                         match &step {
-                            Step::CreateTag => {
-                                assert_eq!(classified.tag, TagState::Absent);
-                                assert_eq!(classified.release, ReleaseState::Absent);
-                            }
                             Step::CreateDraftRelease => {
                                 assert_eq!(classified.tag, TagState::ExactCandidate);
                                 assert_eq!(classified.release, ReleaseState::Absent);
@@ -955,7 +962,7 @@ fn no_combination_of_remote_states_yields_a_replacing_or_premature_step() -> Res
     }
     assert_eq!(combinations, 5 * 4 * 5 * 5 * 2);
     // The sweep reached every kind of step, so the assertions above gripped.
-    assert_eq!(proposed.len(), 5, "{proposed:?}");
+    assert_eq!(proposed.len(), 4, "{proposed:?}");
     Ok(())
 }
 
@@ -978,7 +985,7 @@ fn plan_command_exits_nonzero_for_a_stop_and_refuses_loose_arguments() -> Result
         "authorization.json",
         json(&authorization(&request, &RC_OPERATIONS)?)?,
     )?;
-    let fresh = write("fresh.json", json(&empty_remote())?)?;
+    let fresh = write("fresh.json", json(&reserved_remote_for(&request))?)?;
     let mut conflict = empty_remote();
     conflict.tag = TagObservation::Present {
         object_sha: TAG_OBJECT.to_string(),
@@ -1042,10 +1049,10 @@ fn an_inventory_for_another_repository_or_tag_is_refused() -> Result<(), String>
         );
         assert_eq!(planned.classified, None, "{label}");
     }
-    // The same empty inventory for the right target proceeds.
+    // A reserved tag at the right target can start the draft transaction.
     assert_eq!(
-        step_of(&decide(&request, &authorization, &empty_remote()).decision)?,
-        &Step::CreateTag
+        step_of(&decide(&request, &authorization, &reserved_remote_for(&request)).decision)?,
+        &Step::CreateDraftRelease
     );
     Ok(())
 }

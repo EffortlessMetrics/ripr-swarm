@@ -132,14 +132,10 @@ fn authorization(
         source_commit: request.candidate_sha.clone(),
         event_ref: format!("refs/tags/{}", request.tag),
         expected_tag_object: TAG_OBJECT.to_string(),
-        allowed_operations: [
-            "create_annotated_tag",
-            "github_prerelease_create",
-            "github_asset_upload",
-        ]
-        .iter()
-        .map(|name| name.to_string())
-        .collect(),
+        allowed_operations: ["github_prerelease_create", "github_asset_upload"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
         subjects: request
             .subjects
             .iter()
@@ -266,12 +262,10 @@ fn a_writable_repository_with_nothing_published_reads_as_absent() -> Result<(), 
         }
     );
     let planned = decide(&request, &authorization(&request)?, &inventory);
-    assert_eq!(
+    assert!(matches!(
         planned.decision,
-        Decision::Proceed {
-            step: Step::CreateTag
-        }
-    );
+        Decision::Stop { stop } if stop.kind == StopKind::RemoteConflict
+    ));
     Ok(())
 }
 

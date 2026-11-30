@@ -107,7 +107,6 @@ impl VerifiedAuthorization {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "step")]
 pub(crate) enum Step {
-    CreateTag,
     CreateDraftRelease,
     UploadSubject {
         name: String,
@@ -197,7 +196,13 @@ fn decide_classified(
                 "the tag exists but is not the authorized annotated tag object at the candidate",
             );
         }
-        TagState::Absent | TagState::ExactCandidate => {}
+        TagState::Absent => {
+            return stop(
+                StopKind::RemoteConflict,
+                "the exact reserved annotated tag must already exist; this transaction never creates tags",
+            );
+        }
+        TagState::ExactCandidate => {}
     }
     match classified.release {
         ReleaseState::UnknownOrUnavailable => {
@@ -254,19 +259,6 @@ fn decide_classified(
                 );
             }
         }
-    }
-    if classified.tag == TagState::Absent {
-        if classified.release != ReleaseState::Absent {
-            return stop(
-                StopKind::RemoteConflict,
-                "a release exists for a tag that does not",
-            );
-        }
-        return authorized(
-            authorization,
-            Operation::CreateAnnotatedTag,
-            Step::CreateTag,
-        );
     }
     let release_operation = request.release_operation();
     let Some(release_id) = classified.release_id else {
