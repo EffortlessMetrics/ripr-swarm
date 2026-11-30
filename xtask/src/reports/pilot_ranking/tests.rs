@@ -553,9 +553,8 @@ fn labels_keep_the_name_and_column_the_seam_tier_reads() -> Result<(), String> {
     Ok(())
 }
 
-/// The gate compares the receipt with this committed baseline; a ranking
-/// metric missing from it, or tagged with another corpus version, would be
-/// listed as not compared and pass. A corpus bump must refresh it.
+/// The nightly needs a completed baseline for each ranking metric, measured
+/// on the current answer key with the current scoring rule.
 #[test]
 fn committed_baseline_carries_every_ranking_metric_completed() -> Result<(), String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -589,6 +588,11 @@ fn committed_baseline_carries_every_ranking_metric_completed() -> Result<(), Str
         assert!(!samples.is_empty(), "{id}");
         for sample in samples {
             assert_eq!(sample["repo"].as_str(), Some(corpus.as_str()), "{id}");
+            assert_eq!(
+                sample["scoring_rule_id"].as_str(),
+                Some(pilot::SCORING_RULE_ID),
+                "{id}: baseline must use the current pilot scoring rule"
+            );
         }
     }
     Ok(())
