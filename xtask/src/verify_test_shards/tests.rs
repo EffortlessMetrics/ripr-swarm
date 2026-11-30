@@ -754,6 +754,7 @@ fn complete_singleton(
         fs::read_to_string(flat.join("run-context.txt")).map_err(|err| err.to_string())?;
     let mut context = context.replace("1/2", "1/1");
     if all_features {
+        fs::write(flat.join("doctest.status"), "0\n").map_err(|err| err.to_string())?;
         context = context.replace(
             "--workspace --profile",
             "--workspace --all-features --profile",
