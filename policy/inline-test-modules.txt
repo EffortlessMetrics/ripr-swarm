@@ -4,9 +4,7 @@
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
 crates/ripr/src/analysis/facts/build.rs|4
-crates/ripr/src/analysis/seam_cache.rs|4
 crates/ripr/src/analysis/seam_inventory.rs|6
-crates/ripr/src/analysis/syntax/ra.rs|5
 crates/ripr/src/analysis/workspace/module_graph.rs|1
 crates/ripr/src/analysis/workspace/named_dependent_scope.rs|1
 crates/ripr/src/analysis/workspace/path_dependencies.rs|1
