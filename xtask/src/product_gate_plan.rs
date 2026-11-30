@@ -463,13 +463,24 @@ mod tests {
     const REQUIRED_WORKFLOW: &str = include_str!("../../.github/workflows/rust-gates.yml");
     const NEXTEST_CONFIG: &str = include_str!("../../.config/nextest.toml");
     const GATE_PLAN_DOC: &str = include_str!("../../docs/ci/PRODUCT_GATE_PLAN.md");
+    const MEASURED_POLICY_PREFLIGHT: &str =
+        "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
+    const MEASURED_CI_POLICY: &str =
+        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
 
-    /// Shell command lines in a workflow, with a single-line `run:` unwrapped.
+    /// Shell command lines with `run:` unwrapped and the two exact measured
+    /// alias expansions mapped to their existing owners. Decorations and other
+    /// Cargo invocations retain their original text and cannot claim that credit.
     fn workflow_command_lines(workflow: &str) -> Vec<&str> {
         workflow
             .lines()
             .map(str::trim)
             .map(|line| line.strip_prefix("run: ").unwrap_or(line))
+            .map(|line| match line {
+                MEASURED_POLICY_PREFLIGHT => "cargo policy preflight",
+                MEASURED_CI_POLICY => "cargo xtask ci-policy",
+                _ => line,
+            })
             .filter(|line| line.starts_with("cargo "))
             .collect()
     }
@@ -815,7 +826,8 @@ mod tests {
 
     #[test]
     fn collected_policy_predicates_require_their_workflow_owner() {
-        let missing = REQUIRED_WORKFLOW.replace("run: cargo xtask ci-policy", "run: echo omitted");
+        assert_eq!(REQUIRED_WORKFLOW.matches(MEASURED_CI_POLICY).count(), 1);
+        let missing = REQUIRED_WORKFLOW.replace(MEASURED_CI_POLICY, "echo omitted");
         assert_ne!(missing, REQUIRED_WORKFLOW);
         let violations = required_workflow_runner_violations(&missing);
         for id in [
@@ -829,6 +841,45 @@ mod tests {
                     .iter()
                     .any(|message| message.starts_with(id.as_str()))
             );
+        }
+    }
+
+    #[test]
+    fn measured_policy_commands_require_exact_alias_expansions() {
+        for (measured, alias, owner) in [
+            (
+                MEASURED_POLICY_PREFLIGHT,
+                "cargo policy preflight",
+                ProductGateId::AgentSkills,
+            ),
+            (
+                MEASURED_CI_POLICY,
+                "cargo xtask ci-policy",
+                ProductGateId::Precommit,
+            ),
+        ] {
+            assert_eq!(REQUIRED_WORKFLOW.matches(measured).count(), 1);
+            let canonical = REQUIRED_WORKFLOW.replace(measured, alias);
+            assert!(required_workflow_runner_violations(&canonical).is_empty());
+            for replacement in [
+                "echo omitted".to_string(),
+                format!("# {measured}"),
+                format!("{measured} || true"),
+                format!("{measured} --skip"),
+                measured.replace("-p ", "-p other "),
+                measured.replace("--message-format=json-render-diagnostics", ""),
+                measured.replace("run ", "build "),
+            ] {
+                let changed = REQUIRED_WORKFLOW.replace(measured, &replacement);
+                assert_ne!(changed, REQUIRED_WORKFLOW);
+                assert!(
+                    required_workflow_runner_violations(&changed)
+                        .iter()
+                        .any(|violation| violation.starts_with(owner.as_str())),
+                    "{replacement} must not discharge {}",
+                    owner.as_str()
+                );
+            }
         }
     }
 

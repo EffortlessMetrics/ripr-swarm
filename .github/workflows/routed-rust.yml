@@ -618,9 +618,14 @@ jobs:
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-gates.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     with:
       runner-config: '"ubuntu-latest"'
-      cargo-build-jobs: "8"
+      # The reader and actual hosted builds share the shard producer's domain.
+      cargo-build-jobs: "3"
       disk-guard-threshold: 0
       use-scratch: false
       # The hosted gates leave the nextest step to rust-github-tests (#10507).
@@ -656,6 +661,10 @@ jobs:
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-test-shards.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     with:
       artifact-name: ripr-rust-small-github
 

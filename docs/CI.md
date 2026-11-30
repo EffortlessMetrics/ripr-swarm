@@ -689,6 +689,22 @@ and single-platform CI was the root cause enabling both.
   each serialized Cargo build. RSS is the largest command or waited descendant,
   not aggregate memory or necessarily rustc. Missing measurements are unavailable,
   not zero; diagnostics neither add a build nor change its exit status.
+  The existing dependency-seed `report` also retains an optional
+  `executable_footprint` census from the two completed Cargo JSON captures
+  (#11594/#8194). It records their digests and the logical size of each unique
+  Cargo-reported executable path, with its package, target and profile, in
+  descending size order. Repeated records for one path count once; distinct paths
+  count separately even when they share contents or an inode. Missing, unsafe,
+  conflicting or incomplete observations are unavailable and expose no partial
+  total; the existing freshness counters and native build result are unchanged.
+  Read the census beside the same artifact's checkout/run/attempt context and
+  native build commands. Its inventory covers recorded executable fields only:
+  it does not establish Nextest membership, debug-section or duplicate-content
+  sizes, runtime-resource completeness, archive size or transport feasibility.
+  The shared report also runs in gates, whose captured commands do not constitute
+  a complete workspace build. The census starts no command, reads no executable
+  contents and adds no build or archive. Its helper remains a dependency-seed
+  generation input, so changing the diagnostics invalidates the old seed key.
   The hosted `rust-gates.yml` job adds the same 8 GiB swap file before its two
   Clippy passes (#15935). The `ripr` lib-test lint unit alone reaches about
   11 GiB resident and the workspace pass checks `xtask` beside it, which lost
