@@ -1,4 +1,4 @@
-//! Exact, no-clobber, resumable GitHub tag/release publication (ripr#1644).
+//! Exact, no-clobber, resumable GitHub release publication (ripr#1644).
 //!
 //! A typed request, classification of observed remote state, and the single
 //! next step. `release-github-transaction-plan` evaluates supplied files.
@@ -7,6 +7,8 @@
 //! `release-github-transaction-rehearse` drives the whole transaction against
 //! an in-memory remote. Nothing here mutates remote state; the transport that
 //! writes to GitHub is a later slice.
+//! The exact annotated tag is reserved by ripr#1652 before this transaction;
+//! no decision or rehearsal step creates or replaces it.
 
 mod driver;
 #[cfg(test)]
@@ -112,9 +114,9 @@ pub(crate) fn rehearse_command(args: &[String]) -> Result<(), String> {
     let request: model::GitHubReleaseTransactionRequest = read_json(request, "request")?;
     let authorization: plan::VerifiedAuthorization = read_json(authorization, "authorization")?;
     let mut remote = match option {
-        [] => simulate::SimulatedRemote::new(simulate::Fault::None),
+        [] => simulate::SimulatedRemote::new(&authorization, simulate::Fault::None),
         [flag, fault] if flag == "--fault" => {
-            simulate::SimulatedRemote::new(simulate::Fault::parse(fault)?)
+            simulate::SimulatedRemote::new(&authorization, simulate::Fault::parse(fault)?)
         }
         [flag, uploads] if flag == "--resume-after" => {
             let uploads = uploads
