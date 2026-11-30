@@ -56969,18 +56969,64 @@ fn routed_rust_docs_gate_runs_capability_registry_checks() -> Result<(), String>
         .nth(1)
         .and_then(|rest| rest.split("\n  result:").next())
         .ok_or("routed-rust.yml must declare a docs-gate job before result")?;
-    for needle in [
+    let after_capture = docs_gate
+        .split_once("\n      - name: Capture authenticated docs qualification inventory\n")
+        .map(|(_, rest)| rest)
+        .ok_or("docs-gate must capture the authenticated qualification inventory")?;
+    let capture_step = after_capture
+        .split("\n      - ")
+        .next()
+        .ok_or("docs-gate must contain the inventory capture step")?;
+    let capability_step = after_capture
+        .split_once(
+            "\n      - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)\n",
+        )
+        .and_then(|(_, rest)| rest.split("\n      - ").next())
+        .ok_or("docs-gate capability checks must follow the inventory capture step")?;
+    for (step, command) in [
+        (
+            capture_step,
+            "run: cargo policy qualification-scope capture",
+        ),
+        (
+            capability_step,
+            "cargo policy qualification-scope paths > \"$changed\"",
+        ),
+    ] {
+        for binding in [
+            "RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul",
+            "RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}",
+            "RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}",
+            "RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}",
+        ] {
+            if !step.lines().any(|line| line.trim() == binding) {
+                return Err(format!(
+                    "docs-gate inventory producer and capability consumer must bind `{binding}`"
+                ));
+            }
+        }
+        if !step.lines().any(|line| line.trim() == command) {
+            return Err(format!("docs-gate inventory step must execute `{command}`"));
+        }
+    }
+    for command in [
         "cargo xtask capability-docs --check",
         "cargo xtask check-capability-producers",
+    ] {
+        if !capability_step.lines().any(|line| line.trim() == command) {
+            return Err(format!(
+                "docs-gate capability step must execute `{command}`"
+            ));
+        }
+    }
+    for needle in [
         "docs/status/SUPPORT_TIERS.md",
         "docs/LANGUAGE_ADAPTER_PREVIEW.md",
-        "core.quotePath=false",
         "docs/specs/",
-        "--name-only -z",
         "read -r -d '' path",
     ] {
-        if !docs_gate.contains(needle) {
-            return Err(format!("docs-gate must contain `{needle}`"));
+        if !capability_step.contains(needle) {
+            return Err(format!("docs-gate capability step must contain `{needle}`"));
         }
     }
     for line in docs_gate.lines().map(str::trim) {
