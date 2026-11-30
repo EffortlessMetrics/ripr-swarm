@@ -82,7 +82,7 @@ fn history_sync_scope_real_bash_controls_pass() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn explicit_pr_dispatch_real_bash_controls_pass() -> Result<(), String> {
-    run_python_control("test_explicit_pr_dispatch.py", "-q", "Ran 26 tests in")
+    run_python_control("test_explicit_pr_dispatch.py", "-q", "Ran 27 tests in")
 }
 
 #[cfg(unix)]

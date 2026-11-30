@@ -1156,6 +1156,7 @@ jobs:
               done
               jq -s -e --argjson seen "$seen" --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson wf "$wf" --argjson number "$number" --arg head "$run_head" --arg branch "$branch" --arg event "$EVENT_NAME" --arg title "$title" --arg legacy "$legacy_title" --arg dispatch "$dispatch_title" --arg repo "$REPOSITORY" '
                 length == $seen and all(.[]; (.id | type == "number") and (.run_number | type == "number") and (.run_attempt | type == "number") and (.workflow_id | type == "number") and (.head_sha | type == "string") and (.event | type == "string") and (.display_title | type == "string") and (.repository.full_name | type == "string")) and
+                ($event == "merge_group" or all(.[]; (.head_branch | type == "string" and length > 0) and (.path | type == "string" and length > 0))) and
                 ([.[].id] | unique | length) == length and
                 ([.[] | select(.id == $id and .run_number == $number and .run_attempt == $attempt)] | length) == 1 and
                 ([.[] | select(.workflow_id == $wf and .head_sha == $head and .repository.full_name == $repo and .id != $id and .run_number >= $number) |

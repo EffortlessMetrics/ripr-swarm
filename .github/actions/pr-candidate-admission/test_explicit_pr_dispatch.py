@@ -342,6 +342,23 @@ class ExplicitSuccessionControls(NativeFixture):
         result = self.check(MOCK_PAGES=json.dumps(pages))
         self.assertEqual(result[0], 0, result)
 
+    def test_malformed_branch_or_path_cannot_hide_a_newer_request(self) -> None:
+        for event, successor_event in (("pull_request", "workflow_dispatch"),
+                                       ("workflow_dispatch", "pull_request")):
+            for field in ("head_branch", "path"):
+                for malformed in ("missing", None, 42, {}, ""):
+                    with self.subTest(event=event, field=field, malformed=malformed):
+                        newer = run_record(successor_event, 101, 8)
+                        if malformed == "missing":
+                            del newer[field]
+                        else:
+                            newer[field] = malformed
+                        pages = {event: {"1": page(run_record(event))},
+                                 successor_event: {"1": page(newer)}}
+                        result = self.check(event, MOCK_PAGES=json.dumps(pages))
+                        self.assertNotEqual(result[0], 0, result)
+                        self.assertIn("same_head_succession", result[2])
+
     def test_wrong_run_head_branch_path_attempt_or_request_refuses(self) -> None:
         for key, value in (("head_sha", BASE), ("head_branch", "other"),
                            ("path", ".github/workflows/other.yml"), ("run_attempt", 2),

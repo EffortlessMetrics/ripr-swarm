@@ -247,7 +247,10 @@ required result.
 - A push after a request needs affected review/proof refreshed. Inspect current
   request and run state before any new request, using the shared handoff. Preserve
   a current-subject in-flight run; reapplying the label cancels it.
-- Do not dispatch `routed-rust.yml` on a PR branch (#5394).
+- Unbound branch/tag dispatch of `routed-rust.yml` remains refused (#5394).
+  The [explicit ordinary PR interface](#explicit-ordinary-pr-dispatch-support)
+  requires its installed protected-base capability and support at the selected
+  H; preserve the label route for older heads and history-sync.
 - Inspect the real check results and current findings, make the final integration
   judgment, then enqueue the exact reviewed head. GitHub performs the protected
   squash after successful queue qualification. Use the
