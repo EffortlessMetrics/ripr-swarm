@@ -1020,7 +1020,7 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     // without them.
     for required in [
         "      test-shards: 2\n",
-        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, route, detect-docs-only, rust-cx43, rust-cpx42, rust-cx53]\n    if: >-\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true' &&\n      (needs.route.outputs.router_target == 'github' ||\n      (needs.route.outputs.router_target == 'cx43' && needs.rust-cx43.outputs.scratch_status == 'tempfail') ||\n      (needs.route.outputs.router_target == 'cpx42' && needs.rust-cpx42.outputs.scratch_status == 'tempfail') ||\n      (needs.route.outputs.router_target == 'cx53' && needs.rust-cx53.outputs.scratch_status == 'tempfail'))\n    uses: ./.github/workflows/rust-test-shards.yml\n",
+        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only]\n    if: >-\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml\n",
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
@@ -1029,12 +1029,10 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
             findings.push(format!("routed: lost `{required}`"));
         }
     }
-    if count(
-        routed,
-        "[ \"$GITHUB_RESULT\" = \"success\" ] && [ \"$GITHUB_TESTS_RESULT\" = \"success\" ]",
-    ) != 3
-    {
-        findings.push("routed: every tempfail fallback must require the sharded tests".to_owned());
+    for retired in ["needs.route", "rust-cx43", "rust-cpx42", "rust-cx53"] {
+        if routed.contains(retired) {
+            findings.push(format!("routed: retired inventory route `{retired}` returned"));
+        }
     }
     findings
 }
@@ -1231,8 +1229,8 @@ fn routed_result_cannot_pass_without_the_hosted_shards() {
             "rust-github, docs-gate,",
         ),
         (
-            "scratch_status == 'tempfail'))\n    uses: ./.github/workflows/rust-test-shards.yml",
-            "scratch_status == 'tempfail')) || always()\n    uses: ./.github/workflows/rust-test-shards.yml",
+            "needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml",
+            "needs.admission.outputs.docs_only != 'true' || always()\n    uses: ./.github/workflows/rust-test-shards.yml",
         ),
     ] {
         let changed = ROUTED.replace(from, to);

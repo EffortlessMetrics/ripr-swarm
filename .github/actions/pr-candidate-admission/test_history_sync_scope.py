@@ -81,10 +81,8 @@ class HistorySyncScopeTests(unittest.TestCase):
                       EVENT_NAME='pull_request', LABEL_NAME='merge-ready',
                       DOCS_DETECT_RESULT='success', DOCS_ONLY='false',
                       DOCS_GATE_RESULT='skipped', ELIGIBILITY_RESULT='success',
-                      VSCODE_CHECK_RESULT='success', ROUTE_RESULT='success',
-                      TARGET='github', GITHUB_RESULT='success',
-                      GITHUB_TESTS_RESULT='success', CX43_RESULT='skipped',
-                      CPX42_RESULT='skipped', CX53_RESULT='skipped',
+                      VSCODE_CHECK_RESULT='success', GITHUB_RESULT='success',
+                      GITHUB_TESTS_RESULT='success',
                       GITHUB_PR_EVIDENCE='generated',
                       ADMISSION_HISTORY_SYNC='not_requested', ADMISSION_HEAD=HEAD,
                       HISTORY_SYNC_LIVE_RESULT='skipped',
@@ -205,19 +203,34 @@ class HistorySyncScopeTests(unittest.TestCase):
                                    'GitHub-hosted sharded tests result')
 
     def test_each_succeeded_implementation_requires_exact_record(self) -> None:
-        self.assert_result(self.synced(TARGET='cx43', CX43_RESULT='success',
-                                       CX43_PR_EVIDENCE='generated'), False,
-                           'requires cx43 to record PR evidence')
+        self.assert_result(self.synced(GITHUB_PR_EVIDENCE='generated'), False,
+                           'requires github to record PR evidence')
 
     def test_ordinary_hosted_product_still_passes(self) -> None:
         self.assert_result(self.results(), True, 'selected implementation job succeeded')
+
+    def test_retired_self_hosted_success_cannot_replace_hosted_proof(self) -> None:
+        self.assert_result(self.results(TARGET='cx43', CX43_RESULT='success',
+                                        GITHUB_RESULT='skipped', GITHUB_TESTS_RESULT='skipped'),
+                           False, 'GitHub-hosted job result was skipped')
+
+    def test_summary_reports_hosted_execution_without_inventory_claims(self) -> None:
+        observation = self.results()
+        self.assert_result(observation, True, 'selected implementation job succeeded')
+        summary = observation[1]
+        self.assertIn('- execution: `github-hosted`', summary)
+        self.assertIn('- github: `success`', summary)
+        self.assertIn('- github tests: `success`', summary)
+        for retired in ('runner query', 'visible runners', 'idle ready', 'scratch',
+                        'cx43', 'cpx42', 'cx53'):
+            self.assertNotIn(retired, summary)
 
     def test_live_eligibility_failure_still_refuses(self) -> None:
         self.assert_result(self.synced(ELIGIBILITY_RESULT='failure'), False,
                            'live eligibility no longer established')
 
     def test_routing_and_result_consume_post_admission_scope(self) -> None:
-        admission = self.source.split('  admission:\n', 1)[1].split('  rust-cx43:\n', 1)[0]
+        admission = self.source.split('  admission:\n', 1)[1].split('  rust-github:\n', 1)[0]
         self.assertIn('docs_only: ${{ steps.scope.outputs.docs_only }}', admission)
         # A merge group classifies each constituent, so the tip's own
         # classification wins; the pull_request route leaves tip_docs_only
@@ -227,9 +240,9 @@ class HistorySyncScopeTests(unittest.TestCase):
             "needs.detect-docs-only.outputs.docs_only || 'false' }}",
             admission,
         )
-        downstream = self.source.split('  rust-cx43:\n', 1)[1]
+        downstream = self.source.split('  rust-github:\n', 1)[1]
         self.assertNotIn('needs.detect-docs-only.outputs.docs_only', downstream)
-        for job in ('rust-cpx42', 'rust-cx53', 'rust-github', 'docs-gate'):
+        for job in ('rust-github', 'rust-github-tests', 'docs-gate'):
             block = self.source.split(f'  {job}:\n', 1)[1].split('    steps:', 1)[0]
             self.assertIn('needs.admission.outputs.docs_only', block)
         self.assertIn('DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}', downstream)

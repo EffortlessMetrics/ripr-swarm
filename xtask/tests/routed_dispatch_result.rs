@@ -632,7 +632,7 @@ fn event_identity_is_wired_from_github_not_candidate_inputs() -> Result<(), Stri
 }
 
 #[test]
-fn hosted_result_requires_the_sharded_tests_and_self_hosted_does_not() -> Result<(), String> {
+fn hosted_result_requires_both_gates_and_complete_sharded_tests() -> Result<(), String> {
     let result = |overrides: &[(&str, &str)]| {
         run_result(
             &workflow()?,
@@ -643,40 +643,29 @@ fn hosted_result_requires_the_sharded_tests_and_self_hosted_does_not() -> Result
             overrides,
         )
     };
-    // Hosted route: green gates job alone is not a green result (#10507).
-    assert!(result(&[("TARGET", "github")])?.0);
+    // Green hosted gates alone are not a green result (#10507, #14200).
+    assert!(result(&[])?.0);
     for tests in ["failure", "cancelled", "skipped", ""] {
-        let (success, report) = result(&[("TARGET", "github"), ("GITHUB_TESTS_RESULT", tests)])?;
+        let (success, report) = result(&[("GITHUB_TESTS_RESULT", tests)])?;
         assert!(
             !success,
             "hosted tests `{tests}` must fail the result: {report}"
         );
         assert!(report.contains("sharded tests result"), "{report}");
     }
-    // Self-hosted route ran its own nextest step; the skipped hosted shards do not matter.
-    assert!(
-        result(&[
-            ("TARGET", "cx43"),
-            ("CX43_RESULT", "success"),
-            ("GITHUB_RESULT", "skipped"),
-            ("GITHUB_TESTS_RESULT", "skipped"),
-        ])?
-        .0
-    );
-    // A tempfailed self-hosted job falls back to the hosted route, shards included.
-    for (tests, expected) in [("success", true), ("failure", false), ("skipped", false)] {
-        assert_eq!(
-            result(&[
-                ("TARGET", "cx43"),
-                ("CX43_RESULT", "failure"),
-                ("CX43_SCRATCH_STATUS", "tempfail"),
-                ("GITHUB_RESULT", "success"),
-                ("GITHUB_TESTS_RESULT", tests),
-            ])?
-            .0,
-            expected,
-            "fallback with sharded tests `{tests}`"
-        );
+    // A stale private-host success is no longer a proof authority.
+    let (success, report) = result(&[
+        ("TARGET", "cx43"),
+        ("CX43_RESULT", "success"),
+        ("GITHUB_RESULT", "skipped"),
+        ("GITHUB_TESTS_RESULT", "skipped"),
+    ])?;
+    assert!(!success, "retired private-host success qualified: {report}");
+    assert!(report.contains("GitHub-hosted job result was skipped"));
+    for gates in ["failure", "cancelled", "skipped", ""] {
+        let (success, report) = result(&[("GITHUB_RESULT", gates)])?;
+        assert!(!success, "hosted gates `{gates}` must fail: {report}");
+        assert!(report.contains("GitHub-hosted job result was"));
     }
     Ok(())
 }

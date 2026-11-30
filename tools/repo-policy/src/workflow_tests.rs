@@ -457,144 +457,18 @@ jobs:
 }
 
 #[test]
-fn routed_rust_workflow_contract_accepts_swarm_shape() {
+fn routed_rust_workflow_contract_rejects_inline_implementation_authority() {
     let workflow = r#"
-on:
-  merge_group:
-    types: [checks_requested]
-env:
-  GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
 jobs:
-  route:
-    name: Route Ripr Rust Small
-    timeout-minutes: 10
-    steps:
-      - name: Select runner
-        env:
-          GH_TOKEN: ${{ secrets.EM_RUNNER_READ_TOKEN || github.token }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPO" != "$REPOSITORY" ]; then
-            reason=fork_or_untrusted_pr
-          fi
-          idle() { printf '%s' "$runners" | jq -s -e --arg model "$1" --arg cap "$2" '[.[].runners[]?] | length > 0'; }
-          gh api --paginate orgs/EffortlessMetrics/actions/runners
-          reason=runner_api_failed
-          reason=no_idle_runner
-          reason=runner_capacity_unavailable
-          reason=cx43_idle
-          reason=cpx42_idle
-          reason=cx53_idle
-          echo rust-medium rust-16gb rust-large
-  detect-docs-only:
-    name: Detect Docs-Only Surface
-    timeout-minutes: 10
-  rust-cx43:
-    if: needs.route.outputs.router_target == 'cx43'
-    with:
-      runner-config: '{"labels":["rust-medium"]}'
-    timeout-minutes: 60
-    outputs:
-      scratch_status: ${{ steps.scratch.outputs.status }}
-    env:
-      CARGO_HOME: /mnt/ci-scratch/cargo-home/${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Prepare toolchain temp
-        run: mkdir -p "$TMPDIR"
-      - name: Prepare scratch
-        run: ci-disk-guard /mnt/ci-scratch 35
-      - name: Proof route dry-run (advisory)
-        run: cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-      - name: Clean scratch
-        run: rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$TMPDIR"
-  rust-cpx42:
-    if: needs.route.outputs.router_target == 'cpx42'
-    with:
-      runner-config: '{"labels":["rust-medium","rust-16gb"]}'
-    timeout-minutes: 60
-    outputs:
-      scratch_status: ${{ steps.scratch.outputs.status }}
-    env:
-      CARGO_HOME: /mnt/ci-scratch/cargo-home/${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Prepare toolchain temp
-        run: mkdir -p "$TMPDIR"
-      - name: Prepare CPX42 scratch
-        run: ci-disk-guard /mnt/ci-scratch 35
-      - name: Proof route dry-run (advisory)
-        run: cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-      - name: Clean scratch
-        run: rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$TMPDIR"
-  rust-cx53:
-    if: needs.route.outputs.router_target == 'cx53'
-    with:
-      runner-config: '{"labels":["rust-large"]}'
-    timeout-minutes: 60
-    outputs:
-      scratch_status: ${{ steps.scratch.outputs.status }}
-    env:
-      CARGO_HOME: /mnt/ci-scratch/cargo-home/${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Prepare toolchain temp
-        run: mkdir -p "$TMPDIR"
-      - name: Prepare scratch
-        run: ci-disk-guard /mnt/ci-scratch 50
-      - name: Proof route dry-run (advisory)
-        run: cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-      - name: Clean scratch
-        run: rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$TMPDIR"
   rust-github:
-    if: >-
-      needs.detect-docs-only.result == 'success' &&
-      needs.route.outputs.router_target == 'github' ||
-      needs.rust-cx43.outputs.scratch_status == 'tempfail' ||
-      needs.rust-cpx42.outputs.scratch_status == 'tempfail' ||
-      needs.rust-cx53.outputs.scratch_status == 'tempfail'
-    timeout-minutes: 90
-    with:
-      runner-config: '"ubuntu-latest"'
+    runs-on: ubuntu-latest
     steps:
-      - name: Proof route dry-run (advisory)
-        run: cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-  docs-gate:
-    name: Ripr Docs Gate
-    timeout-minutes: 20
-    steps:
-      - name: Upload docs-gate reports
-        if: always()
-      - name: Advisory reports
-        if: success() && inputs.run-advisory-reports
-      - name: Upload RIPR reports
-        if: failure() || inputs.upload-success-artifacts
-  result:
-    name: Ripr Rust Small Result
-    timeout-minutes: 10
-    env:
-      DOCS_DETECT_RESULT: ${{ needs.detect-docs-only.result }}
-      CX43_SCRATCH_STATUS: ${{ needs.rust-cx43.outputs.scratch_status }}
-    steps:
-      - run: echo "disk-guard tempfailed; GitHub-hosted fallback succeeded"
-      - run: echo "docs-surface detection result was $DOCS_DETECT_RESULT"
+      - run: echo "inline proof must not replace the shared authority"
 "#;
-    let settings = r#"
-repository:
-  name: ripr-swarm
-branches:
-  - name: main
-    protection:
-      required_status_checks:
-        contexts:
-          - Ripr Rust Small Result
-"#;
-    let lane = r#"
-[[lane]]
-id = "routed-rust-small"
-workflow = ".github/workflows/routed-rust.yml"
-jobs = ["Ripr Rust Small Result"]
-"#;
-
-    assert!(
-        routed_rust_workflow_contract_violations(workflow, Some(settings), Some(lane),).is_empty()
-    );
+    let violations = routed_rust_workflow_contract_violations(workflow, None, None);
+    assert!(violations.iter().any(|violation| {
+        violation.contains("must delegate the hosted implementation job")
+    }));
 }
 
 #[test]
@@ -606,57 +480,30 @@ on:
 env:
   GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
 jobs:
-  route:
-    name: Route Ripr Rust Small
-    timeout-minutes: 10
-    steps:
-      - name: Select runner
-        env:
-          GH_TOKEN: ${{ secrets.EM_RUNNER_READ_TOKEN || github.token }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPO" != "$REPOSITORY" ]; then
-            reason=fork_or_untrusted_pr
-          fi
-          idle() { printf '%s' "$runners" | jq -s -e --arg model "$1" --arg cap "$2" '[.[].runners[]?] | length > 0'; }
-          gh api --paginate orgs/EffortlessMetrics/actions/runners
-          reason=runner_api_failed
-          reason=no_idle_runner
-          reason=runner_capacity_unavailable
-          reason=cx43_idle
-          reason=cpx42_idle
-          reason=cx53_idle
-          echo rust-medium rust-16gb rust-large
   detect-docs-only:
     name: Detect Docs-Only Surface
     timeout-minutes: 10
-  rust-cx43:
-    if: needs.route.outputs.router_target == 'cx43'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"labels":["rust-medium"]}'
-      disk-guard-threshold: 35
-  rust-cpx42:
-    if: needs.route.outputs.router_target == 'cpx42'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"labels":["rust-medium","rust-16gb"]}'
-      disk-guard-threshold: 35
-  rust-cx53:
-    if: needs.route.outputs.router_target == 'cx53'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"labels":["rust-large"]}'
-      disk-guard-threshold: 50
   rust-github:
+    needs: [admission, detect-docs-only]
     if: >-
+      !cancelled() &&
+      needs.admission.result == 'success' &&
       needs.detect-docs-only.result == 'success' &&
-      needs.route.outputs.router_target == 'github' ||
-      needs.rust-cx43.outputs.scratch_status == 'tempfail' ||
-      needs.rust-cpx42.outputs.scratch_status == 'tempfail' ||
-      needs.rust-cx53.outputs.scratch_status == 'tempfail'
+      needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
+      disk-guard-threshold: 0
+      use-scratch: false
+      test-shards: 2
+  rust-github-tests:
+    needs: [admission, detect-docs-only]
+    if: >-
+      !cancelled() &&
+      needs.admission.result == 'success' &&
+      needs.detect-docs-only.result == 'success' &&
+      needs.admission.outputs.docs_only != 'true'
+    uses: ./.github/workflows/rust-test-shards.yml
   docs-gate:
     name: Ripr Docs Gate
     timeout-minutes: 20
@@ -669,7 +516,6 @@ jobs:
     env:
       DOCS_DETECT_RESULT: ${{ needs.detect-docs-only.result }}
     steps:
-      - run: echo "disk-guard tempfailed; GitHub-hosted fallback succeeded"
       - run: echo "docs-surface detection result was $DOCS_DETECT_RESULT"
 "#;
     let reusable = r#"
@@ -817,29 +663,26 @@ jobs = ["Ripr Rust Small Result"]
         Some(lane),
     );
     assert!(partial_violations.iter().any(|violation| {
-        violation.contains("must keep all four implementation jobs inline or delegate all four")
+        violation.contains("must delegate the hosted implementation job")
     }));
 
     let wrong_threshold = workflow
-        .replacen("disk-guard-threshold: 35", "disk-guard-threshold: swap", 1)
-        .replacen("disk-guard-threshold: 50", "disk-guard-threshold: 35", 1)
-        .replacen("disk-guard-threshold: swap", "disk-guard-threshold: 50", 1);
+        .replace("disk-guard-threshold: 0", "disk-guard-threshold: 35")
+        .replace("use-scratch: false", "use-scratch: true");
     let threshold_violations = routed_rust_workflow_contract_violations_with_reusable(
         &wrong_threshold,
         Some(reusable),
         Some(settings),
         Some(lane),
     );
-    assert!(
-        threshold_violations
-            .iter()
-            .any(|violation| violation.contains("job `rust-cx43` must pass"))
-    );
-    assert!(
-        threshold_violations
-            .iter()
-            .any(|violation| violation.contains("job `rust-cx53` must pass"))
-    );
+    for expected in ["with.disk-guard-threshold: 0", "with.use-scratch: false"] {
+        assert!(
+            threshold_violations
+                .iter()
+                .any(|violation| violation.contains(expected)),
+            "hosted job must reject `{expected}` drift: {threshold_violations:#?}"
+        );
+    }
 }
 
 #[test]
@@ -864,11 +707,11 @@ fn routed_rust_live_contract_rejects_reviewed_semantic_regressions() {
         (
             "delegated runner-config input",
             workflow.replace(
-                "      runner-config: '{\"group\":\"em-ci-small\",\"labels\":[\"self-hosted\",\"linux\",\"x64\",\"em-ci\",\"cx43\",\"rust-medium\",\"trusted-pr\"]}'",
-                "      runner-config-missing: '{\"group\":\"em-ci-small\",\"labels\":[\"self-hosted\",\"linux\",\"x64\",\"em-ci\",\"cx43\",\"rust-medium\",\"trusted-pr\"]}'",
+                "      runner-config: '\"ubuntu-latest\"'",
+                "      runner-config-missing: '\"ubuntu-latest\"'",
             ),
             reusable.to_string(),
-            "delegated job `rust-cx43`",
+            "delegated job `rust-github`",
         ),
         (
             "delegated JSON-string runner-config count",
@@ -898,13 +741,10 @@ fn routed_rust_live_contract_rejects_reviewed_semantic_regressions() {
             "fromJSON",
         ),
         (
-            "CPX42 label",
-            workflow.replace(
-                "cpx42\",\"rust-medium\",\"rust-16gb",
-                "cpx42\",\"rust-16gb",
-            ),
+            "hosted admission cannot be bypassed",
+            workflow.replace("!cancelled() &&", "!cancelled() ||"),
             reusable.to_string(),
-            "rust-medium capacity",
+            "must keep the admission, docs and cancellation guard",
         ),
         (
             "docs artifact retention",
@@ -985,76 +825,25 @@ jobs = ["Ripr Rust Small Result", "Ripr Rust Small on CX53"]
 
     let violations = routed_rust_workflow_contract_violations(workflow, Some(settings), Some(lane));
 
-    assert!(violations.iter().any(|violation| {
-        violation.contains("organization runner discovery")
-            || violation.contains("repo-local runner discovery")
-    }));
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("slurped idle runner query") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("hosted fallback docs-detection guard") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("self-hosted scratch tempfail output") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("CX43 tempfail fallback predicate") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("CPX42 tempfail fallback predicate") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("CX53 tempfail fallback predicate") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("normalized tempfail fallback result") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("normalized docs detection failure") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("Prepare toolchain temp") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("scratch CARGO_HOME") })
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("guard pull_request events from forks") })
-    );
-    assert!(violations.iter().any(|violation| {
-        violation.contains("must not require conditional implementation job")
-    }));
-    assert!(
-        violations
-            .iter()
-            .any(|violation| { violation.contains("must list only `Ripr Rust Small Result`") })
-    );
-    assert!(violations.iter().any(|violation| {
-        violation.contains("must set an explicit `timeout-minutes` job deadline")
-    }));
+    for expected in [
+        "must retire runner inventory and private-host routing",
+        "must delegate the hosted implementation job",
+        "must keep the admission, docs and cancellation guard",
+        "self-hosted scratch tempfail output",
+        "normalized docs detection failure",
+        "Prepare toolchain temp",
+        "scratch CARGO_HOME",
+        "must not require conditional implementation job",
+        "must list only `Ripr Rust Small Result`",
+        "must set an explicit `timeout-minutes` job deadline",
+    ] {
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.contains(expected)),
+            "unsafe workflow did not refuse `{expected}`: {violations:#?}"
+        );
+    }
 }
 
 #[test]
@@ -1214,7 +1003,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     );
 
     let no_triggers = workflow
-        .replace("  pull_request:\n    types: [labeled]\n", "")
+        .replace("  pull_request:\n", "  pull_request_removed:\n")
         .replace("  merge_group:\n", "  merge_group_removed:\n");
     assert_ne!(no_triggers, workflow, "fixture must remove both triggers");
     assert!(
@@ -1270,8 +1059,12 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             "pr-labels: ${{ needs.admission.outputs.labels }}",
         ),
         (
-            "fork guard to queued PRs",
-            "|| [ \"$EVENT_NAME\" = \"merge_group\" ]; } && [ \"$HEAD_REPO\"",
+            "retain same-repository head and base requirements",
+            ".head.repo.full_name == $repo and",
+        ),
+        (
+            "preserve the queue ref PR capture",
+            "ref_pr=\"${BASH_REMATCH[1]}\" ref_sha=\"${BASH_REMATCH[2]}\"",
         ),
         (
             "single-parent linear chain",
@@ -1389,8 +1182,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     );
 
     let draft_guard = workflow.replace(
-        "    name: Route Ripr Rust Small",
-        "    if: github.event.pull_request.draft != true\n    name: Route Ripr Rust Small",
+        "    name: Detect Docs-Only Surface",
+        "    if: github.event.pull_request.draft != true\n    name: Detect Docs-Only Surface",
     );
     assert!(
         routed_rust_ready_event_contract_violations(&draft_guard)
@@ -1552,7 +1345,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             routed_rust_ready_event_contract_violations(&mutated)
         );
     }
-    for job in ["route", "detect-docs-only", "admission"] {
+    for job in ["detect-docs-only", "admission"] {
         let unguarded = workflow.replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'\n",
             "true\n",
@@ -1596,33 +1389,18 @@ fn routed_rust_main_replay_retirement_uses_the_actual_event_declaration() {
 
 #[test]
 fn routed_rust_contract_catches_deadline_bypass_with_stray_occurrences() {
-    // #2230 review: a global `timeout-minutes:` occurrence count passes even
-    // when a named job lost its deadline but stray tokens (comments, other
-    // jobs, duplicates) keep the total at eight. The per-job check must fire
-    // on the job that lost its deadline.
+    // #2230 review: stray deadline tokens cannot stand in for the Result
+    // deadline, even when they keep the global count at four.
     let workflow = r#"
 name: Routed Rust Small
 jobs:
-  route:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
   detect-docs-only:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-  rust-cx43:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # timeout-minutes: 60 (stray occurrence in a comment)
-  rust-cpx42:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    timeout-minutes: 60
-  rust-cx53:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
   rust-github:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    # timeout-minutes: 90 (stray occurrence in a comment)
   docs-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1633,12 +1411,12 @@ jobs:
     assert!(
         violations.iter().any(|violation| violation
             .contains("job `result` must set an explicit `timeout-minutes` job deadline")),
-        "missing per-job deadline must fire even with 8 stray occurrences: {violations:?}"
+        "missing per-job deadline must fire even with 4 occurrences: {violations:?}"
     );
     assert!(
         !violations
             .iter()
-            .any(|violation| violation.contains("job `route` must set an explicit")),
+            .any(|violation| violation.contains("job `detect-docs-only` must set an explicit")),
         "a job that kept its deadline must not be flagged: {violations:?}"
     );
 }

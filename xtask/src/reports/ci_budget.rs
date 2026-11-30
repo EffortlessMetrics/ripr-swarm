@@ -4,12 +4,10 @@
 //!
 //! The command reads recent runs of the routed Rust workflow (default
 //! "Routed Rust Small") through `gh run list` / `gh run view` and makes CI
-//! cost and failure loops visible. The single most important signal it
-//! surfaces is the disk-guard tempfail tax (issue #1058): a poisoned
-//! self-hosted host whose scratch disk is consumed by another swarm's work
-//! dir trips `ci-disk-guard` (exit 75), so routed lanes fail-fast and retry.
-//! Separating those runner-scratch infrastructure failures from real product
-//! (test/gate/build) failures is what this report exists to do.
+//! cost and failure loops visible. Required execution now uses GitHub-hosted
+//! gates and shards (#14200). Historical runs still retain their private-host
+//! and disk-guard tempfail classifications, so retirement does not erase spent
+//! minutes or relabel old infrastructure failures as product failures.
 //!
 //! The report is `advisory-report-only`: it never fails CI, never reruns or
 //! mutates any run, and changes no CI behavior. It calls `gh` exactly the way
@@ -32,9 +30,9 @@ const CI_BUDGET_MD: &str = "ci-budget.md";
 const CI_BUDGET_USAGE: &str =
     "usage: cargo xtask ci-budget [--workflow <name>] [--limit <n>] [--input <path>]";
 
-/// The impl lanes a routed run can land on, parsed from job names. The route
-/// and result coordinator jobs are tracked separately and are never counted
-/// as the routed lane of a run.
+/// Implementation lanes observed in current and historical runs. Retain the
+/// retired private-host names to account for old costs; a missing route job is
+/// not a runner-inventory observation. Coordinators are tracked separately.
 const IMPL_LANES: &[&str] = &["cx43", "cpx42", "cx53", "github"];
 
 pub(crate) fn ci_budget(args: &[String]) -> Result<(), String> {
