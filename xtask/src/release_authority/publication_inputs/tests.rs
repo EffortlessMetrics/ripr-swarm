@@ -9,6 +9,9 @@ use crate::release_github_transaction::model::{
     ExpectedSubject, GitHubReleaseTransactionRequest, subject_inventory_sha256,
 };
 
+/// Ship, catalog and transaction-request fixture bytes, in that order.
+pub(in crate::release_authority) type WireInputs = (Vec<u8>, Vec<u8>, Vec<u8>);
+
 /// Test-only wire fixture, shared with the private whole-observation control.
 /// It has no production constructor and is never live authority itself.
 pub(in crate::release_authority) struct Case {
@@ -183,7 +186,7 @@ impl Case {
         Ok(())
     }
 
-    pub(in crate::release_authority) fn wire(&self) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+    pub(in crate::release_authority) fn wire(&self) -> Result<WireInputs, String> {
         Ok((
             bytes(&self.ship)?,
             bytes(&self.catalog)?,

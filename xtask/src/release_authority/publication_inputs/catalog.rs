@@ -103,10 +103,10 @@ pub(super) fn validate(catalog: &Catalog, projection: &Projection) -> Result<(),
             RetainedRole::ReleaseBody => {
                 bodies += 1;
                 if member.channel() != CatalogChannel::Github
-                    || !projection
+                    || projection
                         .github
                         .as_ref()
-                        .is_some_and(|github| github.body_sha256 == member.sha256())
+                        .is_none_or(|github| github.body_sha256 != member.sha256())
                 {
                     return Err("release body does not match the selected GitHub body".into());
                 }
