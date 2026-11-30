@@ -14,6 +14,9 @@ control (`prepare-tag`) belong to
 [ripr#1652](https://github.com/EffortlessMetrics/ripr/issues/1652) and are
 described from [Consumption records](#consumption-records) on, followed by
 the verdict the triggered workflow computes for its own event (`verify-event`).
+The read-only `verify-workflow` adapter binds that decision to the actual
+runner and an independently read Actions attempt as the first source slice of
+[ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646).
 
 ## Commands
 
@@ -24,6 +27,7 @@ cargo xtask release-authority render-consumption --input <consumption-draft.json
 cargo xtask release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
 ```
 
 `render-packet` reads a draft, which is a packet without `authorization_id`,
@@ -580,5 +584,57 @@ when the calling workflow fills them from the runner's own context and not
 from an input. This command cannot prove that it did; that wiring is part of
 the release workflow
 ([ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)) and is
-not built here. No workflow consumes this receipt yet, and the tests use
-synthetic event payloads, not a real GitHub delivery.
+not established by that command alone. Its tests use synthetic event
+payloads, not a real GitHub delivery.
+
+## Live workflow observations
+
+`verify-workflow` supplies the existing verifier with observations from a
+github.com Actions runner. It reads `GITHUB_EVENT_PATH` and the runner's
+repository, run, attempt, actor and workflow identities, then reads that exact
+run attempt independently through the bounded GitHub reader. The API must
+agree on repository and head repository, event, original actor, run ID,
+attempt, head commit and workflow path, with the run still in progress and
+its conclusion explicitly null. The actual triggering account of this
+attempt must also be an authorized user executor. An App ID cannot stand in
+for its bot account ID.
+
+This adapter belongs to the top-level source workflow: its workflow commit
+and run head must agree. The clean local checkout must be the packet's
+workflow commit; the separately named product source commit must resolve to
+the packet's source tree. The existing event verifier still checks the
+workflow blob, pinned authorizer policy, delivered sender and repository,
+exact annotated tag or continuation envelope, and durable authorization
+validity. For a continuation, the exact string bytes come from
+`inputs.release_authorization` on `workflow_dispatch` or
+`client_payload.release_authorization` on `repository_dispatch`. There is no
+fixture mode or command-line override for these runtime observations.
+
+The complete stable comment index is checked for the execution start using
+the consumption parser and author rules already used by the event owner.
+One valid non-probe `execution_started` record may resume only for the same
+event envelope, exact tag object (or no tag for a continuation), and run ID.
+Another run's start, duplicate starts, or an invalid owned start refuse.
+Malformed claims by unrelated commenters remain ignored. A rerun without a
+retained start refuses. The adapter reads the live authority again and
+requires the runtime, packet, event and full start-comment observation to be
+unchanged before it writes its diagnostic `workflow-event-receipt.json`.
+Revocation, expiry, a changed attempt, edited start or deletion of a known
+start therefore cannot reuse the in-process result. Existing completed
+states remain verification-only under the event owner, and a probe cannot
+resume after its start.
+
+The internal verified value has no JSON deserializer or caller-supplied
+constructor. The rendered receipt remains evidence, not a serialized
+execution capability. Before observation, the command invalidates only the
+prior `workflow-event-receipt.json` in its output directory. A refused or
+unavailable observation therefore leaves no earlier admitted result at that
+name; if invalidation fails, observation does not begin. Sibling reports and
+directories remain intact. This command posts no start or terminal record,
+requests no channel credential and publishes nothing. Durable execution
+start/readback, per-channel execution, terminal recording, separate channel
+environments and non-cancelling workflow concurrency remain later #1646
+integration slices. GitHub comments are mutable and deletable, and comment
+POST is not a mutex; read-only admission does not establish exactly-once
+publication. The public workflow integration and real reserved probe are
+also still required.

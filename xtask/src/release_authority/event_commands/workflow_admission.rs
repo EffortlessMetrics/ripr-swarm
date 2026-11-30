@@ -1,0 +1,296 @@
+//! Live runner admission for the source release controller (ripr#1646).
+//!
+//! The only production constructor reads the delivered event and independently
+//! checks the exact running Actions attempt. A rendered receipt is diagnostic
+//! evidence; it cannot be deserialized back into this capability. This first
+//! slice is read-only: durable execution start, channel dispatch and terminal
+//! consumption are the next join, before any live publication is callable.
+
+use std::path::{Path, PathBuf};
+
+use super::super::github_reader::CommentObservation;
+use super::super::release_authorization_consumption::{ConsumptionRecord, State};
+use super::super::release_authorization_event::EventReceipt;
+use super::super::workflow_observation::RunnerFacts;
+use super::{
+    Authority, AuthorizerPolicy, DEFAULT_OUT, Durable, EventFacts, Flags, Git, LiveReader, Outcome,
+    POLICY_PATH, Packet, RecordInputs, TagRead, decide_event, finish, observe_durable,
+};
+
+const WORKFLOW_FLAGS: [&str; 7] = [
+    "--repository",
+    "--issue",
+    "--comment",
+    "--expected-body-sha256",
+    "--bindings",
+    "--remote",
+    "--out",
+];
+const WORKFLOW_RECEIPT: &str = "workflow-event-receipt.json";
+
+/// A live verified event, never caller-supplied authority JSON.
+struct VerifiedWorkflowEvent {
+    inputs: RecordInputs,
+    remote: String,
+    runner: RunnerFacts,
+    triggering_actor: u64,
+    facts: EventFacts,
+    durable: Durable,
+    receipt: EventReceipt,
+    start: Option<ExecutionStart>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ExecutionStart {
+    comment: CommentObservation,
+    record: ConsumptionRecord,
+}
+
+impl VerifiedWorkflowEvent {
+    fn observe(inputs: RecordInputs, remote: String) -> Result<Self, String> {
+        let runner = RunnerFacts::read()?;
+        let reader = LiveReader::new();
+        let triggering_actor = runner.live_attempt(&reader)?;
+        let policy_text = std::fs::read_to_string(POLICY_PATH)
+            .map_err(|error| format!("read {POLICY_PATH}: {error}"))?;
+        let policy = AuthorizerPolicy::parse(&policy_text)?;
+        let git = Git::new(Path::new("."));
+        let durable = observe_durable(&inputs, &git, &remote, &reader, policy, policy_text)?;
+        let packet = durable.packet().ok_or_else(|| {
+            format!(
+                "workflow record is not a live authorization: {}",
+                durable.receipt.reasons.join("; ")
+            )
+        })?;
+        bind_runtime(packet, &runner, triggering_actor)?;
+        let envelope = durable
+            .envelope
+            .as_ref()
+            .ok_or("no event envelope was derived")?;
+        let index = durable
+            .consumption_index
+            .as_ref()
+            .map_err(|error| format!("execution start index: {}: {}", error.kind, error.detail))?;
+        let start = owned_start(
+            index,
+            &durable.policy,
+            packet,
+            &envelope.id,
+            durable.expected_tag_object.as_deref(),
+            runner.run_id,
+        )?;
+        if runner.run_attempt > 1 && start.is_none() {
+            return Err("a rerun has no retained execution start to resume".to_string());
+        }
+        if git.head()?.as_deref() != Some(packet.workflow_commit.as_str())
+            || git.tree_of(&packet.source_commit)?.as_deref() != Some(packet.source_tree.as_str())
+            || !git.worktree_clean()?
+        {
+            return Err(
+                "workflow checkout or candidate tree differs from the authorization".into(),
+            );
+        }
+        let tag = match packet.event_ref.as_deref() {
+            Some(full_ref) => git.read_tag(full_ref),
+            None => TagRead::Missing,
+        };
+        let peeled_tree = match &tag {
+            TagRead::Annotated(tag) => git.tree_of(&tag.object),
+            _ => Ok(None),
+        };
+        let facts = EventFacts {
+            event_name: runner.event_name.clone(),
+            payload: Ok(runner.payload.clone()),
+            actor_id: Ok(runner.actor_id),
+            workflow_commit: runner.workflow_commit.clone(),
+            workflow_blob: git.blob_at(&runner.workflow_commit, &packet.workflow_path),
+            policy_pinned: git
+                .file_at(&packet.workflow_commit, POLICY_PATH)
+                .map(|bytes| bytes.as_deref() == Some(durable.policy_text.as_bytes())),
+            tag,
+            peeled_tree,
+            request: runner.request.clone(),
+        };
+        let receipt = decide_event(
+            &facts,
+            &Authority {
+                packet: Some(packet),
+                record_receipt_id: durable.receipt.receipt_id(),
+                record_disposition: durable.receipt.disposition.as_str(),
+                record_admits: durable.receipt.admits(),
+                envelope: durable.envelope.as_ref(),
+                envelope_refusal: durable.envelope_refusal.as_deref(),
+                expected_tag_object: durable.expected_tag_object.as_deref(),
+                consumption: &durable.consumption,
+                pre_event: None,
+            },
+        );
+        if receipt.outcome != Outcome::Admitted {
+            return Err(format!(
+                "workflow event is not admitted: {}",
+                receipt.value["reasons"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        Ok(Self {
+            inputs,
+            remote,
+            runner,
+            triggering_actor,
+            facts,
+            durable,
+            receipt,
+            start,
+        })
+    }
+
+    /// Re-read record validity, expiry/revocation, event bytes, actual attempt
+    /// and pinned workflow. The existing event owner intentionally admits a
+    /// non-probe ExecutionStarted resume; the durable-start join must also
+    /// check exact run ownership before it exposes a channel capability.
+    fn revalidate(&mut self) -> Result<(), String> {
+        let fresh = Self::observe(self.inputs.clone(), self.remote.clone())?;
+        if fresh.runner != self.runner
+            || fresh.triggering_actor != self.triggering_actor
+            || fresh.facts != self.facts
+            || fresh.durable.packet() != self.durable.packet()
+            || fresh.durable.expected_tag_object != self.durable.expected_tag_object
+            || fresh.start != self.start
+        {
+            return Err("workflow admission changed during revalidation".to_string());
+        }
+        *self = fresh;
+        Ok(())
+    }
+}
+
+/// Reuse the consumption owner for record authenticity and schema. A valid
+/// Started record from another run cannot be borrowed; one exact current run
+/// may resume. The later write join retains this exact comment/body identity.
+fn owned_start(
+    index: &[CommentObservation],
+    policy: &AuthorizerPolicy,
+    packet: &Packet,
+    envelope_id: &str,
+    tag_object: Option<&str>,
+    run_id: u64,
+) -> Result<Option<ExecutionStart>, String> {
+    let mut start = None;
+    for comment in index {
+        let record = match ConsumptionRecord::checked_comment(policy, packet, comment) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(error) => {
+                if comment.body.contains(&packet.authorization_id)
+                    && ConsumptionRecord::check_writer_account(policy, packet, comment).is_ok()
+                {
+                    return Err(format!(
+                        "owned consumption record {} is invalid: {error}",
+                        comment.id
+                    ));
+                }
+                continue;
+            }
+        };
+        if record.state != State::ExecutionStarted {
+            continue;
+        }
+        if !record.belongs_to_start(envelope_id, run_id, tag_object) {
+            return Err("execution start belongs to another event, tag or run".to_string());
+        }
+        if start.is_some() {
+            return Err("execution start is ambiguous in the complete comment index".to_string());
+        }
+        start = Some(ExecutionStart {
+            comment: comment.clone(),
+            record,
+        });
+    }
+    Ok(start)
+}
+
+fn bind_runtime(
+    packet: &Packet,
+    runner: &RunnerFacts,
+    triggering_actor: u64,
+) -> Result<(), String> {
+    if runner.repository_id != packet.repository_id
+        || runner.repository != packet.repository_name
+        || runner.workflow_path != packet.workflow_path
+    {
+        return Err("runner repository or workflow path is not the authorized one".into());
+    }
+    // Triggering actor is an account id. It never matches an App id merely
+    // because the numbers happen to be equal. The original actor is checked
+    // separately against the delivered sender by the existing event owner.
+    if !packet
+        .executors
+        .iter()
+        .any(|(kind, id)| kind == "user" && *id == triggering_actor)
+    {
+        return Err("this attempt's triggering account is not an authorized executor".into());
+    }
+    Ok(())
+}
+
+pub(super) fn verify_workflow(args: &[String]) -> Result<(), String> {
+    let flags = Flags::parse(args, &WORKFLOW_FLAGS)?;
+    let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
+    with_current_receipt(&out, || observe_workflow(&flags, &out))
+}
+
+/// A failed observation must not leave an earlier admitted result at the
+/// current invocation's named output. Failure to invalidate that file also
+/// refuses observation; sibling reports and directories are never removed.
+fn with_current_receipt(
+    out: &Path,
+    observe: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let receipt = out.join(WORKFLOW_RECEIPT);
+    match std::fs::remove_file(&receipt) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "invalidate previous workflow receipt {}: {error}",
+                receipt.display()
+            ));
+        }
+    }
+    observe()
+}
+
+fn observe_workflow(flags: &Flags<'_>, out: &Path) -> Result<(), String> {
+    let policy_text = std::fs::read_to_string(POLICY_PATH)
+        .map_err(|error| format!("read {POLICY_PATH}: {error}"))?;
+    let policy = AuthorizerPolicy::parse(&policy_text)?;
+    let inputs = RecordInputs::read(flags, &policy)?;
+    let mut verified =
+        VerifiedWorkflowEvent::observe(inputs, flags.required("--remote")?.to_string())?;
+    verified.revalidate()?;
+    println!(
+        "live workflow: repository={} run={} attempt={} workflow={} commit={}",
+        verified.runner.repository,
+        verified.runner.run_id,
+        verified.runner.run_attempt,
+        verified.runner.workflow_path,
+        verified.runner.workflow_commit
+    );
+    println!("Read-only event verification; no execution start or publication was performed.");
+    finish(
+        out,
+        WORKFLOW_RECEIPT,
+        &verified.receipt.value,
+        verified.receipt.outcome,
+        verified.durable.receipt.live,
+        false,
+    )
+}
+
+#[cfg(test)]
+mod tests;

@@ -197,7 +197,7 @@ impl Envelope {
 
 /// What the triggered workflow observed about its own event. Every field is
 /// an observation; none of them selects a channel, environment or credential.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EventFacts {
     pub(crate) event_name: String,
     /// The event payload as delivered. Absent or unparseable is unavailable.

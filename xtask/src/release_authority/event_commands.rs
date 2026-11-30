@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value as Json;
 
 use super::authorizer_policy::{AuthorizerPolicy, POLICY_PATH};
-use super::github_reader::{FixtureReader, LiveReader, RecordReader};
+use super::github_reader::{
+    CommentObservation, FixtureReader, LiveReader, RecordReader, Unavailable,
+};
 use super::release_authorization_consumption::{Consumption, RemoteTag, state_of};
 use super::release_authorization_event::{
     Authority, Envelope, EventFacts, Outcome, verify_event as decide_event,
@@ -22,6 +24,8 @@ use super::release_authorization_tag::{
     Git, PreEvent, PushResult, TagRead, prepare_tag as decide_tag, tag_object_bytes,
 };
 use super::{DEFAULT_OUT, Flags, parse_plain_u64, read_bounded};
+
+mod workflow_admission;
 
 const RECORD_FLAGS: [&str; 7] = [
     "--repository",
@@ -35,7 +39,33 @@ const RECORD_FLAGS: [&str; 7] = [
 
 fn number(flags: &Flags<'_>, flag: &str) -> Result<u64, String> {
     parse_plain_u64(flags.required(flag)?)
+        .filter(|number| *number > 0)
         .ok_or_else(|| format!("`{flag}` must be a positive integer"))
+}
+
+pub(super) fn verify_workflow(args: &[String]) -> Result<(), String> {
+    workflow_admission::verify_workflow(args)
+}
+
+#[derive(Clone)]
+struct RecordInputs {
+    locator: Locator,
+    bindings: Bindings,
+}
+
+impl RecordInputs {
+    fn read(flags: &Flags<'_>, policy: &AuthorizerPolicy) -> Result<Self, String> {
+        Ok(Self {
+            locator: Locator {
+                repository_id: policy.repository_id,
+                repository_name: flags.required("--repository")?.to_string(),
+                issue: number(flags, "--issue")?,
+                comment_id: number(flags, "--comment")?,
+                body_sha256: flags.required("--expected-body-sha256")?.to_string(),
+            },
+            bindings: Bindings::parse(&read_bounded(flags.required("--bindings")?)?)?,
+        })
+    }
 }
 
 /// The durable side of either command: the re-fetched record verdict, the
@@ -53,6 +83,7 @@ struct Durable {
     remote: RemoteTag,
     remote_bound: Result<bool, String>,
     consumption: Consumption,
+    consumption_index: Result<Vec<CommentObservation>, Unavailable>,
 }
 
 impl Durable {
@@ -65,24 +96,28 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
     let policy_text =
         std::fs::read_to_string(POLICY_PATH).map_err(|e| format!("read {POLICY_PATH}: {e}"))?;
     let policy = AuthorizerPolicy::parse(&policy_text)?;
-    let locator = Locator {
-        repository_id: policy.repository_id,
-        repository_name: flags.required("--repository")?.to_string(),
-        issue: number(flags, "--issue")?,
-        comment_id: number(flags, "--comment")?,
-        body_sha256: flags.required("--expected-body-sha256")?.to_string(),
-    };
-    let bindings = Bindings::parse(&read_bounded(flags.required("--bindings")?)?)?;
+    let inputs = RecordInputs::read(flags, &policy)?;
     let reader: Box<dyn RecordReader> = match flags.get("--fixture") {
         Some(dir) => Box::new(FixtureReader::new(Path::new(dir))),
         None => Box::new(LiveReader::new()),
     };
+    observe_durable(&inputs, git, remote, reader.as_ref(), policy, policy_text)
+}
+
+fn observe_durable(
+    inputs: &RecordInputs,
+    git: &Git,
+    remote: &str,
+    reader: &dyn RecordReader,
+    policy: AuthorizerPolicy,
+    policy_text: String,
+) -> Result<Durable, String> {
     let clock = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs())
     };
-    let receipt = verify(reader.as_ref(), &policy, &locator, &bindings, &clock);
+    let receipt = verify(reader, &policy, &inputs.locator, &inputs.bindings, &clock);
 
     let mut out = Durable {
         policy,
@@ -95,13 +130,14 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
         remote: RemoteTag::NotTagBacked,
         remote_bound: Ok(false),
         consumption: Consumption::unread("the record is not a live authorization"),
+        consumption_index: Err(Unavailable::new("not_read", "no live authorization")),
     };
     let Some(packet) = out.receipt.packet().cloned() else {
         return Ok(out);
     };
     // A packet with no envelope is a verdict for the decision to record, not
     // an error that leaves an earlier receipt standing in the output.
-    let envelope = match Envelope::derive(&packet, &locator) {
+    let envelope = match Envelope::derive(&packet, &inputs.locator) {
         Ok(envelope) => envelope,
         Err(refusal) => {
             out.envelope_refusal = Some(refusal);
@@ -120,7 +156,7 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
             _ => RemoteTag::Unavailable("the remote is not the packet's repository".into()),
         };
     }
-    let index = reader.issue_comments(&locator.repository_name, packet.record_issue);
+    let index = reader.issue_comments(&inputs.locator.repository_name, packet.record_issue);
     out.consumption = state_of(
         index.as_deref(),
         &out.policy,
@@ -128,6 +164,7 @@ fn durable(flags: &Flags<'_>, git: &Git, remote: &str) -> Result<Durable, String
         out.expected_tag_object.as_deref(),
         &out.remote,
     );
+    out.consumption_index = index;
     out.envelope = Some(envelope);
     Ok(out)
 }
