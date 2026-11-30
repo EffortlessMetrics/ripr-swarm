@@ -2200,8 +2200,7 @@ mod tests {
 
     #[test]
     fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() -> Result<(), String> {
-        const TEST: &str =
-            "cli::progress::tests::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink";
+        const TEST: &str = "cli::progress::tests::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink";
         // Only install an owner in a harness running this test alone. Other
         // in-process CLI tests also install owners through `for_stderr`.
         let mut child = progress_probe(TEST)?;
