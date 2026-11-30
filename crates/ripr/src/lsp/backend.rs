@@ -354,6 +354,8 @@ struct DiagnosticsInputWatch {
     synced_root: Option<PathBuf>,
     /// Whether the client currently holds the registration.
     registered: bool,
+    primary_reftable: bool,
+    checkout: Option<super::reftable_watch::Checkout>,
 }
 
 pub(super) struct RefreshTransaction {
@@ -1954,6 +1956,8 @@ impl Backend {
                     .await;
             }
         }
+        watch.primary_reftable = false;
+        watch.checkout = None;
         watch.synced_root = root.clone();
         let Some(root) = root else {
             return;
@@ -1961,7 +1965,16 @@ impl Backend {
         let relative_pattern_support = self
             .watched_files_relative_pattern_support
             .load(Ordering::SeqCst);
-        let mut watchers = match diagnostics_input_watchers(&root, relative_pattern_support) {
+        let config = self.analysis_config().unwrap_or_default();
+        watch.primary_reftable = super::reftable_watch::primary_stack(&root, &config).await;
+        if watch.primary_reftable {
+            watch.checkout = super::reftable_watch::checkout(root.clone(), config).await;
+        }
+        let mut watchers = match diagnostics_input_watchers(
+            &root,
+            relative_pattern_support,
+            watch.primary_reftable,
+        ) {
             Ok(watchers) => watchers,
             Err(reason) => {
                 self.client
@@ -2012,6 +2025,29 @@ impl Backend {
                     .await;
             }
         }
+    }
+
+    async fn reftable_input_changed(&self, events: &[FileEvent]) -> bool {
+        let Some(root) = self.effective_root() else {
+            return false;
+        };
+        if !events.iter().any(|event| {
+            path_from_file_uri(&event.uri).is_some_and(|path| {
+                path_matches_root_file(&root, &path, super::reftable_watch::STACK)
+            })
+        }) {
+            return false;
+        }
+        let mut watch = self.diagnostics_input_watch.lock().await;
+        if !watch.primary_reftable || watch.synced_root.as_ref() != Some(&root) {
+            return false;
+        }
+        let next =
+            super::reftable_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
+        // An unreadable identity cannot establish that the checkout stayed put.
+        let changed = next.is_none() || next != watch.checkout;
+        watch.checkout = next;
+        changed
     }
 
     fn refresh_request_is_current(&self, request: &RefreshRequest) -> bool {
@@ -5111,12 +5147,7 @@ const GIT_HEAD_WATCH_PATH: &str = ".git/HEAD";
 /// without reloading configuration or invalidating the workspace graph
 /// (#4896). Only these exact root paths qualify: a nested ledger or
 /// `.git/HEAD` belongs to another checkout, not this workspace's inputs.
-const DIAGNOSTICS_INPUT_PATHS: [&str; 3] = [
-    DEFAULT_GAP_DECISION_LEDGER_OUT,
-    GIT_HEAD_WATCH_PATH,
-    // The primary reftable checkout updates the stack list and leaves HEAD fixed.
-    ".git/reftable/tables.list",
-];
+const DIAGNOSTICS_INPUT_PATHS: [&str; 2] = [DEFAULT_GAP_DECISION_LEDGER_OUT, GIT_HEAD_WATCH_PATH];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WorkspaceInputKind {
@@ -5546,11 +5577,16 @@ fn javascript_led_source_globs() -> Vec<LSPAny> {
 fn diagnostics_input_watchers(
     root: &Path,
     relative_pattern_support: bool,
+    primary_reftable: bool,
 ) -> Result<Vec<LSPAny>, String> {
     // Python presence shares the existing root-transition registration, not
     // the unanchored source-directory patterns. Its events still classify as
     // PythonSourcePresence and reload config through the canonical detector.
-    let patterns = DIAGNOSTICS_INPUT_PATHS.iter().copied().chain(["*.py"]);
+    let patterns = DIAGNOSTICS_INPUT_PATHS
+        .iter()
+        .copied()
+        .chain(primary_reftable.then_some(super::reftable_watch::STACK))
+        .chain(["*.py"]);
     if relative_pattern_support {
         let base = file_uri_for_path(root)?;
         return Ok(patterns
@@ -5579,6 +5615,8 @@ fn diagnostics_input_watchers(
 
 #[cfg(test)]
 mod flat_python_watch_tests;
+#[cfg(test)]
+mod reftable_watch_tests;
 
 #[cfg(test)]
 mod workspace_input_tests {
@@ -6159,7 +6197,7 @@ mod workspace_input_tests {
         ];
         let root = std::env::temp_dir().join("ripr-workspace-input-root");
         let globs = |relative_pattern_support| {
-            diagnostics_input_watchers(&root, relative_pattern_support).map(|watchers| {
+            diagnostics_input_watchers(&root, relative_pattern_support, true).map(|watchers| {
                 watchers
                     .into_iter()
                     .filter_map(|watcher| watcher.get("globPattern").cloned())
@@ -6196,14 +6234,16 @@ mod workspace_input_tests {
     -> Result<(), String> {
         for name in ["a*b", "a?b", "a[b]", "a{b,c}"] {
             let root = std::env::temp_dir().join(name);
-            if diagnostics_input_watchers(&root, false).is_ok() {
+            if diagnostics_input_watchers(&root, false, false).is_ok() {
                 return Err(format!(
                     "{} has no reliable string glob and must not register",
                     root.display()
                 ));
             }
             // A RelativePattern base is a URI, not a glob, so it still works.
-            if diagnostics_input_watchers(&root, true)?.len() != DIAGNOSTICS_INPUT_PATHS.len() + 1 {
+            if diagnostics_input_watchers(&root, true, false)?.len()
+                != DIAGNOSTICS_INPUT_PATHS.len() + 1
+            {
                 return Err(format!(
                     "{} must still anchor a RelativePattern",
                     root.display()
@@ -6222,8 +6262,7 @@ mod workspace_input_tests {
             .join("reports")
             .join("gap-decision-ledger.json");
         let head = root.join(".git").join("HEAD");
-        let stack = root.join(".git/reftable/tables.list");
-        for path in [&ledger, &head, &stack] {
+        for path in [&ledger, &head] {
             assert_eq!(
                 workspace_input_kind(&root, path),
                 Some(WorkspaceInputKind::DiagnosticsInput),
@@ -6249,6 +6288,7 @@ mod workspace_input_tests {
                 .join("gap-decision-ledger.json"),
             root.join("sub").join(".git").join("HEAD"),
             root.join(".git/worktrees/sibling/reftable/tables.list"),
+            root.join(".git/reftable/tables.list"),
             reports.join("repo-exposure.json"),
             reports.join("swarm-attempt-ledger.json"),
             reports.join("actionable-gaps.json"),
@@ -7687,7 +7727,8 @@ impl LanguageServer for Backend {
         )
         .await;
         self.invalidate_rust_index_keys_for_events(&params.changes);
-        let changes = self.watched_file_change_kinds(&params.changes);
+        let mut changes = self.watched_file_change_kinds(&params.changes);
+        changes.diagnostics_input_changed |= self.reftable_input_changed(&params.changes).await;
         if changes.config_changed {
             self.reload_repository_config().await;
         }

@@ -410,7 +410,6 @@ fn watched_gap_ledger_and_git_head_route_to_diagnostics_refresh_only() -> Result
     for relative in [
         ["target", "ripr", "reports", "gap-decision-ledger.json"].as_slice(),
         [".git", "HEAD"].as_slice(),
-        [".git", "reftable", "tables.list"].as_slice(),
     ] {
         let path = relative
             .iter()
@@ -580,7 +579,6 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
         let expected = [
             "target/ripr/reports/gap-decision-ledger.json",
             ".git/HEAD",
-            ".git/reftable/tables.list",
             "*.py",
         ]
         .iter()
