@@ -2876,7 +2876,11 @@ fn gate_compares_every_repository_not_just_the_worst() -> Result<(), String> {
     assert_eq!(report["gate"]["status"].as_str(), Some("fail"));
     let repos = &metric(&report, "speed.warm_check_ms")?["baseline"]["regressed_repos"];
     assert_eq!(repos[0]["repo"], json!("b"));
-    assert!(gate_failure_message(&report).contains("b: baseline 100"));
+    let entry = &report["gate"]["regressions"][0];
+    assert!(entry.get("current").is_none());
+    let detail = "b: baseline 100.0 -> current 3000.0 (allowed worsening 500.0)";
+    assert!(gate_failure_message(&report).contains(detail));
+    assert!(render_markdown(&report).contains(detail));
     Ok(())
 }
 

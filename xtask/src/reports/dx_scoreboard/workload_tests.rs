@@ -395,3 +395,55 @@ fn repository_identity_accepts_git_remote_and_local_forms() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn incomplete_run_reports_only_compared_regression_values() -> Result<(), String> {
+    let config = parse_config(MINIMAL)?;
+    let baseline = report(
+        &config,
+        &warm(&[("a", 1000.0)]),
+        &pinned_context("r", &["a"]),
+        None,
+    );
+    for (runner, value, numeric) in [
+        ("r", 1000.0, false),
+        ("r", 800.0, false),
+        ("r", 2000.0, true),
+        ("other", 2000.0, false),
+    ] {
+        let mut samples = warm(&[("a", value)]);
+        samples.push(sample(WARM, Some("c"), SampleOutcome::Incomplete(40.0)));
+        let current = report(
+            &config,
+            &samples,
+            &pinned_context(runner, &["a", "c"]),
+            Some(&baseline),
+        );
+        let entry = &current["gate"]["regressions"][0];
+        assert_eq!(current["gate"]["status"], "fail");
+        assert_eq!(entry["metric"], WARM);
+        for field in ["baseline", "current", "allowed_worsening"] {
+            assert!(entry.get(field).is_none(), "{runner} {value}: {entry}");
+        }
+        let repos = entry["regressed_repos"]
+            .as_array()
+            .ok_or("missing per-repo evidence")?;
+        assert_eq!(repos.len(), 1 + usize::from(numeric));
+        assert_eq!(repos[0]["repo"], "c");
+        assert!(repos[0]["current"].is_null());
+        let markdown = render_markdown(&current);
+        assert!(markdown.contains("c: new in this run and did not complete"));
+        assert!(!markdown.contains("(Δ --) **regressed**"));
+        assert_eq!(
+            markdown.contains("a: baseline 1000.0 -> current 2000.0 (allowed worsening 500.0)"),
+            numeric
+        );
+        if numeric {
+            assert_eq!(
+                repos[1],
+                json!({"repo":"a", "baseline":1000.0, "current":2000.0, "allowed_worsening":500.0})
+            );
+        }
+    }
+    Ok(())
+}
