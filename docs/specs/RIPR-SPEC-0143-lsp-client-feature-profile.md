@@ -81,7 +81,7 @@ profile fields.
 - `workspace.codeLens.refreshSupport` (RIPR-SPEC-0138);
 - `workspace/didChangeWatchedFiles` dynamic registration (required for automatic `ripr.toml`/`Cargo.toml` reload; clients without it must use `ripr: Refresh Full Analysis` after config edits — #2629);
 - `workspace/didChangeWatchedFiles` `relativePatternSupport` (#4896): the
-  root gap ledger and root `.git/HEAD` watchers register as a
+  root gap ledger, `.git/HEAD`, and primary-checkout `.git/reftable/tables.list` watchers register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
   as absolute string globs (skipped when the root path contains glob
   metacharacters), and are re-registered on every root transition. The same

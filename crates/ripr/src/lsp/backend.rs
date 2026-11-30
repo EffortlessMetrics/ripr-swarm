@@ -5111,7 +5111,12 @@ const GIT_HEAD_WATCH_PATH: &str = ".git/HEAD";
 /// without reloading configuration or invalidating the workspace graph
 /// (#4896). Only these exact root paths qualify: a nested ledger or
 /// `.git/HEAD` belongs to another checkout, not this workspace's inputs.
-const DIAGNOSTICS_INPUT_PATHS: [&str; 2] = [DEFAULT_GAP_DECISION_LEDGER_OUT, GIT_HEAD_WATCH_PATH];
+const DIAGNOSTICS_INPUT_PATHS: [&str; 3] = [
+    DEFAULT_GAP_DECISION_LEDGER_OUT,
+    GIT_HEAD_WATCH_PATH,
+    // The primary reftable checkout updates the stack list and leaves HEAD fixed.
+    ".git/reftable/tables.list",
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WorkspaceInputKind {
@@ -6149,6 +6154,7 @@ mod workspace_input_tests {
         let expected = [
             "target/ripr/reports/gap-decision-ledger.json",
             ".git/HEAD",
+            ".git/reftable/tables.list",
             "*.py",
         ];
         let root = std::env::temp_dir().join("ripr-workspace-input-root");
@@ -6216,7 +6222,8 @@ mod workspace_input_tests {
             .join("reports")
             .join("gap-decision-ledger.json");
         let head = root.join(".git").join("HEAD");
-        for path in [&ledger, &head] {
+        let stack = root.join(".git/reftable/tables.list");
+        for path in [&ledger, &head, &stack] {
             assert_eq!(
                 workspace_input_kind(&root, path),
                 Some(WorkspaceInputKind::DiagnosticsInput),
@@ -6241,6 +6248,7 @@ mod workspace_input_tests {
                 .join("reports")
                 .join("gap-decision-ledger.json"),
             root.join("sub").join(".git").join("HEAD"),
+            root.join(".git/worktrees/sibling/reftable/tables.list"),
             reports.join("repo-exposure.json"),
             reports.join("swarm-attempt-ledger.json"),
             reports.join("actionable-gaps.json"),
