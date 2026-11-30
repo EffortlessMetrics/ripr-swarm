@@ -246,18 +246,17 @@ fn staleness_watchdog_reports_without_dispatching() -> Result<(), String> {
     assert_eq!(
         watchdog_dispatch_fragments(&source),
         Vec::<&str>::new(),
-        "watchdog must be alert-only: a Ready head returns to Draft -> Ready",
+        "watchdog must only observe requests submitted through the installed PR interface",
     );
     Ok(())
 }
 
 /// The required check run appears only when `result` starts, so a queued or
-/// running merge-ready request can have no required check yet.
-/// Calling that head dark tells the author to re-apply merge-ready, which
-/// cancels the real run (`cancel-in-progress` for pull_request).
-const WATCHDOG_IN_FLIGHT_QUERY: &str =
-    "actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=$2";
-const WATCHDOG_IN_FLIGHT_LOOKUP: &str = r#"request="$(routed_result "$number" "$head_sha")""#;
+/// running current PR request can have no required check yet. A retry through
+/// either interface supersedes it, even when older work has not been cancelled.
+const WATCHDOG_IN_FLIGHT_QUERY: &str = "actions/workflows/routed-rust.yml/runs?head_sha=$2";
+const WATCHDOG_IN_FLIGHT_LOOKUP: &str =
+    r#"request="$(routed_result "$number" "$head_sha" "$head_ref" "$live_history")""#;
 
 fn watchdog_reports_in_flight_before_dark(source: &str) -> bool {
     let Some(lookup) = source.find(WATCHDOG_IN_FLIGHT_LOOKUP) else {
@@ -266,9 +265,15 @@ fn watchdog_reports_in_flight_before_dark(source: &str) -> bool {
     let Some(dark) = source.find("dark=$((dark + 1))") else {
         return false;
     };
+    let Some(newest) = source.find("max_by(.run_number)") else {
+        return false;
+    };
+    let Some(active) = source.find("elif .status != \"completed\"") else {
+        return false;
+    };
     source.contains(WATCHDOG_IN_FLIGHT_QUERY)
-        && source.contains("select(.status != \"completed\")")
         && source.contains("  actions: read\n")
+        && newest < active
         && lookup < dark
 }
 
@@ -277,7 +282,7 @@ fn staleness_watchdog_does_not_call_an_in_flight_run_dark() -> Result<(), String
     let source = repo_file(WATCHDOG)?;
     assert!(
         watchdog_reports_in_flight_before_dark(&source),
-        "watchdog must look for a queued or in-progress merge-ready request before reporting DARK",
+        "watchdog must observe both interfaces and decide the newest request before reporting DARK",
     );
     Ok(())
 }
@@ -291,6 +296,31 @@ fn contract_rejects_a_watchdog_without_the_in_flight_check() -> Result<(), Strin
         !watchdog_reports_in_flight_before_dark(&changed),
         "a watchdog that skips the in-flight run check must violate the contract",
     );
+    Ok(())
+}
+
+#[test]
+fn contract_rejects_a_legacy_only_watchdog_inventory() -> Result<(), String> {
+    let source = repo_file(WATCHDOG)?;
+    let changed = source.replace(
+        WATCHDOG_IN_FLIGHT_QUERY,
+        "actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=$2",
+    );
+    assert_ne!(changed, source, "event-filter mutation must engage");
+    assert!(!watchdog_reports_in_flight_before_dark(&changed));
+    Ok(())
+}
+
+#[test]
+fn contract_rejects_active_work_taking_precedence_over_newer_requests() -> Result<(), String> {
+    let source = repo_file(WATCHDOG)?;
+    let changed = source.replacen(
+        "max_by(.run_number)",
+        "map(select(.status != \"completed\")) | first",
+        1,
+    );
+    assert_ne!(changed, source, "newest-request mutation must engage");
+    assert!(!watchdog_reports_in_flight_before_dark(&changed));
     Ok(())
 }
 

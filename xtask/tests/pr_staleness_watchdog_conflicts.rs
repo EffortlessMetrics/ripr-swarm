@@ -1,8 +1,9 @@
 //! Run the PR staleness watchdog's sweep against a fake `gh` (#10136).
 //!
-//! A merge-ready PR that conflicts with its base has no merge ref, so no
-//! PR Result run can exist. The existing scheduled sweep owns supplemental
-//! conflict feedback after the label companion is retired (#14500). It must
+//! A conflicting PR has no synthetic merge ref for legacy qualification; an
+//! explicit H request can report admission without proving G. The scheduled
+//! sweep owns supplemental conflict feedback after companion retirement (#14500)
+//! and observes every installed native PR request interface. It must
 //! write only for same-repo, non-draft, labeled, dirty heads that this
 //! repository's actions bot has not already flagged, and clear only its own
 //! earlier failure. The fake `gh` serves fixtures through the real `jq`.
@@ -21,6 +22,7 @@ const RESULT_CHECK: &str =
 const RESULT_SUITE: &str = r#"{"total_count":1,"check_runs":[{"name":"Ripr Rust Small Result","head_sha":"{head}","check_suite":{"id":277}}]}"#;
 
 const FAKE_GH: &str = r#"#!/bin/bash
+set -o pipefail
 printf 'CALL %s\n' "$*" >> "$FAKE_DIR/log"
 expr=""
 args=("$@")
@@ -50,6 +52,8 @@ case "$all" in
   *"/actions/runs/277/attempts/2/jobs?"*)
     if [ -f "$FAKE_DIR/jobs.fail" ]; then echo "HTTP 502" >&2; exit 1; fi
     serve "$FAKE_DIR/jobs.json" '{"total_count":0,"jobs":[]}' ;;
+  *"/actions/runs/444/attempts/1/jobs?"*)
+    serve "$FAKE_DIR/newer.jobs.json" '{"total_count":0,"jobs":[]}' ;;
   *"/actions/runs/"*) echo "Unexpected run or attempt: $all" >&2; exit 1 ;;
   *"/check-runs/278"*) serve "$FAKE_DIR/result.json" '{}' ;;
   *"/check-runs"*) sha="${all#*/commits/}"; sha="${sha%%/*}"
@@ -57,13 +61,20 @@ case "$all" in
   *"/workflows/routed-rust.yml/runs"*)
     # A `.later.json` fixture answers every look after the first (delayed run visibility).
     sha="${all#*head_sha=}"; sha="${sha%%&*}"
+    # The native event filter really excludes dispatch rows; a fixture must not
+    # let a restored legacy-only query appear to observe the new interface.
+    if [[ "$all" == *"event=pull_request"* ]]; then
+      event_filter='[.workflow_runs[] | select(.event != "pull_request")] as $excluded | .workflow_runs -= $excluded | .total_count -= ($excluded | length)'
+    else
+      event_filter='.'
+    fi
     if [ -f "$FAKE_DIR/runs.fail" ]; then echo "HTTP 502" >&2; exit 1; fi
     if [ -f "$FAKE_DIR/runs.later.fail" ] && [ -f "$FAKE_DIR/runs.seen" ]; then
       echo "HTTP 502" >&2; exit 1
     elif [ -f "$FAKE_DIR/runs.later.json" ] && [ -f "$FAKE_DIR/runs.seen" ]; then
-      serve "$FAKE_DIR/runs.later.json" '{"total_count":0,"workflow_runs":[]}'
+      serve "$FAKE_DIR/runs.later.json" '{"total_count":0,"workflow_runs":[]}' | jq "$event_filter"
     else
-      touch "$FAKE_DIR/runs.seen"; serve "$FAKE_DIR/runs.$sha.json" '{"total_count":0,"workflow_runs":[]}'
+      touch "$FAKE_DIR/runs.seen"; serve "$FAKE_DIR/runs.$sha.json" '{"total_count":0,"workflow_runs":[]}' | jq "$event_filter"
     fi ;;
   *"/statuses?"*) sha="${all#*/commits/}"; sha="${sha%%/*}"
     if [ -f "$FAKE_DIR/statuses.$sha.fail" ]; then echo "HTTP 502" >&2; exit 1; fi
@@ -75,10 +86,44 @@ case "$all" in
 esac
 "#;
 
+#[derive(Clone, Copy)]
+enum RequestClass {
+    Legacy,
+    Admission,
+    History,
+}
+
+impl RequestClass {
+    fn event(self) -> &'static str {
+        match self {
+            Self::Legacy => "pull_request",
+            Self::Admission | Self::History => "workflow_dispatch",
+        }
+    }
+
+    fn title(self, number: u32, sha: &str) -> String {
+        match self {
+            Self::Legacy => format!("Merge-ready request {sha}"),
+            Self::Admission => format!("PR admission {number} {sha}"),
+            Self::History => format!("History sync {number} {sha}"),
+        }
+    }
+}
+
+fn inventory(rows: &[String]) -> String {
+    format!(
+        r#"{{"total_count":{},"workflow_runs":[{}]}}"#,
+        rows.len(),
+        rows.join(",")
+    )
+}
+
 struct Pr {
     number: u32,
     draft: bool,
     labeled: bool,
+    history: bool,
+    request_class: RequestClass,
     repo: &'static str,
     state: &'static str,
     prior_statuses: &'static str,
@@ -92,9 +137,10 @@ struct Pr {
     jobs: Option<&'static str>,
     result: Option<&'static str>,
     association: Option<&'static str>,
-    runs_response: Option<&'static str>,
+    runs_response: Option<String>,
     fresh: bool,
     late_run: Option<&'static str>,
+    late_runs_response: Option<String>,
     late_fail: bool,
     renewed: bool,
     withdrawn: Option<&'static str>,
@@ -113,6 +159,8 @@ impl Pr {
             number,
             draft: false,
             labeled: true,
+            history: false,
+            request_class: RequestClass::Legacy,
             repo: "o/r",
             state: "dirty",
             prior_statuses: "[]",
@@ -129,6 +177,7 @@ impl Pr {
             runs_response: None,
             fresh: false,
             late_run: None,
+            late_runs_response: None,
             late_fail: false,
             renewed: false,
             withdrawn: None,
@@ -146,14 +195,45 @@ impl Pr {
     }
 
     fn runs(&self, status: &str) -> String {
-        let sha = self.sha();
-        let target = format!(r#"[{{"number":{}}}]"#, self.number);
-        let association = self.association.unwrap_or(&target);
         // Include an older exact request and a newer label-metadata run. The watchdog
         // must select suite 277 from the newest exact request regardless of list order.
+        inventory(&[
+            self.run_row(RequestClass::Legacy, 111, 1, "completed")
+                .replace(&format!(r#""number":{}"#, self.number), r#""number":99999"#),
+            self.run_row(RequestClass::Legacy, 333, 3, "completed")
+                .replace(
+                    &RequestClass::Legacy.title(self.number, &self.sha()),
+                    "Label metadata 3",
+                ),
+            self.run_row(self.request_class, 277, 2, status),
+        ])
+    }
+
+    fn run_row(&self, class: RequestClass, id: u32, run_number: u32, status: &str) -> String {
+        let sha = self.sha();
+        let target = match class {
+            RequestClass::Legacy => format!(r#"[{{"number":{}}}]"#, self.number),
+            RequestClass::Admission | RequestClass::History => "[]".to_owned(),
+        };
+        let association = self.association.unwrap_or(&target);
+        let title = class.title(self.number, &sha);
+        let event = class.event();
+        let branch = format!("b{}", self.number);
+        let attempt = if id == 277 { 2 } else { 1 };
         format!(
-            r#"{{"total_count":3,"workflow_runs":[{{"id":111,"run_number":1,"run_attempt":1,"check_suite_id":111,"status":"completed","head_sha":"{sha}","display_title":"Merge-ready request {sha}","pull_requests":[{{"number":99999}}]}},{{"id":333,"run_number":3,"check_suite_id":333,"status":"completed","head_sha":"{sha}","display_title":"Label metadata 3"}},{{"id":277,"run_number":2,"run_attempt":2,"check_suite_id":277,"status":"{status}","head_sha":"{sha}","display_title":"Merge-ready request {sha}","pull_requests":{association}}}]}}"#
+            r#"{{"id":{id},"run_number":{run_number},"run_attempt":{attempt},"check_suite_id":{id},"status":"{status}","conclusion":null,"head_sha":"{sha}","head_branch":"{branch}","event":"{event}","path":".github/workflows/routed-rust.yml","repository":{{"full_name":"o/r"}},"display_title":"{title}","pull_requests":{association}}}"#
         )
+    }
+
+    fn labels(requested: bool, history: bool) -> String {
+        let mut labels = Vec::new();
+        if requested {
+            labels.push(r#"{"name":"merge-ready"}"#);
+        }
+        if history {
+            labels.push(r#"{"name":"history-sync"}"#);
+        }
+        format!("[{}]", labels.join(","))
     }
 }
 
@@ -235,11 +315,7 @@ fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
     let list: Vec<String> = prs
         .iter()
         .map(|pr| {
-            let labels = if pr.labeled {
-                r#"[{"name":"merge-ready"}]"#
-            } else {
-                "[]"
-            };
+            let labels = Pr::labels(pr.labeled, pr.history);
             format!(
                 r#"{{"number":{},"head":{{"sha":"{}","ref":"b{}","repo":{{"full_name":"{}"}}}},"base":{{"ref":"main"}},"draft":{},"labels":{labels},"updated_at":"{}"}}"#,
                 pr.number,
@@ -282,7 +358,7 @@ fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
             dir.join(format!("pull.{}.json", pr.number)),
             // `moved` models a push between the list call and the live read.
             format!(
-                r#"{{"state":"{}","mergeable_state":{},"head":{{"sha":"{}","repo":{{"full_name":"{}"}}}},"base":{{"ref":"main"}},"draft":{},"labels":{}}}"#,
+                r#"{{"state":"{}","mergeable_state":{},"head":{{"sha":"{}","ref":"{}","repo":{{"full_name":"{}"}}}},"base":{{"ref":"main"}},"draft":{},"labels":{}}}"#,
                 if pr.withdrawn == Some("closed") { "closed" } else { "open" },
                 if pr.state == "null" {
                     "null".to_string()
@@ -294,14 +370,11 @@ fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
                 } else {
                     pr.sha()
                 },
+                if pr.withdrawn == Some("branch") { "different".to_owned() } else { format!("b{}", pr.number) },
                 pr.repo,
                 // `renewed` models the label or ready state coming back after the list call.
                 (pr.draft && !pr.renewed) || pr.withdrawn == Some("draft"),
-                if (pr.labeled || pr.renewed) && pr.withdrawn != Some("unlabeled") {
-                    r#"[{"name":"merge-ready"}]"#
-                } else {
-                    "[]"
-                }
+                Pr::labels((pr.labeled || pr.renewed) && pr.withdrawn != Some("unlabeled"), pr.history)
             ),
         )
         .map_err(|e| e.to_string())?;
@@ -317,7 +390,7 @@ fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
             )
             .map_err(|e| e.to_string())?;
         }
-        if let Some(response) = pr.runs_response {
+        if let Some(response) = &pr.runs_response {
             fs::write(dir.join(format!("runs.{}.json", pr.sha())), response)
                 .map_err(|e| e.to_string())?;
         } else if pr.in_flight || pr.completed_run || pr.covered {
@@ -355,15 +428,19 @@ fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
         if pr.late_fail {
             fs::write(dir.join("runs.later.fail"), "").map_err(|e| e.to_string())?;
         }
-        if let Some(status) = pr.late_run {
+        if let Some(response) = &pr.late_runs_response {
+            fs::write(dir.join("runs.later.json"), response).map_err(|e| e.to_string())?;
+        } else if let Some(status) = pr.late_run {
             fs::write(dir.join("runs.later.json"), pr.runs(status)).map_err(|e| e.to_string())?;
         }
         if let Some(later) = pr.later_state {
             fs::write(
                 dir.join(format!("pull.{}.later.json", pr.number)),
                 format!(
-                    r#"{{"state":"open","draft":false,"labels":[{{"name":"merge-ready"}}],"mergeable_state":"{later}","head":{{"sha":"{}","repo":{{"full_name":"{}"}}}},"base":{{"ref":"main"}}}}"#,
+                    r#"{{"state":"open","draft":false,"labels":{},"mergeable_state":"{later}","head":{{"sha":"{}","ref":"b{}","repo":{{"full_name":"{}"}}}},"base":{{"ref":"main"}}}}"#,
+                    Pr::labels(true, pr.history),
                     pr.sha(),
+                    pr.number,
                     pr.repo
                 ),
             )
@@ -373,18 +450,14 @@ fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
             fs::write(
                 dir.join(format!("pull.{}.later.json", pr.number)),
                 format!(
-                    r#"{{"state":"{}","draft":{},"labels":{},"mergeable_state":{},"head":{{"sha":"{}","repo":{{"full_name":"{}"}}}},"base":{{"ref":"{}"}}}}"#,
+                    r#"{{"state":"{}","draft":{},"labels":{},"mergeable_state":{},"head":{{"sha":"{}","ref":{},"repo":{{"full_name":"{}"}}}},"base":{{"ref":"{}"}}}}"#,
                     if withdrawn == "closed" {
                         "closed"
                     } else {
                         "open"
                     },
                     withdrawn == "draft",
-                    if withdrawn == "unlabeled" {
-                        "[]"
-                    } else {
-                        r#"[{"name":"merge-ready"}]"#
-                    },
+                    Pr::labels(withdrawn != "unlabeled", if withdrawn == "history" { !pr.history } else { pr.history }),
                     if pr.state == "null" {
                         "null".to_string()
                     } else {
@@ -394,6 +467,11 @@ fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
                         format!("{:040x}", pr.number + 1000)
                     } else {
                         pr.sha()
+                    },
+                    match withdrawn {
+                        "branch" => "\"different\"".to_owned(),
+                        "missing-branch" => "null".to_owned(),
+                        _ => format!("\"b{}\"", pr.number),
                     },
                     if withdrawn == "fork" {
                         "fork/r"
@@ -689,17 +767,13 @@ fn a_head_whose_mergeability_is_unreadable_is_deferred_not_retried() -> Result<(
     // An unreadable head is deferred, not dark: the row must not carry the
     // re-apply remedy, which cannot create a merge ref for a conflicted head.
     assert!(
-        outcome.summary.contains(
-            "deferred to the next sweep; check mergeability before re-applying merge-ready"
-        ),
+        outcome
+            .summary
+            .contains("deferred to the next sweep; check mergeability before another request"),
         "{}",
         outcome.summary
     );
-    assert!(
-        !outcome.summary.contains("DARK; re-apply merge-ready"),
-        "{}",
-        outcome.summary
-    );
+    assert!(!outcome.summary.contains("DARK;"), "{}", outcome.summary);
     assert!(
         outcome
             .summary
@@ -716,7 +790,7 @@ fn a_head_whose_mergeability_is_unreadable_is_deferred_not_retried() -> Result<(
     assert!(
         outcome
             .stdout
-            .contains("Check mergeability before re-applying merge-ready"),
+            .contains("Check mergeability before another request"),
         "{}",
         outcome.stdout
     );
@@ -756,7 +830,7 @@ fn a_clean_head_pushed_after_the_label_is_told_once_to_re_apply_it() -> Result<(
         "{}",
         outcome.log
     );
-    assert!(outcome.summary.contains("re-apply notice posted"));
+    assert!(outcome.summary.contains("request notice posted"));
 
     // Already told for this head: stay quiet.
     let told = Pr {
@@ -767,8 +841,8 @@ fn a_clean_head_pushed_after_the_label_is_told_once_to_re_apply_it() -> Result<(
     let outcome = run(&[told], "dark-told")?;
     assert_eq!(outcome.comments, 0, "{}", outcome.summary);
     assert!(
-        outcome.summary.contains("re-apply notice already posted")
-            && outcome.summary.contains("re-apply notices: 0"),
+        outcome.summary.contains("request notice already posted")
+            && outcome.summary.contains("request notices: 0"),
         "{}",
         outcome.summary
     );
@@ -795,7 +869,7 @@ fn an_in_flight_head_with_unreadable_mergeability_keeps_the_unreadability_note()
     );
     assert!(
         outcome.summary.contains(
-            "in flight (1 merge-ready run(s) not yet at result; do not re-apply the label)"
+            "in flight (1 current request not yet at result; do not submit another request)"
         ),
         "{}",
         outcome.summary
@@ -810,7 +884,7 @@ fn an_in_flight_head_with_unreadable_mergeability_keeps_the_unreadability_note()
     assert!(
         outcome
             .summary
-            .contains("in-flight qualifications: 1; dark merge-ready heads reported: 0"),
+            .contains("in-flight requests: 1; dark merge-ready heads reported: 0"),
         "{}",
         outcome.summary
     );
@@ -1028,6 +1102,475 @@ fn the_current_attempts_verified_result_suppresses_relabel_advice() -> Result<()
 }
 
 #[test]
+fn explicit_requests_are_observed_without_native_pr_associations() -> Result<(), String> {
+    for (kind, request_class, history) in [
+        ("ordinary", RequestClass::Admission, false),
+        ("history", RequestClass::History, true),
+    ] {
+        for status in ["queued", "in_progress", "completed"] {
+            let pr = Pr {
+                state: "clean",
+                request_class,
+                history,
+                in_flight: status != "completed",
+                covered: status == "completed",
+                ..Pr::dirty(310)
+            };
+            assert!(
+                pr.run_row(request_class, 277, 2, status)
+                    .contains(r#""pull_requests":[]"#)
+            );
+            let outcome = run(&[pr], &format!("explicit-{kind}-{status}"))?;
+            assert_eq!(
+                (outcome.comments, outcome.failures, outcome.successes),
+                (0, 0, 0),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                outcome.summary.contains(if status == "completed" {
+                    "covered ("
+                } else {
+                    "in flight ("
+                }),
+                "{kind}/{status}: {}",
+                outcome.summary
+            );
+            assert!(
+                outcome
+                    .summary
+                    .contains("dark merge-ready heads reported: 0")
+            );
+            assert!(
+                !outcome.log.contains("event=pull_request"),
+                "{}",
+                outcome.log
+            );
+            assert_eq!(
+                outcome.log.matches("/attempts/2/jobs?").count(),
+                usize::from(status == "completed")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_result_presence_preserves_attempt_provenance_without_claiming_success()
+-> Result<(), String> {
+    for (kind, request_class, history) in [
+        ("ordinary", RequestClass::Admission, false),
+        ("history", RequestClass::History, true),
+    ] {
+        for (case, jobs, result, covered) in [
+            (
+                "failed-result",
+                RESULT_JOB,
+                r#"{"id":278,"name":"Ripr Rust Small Result","head_sha":"{head}","check_suite":{"id":277},"status":"completed","conclusion":"failure"}"#,
+                true,
+            ),
+            (
+                "wrong-attempt",
+                r#"{"total_count":1,"jobs":[{"run_id":277,"run_attempt":1,"head_sha":"{head}","name":"Ripr Rust Small Result","check_run_url":"https://api.github.com/repos/o/r/check-runs/278"}]}"#,
+                RESULT_CHECK,
+                false,
+            ),
+            (
+                "wrong-suite",
+                RESULT_JOB,
+                r#"{"id":278,"name":"Ripr Rust Small Result","head_sha":"{head}","check_suite":{"id":111}}"#,
+                false,
+            ),
+        ] {
+            let pr = Pr {
+                state: "clean",
+                request_class,
+                history,
+                completed_run: true,
+                jobs: Some(jobs),
+                result: Some(result),
+                ..Pr::dirty(317)
+            };
+            let outcome = run(&[pr], &format!("explicit-provenance-{kind}-{case}"))?;
+            assert_eq!(
+                (outcome.comments, outcome.failures, outcome.successes),
+                (0, 0, 0),
+                "{}",
+                outcome.log
+            );
+            assert_eq!(
+                outcome.summary.contains("covered ("),
+                covered,
+                "{}",
+                outcome.summary
+            );
+            assert!(outcome.summary.contains(
+                "Covered means the current attempt's Result exists, not that it passed."
+            ));
+            if !covered {
+                assert!(
+                    outcome.summary.contains("API reads failed: 1"),
+                    "{}",
+                    outcome.summary
+                );
+            }
+            assert!(!outcome.log.contains("/check-suites/"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn newest_cross_interface_request_wins_over_older_active_work_or_result() -> Result<(), String> {
+    for (kind, older, newer, history) in [
+        (
+            "label-to-explicit",
+            RequestClass::Legacy,
+            RequestClass::Admission,
+            false,
+        ),
+        (
+            "explicit-to-label",
+            RequestClass::Admission,
+            RequestClass::Legacy,
+            false,
+        ),
+        (
+            "label-to-history",
+            RequestClass::Legacy,
+            RequestClass::History,
+            true,
+        ),
+        (
+            "history-to-ordinary",
+            RequestClass::History,
+            RequestClass::Admission,
+            false,
+        ),
+    ] {
+        for old_status in ["in_progress", "completed"] {
+            for conclusion in ["failure", "cancelled"] {
+                let mut pr = Pr {
+                    state: "clean",
+                    history,
+                    covered: true,
+                    ..Pr::dirty(311)
+                };
+                pr.runs_response = Some(inventory(&[
+                    pr.run_row(newer, 444, 3, "completed").replace(
+                        r#""conclusion":null"#,
+                        &format!(r#""conclusion":"{conclusion}""#),
+                    ),
+                    pr.run_row(older, 277, 2, old_status),
+                ]));
+                let outcome = run(&[pr], &format!("newest-{kind}-{old_status}-{conclusion}"))?;
+                assert_eq!(outcome.comments, 1, "{}", outcome.summary);
+                assert!(
+                    outcome.log.contains("finished without the required check"),
+                    "{}",
+                    outcome.log
+                );
+                assert!(
+                    outcome.log.contains("/actions/runs/444/attempts/1/jobs?"),
+                    "{}",
+                    outcome.log
+                );
+                assert!(
+                    !outcome.log.contains("/actions/runs/277/")
+                        && !outcome.log.contains("/check-runs/278"),
+                    "{}",
+                    outcome.log
+                );
+                assert!(
+                    !outcome.summary.contains("covered (")
+                        && !outcome.summary.contains("in flight ("),
+                    "{}",
+                    outcome.summary
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn newest_request_profile_mismatch_cannot_reveal_an_older_result() -> Result<(), String> {
+    for (kind, newer, history) in [
+        ("history-label-removed", RequestClass::History, false),
+        ("history-label-added", RequestClass::Admission, true),
+    ] {
+        for status in ["queued", "completed"] {
+            let mut pr = Pr {
+                state: "clean",
+                history,
+                covered: true,
+                ..Pr::dirty(312)
+            };
+            pr.runs_response = Some(inventory(&[
+                pr.run_row(RequestClass::Legacy, 277, 2, "completed"),
+                pr.run_row(newer, 444, 3, status),
+            ]));
+            let outcome = run(&[pr], &format!("profile-{kind}-{status}"))?;
+            assert_eq!(
+                (outcome.comments, outcome.failures, outcome.successes),
+                (0, 0, 0),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                outcome.summary.contains("current request ineligible"),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                !outcome.summary.contains("covered (") && !outcome.summary.contains("in flight ("),
+                "{}",
+                outcome.summary
+            );
+            assert!(!outcome.log.contains("/attempts/"), "{}", outcome.log);
+            assert!(
+                outcome
+                    .summary
+                    .contains("dark merge-ready heads reported: 0")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_native_run_classes_do_not_supersede_the_pr_request() -> Result<(), String> {
+    let template = Pr::dirty(313);
+    let row = template.run_row(RequestClass::Admission, 444, 3, "queued");
+    for (case, from, to) in [
+        ("other-pr", "PR admission 313 ", "PR admission 999 "),
+        (
+            "other-branch",
+            r#""head_branch":"b313""#,
+            r#""head_branch":"other""#,
+        ),
+        ("other-workflow", "routed-rust.yml", "other.yml"),
+        (
+            "other-repository",
+            r#""full_name":"o/r""#,
+            r#""full_name":"other/r""#,
+        ),
+        (
+            "main-maintenance",
+            "PR admission 313 ",
+            "Manual main qualification ",
+        ),
+        ("unbound-branch", "PR admission 313 ", "Manual workflow "),
+        (
+            "group",
+            r#""event":"workflow_dispatch""#,
+            r#""event":"merge_group""#,
+        ),
+        ("label-metadata", "PR admission 313 ", "Label metadata "),
+    ] {
+        let unrelated = row.replace(from, to);
+        assert_ne!(unrelated, row, "{case}: fixture mutation must engage");
+        let pr = Pr {
+            state: "clean",
+            covered: true,
+            runs_response: Some(inventory(&[
+                template.run_row(RequestClass::Admission, 277, 2, "completed"),
+                unrelated,
+            ])),
+            ..Pr::dirty(313)
+        };
+        let outcome = run(&[pr], &format!("unrelated-{case}"))?;
+        assert_eq!(outcome.comments, 0, "{}", outcome.summary);
+        assert!(
+            outcome.summary.contains("covered ("),
+            "{case}: {}",
+            outcome.summary
+        );
+        assert_eq!(outcome.log.matches("/attempts/2/jobs?").count(), 1);
+        assert!(!outcome.log.contains("/actions/runs/444/"));
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_native_inventory_is_deferred_before_request_filters() -> Result<(), String> {
+    let template = Pr::dirty(314);
+    let row = template.run_row(RequestClass::Admission, 444, 3, "completed");
+    for title in ["PR admission 314 ", "Manual main qualification "] {
+        let row = row.replace("PR admission 314 ", title);
+        for (case, from, to) in [
+            ("missing-branch", r#""head_branch":"b314","#, ""),
+            (
+                "null-branch",
+                r#""head_branch":"b314""#,
+                r#""head_branch":null"#,
+            ),
+            (
+                "number-branch",
+                r#""head_branch":"b314""#,
+                r#""head_branch":42"#,
+            ),
+            (
+                "empty-branch",
+                r#""head_branch":"b314""#,
+                r#""head_branch":"""#,
+            ),
+            (
+                "missing-path",
+                r#""path":".github/workflows/routed-rust.yml","#,
+                "",
+            ),
+            (
+                "null-path",
+                r#""path":".github/workflows/routed-rust.yml""#,
+                r#""path":null"#,
+            ),
+            (
+                "number-path",
+                r#""path":".github/workflows/routed-rust.yml""#,
+                r#""path":42"#,
+            ),
+            (
+                "empty-path",
+                r#""path":".github/workflows/routed-rust.yml""#,
+                r#""path":"""#,
+            ),
+            (
+                "null-repository",
+                r#""full_name":"o/r""#,
+                r#""full_name":null"#,
+            ),
+            (
+                "empty-event",
+                r#""event":"workflow_dispatch""#,
+                r#""event":"""#,
+            ),
+            ("bad-attempt", r#""run_attempt":1"#, r#""run_attempt":0"#),
+            ("bad-number", r#""run_number":3"#, r#""run_number":0"#),
+            ("duplicate-number", r#""run_number":3"#, r#""run_number":2"#),
+            (
+                "bad-status",
+                r#""status":"completed""#,
+                r#""status":"unknown""#,
+            ),
+        ] {
+            let malformed = row.replace(from, to);
+            assert_ne!(malformed, row, "{case}: fixture mutation must engage");
+            let pr = Pr {
+                state: "clean",
+                covered: true,
+                runs_response: Some(inventory(&[
+                    template.run_row(RequestClass::Legacy, 277, 2, "completed"),
+                    malformed,
+                ])),
+                ..Pr::dirty(314)
+            };
+            let outcome = run(
+                &[pr],
+                &format!("malformed-{case}-{}", title.starts_with("PR")),
+            )?;
+            assert_eq!(
+                (outcome.comments, outcome.failures, outcome.successes),
+                (0, 0, 0),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                outcome.summary.contains("API reads failed: 1"),
+                "{case}: {}",
+                outcome.summary
+            );
+            assert!(
+                !outcome.summary.contains("covered (") && !outcome.log.contains("/attempts/"),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                outcome
+                    .summary
+                    .contains("dark merge-ready heads reported: 0")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn branch_and_history_profile_are_rechecked_before_observer_writes() -> Result<(), String> {
+    for withdrawal in ["branch", "missing-branch", "history"] {
+        for state in ["clean", "dirty"] {
+            let pr = Pr {
+                state,
+                prior_statuses: if state == "clean" { OURS_FAILURE } else { "[]" },
+                late_withdrawn: Some(withdrawal),
+                ..Pr::dirty(315)
+            };
+            let outcome = run(&[pr], &format!("late-identity-{withdrawal}-{state}"))?;
+            assert_eq!(
+                (outcome.comments, outcome.failures, outcome.successes),
+                (0, 0, 0),
+                "{}",
+                outcome.log
+            );
+            assert!(!outcome.summary.contains("DARK"), "{}", outcome.summary);
+        }
+    }
+    let pr = Pr {
+        state: "clean",
+        withdrawn: Some("branch"),
+        ..Pr::dirty(315)
+    };
+    let outcome = run(&[pr], "listed-branch-moved")?;
+    assert_eq!(outcome.comments, 0, "{}", outcome.summary);
+    assert!(!outcome.log.contains("/workflows/routed-rust.yml/runs"));
+    Ok(())
+}
+
+#[test]
+fn a_late_explicit_request_blocks_stale_dark_advice() -> Result<(), String> {
+    for (kind, request_class, history) in [
+        ("ordinary", RequestClass::Admission, false),
+        ("history", RequestClass::History, true),
+        ("ineligible-history", RequestClass::History, false),
+    ] {
+        for status in ["queued", "completed"] {
+            let mut pr = Pr {
+                state: "clean",
+                history,
+                jobs: Some(RESULT_JOB),
+                result: Some(RESULT_CHECK),
+                ..Pr::dirty(316)
+            };
+            pr.late_runs_response = Some(inventory(&[pr.run_row(request_class, 277, 2, status)]));
+            let outcome = run(&[pr], &format!("late-explicit-{kind}-{status}"))?;
+            assert_eq!(
+                (outcome.comments, outcome.failures, outcome.successes),
+                (0, 0, 0),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                outcome.summary.contains(if kind == "ineligible-history" {
+                    "current request ineligible"
+                } else if status == "queued" {
+                    "in flight ("
+                } else {
+                    "covered ("
+                }),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                outcome
+                    .summary
+                    .contains("dark merge-ready heads reported: 0")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn unreadable_or_mismatched_attempt_evidence_defers_the_head_and_preserves_the_sweep()
 -> Result<(), String> {
     for (case, jobs, result) in [
@@ -1075,7 +1618,7 @@ fn unreadable_or_mismatched_attempt_evidence_defers_the_head_and_preserves_the_s
 fn a_truncated_routed_run_inventory_cannot_prove_a_head_dark() -> Result<(), String> {
     let pr = Pr {
         state: "clean",
-        runs_response: Some(r#"{"total_count":1000,"workflow_runs":[]}"#),
+        runs_response: Some(r#"{"total_count":1000,"workflow_runs":[]}"#.to_owned()),
         ..Pr::dirty(273)
     };
     let outcome = run(&[pr], "truncated-runs")?;
@@ -1106,14 +1649,14 @@ fn a_run_that_becomes_visible_before_the_notice_is_left_alone() -> Result<(), St
         assert!(
             outcome
                 .summary
-                .contains("in flight (a merge-ready run became visible"),
+                .contains("in flight (a current PR request became visible"),
             "{status}: {}",
             outcome.summary
         );
         assert!(
             !outcome.summary.contains("needs merge-ready re-applied")
-                && !outcome.summary.contains("re-apply notice posted")
-                && outcome.summary.contains("re-apply notices: 0"),
+                && !outcome.summary.contains("request notice posted")
+                && outcome.summary.contains("request notices: 0"),
             "{status}: {}",
             outcome.summary
         );
@@ -1134,7 +1677,7 @@ fn a_failed_lookup_before_the_notice_posts_nothing_and_is_reported() -> Result<(
     assert_eq!(outcome.comments, 0, "{}", outcome.summary);
     assert!(
         outcome.summary.contains("deferred to the next sweep")
-            && outcome.summary.contains("re-apply notices: 0")
+            && outcome.summary.contains("request notices: 0")
             && outcome
                 .summary
                 .contains("dark merge-ready heads reported: 0")
@@ -1360,7 +1903,7 @@ fn a_request_withdrawn_or_moved_after_the_initial_live_read_receives_no_write() 
                 .contains("skip: request withdrawn or moved before write")
                 || !outcome
                     .summary
-                    .contains("dark merge-ready heads reported: 0; conflicts reported on the PR: 0; conflict statuses cleared: 0; re-apply notices: 0.")
+                    .contains("dark merge-ready heads reported: 0; conflicts reported on the PR: 0; conflict statuses cleared: 0; request notices: 0.")
             {
                 return Err(format!(
                     "unexpected summary for late transition {transition} ({state}): {}",
@@ -1399,7 +1942,7 @@ fn a_request_withdrawn_or_moved_after_the_initial_live_read_receives_no_write() 
         let outcome = run(&[pr], &format!("late-withdrawn-dirty-{case}"))?;
         if (outcome.comments, outcome.failures, outcome.successes) != (0, 0, 0)
             || !outcome.summary.contains(
-                "in-flight qualifications: 0; dark merge-ready heads reported: 0; conflicts reported on the PR: 0; conflict statuses cleared: 0; re-apply notices: 0.",
+                "in-flight requests: 0; dark merge-ready heads reported: 0; conflicts reported on the PR: 0; conflict statuses cleared: 0; request notices: 0.",
             )
         {
             return Err(format!(
