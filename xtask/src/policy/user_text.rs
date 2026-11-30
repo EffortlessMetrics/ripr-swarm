@@ -2019,6 +2019,52 @@ mod tests {
     }
 
     #[test]
+    fn relocated_driver_resolves_the_built_ripr() -> Result<(), Box<dyn std::error::Error>> {
+        const DRIVER: &str = "xtask-driver-14762";
+        let image = std::env::current_exe()?;
+        let binary = format!("ripr{}", std::env::consts::EXE_SUFFIX);
+        if image.file_stem() == Some(std::ffi::OsStr::new(DRIVER)) {
+            // The copied test image exercises the real resolver with no sibling ripr.
+            let path = fs::canonicalize(resolve_ripr_binary(None)?)?;
+            assert!(path.starts_with(fs::canonicalize("target")?));
+            assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(&binary)));
+            assert!(!image.with_file_name(binary).exists());
+            assert_eq!(
+                resolve_ripr_binary(Some("absent-ripr")),
+                Err("--ripr absent-ripr is not a file".to_string())
+            );
+            fs::write("resolution-checked", [])?;
+            return Ok(());
+        }
+
+        let root = crate::test_support::scratch("user-text-driver")?;
+        let drivers = root.join("target/ripr/drivers");
+        fs::create_dir_all(&drivers)?;
+        let driver = drivers.join(format!("{DRIVER}{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(image, &driver)?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\n[package]\nname = 'ripr'\nversion = '0.0.0'\nedition = '2021'\n",
+        )?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("src/main.rs"), "fn main() {}\n")?;
+        let output = Command::new(driver)
+            .args([
+                "--exact",
+                "user_text::tests::relocated_driver_resolves_the_built_ripr",
+            ])
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        // A mistyped test filter also exits successfully.
+        assert!(root.join("resolution-checked").is_file());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn cargo_artifact_json_names_the_ripr_executable() -> Result<(), String> {
         // #14762: the build's own answer, not the running image's directory.
         let fixture = std::env::temp_dir().join(format!(
