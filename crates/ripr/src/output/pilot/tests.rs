@@ -4023,7 +4023,10 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
             route["enabled"],
             typescript_enabled && LanguageId::TypeScript.is_available()
         );
-        assert_eq!(route["command"].as_str(), routes.routes[0].command.as_deref());
+        assert_eq!(
+            route["command"].as_str(),
+            routes.routes[0].command.as_deref()
+        );
         assert!(parsed["next"]["repair_command"].is_null());
         assert!(parsed["next"]["after_snapshot_command"].is_null());
         assert!(parsed["next"]["outcome_command"].is_null());
