@@ -239,8 +239,29 @@ after movement succeeds but discloses `historical_noncurrent`.
   inline-test strip of its committed blob. Such an archive is accepted only
   with all of: a dirty Cargo VCS record, the `.ripr-publish-stage` marker
   naming the admitted commit, at least one stripped entry and no strippable
-  entry left unstripped; any other difference is refused (#15204). Archive and installed executable bytes are revalidated before
-  consumption by installed doctor and the authentic chain. Controller-owned
+  entry left unstripped; any other difference is refused (#15204). Exact-version
+  path companions are packaged in the same invocation and validated against the
+  same admitted commit; because they are outside the strip root they carry no
+  marker or strip evidence. The installer retains and revalidates product and
+  companion archives, extracts them outside the checkout, resolves the companion
+  through owned Cargo patch configuration rather than a workspace sibling or
+  public registry version, and requires compiler-artifact evidence from the
+  extracted companion manifest before attributing the installed executable.
+  The companion's committed direct or inherited version must equal the selected
+  release (#16567). Archive bytes, both retained extractions and installed
+  executable bytes are revalidated before consumption by installed doctor and
+  the authentic chain. Retained extractions bind their original canonical roots
+  and exact regular-file sets and bytes; only parent directories required by
+  inventory files are allowed. Unlisted files or empty directories, symbolic
+  links, special entries and relocated roots or ancestors are refused. The
+  real pair control checks both inventory receipt digests against retained tar
+  entries and refuses an added file or relocated companion before frozen
+  execution, then restores the tree and requires useful execution. Owned Cargo
+  configuration pins the intermediate build directory to the same owned target
+  as final compiler outputs, overriding an inherited `CARGO_BUILD_BUILD_DIR`.
+  The selected pair has one unconditional normal companion; future conditional
+  or split-feature dependency graphs are outside this qualification claim and
+  may conservatively refuse the required single-artifact check. Controller-owned
   reports disclose `qualification_mode`, custody and the exclusive evidence
   root. Without the group, the command remains unqualified legacy smoke;
   partial/refused qualification never falls back. These unlocked checks are
