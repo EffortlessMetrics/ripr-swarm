@@ -70,13 +70,24 @@ keeps full H; an unknown nonempty capability refuses. Unknown or missing proof
 phases also refuse. Mechanical relocation may use H admission, but its G still
 needs the full selected product proof and exact typed relocation evidence.
 
-**Activation precondition:** main must require the native merge queue and
-`Ripr Rust Small Result`, with no applicable direct-merge bypass. The November 30,
-2026 readback of active ruleset
+**Activation precondition:** before landing this source generation, revalidate
+that active ruleset
 [`18845973`](https://github.com/EffortlessMetrics/ripr-swarm/rules/18845973)
-established queue enforcement, the required Result and an empty bypass list.
-Re-read the complete enforcement union before landing this source generation;
-the workflow does not acquire admin permission or read settings on every run.
+applies to the current protected `main` branch, requires the native merge queue
+and `Ripr Rust Small Result`, and grants no bypass of those requirements. The
+November 30, 2026 readback established default/main targeting, queue enforcement,
+the required Result and an empty bypass list; retain the fresh readback with the
+activation evidence.
+
+[GitHub aggregates applicable rulesets and branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets#about-rule-layering),
+so additional protections cannot weaken this verified enforcement floor. The
+complete set of additional requirements is not established: this integration
+does not support the branch-rules union endpoint and cannot read classic branch
+protection with its current access. Continue to satisfy any additional
+requirements GitHub enforces through the ordinary PR and native queue route;
+this evidence does not claim a complete settings inventory.
+
+The workflow does not acquire admin permission or read settings on every run.
 No new result publisher, credential, permission, required context or ruleset is
 introduced. The existing read-only token still reads repository metadata.
 No development event or main-push subscription is added; `push` remains only
