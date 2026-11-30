@@ -585,6 +585,8 @@ class ArchiveControls(SourceFixture):
             lambda value: value["members"][0].update(path="/outside"),
             lambda value: value["members"][0].update(path="debug/product"),
             lambda value: value["members"][0].update(owner="path+file:///workspace#product@1.0.0"),
+            lambda value: value["members"][0].update(owner=None),
+            lambda value: value["members"][0].update(sha256=123),
             lambda value: value["members"][0].update(size=True),
             lambda value: value["members"][0].update(mode=0o4755),
             lambda value: value.update(expanded_bytes=value["expanded_bytes"] + 1),
@@ -592,7 +594,7 @@ class ArchiveControls(SourceFixture):
             changed = copy.deepcopy(manifest)
             mutate(changed)
             destination = self.root / "rejected"
-            with self.assertRaises((ValueError, TypeError)):
+            with self.assertRaises(SEED.SeedValidationError):
                 SEED.extract_payload(payload / "seed.tar.gz", SEED.canonical_json(changed), KEY, PRODUCER, destination)
             self.assertFalse(destination.exists())
 
@@ -750,6 +752,79 @@ class NativeFactsControls(SourceFixture):
         api.facts[f"actions/artifacts?name={SEED.artifact_name(KEY)}&per_page=20&page=1"] = {"artifacts": [artifact]}
         api.facts["actions/artifacts/901"] = artifact
         return api, artifact, archive, sha, anchor
+
+    def test_valid_payload_deadline_misses_recheck_metadata_instead_of_reseeding(self):
+        api, artifact, archive, _, _ = self.native()
+        expected_digest = SEED.digest(archive)
+        expected_members = len(self.selection())
+        shutil.rmtree(self.target)
+        read = self.root / "deadline-read.json"
+        receipt = self.root / "deadline-snapshot.json"
+        clock = [1000.0]
+        original_read = SEED.TarReader.read
+        environment = {"RUNNER_TEMP": str(self.root), "GITHUB_EVENT_NAME": "merge_group",
+                       "GITHUB_REPOSITORY": SEED.NATIVE.REPOSITORY, "GITHUB_RUN_ATTEMPT": "1",
+                       "RIPR_SEED_SHARD": "1", "GITHUB_OUTPUT": str(self.root / "outputs")}
+        for phase, reason in (("download", "read_time_budget"), ("extract", "extraction_time_budget")):
+            with self.subTest(phase=phase):
+                clock[0] = 1000.0
+                api.deadline = clock[0] + SEED.READER_SECONDS
+                def download(_artifact, destination, _deadline):
+                    shutil.copyfile(archive, destination)
+                    if phase == "download":
+                        clock[0] = api.deadline
+                def read_tar(reader, size):
+                    if phase == "extract":
+                        clock[0] = api.deadline
+                    return original_read(reader, size)
+                with mock.patch.dict(os.environ, environment), \
+                     mock.patch.object(SEED, "compatibility", return_value=KEY), \
+                     mock.patch.object(SEED, "api_reader", return_value=api), \
+                     mock.patch.object(SEED, "download_artifact", side_effect=download), \
+                     mock.patch.object(SEED.time, "monotonic", side_effect=lambda: clock[0]), \
+                     mock.patch.object(SEED.TarReader, "read", new=read_tar), \
+                     mock.patch.object(SEED, "command", side_effect=AssertionError("metadata recheck must precede producer work")), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    with mock.patch.object(sys, "argv", ["seed", "restore", "--root", str(self.root), "--receipt", str(read)]):
+                        self.assertEqual(SEED.main(), 0)
+                    observed = json.loads(read.read_bytes())
+                    self.assertEqual((observed["status"], observed["reason"]), ("miss", reason))
+                    self.assertNotIn("rejected_artifact", observed)
+                    self.assertFalse(self.target.exists())
+                    self.assertEqual(list(self.root.glob(".ripr-dep-stage-*")), [])
+                    with mock.patch.object(sys, "argv", ["seed", "snapshot", "--root", str(self.root),
+                            "--read-receipt", str(read), "--receipt", str(receipt),
+                            "--messages", str(self.root / "unused-messages.jsonl")]):
+                        self.assertEqual(SEED.main(), 0)
+                    produced = json.loads(receipt.read_bytes())
+                    self.assertEqual((produced["status"], produced["reason"]),
+                                     ("not_produced", "compatible_seed_arrived_before_snapshot"))
+                    self.assertFalse((self.root / "outputs").exists())
+                # A fresh budget restores the exact bytes that just expired.
+                api.deadline = time.monotonic() + SEED.READER_SECONDS
+                restored = SEED.restore(self.root, KEY, api, self.root,
+                                        lambda _a, destination: shutil.copyfile(archive, destination))
+                self.assertEqual((restored["status"], restored["members"]), ("hit", expected_members))
+                self.assertEqual(restored["artifact_digest"], artifact["digest"])
+                self.assertEqual(SEED.digest(archive), expected_digest)
+                shutil.rmtree(self.target)
+
+    def test_internal_unpack_failures_do_not_assert_payload_rejection(self):
+        api, _, archive, _, _ = self.native()
+        shutil.rmtree(self.target)
+        for error in (ValueError("unexpected_internal_value"), KeyError("internal_key"),
+                      TypeError("internal_type"), AttributeError("internal_attribute"),
+                      OSError("local_filesystem_failure")):
+            with self.subTest(error=type(error).__name__), \
+                 mock.patch.object(SEED, "unpack_download", side_effect=error):
+                with self.assertRaises(type(error)) as observed:
+                    SEED.restore(self.root, KEY, api, self.root,
+                                 lambda _a, destination: shutil.copyfile(archive, destination))
+                self.assertIs(observed.exception, error)
+                self.assertFalse(self.target.exists())
+                self.assertEqual(list(self.root.glob(".ripr-dep-stage-*")), [])
+                with self.assertRaisesRegex(ValueError, "compatible_seed_arrived_before_snapshot"):
+                    SEED.seed_production_reason(api, KEY, {"reason": str(error)})
 
     def test_existing_current_main_fence_stays_strict_and_ancestor_reuse_is_explicit(self):
         api, _, _, sha, anchor = self.native()

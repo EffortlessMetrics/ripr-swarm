@@ -139,10 +139,13 @@ and digest in the read receipt. That refusal allows a bounded cold replacement
 without a metadata-only veto, even from a different locator: two bad payloads
 cannot indefinitely suppress a fresh seed. A valid concurrent arrival can cause
 duplicate production in this case; `production_selection=replace_rejected_payload`
-discloses that extra work. Transient API/download failures do not assert a bad
-payload and retain the ordinary recheck. Recognized ZIP/gzip/deflate format
-failures retain the refusal receipt; programmer failures are not generalized
-into payload evidence.
+discloses that extra work. Transient API/download failures and elapsed read or
+extraction deadlines do not assert a bad payload and retain the ordinary
+recheck. Explicit validation guards and recognized JSON/Unicode/ZIP/gzip/deflate
+format failures retain the refusal receipt; generic value/key/type/attribute
+and filesystem failures are not generalized into payload evidence. The deadline
+control restores the same archive bytes with a fresh budget and checks that the
+expired attempt rechecks metadata instead of producing a replacement.
 Receipts remain under the existing build-metrics artifact root. A report over the
 already-produced Cargo JSON prints fresh/rebuilt compiler-artifact record counts
 separately for each phase and for registry/workspace/other packages. Unavailable

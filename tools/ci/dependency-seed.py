@@ -77,9 +77,22 @@ class SeedPayloadRejected(ValueError):
         self.artifact = {"id": artifact["id"], "digest": artifact["digest"]}
 
 
+class SeedValidationError(ValueError):
+    """An explicit format, integrity or identity guard rejected its input."""
+
+
+class SeedTimeBudgetExceeded(ValueError):
+    """The runner's elapsed budget is not evidence that payload bytes are bad."""
+
+
 def require(condition, reason):
     if not condition:
-        raise ValueError(reason)
+        raise SeedValidationError(reason)
+
+
+def require_time_budget(deadline, reason):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise SeedTimeBudgetExceeded(reason)
 
 
 def canonical_json(value):
@@ -98,7 +111,7 @@ def digest(path, deadline=None):
     value = hashlib.sha256()
     with path.open("rb") as stream:
         while chunk := stream.read(1024 * 1024):
-            require(deadline is None or time.monotonic() < deadline, "read_time_budget")
+            require_time_budget(deadline, "read_time_budget")
             value.update(chunk)
     return value.hexdigest()
 
@@ -391,11 +404,13 @@ def validate_manifest(raw, key, producer):
         name = row["path"]
         relative_member(name)
         require(name not in inventory, "duplicate_member")
-        require(re.fullmatch(re.escape(SOURCE) + r"#[A-Za-z0-9_-]+@[A-Za-z0-9_.+-]+", row["owner"]),
+        require(type(row["owner"]) is str
+                and re.fullmatch(re.escape(SOURCE) + r"#[A-Za-z0-9_-]+@[A-Za-z0-9_.+-]+", row["owner"]),
                 "nonregistry_member_owner")
         require(type(row["size"]) is int and 0 <= row["size"] <= EXPANDED_LIMIT
                 and type(row["mode"]) is int and 0 <= row["mode"] <= 0o777
                 and type(row["mtime_ns"]) is int and 0 <= row["mtime_ns"] < 2**63
+                and type(row["sha256"]) is str
                 and re.fullmatch(r"[0-9a-f]{64}", row["sha256"]), "invalid_member_attributes")
         total += row["size"]
         require(total <= EXPANDED_LIMIT, "expanded_size_budget")
@@ -414,11 +429,11 @@ class TarReader:
         self.stream, self.limit, self.deadline, self.total = stream, limit, deadline, 0
 
     def read(self, size):
-        require(time.monotonic() < self.deadline, "extraction_time_budget")
+        require_time_budget(self.deadline, "extraction_time_budget")
         data = self.stream.read(min(size, self.limit - self.total + 1))
         self.total += len(data)
         require(self.total <= self.limit, "expanded_tar_budget")
-        require(time.monotonic() < self.deadline, "extraction_time_budget")
+        require_time_budget(self.deadline, "extraction_time_budget")
         return data
 
     def exact(self, size):
@@ -681,7 +696,7 @@ def unpack_download(download, artifact, key, producer, staging, scratch, deadlin
             while chunk := source.read(1024 * 1024):
                 total += len(chunk)
                 require(total <= ARCHIVE_LIMIT, "compressed_size_budget")
-                require(time.monotonic() < deadline, "extraction_time_budget")
+                require_time_budget(deadline, "extraction_time_budget")
                 output.write(chunk)
         return extract_payload(archive, raw, key, producer, staging, deadline)
 
@@ -723,7 +738,7 @@ def restore(root, key, api, runner_temp, downloader=None):
         try:
             try:
                 inventory = unpack_download(download, artifact, key, producer, staging, scratch, deadline)
-            except (ValueError, KeyError, TypeError, AttributeError, EOFError,
+            except (SeedValidationError, json.JSONDecodeError, UnicodeError, EOFError,
                     gzip.BadGzipFile, zipfile.BadZipFile, tarfile.TarError,
                     zlib.error, NotImplementedError) as error:
                 raise SeedPayloadRejected(str(error), artifact) from error
