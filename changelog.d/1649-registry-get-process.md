@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Bound crates transaction registry observations through the existing owned process helper with an explicitly cleared environment, fixed HTTPS paths, no redirects, and fixed diagnostics. Native fixture controls exercise the real read-only consumer without a network request or credential; this does not enable publication ([ripr#1649](https://github.com/EffortlessMetrics/ripr/issues/1649)).

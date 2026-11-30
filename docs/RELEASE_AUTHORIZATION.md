@@ -28,6 +28,7 @@ cargo xtask release-authority verify-record --repository <owner/name> --issue <n
 cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
+cargo xtask release-authority verify-ship-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 ```
 
 `render-packet` reads a draft, which is a packet without `authorization_id`,
@@ -638,3 +639,130 @@ integration slices. GitHub comments are mutable and deletable, and comment
 POST is not a mutex; read-only admission does not establish exactly-once
 publication. The public workflow integration and real reserved probe are
 also still required.
+
+## Authenticated publication inputs
+
+`verify-ship-inputs` extends the same live, read-only observation path with a
+bounded [ripr#1469](https://github.com/EffortlessMetrics/ripr/issues/1469)
+publication-input reader. It takes the exact retained ship packet, retained
+catalog and current transaction request as data. Each input is a regular file
+of at most 1 MiB, captured once; oversized, empty or unreadable input refuses.
+There is no fixture mode or caller override for the actual event, actor or
+workflow. The source checkout must remain clean, so retained inputs and
+outputs belong outside tracked source or under an ignored evidence path.
+
+The identity dependency is one-way:
+
+1. The live authorization's `evidence.ship_packet` is
+   `sha256:<64 lowercase hex>` over the exact ship bytes.
+2. Those ship bytes carry the catalog digest and explicit selected policy.
+3. The existing transaction request carries the same ship digest as bare
+   64 lowercase hex. Its own canonical `request_id()` must equal the live
+   packet's request identity. The ship file never embeds that request ID.
+
+Ship and catalog JSON use keys in byte order, standard JSON escaping and no
+insignificant whitespace or trailing newline. The reader compares the exact
+parser's serialization with the supplied bytes, so duplicate keys and
+alternate spellings cannot silently normalize. Identity and size fields are
+plain positive integers. The complete ship file is hash-bound; this reader
+interprets only its closed `publication_inputs` object. Other outer fields
+remain the full ship producer's responsibility and grant no operation here.
+
+The outer schema is `ripr.release.ship_packet.v1`. Its required projection
+schema is `ripr.release.publication_inputs.v1`, with these fields:
+
+| Field | Required identity |
+| --- | --- |
+| `repository` | Exact live repository `id` and `name` |
+| `source` | Exact live product source `commit` and `tree` |
+| `product_version` | Core `MAJOR.MINOR.PATCH`; distinct from the public RC tag ordinal |
+| `decision` | Exactly `ship`; absent, unknown or `do_not_ship` refuses |
+| `retained_catalog_sha256` | Bare SHA-256 of the exact canonical catalog bytes |
+| `github` | Explicit null, or `body_sha256`, `subject_inventory_sha256` and the existing ordered `ExpectedSubject` objects |
+| `crates_io` | Explicit null, or `package_set_sha256` and the existing dependency-ordered `PackageNode` objects |
+| `signed_provenance` | One of the two closed policy variants below |
+
+The current channel's complete request is checked by its existing owner,
+including schema, profile/mode, source, stable-decision digest, inventory,
+names, versions and the exact request ID. GitHub `product_version` equals
+the projection's core version, while the authorization version equals the
+request tag without `v`; `0.11.0-rc.1` is not silently treated as stable.
+Every crate keeps its own manifest-derived version. The package preparation
+owner derives the complete workspace roster; this reader does not infer
+first-party origin from normalized manifests or hardcode package names.
+The complete request subjects must match the live packet's subjects exactly.
+Metadata for another channel grants no channel authority and does not replace
+that channel's full request validation when it is selected later.
+
+### Retained catalog
+
+`ripr.release.retained_catalog.v1` contains one ordered `members` array of
+1 through 256 objects. Each has `name`, `role`, `channel`, positive `size`,
+bare byte `sha256` and a closed `source`. Names and source paths are bounded
+relative paths without empty, dot or parent components, backslashes or
+control characters. Duplicate or case-aliased logical names and repeated
+physical source/member identities refuse. One artifact ID cannot be rebound
+to different run, head or archive facts.
+
+| Role | Meaning |
+| --- | --- |
+| `release_body` | Exactly one GitHub release-text member, bound to `body_sha256` |
+| `public_subject` | Exact named GitHub subject with the selected size and digest |
+| `package_archive` | Exact `<name>-<version>.crate` member for the selected package node |
+| `retained_control` | Qualification/build/control bytes included in complete artifact custody, never an upload subject |
+
+Channels are `github` and `crates_io`. Missing subjects, extra public members,
+relabelled public subjects, changed size/digest and ambiguous release bodies
+refuse. Controls are explicit members, never silently filtered from an
+artifact to make its inventory appear complete.
+
+The two supported source variants are:
+
+- `git_blob`: `repository`, `repository_id`, exact `commit`, relative `path`
+  and exact `blob` ID.
+- `github_actions_artifact`: `repository`, `repository_id`, exact positive
+  `run_id` and `artifact_id`, exact `head_sha`, bare `artifact_sha256` and
+  relative archive `member`.
+
+The catalog authenticates these locators and byte identities. The transport
+owner still has to independently observe the repository/run/artifact and
+capture the complete exact bytes before an execution path can use them.
+This command does not download artifacts or prove that they exist. GitHub's
+artifact metadata does not establish its creation attempt; `run_attempt` is
+not a supported source field. Reading a later run attempt cannot supply that
+missing origin witness or transfer its qualification to an older artifact.
+The separately verified current execution attempt remains an event fact.
+
+### Selected provenance policy
+
+`{"disposition":"required"}` retains real subject provenance verification
+as an obligation of the later byte/transport join. This reader does not
+claim any subject attestation was verified.
+
+The other variant is `not_applicable_with_reason`, with a nonempty bounded
+`reason`, the exact `nonclaim` string
+`no_signed_source_provenance_attestation`, and `accepted_scope` containing
+`kind: "git_blob"`, `repository`, exact `commit`, relative `path`, bare
+content `sha256` and explanatory `section`. The reader checks that the named
+Git object is a commit, reads the file bytes through the existing bounded
+Git owner and compares the exact digest. Missing, changed, foreign or
+unavailable scope evidence refuses. The section is context, not parsed
+prose authority. The live authorization approves this explicit policy by
+approving the exact ship digest. Denying `provenance_attest` alone never
+constructs the nonclaim, and no `AttestationState::Verified` is invented.
+
+The private `VerifiedShipInputs` value has no deserializer, clone or public
+constructor. Only an actual verified workflow can construct it; the command
+revalidates the live workflow and exact policy bytes before writing
+`ship-inputs-receipt.json`. The receipt records the exact nonclaim/scope or
+the remaining Required verification, and explicitly reports artifact custody,
+creation-attempt provenance and full ship readiness as unestablished or not
+evaluated. It grants no live write authority. Before any observation, only a
+prior receipt with that exact name is invalidated; other evidence survives.
+
+This is the reachable A2 reader after A1 event observation. A3 still has to
+join durable execution start/readback and the real channel transport. Final
+fan-in, terminal consumption, legacy writer retirement and public workflow
+integration remain later #1646 slices. The full #1469 ship-generation and
+readiness outcome stays open, as do the accepted deferred attestation
+programmes; this bounded input join does not restore them.
