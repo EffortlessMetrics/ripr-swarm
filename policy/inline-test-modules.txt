@@ -208,7 +208,6 @@ crates/ripr/src/cli/commands/capabilities.rs|1
 crates/ripr/src/cli/commands/check.rs|4
 crates/ripr/src/cli/commands/check_budget.rs|1
 crates/ripr/src/cli/commands/check_fanout.rs|1
-crates/ripr/src/cli/commands/ci_packet.rs|1
 crates/ripr/src/cli/commands/ci_summary.rs|1
 crates/ripr/src/cli/commands/completions.rs|1
 crates/ripr/src/cli/commands/config.rs|1
