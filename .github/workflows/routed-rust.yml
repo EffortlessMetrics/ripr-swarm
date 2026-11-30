@@ -42,7 +42,23 @@ jobs:
     timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.check.outputs.docs_only }}
+      pr_base_at_start: ${{ steps.pr_base.outputs.sha }}
     steps:
+      - name: Pin destination at PR admission start
+        id: pr_base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git check-ref-format "refs/heads/$BASE_REF"
+          ref_path="$(jq -rn --arg ref "$BASE_REF" '$ref | split("/") | map(@uri) | join("/")')"
+          sha="$(gh api "repos/$REPOSITORY/git/ref/heads/$ref_path" --jq '.object.sha // empty')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Fetch exact docs comparison history without blobs
         id: docs_history
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -172,6 +188,8 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_BASE: ${{ needs.detect-docs-only.outputs.pr_base_at_start }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           EVENT_SHA: ${{ github.sha }}
         run: |
@@ -185,6 +203,11 @@ jobs:
               parents="$(git rev-list --parents -n 1 "$EVENT_SHA")"
               read -r _self p1 p2 extra <<<"$parents"
               [ -n "${p1:-}" ] && [ -n "${p2:-}" ] && [ -z "${extra:-}" ] || { echo "::error::trusted admission source is not a two-parent merge commit: $EVENT_SHA"; exit 1; }
+              if [[ ! "$EXPECTED_BASE" =~ ^[0-9a-f]{40}$ || ! "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ||
+                    "$p1" != "$EXPECTED_BASE" || "$p2" != "$EXPECTED_HEAD" ]]; then
+                echo "::error::PR preview parents do not match the destination pinned at admission start and the requested head"
+                exit 1
+              fi
               sha="$p1"
               ;;
             merge_group) sha="$GROUP_BASE_SHA" ;;
