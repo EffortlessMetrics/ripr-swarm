@@ -10,6 +10,7 @@ const ALLOWLIST_PATH: &str = "policy/cli_exit_literal_allowlist.toml";
 // too, so its out-of-line test modules (#15193) keep their pinned exits.
 const SCAN_PATH_PREFIXES: &[&str] = &[
     "crates/ripr/src/main.rs",
+    "crates/ripr/src/tests.rs",
     "crates/ripr/src/git.rs",
     "crates/ripr/src/git/",
     "crates/ripr/src/atomic_file.rs",

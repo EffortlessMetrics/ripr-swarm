@@ -248,7 +248,6 @@ crates/ripr/src/lsp/transport_bounds.rs|1
 crates/ripr/src/lsp/uri.rs|1
 crates/ripr/src/lsp/watched_source_drift.rs|1
 crates/ripr/src/lsp/workspace_folder_bounds.rs|1
-crates/ripr/src/main.rs|1
 crates/ripr/src/mcp/attempt_inventory.rs|1
 crates/ripr/src/mcp/gaps.rs|1
 crates/ripr/src/mcp/mod.rs|1
