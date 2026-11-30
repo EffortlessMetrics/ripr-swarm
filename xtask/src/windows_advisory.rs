@@ -3102,14 +3102,55 @@ mod tests {
             let source = std::fs::read_to_string(root.join(control.source))
                 .map_err(|err| format!("read {}: {err}", control.source))?;
             let leaf = control.test.rsplit("::").next().unwrap_or(control.test);
+            let needle = format!("fn {leaf}(");
+            // A `tests` module moved out of line keeps the owner as its source
+            // and its body in the owner-local `tests.rs` (#15193).
+            let in_owner_tests = || {
+                owner_tests_file(control.source, control.test)
+                    .and_then(|path| std::fs::read_to_string(root.join(path)).ok())
+                    .is_some_and(|tests| tests.contains(&needle))
+            };
             assert!(
-                source.contains(&format!("fn {leaf}(")),
+                source.contains(&needle) || in_owner_tests(),
                 "{} does not define `{leaf}` for control {}",
                 control.source,
                 control.test
             );
         }
         Ok(())
+    }
+
+    /// `a/b.rs` or `a/b/mod.rs` with a `tests::` control keeps the moved
+    /// body in `a/b/tests.rs`; crate roots keep it in `a/tests.rs`.
+    fn owner_tests_file(owner: &str, test: &str) -> Option<String> {
+        if !test.contains("::tests::") {
+            return None;
+        }
+        let dir = ["/mod.rs", "/lib.rs", "/main.rs"]
+            .iter()
+            .find_map(|root| owner.strip_suffix(root))
+            .or_else(|| owner.strip_suffix(".rs"))?;
+        Some(format!("{dir}/tests.rs"))
+    }
+
+    #[test]
+    fn owner_tests_file_follows_out_of_line_tests_modules() {
+        assert_eq!(
+            owner_tests_file(
+                "crates/ripr/src/analysis/seam_cache.rs",
+                "analysis::seam_cache::tests::x"
+            )
+            .as_deref(),
+            Some("crates/ripr/src/analysis/seam_cache/tests.rs")
+        );
+        assert_eq!(
+            owner_tests_file("crates/ripr/src/lsp/mod.rs", "lsp::tests::x").as_deref(),
+            Some("crates/ripr/src/lsp/tests.rs")
+        );
+        assert_eq!(
+            owner_tests_file("crates/ripr/tests/native_path_roots.rs", "spaced_root_case"),
+            None
+        );
     }
 
     #[test]

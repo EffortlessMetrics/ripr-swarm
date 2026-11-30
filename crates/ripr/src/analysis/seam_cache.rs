@@ -5704,9 +5704,14 @@ mod tests {
 
     #[test]
     fn producer_cannot_bypass_the_registered_layer_path() {
-        let source = include_str!("seam_cache.rs");
+        // Path from the manifest and a marker without the brace, so the read
+        // and the split hold wherever this module's body lives (#15193).
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/analysis/seam_cache.rs"
+        ));
         let production = source
-            .split_once("#[cfg(test)]\nmod tests {")
+            .split_once("#[cfg(test)]\nmod tests")
             .map(|(production, _)| production)
             .unwrap_or(source);
         // One definition and one call in cache_layer_dir. A new producer that
