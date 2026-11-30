@@ -187,9 +187,8 @@ PR transition. Keep that receipt with the issue; a structural pass is not it.
 Development checks and review belong in the owning session. Ordinary PR
 publication, Draft/Ready transitions, updates and review comments must not start
 Actions, including cheap or skipped-job wrappers. #4842 retires auxiliary
-subscribers; the explicit label route is the installed request, and the
-product run it starts on the PR remains bootstrap debt under #4838, not an
-exception in the final design. Ordinary main-push product replay
+subscribers; the explicit legacy label route remains bootstrap debt under
+#4838, not an exception in the final design. Ordinary main-push product replay
 is retired; cache misses recompute within the retained H/G qualification. Do not restore
 an automated advisory reviewer to compensate for the retirement.
 
@@ -201,10 +200,13 @@ objectives may proceed concurrently; selection is not a repository-wide max-one
 queue. Complete each focused objective's code, tests and documentation together.
 
 Use the actual installed request interface described in
-[merge flow](docs/MERGE_FLOW.md). The live order is **label PR qualification ->
+[merge flow](docs/MERGE_FLOW.md). The live order is **label PR Result ->
 final published-head review -> native enqueue -> required queue run -> queue-driven
-protected squash**. Apply `merge-ready` to request qualification on the PR; it does
-not enqueue or authorize merge. After inspecting the results and making the current
+protected squash**. Apply `merge-ready` to request the current PR Result; it does
+not enqueue or authorize merge. The protected-base native admission generation
+selects metadata-only H admission; older bases and history-sync retain full H
+qualification. An admission green permits a native queue request, with full
+selected product proof still required on G. After inspecting the results and making the current
 product/integration judgment, enqueue the exact reviewed head for qualification of
 the actual merge composition. GitHub performs the protected squash when the queue's
 conditions pass. Direct expected-head squash is a refused historical route
@@ -213,10 +215,6 @@ conditions pass. Direct expected-head squash is a refused historical route
 required result green on the exact reviewed head and the final review marker
 posted. It is never an armed wait. Preserve actual required checks
 and approvals; this guidance does not change triggers, settings or result producers.
-
-The [staged admission route](docs/MERGE_FLOW.md#staged-admission-and-group-qualification)
-has separate acceptance and installation requirements. Leave the label unapplied
-when the installed qualification for the selected surface exceeds the authorized budget.
 
 Source review and focused proof can be complete while hosted qualification is
 still missing. Publish their actual scope and exact source; do not require future
@@ -514,12 +512,12 @@ not merely the intended resolution order.
 
 ## Review and protected merge
 
-Live label-qualification and native-queue delivery (see
+Live label-request and native-queue delivery (see
 [merge flow](docs/MERGE_FLOW.md)):
 
 ```text
 build/improve -> focused proof and source review -> select candidate to land
--> publish current source-review/proof -> apply merge-ready for PR qualification
+-> publish current source-review/proof -> apply merge-ready for the PR Result
 -> owning lead waits and inspects complete results/current findings
 -> final published-head/integration judgment -> native enqueue
 -> required queue run -> GitHub queue-driven protected squash

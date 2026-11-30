@@ -67,14 +67,11 @@ queued commit's tree must also equal the live head merged onto the group base
 (`git merge-tree --write-tree <base> <head>`, with the head fetched from the
 PR's own `refs/pull/<n>/head` and required to match the head read from the API).
 A different head, extra content, a merge conflict, a moved PR ref or missing
-history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before self-hosted runners are selected. The
-`merge-ready` label requests the protected PR Result on the installed route. A successful
-docs-only classification uses the docs gate. Other changes select the applicable
-product lanes. The Result also requires admission and the applicable VS Code
-checks.
-The [staged route](MERGE_FLOW.md#staged-admission-and-group-qualification)
-keeps the deliberate label for one metadata-only job and reserves product CI
-for the merge group. Its admission check has not been installed.
+history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
+`merge-ready` label request remains the H entrypoint. With the protected-base
+`native-h-admission-v1` capability it produces metadata-only H admission; without
+that capability it retains full PR qualification. G always retains full selected
+qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
 The terminal Result now pins the initially admitted PR/head and native
 run/attempt. After the children finish, it rechecks the open, non-draft,
@@ -231,15 +228,17 @@ workflow files. Auxiliary PR subscriptions and duplicate auxiliary main-push
 builds are gone. Callable qualification leaves remain available to the existing
 #8082 owner; explicit manual proof and separately purposed security, corpus and
 maintenance schedules retain their declared scope. #14500 retires main product
-replay and makes the sentinel a native-proof observer; full H/G qualification
-remains. The hosted App, label cutover and #4842 timer retirement remain open.
+replay and makes the sentinel a native-proof observer. The protected-base
+generation selects cheap H admission, with full G qualification retained;
+bootstrap and history-sync H keep full proof. Label-interface and #4842 timer
+retirement remain open.
 
 Native activation remains incomplete; these event edges are bootstrap debt:
 
 | Retained source | Event and purpose | Retirement condition |
 | --- | --- | --- |
-| `routed-rust.yml` | `pull_request: labeled` requests the current protected qualification; other labels still start its nonrequest wrapper | Truthful H admission and enforced queue-only landing, with actual G proof |
-| `merge-ready-conflict-notice.yml` | `pull_request_target: labeled` reports the installed request's conflict | Fold conflict refusal into the single staged admission path and verify conflicted PRs stay blocked |
+| `routed-rust.yml` | `pull_request: labeled` requests the current protected H Result; the known protected-base generation selects admission only, while other labels start its nonrequest wrapper | Retire the label interface after its native replacement is qualified; full G proof remains required |
+| `merge-ready-conflict-notice.yml` | `pull_request_target: labeled` reports the legacy request's conflict | Native queue request/refusal replaces the label interface |
 | `hard-cut-watch.yml` | Every main push allocates its release-cut observer, even when it only reports an inactive cut | Transitional debt: retire the automatic trigger after protected G/cut enforcement replaces it, or move its selected release purpose to an explicit operation |
 | `main-health-sentinel.yml` | Existing `9,39 * * * *` timer and manual observation; exact landed native qualification, no build/test | Further timer retirement remains with #4842; no replacement cadence or product warmer is introduced |
 
@@ -286,7 +285,7 @@ the separate `ci_scratch` policy rejects automatic triggers for this lane.
 | --- | --- |
 | Open, development-branch push, synchronize, reopen, edit, Draft or Ready transition | No development workflow |
 | Review or ordinary Conversation comment | No development workflow |
-| Apply a label | The two retained legacy subscribers may start; the staged route retains one deliberate Ready-PR admission request |
+| Apply a label | The two retained legacy subscribers may start; this is an unresolved cutover edge, not the final zero-label design |
 | Native queue `checks_requested` | Existing composed-candidate qualification route |
 | Ordinary main push | No routed product replay; the separate every-main cut observer remains transitional debt |
 | Explicit selected proof | Its named callable/manual authority; no automatic admission or landing |
@@ -354,7 +353,7 @@ workflow behavior documented in [Current Workflows](#current-workflows).
     replacement;
   - synchronize-cancel favors the latest commit and may abandon near-complete
     work;
-  - Request-cancel (current `routed-rust.yml`, #4986) runs the PR qualification
+  - Request-cancel (current `routed-rust.yml`, #4986) runs the PR Result
     only on a `merge-ready` label event and cancels only when a repeated
     request replaces it; ordinary labels use a unique group and cannot cancel it.
 - Any switch to or from `cancel-in-progress` must document the affected
@@ -397,20 +396,18 @@ lane:
 Full CI is opt-in by policy trigger (label/manual dispatch/release/
 schedule/merge queue), not the default PR path.
 
-### 4) Hosted fallback boundary
+### 4) Hosted required execution
 
-- Do **not** remove, narrow, or relabel the current protected GitHub-hosted
-  Rust-small fallback without updating the routed-runner docs and the
-  branch-protection contract in the same PR (the retired active-goal state
-  left with the `.ripr/goals/` scheduler in #1701 and has no successor to
-  update).
-- The current routed Rust-small workflow may select GitHub-hosted when a PR is
-  untrusted, runner state cannot be read, or no idle image-ready CX53/CX43
-  runner is available. That result remains a valid protected-path success while
-  the CX53/CX43 proof closeout is blocked.
-- Do **not** replace a targeted Rust-small fallback with broader hosted full CI
-  unless the PR names the cost, proof obligation, and explicit trigger such as
-  `full-ci`, `release-check`, or `ci-budget-ack`.
+The protected Rust-small route uses GitHub-hosted gates and two hosted test
+partitions after exact candidate admission (#14200). Runner inventory, private
+host availability and scratch fallback do not select required execution.
+`Ripr Rust Small Result` remains the single protected check; both hosted
+producers must succeed for a product qualification.
+
+Changes to that proof must preserve the routed-runner documentation and the
+branch-protection contract. A broader hosted full-CI selection still requires
+its named proof obligation, cost and explicit trigger such as `full-ci`,
+`release-check` or `ci-budget-ack`.
 
 ### 5) Artifact policy
 
@@ -588,7 +585,7 @@ implement and validate the lane-selection logic.
 
 | Label | Effect |
 | --- | --- |
-| `merge-ready` | Installed request for the protected PR Result using the selected docs or product lanes. Once installed, the staged generation retains the label for bounded Ready-PR admission. |
+| `merge-ready` | Retained legacy protected-request label only, pending #4838. Auxiliary workflows no longer subscribe to label events. This is not the final native-queue request interface. |
 | `full-ci` | Select broader proof in the retained protected caller, including extension e2e. It must be present when `merge-ready` is applied; adding it afterward does not rerun the lanes or start retired auxiliary workflows. Demotes `ripr-waive` for this PR. |
 | `release-check` | Target vocabulary for release-surface selection; it does not start the retired auxiliary CI route. Callable CI uses `run_release_proof`. |
 | `vscode` | Run editor extension lanes even when no editor path changed. |
@@ -1084,27 +1081,24 @@ Rust gate. It exposes one branch-protection-facing check:
 Ripr Rust Small Result
 ```
 
-The implementation jobs are conditional and should not be required directly:
+The hosted implementation jobs remain conditional on admission and scope and
+should not be required directly. `Ripr Rust Small on GitHub Hosted` and
+`Ripr Rust Small tests on GitHub Hosted` start in parallel after successful
+admission and docs-surface detection when `proof_phase` is `qualification`.
+Product qualification requires both;
+docs-only qualification retains its docs gate. Cancellation prevents obsolete
+requests from starting either hosted producer.
 
-```text
-Route Ripr Rust Small
-Ripr Rust Small on CX53
-Ripr Rust Small on CX43
-Ripr Rust Small on GitHub Hosted
-```
-
-Routing policy:
-
-```text
-trusted same-repo PR or push:
-  CX43 if idle
-  CPX42 if idle
-  CX53 if idle
-  GitHub-hosted otherwise
-
-fork or otherwise untrusted PR:
-  GitHub-hosted only
-```
+The normal required workflow does not query runner inventory, read
+`EM_RUNNER_READ_TOKEN`, choose private hosts or retry after scratch tempfails
+(#14200). The historical workflow name stays stable for existing check and
+report consumers. Ordinary H admission allocates neither hosted producer, the
+docs gate, nor extension product jobs. Its Result requires current metadata
+verdicts and all those children to be skipped, and reports the `admission` proof
+phase. It carries no product evidence. The trusted-base capability keeps the
+enabling PR on full H proof; all actual G requests remain `qualification`.
+History-sync and manual main qualification also remain full. The native required
+context, permissions and enforcement settings are unchanged (#14500).
 
 Label events are not an implicit full-gate refresh, and Draft iteration does not
 allocate the heavy required gate (#4986):
@@ -1117,8 +1111,9 @@ ready_for_review (Draft -> Ready):
   no Routed Rust Small run; Ready is review state, not a request
 
 labeled `merge-ready`:
-  the sole pull-request qualification request; validates the exact labeled head
-  and admits the gated non-required lanes
+  the sole pull-request Result request; validates the exact labelled head
+  protected-base generation selects H admission or bootstrap full qualification
+  qualification alone allocates the selected product lanes
 
 labeled (any other label):
   Routed Rust Small runs only its cheap result job, named `Merge-ready
@@ -1203,26 +1198,21 @@ preparation, prepare that fixture in the same effective Cargo home and preserve
 the native result. Retiring an Actions consumer does not make its historical
 failed sensor evidence pass or establish that another consumer ran.
 
-The router uses the repository or organization `EM_RUNNER_READ_TOKEN` secret
-when available. It selects a self-hosted runner only when the runner is idle and
-has both the host label (`CX43`, `CPX42`, or `CX53`) and the `em-ci-rust-1.95`
-runner-image/toolchain readiness label. If runner state cannot be read, or a
-runner is idle but not image-ready, the workflow fails closed to GitHub-hosted
-rather than selecting a self-hosted runner by guesswork.
+The protected result summary reports hosted gate and shard outcomes and the
+existing admission/evidence identities. It emits no runner inventory counts or
+query-status claims because no inventory read occurs. `cargo xtask ci-budget`
+continues to recognize historical private-host and route jobs so their actual
+cost and failure classifications remain visible alongside current hosted runs.
+Runs with only skipped implementation jobs remain in the denominator as
+`not_executed`; absent job inventory remains `unknown`. A green H admission is
+not credited as a successful hosted product lane. The report's cross-event
+workflow conclusions are not product-qualification or landed-change counts.
 
-The route job and protected result summaries include count-only runner
-diagnostics so operators can separate missing host runners, busy runners, and
-missing `em-ci-rust-1.95` readiness labels without exposing runner names,
-registration tokens, secrets, or full label inventories. The protected result
-job also receives those values as environment variables, so downloaded result
-logs are sufficient for issue proof.
+The reusable `rust-gates.yml` retains its scratch inputs for explicitly selected
+manual callers. The [self-hosted proof runbook](swarm-development.md#self-hosted-proof-runbook)
+applies to that separate diagnostic work; it does not select required execution.
 
-The copyable self-hosted proof runbook is in
-[`docs/swarm-development.md`](swarm-development.md#self-hosted-proof-runbook).
-Use it to record CX43 primary proof, CPX42/CX53 fallback proof, or the bounded
-runner availability blocker without exposing runner tokens or secrets.
-
-The protected `Ripr Rust Small Result` job also requires the VS Code extension e2e on admitted `merge-ready` and native merge-group requests (#12122, #12252, #8082). The e2e is a job of `routed-rust.yml`'s own run: `vscode surface` classifies the admitted PR diff or, for merge groups, the diff from G's unique common ancestor with a freshly fetched destination tip, and `vscode extension e2e` calls the reusable `vscode-e2e.yml` when it selects. A queue request tests `github.sha`, the admitted composition G, so an earlier constituent's extension change is included even when the tip PR is Rust-only. Admission supplies the union of constituent labels. The Result lists both jobs in `needs`, so it reads this run's results by construction and no other request's run can be mistaken for it. `vscode surface` selects on the `full-ci` or `vscode` label, on any change under `editors/vscode/` or to `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml`, and on every doubt (missing or malformed identities, unavailable history, several merge bases, a failed or empty diff). Missing merge-group identities never fall back to the tip PR's diff. The Result fails closed unless the selection succeeded and either it selected and the e2e succeeded, or it did not select and the e2e was skipped; a selected e2e that failed, was cancelled or skipped, an unselected e2e that ran, or an unreadable selection all fail. Manual-dispatch results do not require it. This closes the extension prerequisite for #8082; it does not retire the legacy PR qualification trigger or complete the queue-only cutover. The `CI` workflow retains manual dispatch and its frozen `subject_sha` callable path; its ordinary PR and main-push triggers are retired.
+In the qualification phase, the protected `Ripr Rust Small Result` job also requires applicable VS Code extension e2e on admitted bootstrap `merge-ready` and native merge-group requests (#12122, #12252, #8082). Ordinary H admission allocates neither extension job and defers that product proof to G. The e2e is a job of `routed-rust.yml`'s own run: `vscode surface` classifies the admitted PR diff or, for merge groups, the diff from G's unique common ancestor with a freshly fetched destination tip, and `vscode extension e2e` calls the reusable `vscode-e2e.yml` when it selects. A queue request tests `github.sha`, the admitted composition G, so an earlier constituent's extension change is included even when the tip PR is Rust-only. Admission supplies the union of constituent labels. The Result lists both jobs in `needs`, so it reads this run's results by construction and no other request's run can be mistaken for it. `vscode surface` selects on the `full-ci` or `vscode` label, on any change under `editors/vscode/` or to `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml`, and on every doubt (missing or malformed identities, unavailable history, several merge bases, a failed or empty diff). Missing merge-group identities never fall back to the tip PR's diff. The Result fails closed unless the selection succeeded and either it selected and the e2e succeeded, or it did not select and the e2e was skipped; a selected e2e that failed, was cancelled or skipped, an unselected e2e that ran, or an unreadable selection all fail. Manual-dispatch results do not require it. The extension qualification contract remains unchanged; the retained label interface is a separate retirement. The `CI` workflow retains manual dispatch and its frozen `subject_sha` callable path; its ordinary PR and main-push triggers are retired.
 
 Hosted gates set `CARGO_PROFILE_DEV_DEBUG=0` before cache restore and Cargo,
 matching the test profile. Dev artifacts lose file/line debug metadata; assertions,
@@ -1745,7 +1735,8 @@ fake `gh`.
 
 The sentinel retains its `9,39 * * * *` timer, manual main-only request and
 serialized advisory tracker. It reads prior qualification without product
-execution or merge authority; full H/G qualification remains required.
+execution or merge authority. Full selected G qualification remains required;
+an H admission Result cannot open or heal the monitor.
 
 `tools/ci/main-qualification.py` requires exact G=M, one native routed run,
 current attempt, complete jobs, the authenticated Actions Result and local
@@ -1889,11 +1880,10 @@ the allowlist budget row.
 
 ### Self-Hosted Runner Placement
 
-The everyday required Rust gate routes through `routed-rust.yml`
-(`CX43 -> CPX42 -> CX53 -> GitHub-hosted` fallback, shared `/mnt/ci-cache`, disk guards,
-and scratch cleanup) and exposes the single branch-protection check
-`Ripr Rust Small Result`. That lane is the migrated reference and is not changed
-by routine runner-placement edits.
+The everyday required Rust gate uses `routed-rust.yml`'s GitHub-hosted gates and
+test shards and exposes the single branch-protection check
+`Ripr Rust Small Result` (#14200). Shared scratch support in the reusable gate
+is available only when explicitly selected by a separate caller.
 
 The auxiliary placement below reflects current workflow declarations, not the
 older shared-runner migration plan. PR-label predicates left in some jobs do not
@@ -1920,8 +1910,7 @@ establish queue activation, installed runner capacity, or execution within a
 The separate automatic `droid.yml` reviewer is retired. The retained security
 scan declares `self-hosted`, `Linux`, `X64`, `em-ci`, `trusted-pr` and
 `droid-review` labels; that declaration is not a runtime readiness observation.
-The hosted auxiliary jobs do not inherit the routed caller's shared-cache or
-self-hosted fallback contract. See the current
+The auxiliary jobs retain their own cache and runner contracts. See the current
 [workflow declarations](../.github/workflows/) for exact job guards and timeouts.
 
 Publication workflow `publish-extension.yml`, the read-only server-binary

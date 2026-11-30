@@ -64,6 +64,12 @@ reconciling an uncertain outcome. Check observations and mutation are not
 atomic, so retain native enforcement. Report a rejection without guessing its
 cause; never bypass enforcement or change settings.
 
+Read the Result's proof phase. The protected-base native admission generation
+selects metadata-only H admission; an older base or history-sync retains full H
+qualification. An admission green establishes eligibility to enqueue, with full
+selected product proof still required on actual G. It is not product proof or
+permission to merge directly. Follow the [phase contract](../../../docs/MERGE_FLOW.md#native-h-admission-and-g-qualification); do not add settings reads to routine PR progression.
+
 1. Reuse the PR that already owns the claim. Search current source, all-state PRs, recently merged PRs, and the controlling issue immediately before publishing a new PR. Publish a new PR only when no equivalent candidate exists. Coordinate actual ownership and preserve unique work as described in `prepare-issue`.
 2. Write a complete body:
    - production and evidence delta;
@@ -93,9 +99,9 @@ cause; never bypass enforcement or change settings.
    - the ordinary squash result is the combined-tree subject.
 10. Do not update a behind-only branch. Unrelated movement on `main` is normal and does not require restacking, force-pushing, or rerunning unaffected proof. Reconcile only an actual conflict, explicit stack change, material prerequisite change, failed combined-tree proof, or exact-base policy that applies to this candidate.
 11. Before spending time on conflict repair, re-run the claim-identity search. When upstream or another PR already delivered the same claim, stop, compare for unique residuals, record the winning implementation, and close or disposition the duplicate rather than resolving a dead candidate.
-12. For the installed full-qualification route, select the applicable route in [merge flow](../../../docs/MERGE_FLOW.md). Apply the shared [Draft to Ready handoff](../../../docs/PR_AUTOMATION.md#draft-to-ready-handoff), retaining its PR-native continuation record. Only then inspect the existing request and run state for the exact head and subject, and follow the handoff before requesting qualification with `merge-ready`. Applying `merge-ready` requests the required PR qualification (`Ripr Rust Small Result`); it does not enqueue and is not a merge authorization. Never reapply the label over a queued or running current-subject run. Before the first label on a head, allow about five minutes for bot review threads and resolve them: an unresolved thread at the Result recheck fails the whole run ([Result refused at the eligibility recheck](../../../docs/MERGE_FLOW.md#result-refused-at-the-eligibility-recheck)), and the repair is a relabel, not a re-run. A push or material finding returns through that same Draft repair wave, not an immediate re-toggle. After that qualification is green, inspect current required proof and findings, make the pre-enqueue judgment, and enqueue the exact head through the native merge queue.
+12. Select the applicable route in [merge flow](../../../docs/MERGE_FLOW.md). Apply the shared [Draft to Ready handoff](../../../docs/PR_AUTOMATION.md#draft-to-ready-handoff), retaining its PR-native continuation record. Only then inspect the existing request and run state for the exact head and subject, follow the handoff, and confirm the [review marker](../../../docs/MERGE_FLOW.md#review-marker-read-by-admission) admits before requesting the PR Result with `merge-ready`. Applying `merge-ready` requests the required PR Result (`Ripr Rust Small Result`); it does not enqueue and is not a merge authorization. Never reapply the label over a queued or running current-subject run. Before the first label on a head, allow about five minutes for bot review threads and resolve them: an unresolved thread at the Result recheck fails the whole run ([Result refused at the eligibility recheck](../../../docs/MERGE_FLOW.md#result-refused-at-the-eligibility-recheck)), and the repair is a relabel, not a re-run. A push or material finding returns through that same Draft repair wave, not an immediate re-toggle. After the current PR Result is green, inspect current required proof and findings, make the pre-enqueue judgment, and enqueue the exact head through the native merge queue.
 13. Do not infer review from an empty thread list, reviewer quota/unavailability, or green required checks. Do not infer a human approval requirement or exact cause from `mergeStateStatus: BLOCKED`; inspect available PR/check evidence and report what is known. Do not query settings for routine diagnosis.
-14. On the installed full-qualification route, follow [merge flow](../../../docs/MERGE_FLOW.md): applying `merge-ready` requests the required PR qualification (`Ripr Rust Small Result`); it does not enqueue and is not a landing authorization. After that qualification is green, inspect current required proof and findings, make the pre-enqueue judgment, and enqueue the exact head through the native merge queue, using the [enqueue interface](../../../docs/MERGE_FLOW.md#enqueue-interface) the session actually has; the REST auto-merge call is an enqueue on an already-green reviewed head, never an armed wait. Before labelling and again before enqueue, confirm the [review marker](../../../docs/MERGE_FLOW.md#review-marker-read-by-admission) admits. Preserve required checks and approvals. When GitHub owns the next transition, return an in-flight result instead of polling unchanged state. The parent goal may advance another independent claim while this PR waits.
+14. Follow [merge flow](../../../docs/MERGE_FLOW.md): applying `merge-ready` requests the required PR Result (`Ripr Rust Small Result`); it does not enqueue and is not a landing authorization. After the current PR Result is green, inspect current required proof and findings, make the pre-enqueue judgment, and enqueue the exact head through the native merge queue, using the [enqueue interface](../../../docs/MERGE_FLOW.md#enqueue-interface) the session actually has; the REST auto-merge call is an enqueue on an already-green reviewed head, never an armed wait. Before enqueue, confirm the [review marker](../../../docs/MERGE_FLOW.md#review-marker-read-by-admission) admits. Preserve required checks and approvals. When GitHub owns the next transition, return an in-flight result instead of polling unchanged state. The parent goal may advance another independent claim while this PR waits.
 15. Merge ordinary `ripr-swarm` development PRs with the repository's protected squash method. Exact history-preserving source-integration transactions are a separate controlled path and follow their governing issue instead of this rule.
 16. After merge, verify `main`, update issue acceptance, parent state, generated evidence, and any residual work. A merged PR means implementation landed; it does not by itself complete the parent issue, release phase, or high-level goal.
 17. After deliberate closure or supersession, record the winning candidate and preserved residual work.
@@ -147,9 +153,9 @@ passive waiting; genuine remote waits name their owner and decision-changing eve
 without an idle polling worker. Batch related findings into one repair wave, preserve
 unaffected review, and do not force branch churn or a global intake freeze. These
 instructions govern agent decisions; they do not install branch protection.
-On the installed route, applying `merge-ready` requests the required PR qualification
+Applying `merge-ready` is the request for the required PR Result
 (`Ripr Rust Small Result`); it does not enqueue and is not a landing
-authorization. Enqueue through the native merge queue after that qualification
+authorization. Enqueue through the native merge queue after that current Result
 is green. Being Ready for review is not REVIEW_READY or permission to arm
 auto-merge; the auto-merge call is permitted only as the immediate enqueue
 described in the [enqueue interface](../../../docs/MERGE_FLOW.md#enqueue-interface).
@@ -160,13 +166,6 @@ then runs from that retained stage under `docs/RELEASE.md` and
 `docs/RELEASE_TRANSACTION.md`. A plain `cargo package` or
 `cargo publish --dry-run` of the checkout is not release evidence.
 
-The [staged admission route](../../../docs/MERGE_FLOW.md#staged-admission-and-group-qualification)
-requires protected installation and readback before use. Once installed, on a Ready PR the explicit `merge-ready`
-label requests one five-minute read-only metadata check and product work waits
-for the selected native group. Check the [installed CI events](../../../docs/CI.md#what-starts-what-in-this-source-stage)
-before applying a label. Leave the label unapplied when the installed qualification for the selected surface exceeds the
-authorized budget.
-
 # Release-scope law
 
 For a pinned release, treat the reviewed immutable pin receipt as the sole membership authority: qualification, source preflight, and finalization consume its exact ref, ancestry, ordered SHA digest, PR dispositions, and manifests unchanged. Ordinary `main` or swarm movement never repins or changes membership; repin only after a release-invalidating exact-candidate qualification or source-preflight failure, with an explicit superseding receipt. Do not close, draft, lock, relabel, retarget, or otherwise mutate unrelated PRs to freeze scope; they remain open and may evolve, and post-pin merges do not retarget the release. Close only this selected PR for its own evidence-backed terminal disposition—never close-now/reopen-after-release.
@@ -175,8 +174,9 @@ For a pinned release, treat the reviewed immutable pin receipt as the sole membe
 
 Review and focused checks run in the owning session. Do not start an Actions
 review by publishing, toggling Ready, adding labels or posting a tool mention.
-The retained legacy qualification request is a staged protected-route dependency,
-not routine development feedback; #4838 owns its final queue-only replacement.
+The retained label requests the current H Result; actual G retains full selected
+qualification. It is not routine development feedback; #4838 owns the label
+interface's final queue-only replacement.
 
 The owning session performs directed inline review in its main context through `review-pr`, changing perspective with explicit criteria, targeted checks and counterexamples. Subagents and advisory bot input (for example `ub-review`; see `docs/CI.md`) are optional extra evidence, not mandatory reviewer identities. Preserve actual required reviews and protections and valid historical review; refresh affected or newly requested dimensions only. The accountable root verifies and integrates the result.
 

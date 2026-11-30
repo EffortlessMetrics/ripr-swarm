@@ -1,0 +1,15 @@
+# Registers the call-deletion field read and the removed-line twin limit
+# (#15274 repro 6).
+[[extend]]
+id = "RIPR-SPEC-0228"
+tests = [
+  "crates/ripr/tests/compound_assign_verify_15274.rs::a_pin_that_tells_the_write_from_its_deletion_completes_with_a_stated_limit",
+  "crates/ripr/tests/compound_assign_verify_15274.rs::a_test_that_restates_the_seeded_field_keeps_the_refusal",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0147"
+tests = [
+  "crates/ripr/src/app/check_verification.rs::tests::a_removed_lines_static_unknown_twin_beside_its_exposed_replacement_is_a_limit",
+  "crates/ripr/tests/compound_assign_verify_15274.rs::a_pin_that_tells_the_write_from_its_deletion_completes_with_a_stated_limit",
+]

@@ -503,7 +503,9 @@ fn plan_mcp_target(path: PathBuf, force: bool) -> Result<InitTarget, String> {
     // (a shared or dotfiles-managed config) would be swapped for a plain
     // copy and the real target never updated.
     if std::fs::symlink_metadata(&path)
-        .map_err(|err| format!("cannot inspect {shown}: {err}"))?
+        .map_err(|err| {
+            format!("cannot inspect {shown}: {err}; check permissions on that path, then rerun")
+        })?
         .file_type()
         .is_symlink()
     {
@@ -774,12 +776,13 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
         let check = format!("ripr check{root_flag}");
         let work_tree = output::doctor::work_tree_probe(root);
         let inside_git = matches!(work_tree, Some(output::doctor::WorkTreeProbe::Inside));
-        if plan.iter().any(|target| {
+        let project_mcp_planned = plan.iter().any(|target| {
             target
                 .path
                 .file_name()
                 .is_some_and(|name| name == MCP_CONFIG_FILE_NAME)
-        }) {
+        });
+        if project_mcp_planned {
             println!();
             // Offer the Cursor route only when this run does not already
             // plan `.cursor/mcp.json` (for example `--agents all`).
@@ -800,21 +803,19 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
                 && target.action != InitAction::LeaveUnchanged
         }) {
             println!();
-            let mcp_planned = plan.iter().any(|target| {
-                target
-                    .path
-                    .file_name()
-                    .is_some_and(|name| name == MCP_CONFIG_FILE_NAME)
-                    && target.action != InitAction::LeaveUnchanged
-            });
-            println!(
-                "{}",
-                if mcp_planned {
-                    init_agents::FOLLOW_UP_WITH_MCP
-                } else {
-                    init_agents::FOLLOW_UP
+            println!("Commit the agent instruction file(s) so every session sees them.");
+            if !project_mcp_planned {
+                let claude_mcp = format!("ripr init --mcp{root_flag}");
+                let cursor_mcp = format!("ripr init --agents cursor --mcp{root_flag}");
+                println!(
+                    "MCP is optional. For Claude Code run `{claude_mcp}`; for Cursor run `{cursor_mcp}`. For Codex run `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio`."
+                );
+                for command in [&claude_mcp, &cursor_mcp] {
+                    if let Some(powershell) = output::markdown::powershell_text_variant(command) {
+                        println!("(PowerShell) {powershell}");
+                    }
                 }
-            );
+            }
         }
         if let Some((workflow, ci)) = plan.iter().find_map(|target| {
             [InitCi::Github, InitCi::Gitlab]
@@ -1484,21 +1485,29 @@ mod tests {
     /// each keep init quiet, and a Go-only root keeps its own wording.
     #[test]
     fn unanalyzed_root_warning_names_a_root_with_no_source() -> Result<(), String> {
-        let root = temp_root("no-source")?;
+        // Exercise a root whose rendered path contains a language name.
+        let root = temp_root("Rust-no-source")?;
         std::fs::write(root.join("README.md"), "demo\n")
             .map_err(|err| format!("write README: {err}"))?;
         let warning = unanalyzed_root_warning(&root).unwrap_or_default();
+        let root_prefix = format!(
+            "ripr: warning: the root `{}` ",
+            output::path::human_path(&root)
+        );
+        let message = warning
+            .strip_prefix(&root_prefix)
+            .ok_or_else(|| format!("warning does not name the fixture root: {warning}"))?;
         assert!(
-            warning.contains("has no Cargo.toml and no source file ripr reads yet"),
+            message.contains("has no Cargo.toml and no source file ripr reads yet"),
             "{warning}"
         );
-        assert!(warning.contains("with `--root <dir>`"), "{warning}");
+        assert!(message.contains("with `--root <dir>`"), "{warning}");
         // No pasteable `ripr init --force`: without the selected root it
         // would overwrite the configuration of whatever directory it runs in.
-        assert!(!warning.contains("ripr init --force"), "{warning}");
+        assert!(!message.contains("ripr init --force"), "{warning}");
         // A marker-only root gets its language enabled, so the warning makes
         // no claim about which languages the configuration enables.
-        assert!(!warning.contains("Rust"), "{warning}");
+        assert!(!message.contains("Rust"), "{warning}");
 
         std::fs::write(root.join("main.go"), "package main\n")
             .map_err(|err| format!("write main.go: {err}"))?;

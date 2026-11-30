@@ -67,13 +67,17 @@ first Ready, validate the body offline and fix every line it names:
 
 Publish a coherent candidate as Draft. The review, repair and evidence boundaries
 below apply to candidate preparation. Ordinary development does not request CI.
-The selected, reviewed candidate uses the installed qualification route. Apply
-`merge-ready` to request PR qualification, inspect its results, make the final
+The selected, reviewed candidate requests the installed PR Result with
+`merge-ready`. Read its [proof phase](MERGE_FLOW.md#native-h-admission-and-g-qualification):
+the protected-base native admission generation selects metadata-only H admission;
+older bases and history-sync retain full H qualification. Admission establishes
+eligibility to enqueue. Inspect the current Result and findings, make the final
 integration judgment, then use
 [the native-queue procedure](MERGE_FLOW.md#native-queue-landing-procedure)
-for conditional landing and actual-G qualification. Auxiliary event retirement
-does not replace that producer with cheap H admission. The [staged generation](MERGE_FLOW.md#staged-admission-and-group-qualification)
-retains the explicit label for metadata-only admission after protected installation.
+for full selected actual-G qualification and conditional protected landing. The
+label remains the H request until its replacement is qualified and enforced.
+Auxiliary event retirement does not change this phase contract.
+
 The delivery owner completes this preparation order:
 
 1. Bind the exact candidate head and integration basis. Complete directed
@@ -137,14 +141,15 @@ repair/proof/review wave. Preserve unaffected evidence.
 
 ### Retained label-request reconciliation
 
-These details apply while the installed qualification producer still needs its
+These details apply while the installed H Result producer still needs its
 label request. A selected, reviewed candidate may use that route; it is not
 development feedback and cannot restore a retired auxiliary subscriber. Before a label request,
 read the current head, label and admitted run state, including the run subject:
 
 - Preserve a queued or running current-subject run and its link; reapplying the
   label cancels it. Yield the remote wait.
-- A retained label and conflict notice with no admitted run is not qualification.
+- A retained label and conflict notice with no admitted run do not establish a
+  successful H Result.
   Once the conflict and prerequisites are resolved, remove and re-add the label
   to request the current subject. Confirm admission.
 - A terminal infrastructure failure requires diagnosis and the supported retry
@@ -378,8 +383,11 @@ cargo xtask release-server-manifest --version <version> --repository <owner/repo
 cargo xtask release-upload-assets --version <version>
 cargo xtask release-crates-io-transaction-observe --request <request.json>
 cargo xtask release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
+cargo xtask release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>
+cargo xtask release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> \| --resume-after <published>]
 cargo xtask release-github-transaction-observe --request <request.json>
 cargo xtask release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
+cargo xtask release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> \| --resume-after <uploads>]
 cargo xtask repo-badge-artifacts [--gap-ledger <path>]
 cargo xtask repo-contract-report
 cargo xtask repo-exposure-latency-report

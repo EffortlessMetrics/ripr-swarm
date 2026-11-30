@@ -1433,26 +1433,88 @@ pub(crate) fn declared_crate_root_paths_from_manifest(
 }
 
 fn explicit_crate_root_paths(value: &toml::Value, manifest_dir: &Path) -> BTreeSet<PathBuf> {
-    let mut normalized = BTreeSet::new();
-    for key in ["lib", "bin", "test", "bench", "example"] {
-        let entries = match value.get(key) {
-            // `[lib]` is a single table; the targets are arrays of tables.
-            Some(toml::Value::Array(entries)) => entries.iter().collect::<Vec<_>>(),
-            Some(table @ toml::Value::Table(_)) => vec![table],
-            _ => continue,
-        };
-        for entry in entries {
-            let Some(path) = entry.get("path").and_then(|path| path.as_str()) else {
-                continue;
+    explicit_crate_root_spellings(value)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(|path| normalize(&manifest_dir.join(path)))
+        .collect()
+}
+
+fn explicit_crate_root_spellings(value: &toml::Value) -> impl Iterator<Item = &str> {
+    ["lib", "bin", "test", "bench", "example"]
+        .into_iter()
+        .flat_map(|key| {
+            let entries: &[toml::Value] = match value.get(key) {
+                Some(toml::Value::Array(entries)) => entries,
+                Some(table @ toml::Value::Table(_)) => std::slice::from_ref(table),
+                _ => &[],
             };
-            let path = path.trim();
-            if path.is_empty() {
-                continue;
-            }
-            normalized.insert(normalize(&manifest_dir.join(path)));
-        }
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("path")?.as_str())
+        })
+}
+
+/// Match Cargo's native path spelling against files actually read. Display
+/// normalization can conflate distinct filenames on a case-sensitive host.
+pub(in crate::analysis) fn manifest_targets_scanned(
+    text: &str,
+    dir: &Path,
+    scanned: &BTreeSet<PathBuf>,
+) -> Option<bool> {
+    let value = toml::from_str::<toml::Value>(text).ok()?;
+    let build = value
+        .get("package")
+        .or_else(|| value.get("project"))
+        .and_then(|package| package.get("build"))
+        .and_then(toml::Value::as_str);
+    let covered = explicit_crate_root_spellings(&value)
+        .chain(build)
+        .all(|path| scanned.contains(&dir.join(path)));
+    Some(covered)
+}
+
+/// Workspace-relative crate roots that the owning packages' manifests name
+/// with `path = ...` (`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`,
+/// `[[example]]`) for the packages that own `files` (#10298). Macro
+/// visibility reads them as crate roots beside the layout roots. An
+/// unreadable or malformed manifest names none, which leaves such a file
+/// with no confirmed crate.
+pub(crate) fn declared_crate_roots_for_files<'a, I>(
+    workspace_root: &Path,
+    files: I,
+) -> BTreeSet<PathBuf>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    // The owner depends only on the file's directory (both lookups start
+    // at its parent), so each directory is walked once, not each file.
+    let mut owners: BTreeMap<PathBuf, Option<PathBuf>> = BTreeMap::new();
+    for file in files {
+        let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        owners.entry(directory).or_insert_with(|| {
+            // A layout guess without a manifest (`engine/src/` with no
+            // `engine/Cargo.toml`) names no targets; the manifest that
+            // does is the nearest one above.
+            let anchored = workspace_root.join(file);
+            owning_package_dir(workspace_root, &anchored)
+                .filter(|dir| dir.join("Cargo.toml").is_file())
+                .or_else(|| nearest_manifest_dir(workspace_root, &anchored))
+        });
     }
-    normalized
+    let packages: BTreeSet<PathBuf> = owners.into_values().flatten().collect();
+    let mut roots = BTreeSet::new();
+    for package in packages {
+        let Ok(text) = crate::bounded_input::read_metadata_toml(package.join("Cargo.toml")) else {
+            continue;
+        };
+        let anchored = declared_crate_root_paths_from_manifest(&text, &package)
+            .into_iter()
+            .map(|relative| package.join(relative))
+            .collect::<BTreeSet<_>>();
+        roots.extend(strip_root(workspace_root, &anchored));
+    }
+    roots
 }
 
 /// Check named target roots even where source discovery skips their directory.

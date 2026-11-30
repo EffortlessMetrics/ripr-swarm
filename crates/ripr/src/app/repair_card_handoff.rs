@@ -447,7 +447,10 @@ pub(crate) fn evidence_probe_paths(entry: &ClassifiedSeam) -> Vec<std::path::Pat
     if task_for(entry) == TASK_WRITE_TARGETED_TEST {
         let recommended = recommended_test_for(entry);
         if recommended.file != "not_applicable" {
-            let recommended_path = std::path::PathBuf::from(&recommended.file);
+            // The recommendation carries rendered path text (`display_path`);
+            // the probe compares native spellings, so undo the stable-path
+            // encoding instead of probing a `%25` spelling (#15240).
+            let recommended_path = crate::analysis::decode_stable_path_text(&recommended.file);
             if !paths.contains(&recommended_path) {
                 paths.push(recommended_path);
             }
@@ -1511,6 +1514,7 @@ pub(crate) mod tests {
                 seam_id,
                 related_tests: Vec::new(),
                 reach: stage(StageState::Yes),
+                unresolved_reach_limit: None,
                 activate: stage(StageState::Yes),
                 propagate: stage(StageState::Yes),
                 observe: stage(StageState::Yes),
@@ -2260,6 +2264,7 @@ pub(crate) mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         };
         if witness_from_findings(
             std::slice::from_ref(&finding),
@@ -2357,6 +2362,7 @@ pub(crate) mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -2959,6 +2965,7 @@ pub(crate) mod tests {
                 seam_id,
                 related_tests: Vec::new(),
                 reach: stage(StageState::Yes),
+                unresolved_reach_limit: None,
                 activate: stage(StageState::Yes),
                 propagate: stage(StageState::Yes),
                 observe: stage(StageState::Yes),

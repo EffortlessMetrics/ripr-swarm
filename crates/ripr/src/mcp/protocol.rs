@@ -27,8 +27,10 @@ pub(super) const GET_REPAIR_ATTEMPT_TOOL_NAME: &str = "ripr_get_repair_attempt";
 pub(super) const GET_RECEIPT_STATUS_TOOL_NAME: &str = "ripr_get_receipt_status";
 /// One short line per argument the tools share. An argument with no
 /// description leaves the agent to guess: `snapshot_id` is best omitted (each
-/// tool description already names `stale_snapshot`), and a `canonical_id`
-/// only ever comes from the listing.
+/// tool description already names `stale_snapshot`), and when sent it has the
+/// one form the server issues (any other form is `invalid_argument`); a
+/// `canonical_id` only ever comes from the listing. The `invalid_argument`
+/// refusal names that form, so the budgeted description does not repeat it.
 const SNAPSHOT_ID_ARGUMENT: &str = "Omit for the current snapshot.";
 const CANONICAL_ID_ARGUMENT: &str = "From ripr_list_gaps.";
 pub(super) const STATUS_RESOURCE_URI: &str = "ripr://workspace/status";
@@ -766,8 +768,15 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         None => "?".to_string(),
     };
     let static_limitation = nullable(item.get("static_limitation"));
+    // #15335: a finding on removed code names its old-file line here too;
+    // the location line above is a current-file position.
+    let old_line = item
+        .get("base_line")
+        .and_then(Value::as_u64)
+        .map(|line| format!(" (old line {line})"))
+        .unwrap_or_default();
     lines.push(format!(
-        "readiness: repair_ready={ready} ({}); static_limitation: {static_limitation}; source: {}",
+        "readiness: repair_ready={ready} ({}); static_limitation: {static_limitation}; source: {}{old_line}",
         text(readiness.and_then(|readiness| readiness.get("reason"))),
         text(item.get("source_currentness")),
     ));
@@ -1232,6 +1241,7 @@ fn get_top_limitation_tool_descriptor() -> Value {
 
 fn limitation_output_schema() -> Value {
     json!({
+        "type": "object",
         "oneOf": [
             {
                 "type": "object",
@@ -1376,6 +1386,7 @@ fn get_repair_card_tool_descriptor() -> Value {
 
 fn repair_card_output_schema() -> Value {
     json!({
+        "type": "object",
         "oneOf": [
             {
                 "type": "object",
@@ -1474,6 +1485,7 @@ fn status_output_schema() -> Value {
     // Like every other tool schema: the success document, or the typed
     // failure the bound path returns for an oversized status (#6291).
     json!({
+        "type": "object",
         "oneOf": [
             status_success_schema(),
             typed_failure_document_schema(SESSION_SCHEMA_VERSION)
@@ -1844,6 +1856,7 @@ pub(super) fn status_success_schema() -> Value {
 
 fn refresh_output_schema() -> Value {
     json!({
+        "type": "object",
         "oneOf": [
             {
                 "type": "object",
@@ -1908,6 +1921,7 @@ fn refresh_output_schema() -> Value {
 
 fn gap_list_output_schema() -> Value {
     json!({
+        "type": "object",
         "oneOf": [
             {
                 "type": "object",
@@ -2079,6 +2093,7 @@ fn gap_list_output_schema() -> Value {
 
 fn gap_output_schema() -> Value {
     json!({
+        "type": "object",
         "oneOf": [
             {
                 "type": "object",
@@ -2108,6 +2123,7 @@ fn gap_output_schema() -> Value {
 
 fn repair_packet_output_schema() -> Value {
     json!({
+        "type": "object",
         "oneOf": [
             {
                 "type": "object",
@@ -2122,6 +2138,7 @@ fn repair_packet_output_schema() -> Value {
                     "recovery": { "type": "string" },
                     "item": { "type": "object" },
                     "attempt": { "type": ["object", "null"] },
+                    "existing_attempt": { "type": "object" },
                     "changed_behavior": { "type": ["object", "null"] },
                     "discriminator": { "type": ["string", "null"] },
                     "fix_site": { "type": ["object", "null"] },
@@ -2163,6 +2180,7 @@ fn repair_packet_output_schema() -> Value {
 
 fn repair_attempt_output_schema() -> Value {
     json!({
+        "type": "object",
         "oneOf": [
             {
                 "type": "object",
@@ -2207,6 +2225,7 @@ fn repair_attempt_output_schema() -> Value {
 
 fn receipt_status_output_schema() -> Value {
     json!({
+        "type": "object",
         "oneOf": [
             {
                 "type": "object",
@@ -2821,6 +2840,25 @@ mod tests {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| "brief omitted text".to_string())
+    }
+
+    /// #15335: the brief names the old-file line of a finding on removed
+    /// code, read from `structuredContent`, and prints nothing for a gap
+    /// that has none.
+    #[test]
+    fn brief_gap_text_names_the_old_line_of_removed_code() -> Result<(), String> {
+        let mut document = brief_gap_document();
+        let plain = brief_text_of(document.clone())?;
+        if plain.contains("old line") {
+            return Err(format!("old line invented:\n{plain}"));
+        }
+        document["item"]["source_currentness"] = json!("base_deleted");
+        document["item"]["base_line"] = json!(15);
+        let text = brief_text_of(document)?;
+        if !text.contains("static_limitation: none; source: base_deleted (old line 15)\n") {
+            return Err(format!("old line missing:\n{text}"));
+        }
+        Ok(())
     }
 
     /// #14327: a `brief` gap is the agent-row facts (owner, location,
@@ -3991,7 +4029,13 @@ mod tests {
         // CLI reading emits, so a validating host can type the counts.
         // Measured full 43,051 (slim 12,140, unchanged by this change), so
         // only the opt-in full budget moves, from 42,600 to 43,200.
-        for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 43_200)] {
+        // #11475 budget decision: rmcp 3.12.0 (upstream #1340) strips tool
+        // `outputSchema` for legacy peers unless the root schema explicitly
+        // carries `"type": "object"`. Declaring `"type": "object"` alongside
+        // `"oneOf"` on all ten object-valued tool schemas adds 160 bytes to
+        // the opt-in full listing (measured 43,211; slim 12,140 unchanged),
+        // so only the opt-in full budget moves, from 43,200 to 43,400.
+        for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 43_400)] {
             let payload = tools_list_result_for(mode);
             let bytes = serde_json::to_vec(&payload)
                 .map_err(|error| format!("measure tools/list payload: {error}"))?
