@@ -3755,6 +3755,14 @@ fn analyze_related_assertions(
                 // currentness after shadowing. Bound-result identity belongs
                 // to the indexed producer pin below. Only a direct owner call
                 // in the oracle operands can use this lexical path.
+                // An impl method is the only owner a test can call through a
+                // type path, so the qualifier of a qualified oracle call
+                // names the owner the same way the relation does.
+                let owner_impl_type: Option<String> = probe
+                    .owner
+                    .as_ref()
+                    .and_then(|symbol| OwnerCall::from_symbol(&symbol.0))
+                    .and_then(|owner| owner.impl_type().map(|ty| ty.to_string()));
                 let direct_owner_oracle = !import_defeats_owner
                     && !cross_package_defeats_owner
                     && !match_context.owner_shadowed
@@ -3762,6 +3770,9 @@ fn analyze_related_assertions(
                         assertion_comparison_operands(&assertion.text).is_some_and(|operands| {
                             operands.iter().any(|operand| {
                                 operand_reads_owner_call(operand, owner)
+                                    || owner_impl_type.as_deref().is_some_and(|impl_type| {
+                                        operand_reads_impl_owner_call(operand, owner, impl_type)
+                                    })
                                     || (matches!(probe.family, ProbeFamily::ErrorPath)
                                         && operand
                                             .trim()
@@ -3870,12 +3881,19 @@ fn analyze_related_assertions(
                         && !import_defeats_owner
                         && !cross_package_defeats_owner
                         && (return_admission.reached_tail_pin)(test, assertion))
-                    // RIPR-SPEC-0094 (#6297, #7063): a test related only by
-                    // file or module proximity that calls something the index
-                    // shows may run the owner keeps the sink identity its
-                    // confirmation already relies on. Proximity with no reach
-                    // evidence stays unresolved.
+                    // RIPR-SPEC-0094 (#6297, #7063) is a confirmation rule: a
+                    // test related only by file or module proximity cannot
+                    // confirm while another related test reaches the owner.
+                    // The #12010 identity gate must not resurrect that
+                    // withheld oracle, so the proximity route carries its own
+                    // binding: the oracle must call the owner result itself,
+                    // exactly as a direct or helper relation requires.
                     || (is_proximity_only(*reason)
+                        && oracle_binds_sink_identity(
+                            &assertion.text,
+                            &test.body,
+                            match_context.owner_callee,
+                        )
                         && (return_admission.proximity_may_reach_owner)(test));
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
@@ -4286,6 +4304,26 @@ fn operand_reads_owner_result_method(operand: &str, owner: &str) -> bool {
     let base = operand[..dot].trim();
     let rest = operand[dot..].trim_start();
     rest.starts_with('.') && super::owner_pin::is_whole_free_owner_call(base, owner)
+}
+
+/// Whether the operand reads the result of a qualified call of an impl-method
+/// owner: `Type::owner(..)` or `Type::owner(..).method(..)`.
+///
+/// A trait impl method is the only owner a test can call through a type path,
+/// so the qualifier names the owner and the value read through the call (or
+/// through a method on its result) is the owner's own.
+fn operand_reads_impl_owner_call(operand: &str, owner: &str, impl_type: &str) -> bool {
+    let operand = operand.trim();
+    if super::owner_pin::is_whole_impl_owner_call(operand, owner, impl_type) {
+        return true;
+    }
+    // #14206: a method on the owner's result carries the owner's value.
+    let Some(dot) = first_top_level_dot(operand) else {
+        return false;
+    };
+    let base = operand[..dot].trim();
+    let rest = operand[dot..].trim_start();
+    rest.starts_with('.') && super::owner_pin::is_whole_impl_owner_call(base, owner, impl_type)
 }
 
 /// The offset of the first `.` that separates a receiver from a method call.

@@ -10257,6 +10257,29 @@ pub(super) fn is_whole_free_owner_call(operand: &str, name: &str) -> bool {
     )
 }
 
+/// A whole associated call of an impl-method owner: `Type::owner(..)`.
+///
+/// A free function's name can never be called through a type path (#7006), so
+/// this shape carries the owner only for an impl method, and only when the
+/// qualifier names that impl's type. A same-named method of another type
+/// stays out.
+pub(super) fn is_whole_impl_owner_call(operand: &str, name: &str, impl_type: &str) -> bool {
+    let operand = operand.trim();
+    let Some(type_name) = associated_call_type(operand, name) else {
+        return false;
+    };
+    let opening = type_name.len() + "::".len() + name.len();
+    let masked = mask_comments_and_strings(operand);
+    let Some(closing) = matching_close(&masked, opening, b'(', b')') else {
+        return false;
+    };
+    if !operand[closing + 1..].trim().is_empty() {
+        return false;
+    }
+    let impl_head = impl_type.split('<').next().unwrap_or(impl_type).trim();
+    type_name == impl_head
+}
+
 fn tuple_tail(source: &str) -> Option<ast::TupleExpr> {
     let parsed = parse_clean_source_file(source)?;
     let function = parsed

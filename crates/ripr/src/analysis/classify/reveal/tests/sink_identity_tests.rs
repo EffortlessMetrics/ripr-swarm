@@ -261,7 +261,9 @@ fn sink_identity_proximity_with_reach_evidence_keeps_its_identity() {
         "current.status == recorded.status",
         "decision",
     );
-    let exact = test_with_assertions(
+    // The oracle reads a record field; it does not call the owner, so reach
+    // evidence alone is not a binding and the identity stays unresolved.
+    let unbound = test_with_assertions(
         "status_observation",
         vec![oracle(
             "assert_eq!(record.status, \"terminal\");",
@@ -269,9 +271,18 @@ fn sink_identity_proximity_with_reach_evidence_keeps_its_identity() {
             OracleStrength::Strong,
         )],
     );
+    // The oracle calls the owner, so it binds the owner result itself.
+    let bound = test_with_assertions(
+        "owner_result",
+        vec![oracle(
+            "assert!(decision());",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )],
+    );
     for reason in [RelationReason::SameTestFile, RelationReason::SameModule] {
         let (_, unresolved, _) =
-            reveal_evidence_proximity_reach(&probe, &[(&exact, reason)], &|_| false);
+            reveal_evidence_proximity_reach(&probe, &[(&unbound, reason)], &|_| false);
         assert_eq!(
             unresolved.state,
             StageState::Weak,
@@ -282,8 +293,20 @@ fn sink_identity_proximity_with_reach_evidence_keeps_its_identity() {
             "{reason:?} without reach evidence: {unresolved:?}"
         );
 
+        let (_, still_unresolved, _) =
+            reveal_evidence_proximity_reach(&probe, &[(&unbound, reason)], &|_| true);
+        assert_eq!(
+            still_unresolved.state,
+            StageState::Weak,
+            "{reason:?} with reach evidence: {still_unresolved:?}"
+        );
+        assert!(
+            still_unresolved.summary.contains("identity_unresolved"),
+            "{reason:?} with reach evidence: {still_unresolved:?}"
+        );
+
         let (_, resolved, _) =
-            reveal_evidence_proximity_reach(&probe, &[(&exact, reason)], &|_| true);
+            reveal_evidence_proximity_reach(&probe, &[(&bound, reason)], &|_| true);
         assert_eq!(
             resolved.state,
             StageState::Yes,
