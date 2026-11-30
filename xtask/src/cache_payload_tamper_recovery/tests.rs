@@ -121,6 +121,11 @@ fn owner_anchor_resolves_out_of_line_tests_module() -> Result<(), String> {
     if !error.contains("must name a test function declared in") {
         return Err(format!("unexpected error: {error}"));
     }
+    // A stale name that is a prefix of a real test is not that test.
+    let prefix = validate_test_anchor(&format!("{owner}::tests::missing_family_is_"));
+    if prefix.is_ok() {
+        return Err("a prefix of a test name must not resolve".to_string());
+    }
     Ok(())
 }
 

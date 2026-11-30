@@ -318,18 +318,29 @@ fn validate_test_anchor(anchor: &str) -> Result<(), String> {
     }
     let source = std::fs::read_to_string(&source_path)
         .map_err(|error| format!("test anchor `{anchor}` source read failed: {error}"))?;
-    let fn_needle = format!("fn {test_name}");
     let declared_in_owner_test_file = || {
         owner_test_file(path, symbol_path)
             .and_then(|test_path| std::fs::read_to_string(workspace_root().join(test_path)).ok())
-            .is_some_and(|tests| tests.contains(&fn_needle))
+            .is_some_and(|tests| declares_fn(&tests, test_name))
     };
-    if !source.contains(&fn_needle) && !declared_in_owner_test_file() {
+    if !declares_fn(&source, test_name) && !declared_in_owner_test_file() {
         return Err(format!(
             "test anchor `{anchor}` must name a test function declared in `{path}`"
         ));
     }
     Ok(())
+}
+
+/// Whether `source` has `fn <name>` with `name` as the whole identifier, so a
+/// stale anchor that is a prefix of another function's name does not match.
+fn declares_fn(source: &str, name: &str) -> bool {
+    let needle = format!("fn {name}");
+    source.match_indices(&needle).any(|(start, _)| {
+        !source[start + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+    })
 }
 
 /// The owner-local file that holds an owner's out-of-line `mod tests;` body
