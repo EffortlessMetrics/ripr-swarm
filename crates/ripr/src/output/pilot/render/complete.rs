@@ -1743,7 +1743,8 @@ fn render_pilot_terminal_unescaped(
         out.push('\n');
         return out;
     }
-    if can_follow_language_routes(context, top.is_empty(), withheld) && !unranked_languages.is_empty()
+    if can_follow_language_routes(context, top.is_empty(), withheld)
+        && !unranked_languages.is_empty()
     {
         out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
         out.push('\n');

@@ -21224,7 +21224,10 @@ fn pilot_excludes_rust_when_disabled_in_language_config() -> Result<(), String> 
         "disabled Rust must not become a measured zero: {md}"
     );
     assert!(!md.contains("Actionable seams: 0 total"), "{md}");
-    assert!(!md.contains("Actionable seams in the Rust files: 0"), "{md}");
+    assert!(
+        !md.contains("Actionable seams in the Rust files: 0"),
+        "{md}"
+    );
     assert!(md.contains("no repository-wide ranking"), "{md}");
     // Packet: empty ranking, exclusion object, nulled follow-up commands.
     let summary: serde_json::Value = serde_json::from_str(
@@ -22521,14 +22524,18 @@ fn pilot_projects_python_repair_card_for_git_diff() -> Result<(), String> {
         summary_md.contains("Rust scan: not run (no Rust code found)"),
         "Python-only input must not invent a measured Rust zero: {summary_md}"
     );
-    assert!(!summary_md.contains("Actionable seams: 0 total"), "{summary_md}");
+    assert!(
+        !summary_md.contains("Actionable seams: 0 total"),
+        "{summary_md}"
+    );
     assert!(
         !summary_md.contains("Actionable seams in the Rust files: 0"),
         "{summary_md}"
     );
     assert!(summary_md.contains("calculate_discount"), "{summary_md}");
     assert!(
-        summary_md.contains("python -m pytest tests/test_pricing.py::test_calculate_discount_smoke"),
+        summary_md
+            .contains("python -m pytest tests/test_pricing.py::test_calculate_discount_smoke"),
         "the real Python repair route must still lead: {summary_md}"
     );
 

@@ -3547,7 +3547,10 @@ fn pilot_rust_exclusion_of_an_unreadable_only_tree_has_no_invented_count() {
     };
     let terminal = render_pilot_terminal(&[], context);
     let md = render_pilot_summary_md(&[], context);
-    assert!(md.contains("Rust scan: not run (Rust is not enabled)"), "{md}");
+    assert!(
+        md.contains("Rust scan: not run (Rust is not enabled)"),
+        "{md}"
+    );
     assert!(!md.contains("no Rust code found"), "{md}");
     for (name, text) in [("terminal", &terminal), ("markdown", &md)] {
         assert!(
@@ -3598,7 +3601,10 @@ fn pilot_names_rust_exclusion_instead_of_silently_ranking_nothing() -> Result<()
     assert!(md.contains("To rank Rust seams:"), "{md}");
     assert!(md.contains("Rust scan: not run"), "{md}");
     assert!(!md.contains("Actionable seams: 0 total"), "{md}");
-    assert!(!md.contains("Actionable seams in the Rust files: 0"), "{md}");
+    assert!(
+        !md.contains("Actionable seams in the Rust files: 0"),
+        "{md}"
+    );
     let json = render_pilot_summary_json(&[], context);
     let parsed: serde_json::Value = serde_json::from_str(&json)
         .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
@@ -3900,8 +3906,14 @@ fn pilot_strongly_gripped_rust_keeps_supplementary_language_follow_up() -> Resul
         render_pilot_terminal(&withheld, context),
         render_pilot_summary_md(&withheld, context),
     ] {
-        assert!(text.contains("which step ripr could not work out"), "{text}");
-        assert!(!text.contains("Analyze the changed code in the languages"), "{text}");
+        assert!(
+            text.contains("which step ripr could not work out"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Analyze the changed code in the languages"),
+            "{text}"
+        );
         assert!(!text.contains("Next, analyze the changed code"), "{text}");
     }
     Ok(())
@@ -3948,7 +3960,10 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
             .map(|class| classified_in_owner(class, "src/pricing.rs", "pricing::discount", 12))
             .collect();
         assert_eq!(entries.is_empty(), class.is_none());
-        assert_eq!(top_actionable_seams(&entries, 5, None).len(), expected_total);
+        assert_eq!(
+            top_actionable_seams(&entries, 5, None).len(),
+            expected_total
+        );
         assert_eq!(withheld_static_limitations(&entries), 0);
         assert!(entries.iter().all(|entry| !has_repair_route(entry)));
         let routes = PilotLanguageRoutes::from_discovered(
@@ -3993,7 +4008,10 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
         }
         for text in [&terminal, &md] {
             assert!(text.contains("TypeScript"), "{text}");
-            assert!(text.contains("no snapshot comparison applies yet"), "{text}");
+            assert!(
+                text.contains("no snapshot comparison applies yet"),
+                "{text}"
+            );
             assert!(!text.contains("in the whole repo"), "{text}");
             assert!(!text.contains("so there is no test to add"), "{text}");
             assert!(!text.contains("Next, analyze the changed code"), "{text}");
@@ -4040,8 +4058,14 @@ fn pilot_supplementary_routes_preserve_rust_and_python_repair_priority() -> Resu
         rust[0].seam.id().as_str()
     );
     let terminal = render_pilot_terminal(&rust, context);
-    assert!(terminal.contains(&format!("  1. {rust_command}\n")), "{terminal}");
-    assert!(!terminal.contains("Next, analyze the changed code"), "{terminal}");
+    assert!(
+        terminal.contains(&format!("  1. {rust_command}\n")),
+        "{terminal}"
+    );
+    assert!(
+        !terminal.contains("Next, analyze the changed code"),
+        "{terminal}"
+    );
     let md = render_pilot_summary_md(&rust, context);
     let next = md
         .split("## Next Commands")
@@ -4059,8 +4083,14 @@ fn pilot_supplementary_routes_preserve_rust_and_python_repair_priority() -> Resu
     )];
     assert!(top_actionable_seams(&gripped, 5, None).is_empty());
     let terminal = render_pilot_terminal(&gripped, context);
-    assert!(terminal.contains("Next, in order:\n  1. ripr first-pr"), "{terminal}");
-    assert!(!terminal.contains("Next, analyze the changed code"), "{terminal}");
+    assert!(
+        terminal.contains("Next, in order:\n  1. ripr first-pr"),
+        "{terminal}"
+    );
+    assert!(
+        !terminal.contains("Next, analyze the changed code"),
+        "{terminal}"
+    );
     assert!(terminal.contains("  typescript:"), "{terminal}");
     assert!(!terminal.contains("  python:"), "{terminal}");
     let md = render_pilot_summary_md(&gripped, context);
