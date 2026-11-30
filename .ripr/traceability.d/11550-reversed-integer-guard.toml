@@ -1,4 +1,4 @@
-# A proven reversal leaves no changed guard to expose.
+# Reversing a built-in integer comparison leaves the selected arm unchanged.
 [[extend]]
 id = "RIPR-SPEC-0348"
 tests = [

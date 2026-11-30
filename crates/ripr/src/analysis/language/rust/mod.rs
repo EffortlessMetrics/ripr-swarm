@@ -2785,7 +2785,10 @@ impl RustAdapter {
     /// `language_config` carries the preview adapters' generated-name and
     /// excluded-directory authorities, so the partition never budgets, selects
     /// or names over-limit a preview file no adapter would count (#13641).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "policy:11550: the complete patch is known before language filtering"
+    )]
     pub(crate) fn analyze_diff_for_languages_with_rust_config(
         &self,
         options: &AnalysisOptions,
