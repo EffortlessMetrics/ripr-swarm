@@ -93,3 +93,30 @@ fn register_bolero_tests_retains_receipt_for_audited_property() -> Result<(), St
     assert_eq!(receipt.test.name, "increment_matches_model");
     Ok(())
 }
+
+#[test]
+fn same_named_tests_on_one_line_cannot_share_a_bolero_receipt() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    fixture.write(
+        "tests/property.rs",
+        concat!(
+            "#[test]\n",
+            "fn same() { bolero::check!().with_type::<u8>().for_each(|_| {}); } ",
+            "mod other { #[test] fn same() { bolero::check!(); } }",
+        ),
+    )?;
+    if !bolero_identity_available(&fixture.0) {
+        return Ok(());
+    }
+    let index = build_index(&fixture.0, &[PathBuf::from("tests/property.rs")])?;
+    assert_eq!(
+        index
+            .tests()
+            .iter()
+            .filter(|test| test.name == "same")
+            .count(),
+        2
+    );
+    assert!(index.bolero_receipts.is_empty());
+    Ok(())
+}

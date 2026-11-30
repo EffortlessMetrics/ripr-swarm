@@ -6,13 +6,14 @@
 
 use super::parse_clean_source_file;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericArgs, HasName};
-use ra_ap_syntax::{AstNode, SyntaxNode};
+use ra_ap_syntax::{AstNode, SyntaxNode, TextSize};
 
 const MAX_CHAIN_BYTES: usize = 8 * 1024;
 
 /// One `check!().with_type::<T>().for_each(..)` candidate in a test body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoleroProfile {
+    function_offset: TextSize,
     pub(crate) function_line: usize,
     pub(crate) function_name: String,
     pub(crate) for_each_line: usize,
@@ -72,7 +73,8 @@ pub(crate) fn bolero_profiles(source: &str) -> Vec<BoleroProfile> {
         let name = name.text().to_string();
         // TestFact identifies the declaration by its fn token. The syntax node
         // starts at the test attribute, which can be on an earlier line.
-        let function_line = lines.line(token.text_range().start());
+        let function_offset = token.text_range().start();
+        let function_line = lines.line(function_offset);
         let Some(body) = function.body() else {
             continue;
         };
@@ -90,7 +92,17 @@ pub(crate) fn bolero_profiles(source: &str) -> Vec<BoleroProfile> {
             else {
                 continue;
             };
+            if for_each
+                .syntax()
+                .ancestors()
+                .find_map(ast::Fn::cast)
+                .as_ref()
+                != Some(&function)
+            {
+                continue;
+            }
             profiles.push(BoleroProfile {
+                function_offset,
                 function_line,
                 function_name: name.clone(),
                 for_each_line: lines.line(for_each.syntax().text_range().start()),
@@ -281,17 +293,13 @@ pub(crate) fn bolero_macro_escape_allowed(
     if !qualified_path {
         return false;
     }
-    let Some(name) = function.name().map(|name| name.text().to_string()) else {
-        return false;
-    };
-    let lines = super::ra::LineIndex::new(module_source);
     let Some(token) = function.fn_token() else {
         return false;
     };
-    let function_line = lines.line(token.text_range().start());
-    bolero_profiles(module_source).into_iter().any(|profile| {
-        profile.complete && profile.function_name == name && profile.function_line == function_line
-    })
+    let function_offset = token.text_range().start();
+    bolero_profiles(module_source)
+        .into_iter()
+        .any(|profile| profile.complete && profile.function_offset == function_offset)
 }
 
 fn compact(text: &str) -> String {
@@ -391,6 +399,50 @@ fn fake() {
             .filter_map(ast::Fn::cast)
             .find(|function| function.name().is_some_and(|found| found.text() == name))
             .ok_or("test function")
+    }
+
+    #[test]
+    fn escape_requires_the_complete_chain_in_its_own_function() -> Result<(), &'static str> {
+        let source = concat!(
+            "#[test]\n",
+            "fn same() { bolero::check!().with_type::<u8>().for_each(|_| {}); } ",
+            "mod other { #[test] fn same() { bolero::check!(); assert!(true); } }",
+        );
+        let parsed = parse_clean_source_file(source).ok_or("parse")?;
+        let functions: Vec<_> = parsed
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .collect();
+        let [complete, incomplete] = functions.as_slice() else {
+            return Err("expected two same-line declarations");
+        };
+        assert!(bolero_macro_escape_allowed(
+            complete,
+            source,
+            "bolero::check"
+        ));
+        assert!(!bolero_macro_escape_allowed(
+            incomplete,
+            source,
+            "bolero::check"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn nested_function_chain_does_not_authorize_its_enclosing_test() -> Result<(), &'static str> {
+        let source = "#[test] fn outer() { #[test] fn inner() { bolero::check!().with_type::<u8>().for_each(|_| {}); } bolero::check!(); }";
+        let outer = named_test_function(source, "outer")?;
+        let inner = named_test_function(source, "inner")?;
+        assert!(!bolero_macro_escape_allowed(
+            &outer,
+            source,
+            "bolero::check"
+        ));
+        assert!(bolero_macro_escape_allowed(&inner, source, "bolero::check"));
+        Ok(())
     }
 
     fn binding_scans() -> usize {

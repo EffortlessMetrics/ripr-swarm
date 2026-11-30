@@ -35,11 +35,12 @@ pub(super) fn register_bolero_tests(
             if !profile.complete {
                 continue;
             }
-            let Some(test) = index.tests().iter().find(|test| {
+            let mut matches = index.tests().iter().filter(|test| {
                 test.file == path
                     && test.start_line == profile.function_line
                     && test.name == profile.function_name
-            }) else {
+            });
+            let (Some(test), None) = (matches.next(), matches.next()) else {
                 continue;
             };
             index.bolero_receipts.insert(
