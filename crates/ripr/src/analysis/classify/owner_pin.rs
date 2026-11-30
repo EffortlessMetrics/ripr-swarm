@@ -9981,12 +9981,8 @@ fn closed_guard_return(
     // The owner slice begins at `fn` and ends at its closing brace. The
     // sole-change witness compares the complete removed physical line.
     let old_line = if owner.start_line == owner.end_line {
-        let full_line = index
-            .files()
-            .get(&owner.file)?
-            .source
-            .lines()
-            .nth(owner.start_line.checked_sub(1)?)?;
+        let file = index.files().get(&owner.file)?;
+        let full_line = file.source.lines().nth(owner.start_line.checked_sub(1)?)?;
         let (prefix, suffix) = full_line.split_once(after)?;
         format!("{prefix}{old_line}{suffix}")
     } else {
