@@ -116,12 +116,23 @@ unit's legacy `output` or current `run/stdout` location. Missing, ambiguous or
 unreadable receipts fail before the original watch and identity checks can
 claim success.
 
-The native fixture-cache contention controls select the artifact-lock name
-from the Cargo version actually invoked by the child. Cargo 1.100's legacy
-`.cargo-lock` is a shared compatibility lock; `.cargo-artifact-lock` supplies
-the exclusive artifact-directory wait. Older Cargo keeps its legacy exclusive
-lock. The WRITE-mode, device/inode, exact argv and process-group ownership
-checks remain unchanged, including wrong-owner, abort/reap and recovery cases.
+The native fixture-cache contention controls select Cargo's first exclusive
+directory lock and its matching wait diagnostic. Rust 1.100.0's exact
+[Cargo source](https://github.com/rust-lang/cargo/blob/3acc79c0c841844675bc53a605922dbfc441e750/src/compiler/layout.rs)
+acquires `.cargo-build-lock` before the shared compatibility `.cargo-lock`
+and exclusive `.cargo-artifact-lock`. Holding only the later artifact lock
+lets an unrelated Cargo own the build lock and prevent the observed child
+from reaching the artifact wait. The controls therefore hold the build lock
+on Cargo 1.96+; the source floor's Cargo 1.95 retains its legacy exclusive
+`.cargo-lock` and artifact-directory diagnostic.
+
+The WRITE-mode, device/inode, exact argv and process-group ownership checks
+remain unchanged, including wrong-owner, abort/reap and recovery cases. The
+contention positive requires two distinct owned Cargo waiters on the held
+inode at the same time, then successful completion and preserved warm facts.
+This discriminates the later-lock stimulus instead of letting one fortunate
+waiter hide interference. Native execution under the current compiler remains
+required; the source-derived lock ordering is not itself a Cargo test pass.
 
 The coverage-failure observer does not own or capture the coverage command's
 streams. It retains a bounded, no-follow filesystem adapter for known layouts.
