@@ -105,5 +105,26 @@ pub(super) fn for_packet(packet: &Packet) -> Result<PublicationRoute, String> {
     Ok(route)
 }
 
+/// Scheduling data for one release identity, independent of a workflow run
+/// or a particular grant. Only the live verifier emits this after admission;
+/// the key itself cannot construct authority or prove scheduler exclusion.
+pub(super) fn concurrency_key(packet: &Packet) -> Result<String, String> {
+    for_packet(packet)?;
+    let identity = json!({
+        "domain": "ripr.release.publication_concurrency.v1",
+        "repository_id": packet.repository_id,
+        "repository_name": packet.repository_name,
+        "version": packet.version,
+        "event_ref": packet.event_ref,
+        "candidate_commit": packet.source_commit,
+        "candidate_tree": packet.source_tree,
+        "profile": packet.profile.as_str(),
+        "transaction_kind": packet.transaction_kind.as_str(),
+    });
+    Ok(crate::release_authority::sha256_hex(
+        identity.to_string().as_bytes(),
+    ))
+}
+
 #[cfg(test)]
 mod tests;

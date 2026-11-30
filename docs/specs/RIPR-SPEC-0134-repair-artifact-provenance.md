@@ -625,6 +625,12 @@ to the authenticated request and the already captured bytes. Retained controls
 cannot become uploads. The [payload-custody contract](../reference/release-github-payload.md)
 retains exact names, sizes, digests, resource bounds and request identity.
 
+The authenticated route receipt also emits a data-only concurrency key over the
+exact repository, version, ref, candidate, profile and transaction identity.
+Different runs or grants for that identity share a key; RC/stable and distinct
+release identities remain separate. Selected writer jobs use that verified key
+with cancellation disabled. Source mapping is not native scheduler evidence.
+
 The route metadata names no secret value and is not a lease or write capability.
 Its receipt preserves the complete captured-input diagnostic and explicitly
 leaves write authority, execution start, external mutation and publication

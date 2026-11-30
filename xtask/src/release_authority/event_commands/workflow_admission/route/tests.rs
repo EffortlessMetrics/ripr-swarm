@@ -110,3 +110,62 @@ fn publication_route_refuses_changed_credentials_channels_and_successor_history(
     assert_eq!(for_packet(&healthy)?, expected);
     Ok(())
 }
+
+#[test]
+fn publication_concurrency_binds_release_identity_without_splitting_new_grants()
+-> Result<(), String> {
+    let healthy = packet(Kind::StableGithub)?;
+    let expected = concurrency_key(&healthy)?;
+    assert_eq!(expected.len(), 64);
+    assert!(
+        expected
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    );
+    // Challenge only the pure data mapping. These changed typed values do not
+    // construct live authority; the real verifier still authenticates packets.
+    for mutation in [
+        "repository_id",
+        "repository_name",
+        "version",
+        "ref",
+        "commit",
+        "tree",
+    ] {
+        let mut changed = healthy.clone();
+        match mutation {
+            "repository_id" => changed.repository_id += 1,
+            "repository_name" => changed.repository_name = "owner/other".into(),
+            "version" => changed.version = "0.12.0".into(),
+            "ref" => changed.event_ref = Some("refs/tags/v0.12.0".into()),
+            "commit" => changed.source_commit = "a".repeat(40),
+            "tree" => changed.source_tree = "b".repeat(40),
+            _ => return Err("unknown publication identity mutation".into()),
+        }
+        assert_ne!(concurrency_key(&changed)?, expected, "{mutation}");
+        assert_eq!(concurrency_key(&healthy)?, expected);
+    }
+    let mut another_grant = healthy.clone();
+    another_grant.authorization_id = sha('f');
+    another_grant.sequence += 1;
+    another_grant.nonce = "e".repeat(32);
+    another_grant.record_issue += 1;
+    another_grant.transaction_request_id = sha('d');
+    assert_eq!(concurrency_key(&another_grant)?, expected);
+
+    let keys = [Kind::PublicRc, Kind::StableGithub, Kind::StableCrates]
+        .into_iter()
+        .map(|kind| concurrency_key(&packet(kind)?))
+        .collect::<Result<std::collections::BTreeSet<_>, String>>()?;
+    assert_eq!(keys.len(), 3);
+    for kind in [Kind::Probe, Kind::VsMarketplace, Kind::OpenVsx] {
+        assert!(concurrency_key(&packet(kind)?).is_err());
+    }
+    another_grant.environments[0].name = "caller-selected".into();
+    assert_eq!(
+        concurrency_key(&another_grant),
+        Err("the running publication environment differs from its reviewed route".into())
+    );
+    assert_eq!(concurrency_key(&healthy)?, expected);
+    Ok(())
+}

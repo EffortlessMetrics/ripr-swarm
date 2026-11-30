@@ -447,6 +447,7 @@ fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), Str
                     with_receipt_id(serde_json::json!({
                         "schema": "ripr.release.publication_route.receipt.v1",
                         "route": route.diagnostic(),
+                        "concurrency_key": route::concurrency_key(admitted.packet()?)?,
                         "github_payload_custody": github_payload,
                         "retained_inputs": retained,
                         "live_write_authority": false,

@@ -72,6 +72,22 @@ must check out the same authorized source and reconstruct current live admission
 sealed inputs, captured bytes and durable start in the execution process. Job
 outputs and cross-job artifacts carry data only.
 
+The successful receipt also supplies a 64-character lowercase hexadecimal
+`concurrency_key`. It hashes a domain-separated canonical JSON identity containing
+the authenticated repository ID/name, version, exact event ref (null for a
+continuation without a tag ref), candidate commit/tree, profile and transaction
+kind. Run/attempt, authorization, record and request IDs are excluded: another
+invocation or grant for the same release identity must not acquire another lock.
+The three supported route identities remain distinct.
+
+Selected writer jobs must validate that key and use the same
+`release-publication-<concurrency_key>` job concurrency group with cancellation
+disabled. Read-only eligibility can run concurrently. The key schedules exclusion;
+it grants no authority and does not prove GitHub's native scheduling behavior.
+The actual controller still repeats admission and checks durable start/currentness
+after the job is released to run. Pending-run replacement and actual duplicate-writer
+controls require native workflow evidence.
+
 Build the executable before injecting a channel credential into its execution
 step. The control credential used for durable GitHub records remains separate
 from the publication credential; the live controller observes its actual user
