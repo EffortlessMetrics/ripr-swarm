@@ -129,10 +129,10 @@ pub(super) fn derive(
         .map(|path| member_text(closed, path))
         .transpose()?;
     let license_file = text(package, "license-file")?;
-    if let Some(path) = license_file {
-        if !closed.members.contains_key(path) {
-            return Err("retained license-file is missing".into());
-        }
+    if let Some(path) = license_file
+        && !closed.members.contains_key(path)
+    {
+        return Err("retained license-file is missing".into());
     }
     let badges = match manifest.get("badges") {
         None => json!({}),
