@@ -323,7 +323,7 @@ fn release_authorization_record_optional_cohort_keeps_exact_evidence_binding() -
         case.bindings = bindings_for(&supplied)?;
         case.verdict(
             "missing expected cohort",
-            Disposition::Rejected,
+            Disposition::Mismatched,
             "bindings",
         )?;
         case.repost(record_body(&supplied)?)?;
@@ -335,11 +335,11 @@ fn release_authorization_record_optional_cohort_keeps_exact_evidence_binding() -
 
         supplied["evidence"]["cohort"] = json!(sha('a'));
         case.bindings = bindings_for(&supplied)?;
-        case.verdict("changed cohort digest", Disposition::Rejected, "bindings")?;
+        case.verdict("changed cohort digest", Disposition::Mismatched, "bindings")?;
         case.bindings = bindings_for(&no_cohort)?;
         case.verdict(
             "unexpected supplied cohort",
-            Disposition::Rejected,
+            Disposition::Mismatched,
             "bindings",
         )?;
     }
