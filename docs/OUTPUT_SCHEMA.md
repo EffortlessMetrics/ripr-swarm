@@ -19570,6 +19570,32 @@ and the cut seams do not count as analyzed, so the change is never read as
 completely classified. The field is omitted when the evidence pass was healthy
 or no supplement ran, so those summaries are unchanged.
 
+When the current change names Rust files but reverse-dependency package-scope
+expansion is limited or unavailable under the selected root, the run's
+ranking is incomplete, even when some gaps rank. `pilot-summary.json` carries
+additive top-level `analysis_status: "incomplete"` and `analysis_scope` object. The
+object records `selected_root` and `executed_root` (the same root: explicit
+roots are never silently widened), `limited_scope`, and `limitations[]`. Each
+limitation carries the producer-owned `kind`, `producer_stage`, `detail`,
+`recovery_kind` and `recovery`, plus `recovery_root`: the absolute verified Cargo
+ancestor path, or `null` when none applies or its path is not lossless UTF-8.
+`recovery_command` is either the verified root-correct
+`ripr pilot --root <ancestor> --out <ancestor>/target/ripr/pilot`
+invocation or `null` when no ancestor root is verified. Terminal, Markdown,
+JSON stdout and the saved summary carry the same incomplete status and
+producer limitation rather than a vacuous no-gap result. Incomplete scope sets
+`actionable_seams_total_is_lower_bound` and the human totals to a lower bound,
+including when some gaps still rank. It withholds `next.after_snapshot_command`
+and `next.outcome_command` as `null` and omits a before-snapshot command.
+Agent Status rechecks the structured recovery path as an absolute, strict Cargo
+ancestor inside the selected root's current Git work tree, then rebuilds the
+command through the shared shell-quoting owner. Missing, foreign, relative or
+unchanged-root facts keep an explicit incomplete warning and no next command;
+saved `recovery_command` text is not command authority. Both fields are
+omitted when the scope producer is complete, when the mode does not use
+package expansion, or when the change names no Rust files, so healthy schema
+`0.4` documents stay byte-identical.
+
 When the inventory's own seam-evidence pass fails (#13340), `pilot-summary.json`
 carries an optional top-level `inventory_evidence_limitations` array, the same
 entries `repo-exposure.json` lists in `limitations[]` (`category`
@@ -19663,9 +19689,10 @@ Field contract:
 - `actionable_seams_total_is_lower_bound` — complete summaries only. `true`
   when a seam limit cut the classified seams before ranking, so
   `actionable_seams_total` counts only the kept seams and seams past the cut
-  may hold more, or when `declined_rust_files` is present (#9308); `false` when
-  no limit applied and the total is exact. The
-  Markdown summary says "at least N" in the same case.
+  may hold more, when `declined_rust_files` is present (#9308), or when
+  `analysis_status` is `incomplete` because package attribution is limited
+  (#16556); `false` when no such limitation applies and the total is exact.
+  Markdown and nonzero terminal totals say "at least N" in the same cases.
 - `seam_limit` — complete summaries only. `null` when no limit applied;
   otherwise `{"analyzed": <kept>, "total": <available>, "source":
   "default"|"configured"}`, where `source` names whether the cap is the

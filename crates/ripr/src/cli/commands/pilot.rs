@@ -412,9 +412,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     } else {
         None
     };
+    let scope_limitations = pilot_scope_limitations(&input, &current_change, rust_enabled)?;
     let current_change = current_change
         .with_absent_file_limitations(absent_file_limitations)
         .with_evidence_limitations(folded.evidence_limitations)
+        .with_scope_limitations(scope_limitations)
         .with_seams_counted(&classified, folded.caveat_limit);
     // #15278: a changed spot the inventory reads as gripped may still hold a
     // gap `ripr check` reports for the changed lines. Check runs only when
@@ -994,6 +996,78 @@ fn load_pilot_current_change(
         .map(|loaded| (loaded.text, loaded.effective_base));
     output::pilot::PilotCurrentChange::from_diff_load(&input.root, loaded)
         .with_working_tree(from_working_tree)
+}
+
+/// The typed package-scope limitation pilot inherits from the same
+/// reverse-dependency producer `ripr check` uses. Pilot's inventory is
+/// repo-wide, but its change-first reading is not complete when that producer
+/// cannot attribute the changed files under the selected root; an explicit
+/// narrow root stays narrow and the limitation carries the recovery instead.
+fn pilot_scope_limitations(
+    input: &CheckInput,
+    change: &output::pilot::PilotCurrentChange,
+    rust_enabled: bool,
+) -> Result<Vec<output::pilot::PilotScopeLimitation>, String> {
+    if !rust_enabled
+        || !input.include_unchanged_tests
+        || !matches!(
+            input.mode.analysis_mode(),
+            analysis::AnalysisMode::Draft | analysis::AnalysisMode::Fast
+        )
+    {
+        return Ok(Vec::new());
+    }
+    let changed_rust_files = change.changed_rust_files();
+    if changed_rust_files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut changed_package_roots = std::collections::BTreeSet::new();
+    let mut unattributed_changed_files = std::collections::BTreeSet::new();
+    for path in &changed_rust_files {
+        match analysis::package_root(path) {
+            Some(root) => {
+                changed_package_roots.insert(root);
+            }
+            None => {
+                unattributed_changed_files.insert(analysis::normalize_path(path));
+            }
+        }
+    }
+    if changed_package_roots.is_empty() && unattributed_changed_files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let expansion = analysis::reverse_dependent_scope_expansion(
+        &input.root,
+        &changed_package_roots,
+        &unattributed_changed_files,
+    );
+    Ok(expansion
+        .scope_limitation()?
+        .map(|limitation| output::pilot::PilotScopeLimitation {
+            limitation,
+            recovery_root: verified_corrected_pilot_root(&input.root),
+        })
+        .into_iter()
+        .collect())
+}
+
+/// A corrected pilot root only when the established implicit-root
+/// policy verifies a different ancestor root. The analyzed root is never
+/// rewritten: a command built from this fact is guidance the user can choose,
+/// not a widening of the current run. Without a lossless ancestor path there
+/// is no verified command.
+fn verified_corrected_pilot_root(root: &Path) -> Option<PathBuf> {
+    let selected = std::fs::canonicalize(root).ok()?;
+    let (corrected, _) = super::check::resolve_project_root(root).ok()??;
+    let corrected = std::fs::canonicalize(corrected).ok()?;
+    corrected.to_str()?;
+    if corrected == selected
+        || !selected.starts_with(&corrected)
+        || !corrected.join("Cargo.toml").is_file()
+    {
+        return None;
+    }
+    Some(corrected)
 }
 
 /// `ripr check` refuses a root that is not a Git work tree (and a bare

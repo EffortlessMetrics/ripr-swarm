@@ -12,7 +12,7 @@ mod ranking;
 mod render;
 mod types;
 
-pub(crate) use current_change::{ChangeSeams, PilotCurrentChange};
+pub(crate) use current_change::{ChangeSeams, PilotCurrentChange, PilotScopeLimitation};
 pub(crate) use language_routes::{
     CheckBlocker, PilotLanguageRoute, PilotLanguageRoutes, RUST_EXCLUDED_GUIDANCE,
 };

@@ -18,7 +18,7 @@ count = 2
 reason = "git timeout test subprocess success exit"
 
 [[allow]]
-path = "crates/ripr/src/atomic_file.rs"
+path = "crates/ripr/src/atomic_file/tests.rs"
 literal = 86
 count = 1
 reason = "atomic write test child exit code"
