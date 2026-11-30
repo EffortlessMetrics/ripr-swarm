@@ -88,6 +88,10 @@ fn workflow_verifier_refuses_caller_substituted_event_facts() {
             verify_workflow(&args).is_err_and(|error| error.contains("unknown argument")),
             "{forbidden}"
         );
+        assert!(
+            verify_ship_inputs(&args).is_err_and(|error| error.contains("unknown argument")),
+            "ship input verifier: {forbidden}"
+        );
     }
 }
 
@@ -112,6 +116,16 @@ fn workflow_record_locator_requires_positive_plain_ids() -> Result<(), String> {
 }
 
 fn started(packet: &Packet, run_id: u64) -> Result<CommentObservation, String> {
+    let tag = packet.event_ref.as_ref().map(|_| oid('a'));
+    started_for(packet, run_id, &sha('b'), tag.as_deref())
+}
+
+fn started_for(
+    packet: &Packet,
+    run_id: u64,
+    envelope_id: &str,
+    tag_object: Option<&str>,
+) -> Result<CommentObservation, String> {
     let mut channels = packet.authorized_channels();
     channels.sort_by_key(|channel| channel.as_str());
     let channels = channels
@@ -124,8 +138,8 @@ fn started(packet: &Packet, run_id: u64) -> Result<CommentObservation, String> {
         "record": {"issue": packet.record_issue, "purpose": "release_authorization_consumption"},
         "issuer": {"user_id": ISSUER_ID, "login": ISSUER_LOGIN},
         "authorization_id": packet.authorization_id,
-        "event_envelope_id": sha('b'),
-        "tag_object": packet.event_ref.as_ref().map(|_| oid('a')),
+        "event_envelope_id": envelope_id,
+        "tag_object": tag_object,
         "run_id": run_id,
         "state": "execution_started",
         "channels": channels,
@@ -147,6 +161,8 @@ fn started(packet: &Packet, run_id: u64) -> Result<CommentObservation, String> {
         body,
     })
 }
+
+mod joined_observation;
 
 #[test]
 fn workflow_start_resume_requires_the_exact_event_tag_and_run() -> Result<(), String> {
@@ -225,18 +241,18 @@ fn refused_workflow_observation_cannot_leave_an_admitted_receipt() -> Result<(),
     let sibling = root.join("other-receipt.json");
     std::fs::write(&sibling, b"retained sibling").map_err(|error| error.to_string())?;
     for refusal in ["refused observation", "unavailable observation"] {
-        with_current_receipt(&root, || {
+        with_current_receipt(&root, WORKFLOW_RECEIPT, || {
             crate::write_report_in(&root, WORKFLOW_RECEIPT, "{\"outcome\":\"admitted\"}")
         })?;
         assert!(receipt.is_file(), "admitted-output setup");
-        let refused = with_current_receipt(&root, || {
+        let refused = with_current_receipt(&root, WORKFLOW_RECEIPT, || {
             assert!(!receipt.exists(), "prior result must be invalidated first");
             Err(refusal.to_string())
         });
         assert_eq!(refused, Err(refusal.to_string()));
         assert!(!receipt.exists(), "a refusal retained prior admission");
     }
-    with_current_receipt(&root, || {
+    with_current_receipt(&root, WORKFLOW_RECEIPT, || {
         crate::write_report_in(&root, WORKFLOW_RECEIPT, "{\"outcome\":\"current\"}")
     })?;
     assert_eq!(
@@ -248,7 +264,7 @@ fn refused_workflow_observation_cannot_leave_an_admitted_receipt() -> Result<(),
     std::fs::remove_file(&receipt).map_err(|error| error.to_string())?;
     std::fs::create_dir(&receipt).map_err(|error| error.to_string())?;
     let mut observed = false;
-    let blocked = with_current_receipt(&root, || {
+    let blocked = with_current_receipt(&root, WORKFLOW_RECEIPT, || {
         observed = true;
         Ok(())
     });
@@ -259,4 +275,24 @@ fn refused_workflow_observation_cannot_leave_an_admitted_receipt() -> Result<(),
     );
     assert!(receipt.is_dir(), "the existing directory must survive");
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn refused_ship_input_observation_invalidates_only_its_own_receipt() -> Result<(), String> {
+    let root = crate::tests::temp_dir("ship-input-receipt-custody");
+    let receipt = root.join(SHIP_INPUTS_RECEIPT);
+    let workflow = root.join(WORKFLOW_RECEIPT);
+    std::fs::write(&workflow, b"retained workflow evidence").map_err(|e| e.to_string())?;
+    with_current_receipt(&root, SHIP_INPUTS_RECEIPT, || {
+        crate::write_report_in(&root, SHIP_INPUTS_RECEIPT, "{\"outcome\":\"admitted\"}")
+    })?;
+    assert!(receipt.is_file(), "prior admitted result setup");
+    let refused = with_current_receipt(&root, SHIP_INPUTS_RECEIPT, || Err("changed ship".into()));
+    assert_eq!(refused, Err("changed ship".into()));
+    assert!(!receipt.exists());
+    assert_eq!(
+        std::fs::read(workflow).map_err(|e| e.to_string())?,
+        b"retained workflow evidence"
+    );
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
