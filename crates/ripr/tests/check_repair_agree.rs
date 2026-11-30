@@ -3420,9 +3420,54 @@ fn a_dirty_tracked_symlink_gets_no_runnable_start() -> Result<(), String> {
     let (code, refused) = repo.ripr_status(&args)?;
     assert_eq!(code, Some(2), "the withheld start refuses:\n{refused}");
 
-    // `ripr check` is not asserted here: with any tracked symlink in the
-    // tree it offers no gap for this change at all, so a "no start" check
-    // would not discriminate (#16646).
+    // Check agrees (#16646 made the finding keep its gap with a tracked
+    // symlink in the tree): it names the same refusal and prints no start.
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(
+        check.contains("probe:src_lib.rs:return_value:")
+            && check.contains(
+                "no repair start offered: no commit ripr can print records your files as they are: `link`"
+            )
+            && !check.contains("ripr agent repair"),
+        "check withholds the start over the dirty symlink, with its gap:\n{check}"
+    );
+    Ok(())
+}
+
+/// #16646: a tracked symlink outside the diff that cannot carry Rust source
+/// (`link -> a.txt`, dangling) no longer refuses the changed constant's
+/// reader scan, so check keeps the same returned-value finding and start it
+/// gives without the link. A tracked link to a directory can carry modules
+/// the scan does not read, so it still refuses and the finding has no gap
+/// (the fail-closed control).
+#[cfg(unix)]
+#[test]
+fn a_tracked_symlink_outside_the_diff_keeps_the_changed_constant_finding() -> Result<(), String> {
+    let repo = Repo::create_uncommitted(CONST_OLD, CONST_OLD, CONST_TEST)?;
+    std::os::unix::fs::symlink("a.txt", repo.0.join("link")).map_err(|e| e.to_string())?;
+    repo.git(&["add", "link"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "link"])?;
+    repo.write("src/lib.rs", CONST_NEW)?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "change"])?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(
+        check.contains("probe:src_lib.rs:return_value:")
+            && check.contains("Changed behavior: format!(\"{GREETING}, {name}\")")
+            && check
+                .lines()
+                .any(|line| line.trim_start().starts_with("ripr repair ")),
+        "a file symlink outside the diff keeps greet's finding and start:\n{check}"
+    );
+
+    std::os::unix::fs::symlink("src", repo.0.join("srclink")).map_err(|e| e.to_string())?;
+    repo.git(&["add", "srclink"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "dir link"])?;
+    let check = repo.ripr(&["check", "--base", "HEAD~2"])?;
+    assert!(
+        check.contains("probe:src_lib.rs:static_unknown:")
+            && check.contains("no repair start offered: this finding has no gap ID"),
+        "a directory symlink still refuses the reader scan:\n{check}"
+    );
     Ok(())
 }
 
