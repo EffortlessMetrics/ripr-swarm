@@ -792,6 +792,8 @@ fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), Str
 /// and withheld routes are checked by
 /// `route_lookup_is_stopped_when_the_remaining_budget_runs_out` and
 /// `routes_are_withheld_when_the_check_budget_stopped_their_lookup`.
+/// `check_route_lookup_uses_the_remaining_budget` checks the CLI wrapper
+/// directly with deterministic elapsed time and a smaller fixture.
 #[test]
 fn large_literal_match_ends_inside_the_check_budget() -> Result<(), String> {
     const ARMS: usize = 2_000;
