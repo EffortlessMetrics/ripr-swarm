@@ -1779,6 +1779,7 @@ mod tests {
                 ("member/src/two.rs", "pub fn two(x: u32) -> u32 { x + 2 }\n"),
             ],
         )?;
+        eprintln!("Scoped check fixture at {}", root.display());
         let mut diff = String::new();
         for name in ["one", "two"] {
             let path = format!("member/src/{name}.rs");
