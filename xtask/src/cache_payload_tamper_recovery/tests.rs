@@ -1,7 +1,7 @@
 use super::{
     CORPUS_SCHEMA, ExactCandidateExecution, FamilyDisposition, FamilyRow, REQUIRED_CONTROL_IDS,
     REQUIRED_FAMILY_IDS, REQUIRED_TAMPER_OPERATION_IDS, load_committed_corpus, load_corpus,
-    validate_corpus,
+    owner_test_file, validate_corpus, validate_test_anchor,
 };
 
 #[test]
@@ -103,4 +103,48 @@ fn stale_test_symbol_in_existing_file_is_rejected() -> Result<(), String> {
         return Err(format!("unexpected error: {error}"));
     }
     Ok(())
+}
+
+#[test]
+fn owner_anchor_resolves_out_of_line_tests_module() -> Result<(), String> {
+    // This module's own tests live in the owner-local `tests.rs` (#15193), so
+    // the owner anchor must still resolve after the move.
+    let owner = "xtask/src/cache_payload_tamper_recovery/mod.rs";
+    validate_test_anchor(&format!("{owner}::tests::missing_family_is_rejected"))?;
+    // Only a `tests::` symbol path follows the owner-local file; another module
+    // path keeps reading the owner alone and fails for an out-of-line test.
+    let error = match validate_test_anchor(&format!("{owner}::helpers::missing_family_is_rejected"))
+    {
+        Err(error) => error,
+        Ok(()) => return Err("a non-tests module must not read tests.rs".to_string()),
+    };
+    if !error.contains("must name a test function declared in") {
+        return Err(format!("unexpected error: {error}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn owner_test_file_follows_the_owner_local_convention() {
+    let cases = [
+        (
+            "crates/ripr/src/analysis/facts/build.rs",
+            Some("crates/ripr/src/analysis/facts/build/tests.rs"),
+        ),
+        (
+            "crates/ripr/src/lsp/mod.rs",
+            Some("crates/ripr/src/lsp/tests.rs"),
+        ),
+        ("crates/ripr/src/lib.rs", Some("crates/ripr/src/tests.rs")),
+        ("xtask/src/main.rs", Some("xtask/src/tests.rs")),
+        ("crates/ripr/README.md", None),
+    ];
+    for (owner, expected) in cases {
+        assert_eq!(
+            owner_test_file(owner, "tests::case").as_deref(),
+            expected,
+            "owner {owner}"
+        );
+    }
+    assert_eq!(owner_test_file("crates/ripr/src/a.rs", "other::case"), None);
 }

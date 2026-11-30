@@ -319,12 +319,32 @@ fn validate_test_anchor(anchor: &str) -> Result<(), String> {
     let source = std::fs::read_to_string(&source_path)
         .map_err(|error| format!("test anchor `{anchor}` source read failed: {error}"))?;
     let fn_needle = format!("fn {test_name}");
-    if !source.contains(&fn_needle) {
+    let declared_in_owner_test_file = || {
+        owner_test_file(path, symbol_path)
+            .and_then(|test_path| std::fs::read_to_string(workspace_root().join(test_path)).ok())
+            .is_some_and(|tests| tests.contains(&fn_needle))
+    };
+    if !source.contains(&fn_needle) && !declared_in_owner_test_file() {
         return Err(format!(
             "test anchor `{anchor}` must name a test function declared in `{path}`"
         ));
     }
     Ok(())
+}
+
+/// The owner-local file that holds an owner's out-of-line `mod tests;` body
+/// (#15193): `a/b.rs` and `a/b/mod.rs` keep `tests` in `a/b/tests.rs`, and a crate root
+/// `a/lib.rs` or `a/main.rs` keeps it in `a/tests.rs`. The
+/// anchor keeps the owner path so its module identity survives the move.
+fn owner_test_file(owner: &str, symbol_path: &str) -> Option<String> {
+    if !symbol_path.starts_with("tests::") {
+        return None;
+    }
+    let dir = ["/mod.rs", "/lib.rs", "/main.rs"]
+        .iter()
+        .find_map(|root| owner.strip_suffix(root))
+        .or_else(|| owner.strip_suffix(".rs"))?;
+    Some(format!("{dir}/tests.rs"))
 }
 
 #[cfg(test)]
