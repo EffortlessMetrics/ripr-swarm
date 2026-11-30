@@ -57,7 +57,7 @@ impl Receipt<'static> {
 fn capped_snapshots_keep_the_first_rows_across_equivalent_replays() -> Result<(), serde_json::Error>
 {
     let snapshots: [Snapshot; 3] =
-        serde_json::from_str(include_str!("testdata/failure_snapshots.json"))?;
+        serde_json::from_str(include_str!("tests/failure_snapshots.json"))?;
     let [middle, newest, oldest] = &snapshots;
     assert!(oldest.captured_at < middle.captured_at && middle.captured_at < newest.captured_at);
     let [middle, newest, oldest] = snapshots.map(|s| s.receipt.into_stats());
@@ -68,8 +68,15 @@ fn capped_snapshots_keep_the_first_rows_across_equivalent_replays() -> Result<()
 
     let mut direct = FileFactCacheStats::zero_work();
     direct.merge_from(&middle);
-    // Only store_errors can signal work on this snapshot.
     assert!(direct.did_work());
+    // A store error alone must be observable even without diagnostic detail.
+    assert!(
+        FileFactCacheStats {
+            store_errors: 1,
+            ..FileFactCacheStats::zero_work()
+        }
+        .did_work()
+    );
     direct.merge_from(&newest);
     direct.merge_from(&oldest);
     assert_eq!(direct.store_failures, middle.store_failures);
