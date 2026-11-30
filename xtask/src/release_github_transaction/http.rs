@@ -45,13 +45,13 @@ pub(super) fn get(path: &str, accept: &str) -> Result<Response, String> {
             &["GH_DEBUG", "GH_HOST", "GH_FORCE_TTY"],
         ),
         ByteCaptureBudget {
-            timeout: Duration::from_secs(120),
+            timeout: Duration::from_mins(2),
             stdout_bytes: limit,
             stderr_bytes: 64 * 1024,
         },
         "bounded GitHub transaction observation",
     )
-    .map_err(|_| "GitHub request produced no complete bounded response".to_string())?;
+    .map_err(|_error| "GitHub request produced no complete bounded response".to_string())?;
     completed_response(&output)
 }
 
