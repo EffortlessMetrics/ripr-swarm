@@ -14366,11 +14366,8 @@ mod list_actionable_items_tests {
     #[test]
     fn watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot()
     -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-related-test-drift-{}-{}",
-            std::process::id(),
-            line!()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ripr-related-test-drift-{}", std::process::id()));
         std::fs::create_dir_all(root.join("tests")).map_err(|err| err.to_string())?;
         for name in ["tests/listed.rs", "tests/unlisted.rs"] {
             std::fs::write(root.join(name), "fn t() {}\n").map_err(|err| err.to_string())?;
