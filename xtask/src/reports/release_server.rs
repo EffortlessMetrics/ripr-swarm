@@ -665,3 +665,6 @@ pub(crate) fn server_asset_name(version: &str, target: &str, archive: &str) -> S
 
 #[cfg(test)]
 mod binstall_metadata;
+
+#[cfg(all(test, target_os = "linux"))]
+mod size_receipt_tests;
