@@ -7,8 +7,10 @@ tests = [
   "crates/ripr/tests/changed_line_branch_16524.rs::an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path",
   "crates/ripr/tests/changed_line_branch_16524.rs::an_argument_the_reader_cannot_fold_keeps_todays_credit",
   "crates/ripr/tests/changed_line_branch_16524.rs::code_that_may_reenter_the_owner_keeps_todays_credit",
+  "crates/ripr/tests/changed_line_branch_16524.rs::a_one_line_field_initializer_is_confirmed_only_by_a_reaching_literal_call",
   "crates/ripr/tests/changed_line_branch_16524.rs::a_line_the_reader_cannot_place_in_one_arm_keeps_todays_credit",
 ]
 fixtures = [
   "fixtures/rust_field_construction_other_branch_call",
+  "fixtures/rust_field_construction_inline_other_branch_call",
 ]

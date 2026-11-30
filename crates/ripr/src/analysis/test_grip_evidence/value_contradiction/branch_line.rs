@@ -12,6 +12,7 @@ use super::{branch_index, declared_integer_range, integer_literal_in_type};
 use crate::analysis::classify::{callee_is_unique, macro_names_rebound};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::domain::{Probe, ProbeFamily, RelationReason};
 use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasGenericParams, ast::HasName};
 
 const ASSERTIONS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
@@ -31,7 +32,34 @@ const PLAIN_FIELD_TYPES: [&str; 17] = [
     "char", "f32", "f64", "()",
 ];
 
-/// `Some(false)` when no owner call in `test` can run file line `line` of
+/// The infection reason when every related call can be shown to skip the edit.
+pub(in crate::analysis) fn skipped_branch_change(
+    owner: &FunctionSummary,
+    probe: &Probe,
+    before: &str,
+    related: &[(&TestSummary, RelationReason)],
+    index: &RustIndex,
+) -> Option<&'static str> {
+    if related.is_empty() {
+        return None;
+    }
+    let line = probe.location.line.checked_sub(owner.start_line)?;
+    let record = (probe.family == ProbeFamily::FieldConstruction
+        && before.trim_start().starts_with("if "))
+    .then(|| inline_changed_record(before, owner.body.lines().nth(line)?, &probe.expression))
+    .flatten();
+    let skipped = related.iter().all(|(test, reason)| {
+        *reason == RelationReason::DirectOwnerCall
+            && changed_line_reached(owner, line + 1, record.as_deref(), test, index) == Some(false)
+    });
+    skipped.then_some(if record.is_some() {
+        "Every related test calls the owner with arguments that skip the changed field initializer"
+    } else {
+        "Every related test calls the owner with arguments that select another branch than the changed line"
+    })
+}
+
+/// `Some(false)` when no owner call in `test` can run the selected record or body-relative line of
 /// `owner`, `Some(true)` when one does, `None` when either side is not read.
 ///
 /// It reads only when all of these hold:
@@ -47,9 +75,10 @@ const PLAIN_FIELD_TYPES: [&str; 17] = [
 /// - the test's calls are all bare calls of the owner with one integer
 ///   literal per parameter that fits its type, inside `let` statements and
 ///   `assert!`/`assert_eq!`/`assert_ne!` macros nobody rebinds.
-pub(in crate::analysis) fn changed_line_reached(
+fn changed_line_reached(
     owner: &FunctionSummary,
-    line: usize,
+    body_line: usize,
+    record: Option<&str>,
     test: &TestSummary,
     index: &RustIndex,
 ) -> Option<bool> {
@@ -70,7 +99,6 @@ pub(in crate::analysis) fn changed_line_reached(
     }
     let branches = branch_index::owner_branch_index(&owner.body);
     let branches = branches.as_ref().as_ref()?;
-    let body_line = line.checked_sub(owner.start_line)? + 1;
     let mut reached = false;
     for arguments in calls {
         if arguments.len() != parameter_types.len() {
@@ -80,9 +108,53 @@ pub(in crate::analysis) fn changed_line_reached(
         for (argument, ty) in arguments.iter().zip(&parameter_types) {
             values.push(integer_literal_in_type(argument, ty)?);
         }
-        reached |= branches.line_reached(values, body_line)?;
+        reached |= match record {
+            Some(record) => branches.reached(values, record, body_line)?,
+            None => branches.line_reached(values, body_line)?,
+        };
     }
     Some(reached)
+}
+
+/// When both arms share a line, identify the record by the exact old/new
+/// edit. A second edit to the guard or either arm invalidates that identity.
+fn inline_changed_record(before: &str, after: &str, field: &str) -> Option<String> {
+    let after = after.trim();
+    if !after.starts_with("if ") {
+        return None;
+    }
+    const PREFIX: &str = "fn ripr_arm() { ";
+    let parse = parse_clean_source_file_memoized(&format!("{PREFIX}{after}\n}}"))?;
+    let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+    let ast::Expr::IfExpr(guard) = function.body()?.tail_expr()? else {
+        return None;
+    };
+    let Some(ast::ElseBranch::Block(other)) = guard.else_branch() else {
+        return None;
+    };
+    for block in [guard.then_branch()?, other] {
+        let Some(ast::Expr::RecordExpr(record)) = block.tail_expr() else {
+            continue;
+        };
+        for member in record.record_expr_field_list()?.fields() {
+            if member.syntax().text() != field {
+                continue;
+            }
+            let value = member.expr()?;
+            let span = value.syntax().text_range();
+            let start = usize::from(span.start()).checked_sub(PREFIX.len())?;
+            let end = usize::from(span.end()).checked_sub(PREFIX.len())?;
+            let old_value = before
+                .trim()
+                .strip_prefix(after.get(..start)?)
+                .and_then(|rest| rest.strip_suffix(after.get(end..)?));
+            let decimal = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+            if decimal(after.get(start..end)?) && old_value.is_some_and(decimal) {
+                return Some(record.syntax().text().to_string());
+            }
+        }
+    }
+    None
 }
 
 /// The owner's parameter types when every parameter is a plain name of a

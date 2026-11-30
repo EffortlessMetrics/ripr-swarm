@@ -39,6 +39,10 @@ struct TempRepo {
 
 impl TempRepo {
     fn create(source: &str, tests: &str) -> Result<Self, String> {
+        Self::with_edit(source, tests, CHANGED, "y: 0 }")
+    }
+
+    fn with_edit(source: &str, tests: &str, new: &str, old: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-changed-line-branch-{}-{}",
@@ -57,13 +61,13 @@ impl TempRepo {
         let changed: Vec<(usize, &str)> = lib
             .lines()
             .enumerate()
-            .filter(|(_, line)| line.contains(CHANGED))
+            .filter(|(_, line)| line.contains(new))
             .map(|(at, line)| (at + 1, line))
             .collect();
         let [(line, text)] = changed.as_slice() else {
             return Err(format!("premise: one changed line, got {changed:?}"));
         };
-        let old = text.replace(CHANGED, "y: 0 }");
+        let old = text.replacen(new, old, 1);
         let patch = format!(
             "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{old}\n+{text}\n"
         );
@@ -289,16 +293,74 @@ fn code_that_may_reenter_the_owner_keeps_todays_credit() -> Result<(), String> {
 }
 
 #[test]
-fn a_line_the_reader_cannot_place_in_one_arm_keeps_todays_credit() -> Result<(), String> {
-    // The changed line also holds the condition and the other arm.
-    let one_line = "
-pub fn origin_shift(dx: i32) -> Point {
-    if dx > 0 { Point { x: dx, y: 1 } } else { Point { x: 0, y: 9 } }
+fn a_one_line_field_initializer_is_confirmed_only_by_a_reaching_literal_call() -> Result<(), String>
+{
+    for field in ["y", "lift"] {
+        let source = format!(
+            "pub struct Point {{ pub x: i32, pub {field}: i32 }}\n\
+             pub fn origin_shift(dx: i32) -> Point {{\n    \
+             if dx > 0 {{ Point {{ x: dx, {field}: 1 }} }} else {{ Point {{ x: 0, {field}: 9 }} }}\n}}"
+        );
+        let then_field = format!("{field}: 1");
+        let else_field = format!("{field}: 9");
+        for (new, old, arg, expected, class) in [
+            (
+                &then_field,
+                format!("{field}: 0"),
+                -1,
+                9,
+                ExposureClass::WeaklyExposed,
+            ),
+            (
+                &then_field,
+                format!("{field}: 0"),
+                2,
+                1,
+                ExposureClass::Exposed,
+            ),
+            (
+                &else_field,
+                format!("{field}: 8"),
+                2,
+                1,
+                ExposureClass::WeaklyExposed,
+            ),
+            (
+                &else_field,
+                format!("{field}: 8"),
+                -1,
+                9,
+                ExposureClass::Exposed,
+            ),
+        ] {
+            let body = format!("assert_eq!(origin_shift({arg}).{field}, {expected});");
+            let repo = TempRepo::with_edit(&source, &tests(&[&body]), new, &old)?;
+            assert_eq!(
+                repo.class(ProbeFamily::FieldConstruction)?,
+                class,
+                "{body}, edit {old} -> {new}"
+            );
+        }
+    }
+    Ok(())
 }
-";
-    let repo = TempRepo::create(
-        &format!("{POINT}{one_line}"),
+
+#[test]
+fn a_line_the_reader_cannot_place_in_one_arm_keeps_todays_credit() -> Result<(), String> {
+    // Changing the guard on the same line also changes what the else-arm
+    // test sees. A matching field token alone must not assign the whole edit.
+    let source = format!(
+        "{POINT}
+pub fn origin_shift(dx: i32) -> Point {{
+    if dx > 0 {{ Point {{ x: dx, y: 1 }} }} else {{ Point {{ x: 0, y: 9 }} }}
+}}
+"
+    );
+    let repo = TempRepo::with_edit(
+        &source,
         &tests(&["assert_eq!(origin_shift(-1).y, 9);"]),
+        "dx > 0 { Point { x: dx, y: 1",
+        "dx > -2 { Point { x: dx, y: 0",
     )?;
     assert_eq!(
         repo.class(ProbeFamily::FieldConstruction)?,
