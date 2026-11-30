@@ -174,6 +174,21 @@ fn record_assert_message_does_not_observe_private_values() -> Result<(), String>
             ExposureClass::WeaklyExposed,
         ),
         (
+            "message-only-escape",
+            "assert c.tick(2) == 3, (c, c.latest())",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "message-only-dynamic",
+            "assert c.tick(2) == 3, getattr(c, '_seen')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "caught-message",
+            "assert c.tick(2) == 3\n    try:\n        assert False, c.latest()\n    except AssertionError as exc:\n        assert exc.args == ([3],)",
+            ExposureClass::Exposed,
+        ),
+        (
             "message-and-value",
             "assert c.tick(2) == 3, c.latest()\n    assert c.latest() == [3], 'value'",
             ExposureClass::Exposed,

@@ -430,26 +430,24 @@ pub(super) fn python_self_container_reader_gap(
     eligible.peek()?;
     for candidate in eligible {
         let test = candidate.test;
-        if !test.fixtures.is_empty()
-            || !test.setup_receivers.is_empty()
-            || !test.value_helpers.is_empty()
-            || DYNAMIC_ACCESS
-                .iter()
-                .any(|word| mentions_identifier(&test.body_text, word))
-            || test.imports.iter().any(|import| {
-                import.alias != import.imported && readers.contains(last_segment(&import.imported))
-            })
-            || test_local_escapes(&test.body_text)
-            || calls_own_helper_method(&test.body_text)
-        {
-            return None;
-        }
         let observed = if recorded.wide() {
             std::borrow::Cow::Borrowed(test.body_text.as_str())
         } else {
             body_without_assert_messages(test)
         };
-        if mentions_identifier(&observed, name) {
+        if !test.fixtures.is_empty()
+            || !test.setup_receivers.is_empty()
+            || !test.value_helpers.is_empty()
+            || DYNAMIC_ACCESS
+                .iter()
+                .any(|word| mentions_identifier(&observed, word))
+            || test.imports.iter().any(|import| {
+                import.alias != import.imported && readers.contains(last_segment(&import.imported))
+            })
+            || test_local_escapes(&observed)
+            || calls_own_helper_method(&observed)
+            || mentions_identifier(&observed, name)
+        {
             return None;
         }
         let mentioned: Vec<&str> = readers
