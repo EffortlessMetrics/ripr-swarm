@@ -10,8 +10,9 @@ use std::fs;
 use std::path::Path;
 
 pub(crate) const DEFAULT_CANONICAL_DELTA: &str = "target/ripr/pr/canonical-delta.json";
-pub(crate) const CANONICAL_DELTA_RECOVERY: &str = "Run `cargo xtask ripr-pr` in the ripr source repository to regenerate its delta. \
-     The installed CLI has no regeneration command. In any workspace, remove \
+const SOURCE_PRODUCER: &str =
+    "`cargo xtask ripr-pr` in the ripr source repository to regenerate its delta";
+pub(crate) const CANONICAL_DELTA_RECOVERY: &str = "The installed CLI has no regeneration command. In any workspace, remove \
      `target/ripr/pr/canonical-delta.json` to omit the causal projection.";
 const SCHEMA_VERSION: &str = "0.1";
 
@@ -57,21 +58,24 @@ impl CausalDeltaArtifact {
                 ));
             }
         };
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|error| format!("parse canonical delta failed: {error}"))?;
+        let value: Value = serde_json::from_str(&text).map_err(|error| {
+            format!("parse canonical delta failed: {error}. Run {SOURCE_PRODUCER}")
+        })?;
         let schema_version = value
             .get("schema_version")
             .and_then(Value::as_str)
-            .ok_or_else(|| "canonical delta missing schema_version".to_string())?;
+            .ok_or_else(|| {
+                format!("canonical delta missing schema_version. Run {SOURCE_PRODUCER}")
+            })?;
         if schema_version != SCHEMA_VERSION {
             return Err(format!(
-                "unsupported canonical delta schema_version `{schema_version}`; this ripr reads `{SCHEMA_VERSION}`"
+                "unsupported canonical delta schema_version `{schema_version}`; this ripr reads `{SCHEMA_VERSION}`. Run {SOURCE_PRODUCER}"
             ));
         }
 
         let coverage_value = value
             .get("coverage")
-            .ok_or_else(|| "canonical delta missing coverage".to_string())?;
+            .ok_or_else(|| format!("canonical delta missing coverage. Run {SOURCE_PRODUCER}"))?;
         let counts = ComparisonCoverage {
             base_items: required_count(coverage_value, "base_items")?,
             head_items: required_count(coverage_value, "head_items")?,
@@ -94,18 +98,23 @@ impl CausalDeltaArtifact {
         for value in value
             .get("deltas")
             .and_then(Value::as_array)
-            .ok_or_else(|| "canonical delta missing deltas array".to_string())?
+            .ok_or_else(|| format!("canonical delta missing deltas array. Run {SOURCE_PRODUCER}"))?
         {
-            let delta: CanonicalDelta = serde_json::from_value(value.clone())
-                .map_err(|error| format!("canonical delta contains invalid delta: {error}"))?;
+            let delta: CanonicalDelta = serde_json::from_value(value.clone()).map_err(|error| {
+                format!("canonical delta contains invalid delta: {error}. Run {SOURCE_PRODUCER}")
+            })?;
             if delta.canonical_gap_id.trim().is_empty() {
-                return Err("canonical delta contains an empty canonical_gap_id".to_string());
+                return Err(format!(
+                    "canonical delta contains an empty canonical_gap_id. Run {SOURCE_PRODUCER}"
+                ));
             }
             if deltas
                 .insert(delta.canonical_gap_id.clone(), delta)
                 .is_some()
             {
-                return Err("canonical delta contains duplicate canonical_gap_id".to_string());
+                return Err(format!(
+                    "canonical delta contains duplicate canonical_gap_id. Run {SOURCE_PRODUCER}"
+                ));
             }
         }
 
@@ -193,7 +202,7 @@ fn required_count(value: &Value, field: &str) -> Result<usize, String> {
         .get(field)
         .and_then(Value::as_u64)
         .map(|value| value as usize)
-        .ok_or_else(|| format!("canonical delta coverage missing {field}"))
+        .ok_or_else(|| format!("canonical delta coverage missing {field}. Run {SOURCE_PRODUCER}"))
 }
 
 fn evidence_state_json(state: Option<&CanonicalEvidenceState>) -> Value {

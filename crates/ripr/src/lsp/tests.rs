@@ -33285,7 +33285,9 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
             return Err(format!("unexpected causal_projection outcome: {causal}"));
         }
         let recovery = causal["recovery"].as_str().unwrap_or("");
-        if !recovery.contains("`cargo xtask ripr-pr` in the ripr source repository")
+        let detail = causal["message"].as_str().unwrap_or("");
+        if !detail.contains("`cargo xtask ripr-pr` in the ripr source repository")
+            || !recovery.contains("installed CLI has no regeneration command")
             || !recovery.contains(
                 "remove `target/ripr/pr/canonical-delta.json` to omit the causal projection",
             )
