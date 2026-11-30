@@ -49,7 +49,11 @@ For a repository already using generated GitHub Actions, first inspect the
 ripr init --ci github --force --dry-run
 ```
 
-After checking that plan and preserving workflow customizations, refresh:
+If the preview pins ripr 0.10.0 and calls `ripr reports ci-packet`, stop
+here and keep your existing workflow. The 0.10.0 CLI rejects that command.
+When a compatible release is available, install it and repeat the preview.
+
+With a compatible pin, preserve your workflow customizations, then refresh:
 
 ```bash
 ripr init --ci github --force
@@ -59,10 +63,7 @@ git diff -- ripr.toml .github/workflows
 With `--ci`, this refresh keeps an existing `ripr.toml` and replaces the
 generated workflow. **Do not substitute bare `ripr init --force`: that can
 reset configuration customizations.** Reapply intentional workflow edits and
-review the diff before committing. An unreleased generator may deliberately
-pin the latest published RIPR instead of its own development version; read the
-note `ripr init` prints and inspect the emitted install/version steps. A successful refresh
-alone does not prove CI is running 0.11. See [CI](CI.md).
+review the diff before committing. See [CI](CI.md).
 
 ### Re-select the diff and review suppressions
 
