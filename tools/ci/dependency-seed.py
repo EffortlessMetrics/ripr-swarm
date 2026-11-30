@@ -64,7 +64,8 @@ BUILD_ENV = {
 }
 GENERATION_FILES = (
     "tools/ci/dependency-seed.py", "tools/ci/main-qualification.py",
-    ".github/workflows/rust-test-shards.yml", ".github/workflows/routed-rust.yml",
+    ".github/workflows/rust-test-shards.yml", ".github/workflows/rust-gates.yml",
+    ".github/workflows/routed-rust.yml",
 )
 
 

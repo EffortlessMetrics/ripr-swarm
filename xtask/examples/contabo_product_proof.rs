@@ -132,6 +132,18 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
                 environment.push((key.to_owned(), String::new()));
                 continue;
             }
+            if key == "HOSTED_RUSTUP" {
+                if *name != "Golden and fixture contracts"
+                    || value != "${{ !inputs.use-scratch }}"
+                    || environment.iter().any(|(existing, _)| existing == key)
+                {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // This rehearsal requires the owned/scratch route. Explicitly
+                // disable hosted isolation instead of inheriting ambient state.
+                environment.push((key.to_owned(), "false".to_owned()));
+                continue;
+            }
             if key == "CARGO_BUILD_JOBS" {
                 if *name != "Strict workspace Clippy" || value != CLIPPY_BUILD_JOBS {
                     return Err(format!("unsupported build-job projection: {name}"));
@@ -193,6 +205,11 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
             && !environment.iter().any(|(key, _)| key == "FRESH_TREE")
         {
             return Err("missing detached golden worktree projection".into());
+        }
+        if *name == "Golden and fixture contracts"
+            && !environment.iter().any(|(key, _)| key == "HOSTED_RUSTUP")
+        {
+            return Err("missing owned Rustup projection".into());
         }
         if runs[0].text.contains("${{") {
             return Err(format!("unsupported run expression: {name}"));
@@ -891,6 +908,71 @@ mod tests {
                     "detached golden projection should refuse: {expected}"
                 ));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_goldens_keep_owned_rustup_and_native_exit() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for native_exit in [0, 37] {
+            let mut golden = portfolio(&source, jobs)?
+                .into_iter()
+                .find(|step| step.name == "Golden and fixture contracts")
+                .ok_or("missing golden step")?;
+            assert!(
+                golden
+                    .environment
+                    .contains(&("HOSTED_RUSTUP".into(), "false".into()))
+            );
+            golden.script = format!(
+                "test \"$HOSTED_RUSTUP\" = false || exit 97\ncargo() {{ test \"$*\" = 'xtask goldens check-with-fixtures' || return 98; return {native_exit}; }}\n{}",
+                golden.script
+            );
+            assert_eq!(execute(&golden, "base", "head")?, native_exit);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changed_or_misplaced_hosted_rustup_projections_refuse() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let field = "          HOSTED_RUSTUP: ${{ !inputs.use-scratch }}";
+        for value in [
+            "${{ inputs.use-scratch }}",
+            "${{ !inputs.use-scratch || true }}",
+            "${{ secrets.UNKNOWN }}",
+            "true",
+            "false",
+            "",
+        ] {
+            let changed = source.replace(field, &format!("          HOSTED_RUSTUP: {value}"));
+            assert_ne!(changed, source);
+            assert_eq!(
+                portfolio(&changed, jobs).err().as_deref(),
+                Some("unsupported event projection: HOSTED_RUSTUP")
+            );
+        }
+        for (changed, expected) in [
+            (source.replace(field, ""), "missing owned Rustup projection"),
+            (
+                source.replace(field, &format!("{field}\n{field}")),
+                "unsupported event projection: HOSTED_RUSTUP",
+            ),
+            (
+                source.replace(
+                    "id: formatting",
+                    &format!("id: formatting\n        env:\n{field}"),
+                ),
+                "unsupported event projection: HOSTED_RUSTUP",
+            ),
+        ] {
+            assert_ne!(changed, source);
+            assert_eq!(portfolio(&changed, jobs).err().as_deref(), Some(expected));
         }
         Ok(())
     }

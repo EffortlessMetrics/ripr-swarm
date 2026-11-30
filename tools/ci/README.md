@@ -58,7 +58,9 @@ local transport controls, not observed hosted downloads or queue qualification.
 ## Landed dependency seed
 
 `dependency-seed.py` (#7827) adds an opportunistic reader and a producer inside
-the already required hosted shard jobs. It never supplies workspace binaries,
+the already required hosted shard jobs. The hosted gate job also reads the same
+qualified dependency domain before its first target-producing Cargo build;
+`cargo fmt` runs earlier. It never supplies workspace binaries,
 test executables, source trees, incremental state, credentials or test receipts.
 Both serialized Cargo preparation commands, both full nextest partitions, their
 complete/disjoint verifier and every other required gate still run.
@@ -107,11 +109,14 @@ namespace collisions, links and unknown layout refuse. The successful shard
 uploads its immutable candidate after required work; consumers additionally
 require the complete native group to succeed and land. PRs never produce seeds,
 and ordinary Actions cache save guards stay unchanged.
-The native workflow contract permits soft errors only in the four exact seed
-transport/observation steps in `jobs.rust-test-shard.steps`. It parses their
-ownership and complete bodies, requires restore/build/freeze/observation/test/upload
-order, and rejects duplicates, soft errors in another job, moving an unchanged
-step to the verifier, and moving native proof into an optional step.
+The native workflow contract permits soft errors only in the four exact shard
+seed transport/observation steps and the two exact gate reader/observation steps,
+alongside the gate's pre-existing optional group receipt. It rejects changes to
+those complete seed step bodies, duplicates, additional soft-failure flags,
+moving them to another job, and moving native proof into them.
+The shard guard parses ownership in `jobs.rust-test-shard.steps` and requires
+restore/build/freeze/observation/test/upload order. Moving an unchanged optional
+step to the verifier also refuses.
 
 After local compatibility inspection, the reader has one 90-second deadline
 across native reads, download, hashing and decompression. A two-minute step
@@ -148,8 +153,32 @@ has read-only contents/actions/checks permissions; Cargo children lose token
 environment variables. No schedule, warmer, settings change or extra job is
 introduced. A cache observation is never qualification authority.
 
+The hosted gate caller and both shard preparations use three Cargo build jobs.
+The gate reader inherits that real job environment; it does not override its
+compatibility key independently of compilation. Scratch execution retains its
+configured capacity. `rust-gates.yml` participates in the same generation hash
+as the reader and producer. The shard and gate readers enter one generation
+before its first native qualification. Require a successful producing group to
+land, then a distinct compatible full group to restore that same validated seed
+in both the shards and gates before claiming continuity or gate reuse. Retain
+both groups' full proof, Cargo freshness and complete raw job costs.
+
+The two gate observations cover the initial `repo-policy` compilation and the
+outer `xtask ci-policy` compilation. They expand the existing aliases with
+Cargo's JSON message option and preserve the original command exits even when
+the observation file is unavailable. Nested coverage builds inside `ci-policy`
+and Clippy are outside these two counts. Each phase reports actual Cargo
+fresh/rebuilt records; a missing or failed compilation is unavailable, and the
+required policy command still determines its own outcome. Receipts print in
+the native log and remain under `target/ripr/reports/dependency-seed/` for the
+existing failure/manual artifact upload. Ordinary success adds no upload: its
+reader ID/digest/key and phase JSON must be read from the exact native job log.
+Only the first phase's registry freshness, correlated with a validated reader
+hit, can establish cross-run benefit. The second phase can reuse dependencies
+built by the first phase. Neither count establishes net whole-job savings.
+
 ```sh
-python3 tools/ci/test_dependency_seed.py SourceControls CompatibilityControls WorkflowControls ArchiveControls NativeFactsControls -v
+python3 tools/ci/test_dependency_seed.py SourceControls CompatibilityControls WorkflowControls GateWorkflowControls ArchiveControls NativeFactsControls -v
 cargo test -p repo-policy --test dependency_seed
 ```
 

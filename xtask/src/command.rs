@@ -112,6 +112,7 @@ pub(crate) enum XtaskCommand {
     ReleaseGithubTransactionPlan(Vec<String>),
     ReleaseGithubTransactionObserve(Vec<String>),
     ReleaseGithubTransactionRehearse(Vec<String>),
+    ReleaseCratesIoTransactionPrepare(Vec<String>),
     ReleaseCratesIoTransactionPlan(Vec<String>),
     ReleaseCratesIoTransactionObserve(Vec<String>),
     ReleaseCratesIoTransactionRehearse(Vec<String>),
@@ -362,6 +363,9 @@ impl XtaskCommand {
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
             "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
+            "release-crates-io-transaction-prepare" => {
+                Self::ReleaseCratesIoTransactionPrepare(rest)
+            }
             "release-crates-io-transaction-plan" => Self::ReleaseCratesIoTransactionPlan(rest),
             "release-crates-io-transaction-observe" => {
                 Self::ReleaseCratesIoTransactionObserve(rest)
@@ -757,6 +761,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-github-transaction-observe --request <request.json>",
         "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
+        "release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>",
         "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-crates-io-transaction-observe --request <request.json>",
         "release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]",
@@ -2109,6 +2114,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Drives the GitHub tag/release transaction to a receipt against an in-memory remote, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1644).",
+        ),
+        command_entry(
+            "release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Derives the complete publishable package roster from committed source/stage manifests and captures the closed retained archives into the existing transaction request and byte-custody receipt; no registry access, credential or upload (ripr#1649).",
         ),
         command_entry(
             "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",

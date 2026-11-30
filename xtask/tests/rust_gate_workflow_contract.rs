@@ -22,10 +22,14 @@ const SHARDED_TEST_COMMAND: &str =
 const SHARDED_LIST_COMMAND: &str = "cargo nextest list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-${{ matrix.shard }}.txt";
 const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard }}\"";
 const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_evidence scope | %s |\\n' \"${PR_EVIDENCE_RESULT:-not_reported}\" \"${PR_EVIDENCE_SCOPE:-not_reported}\"";
+const AGENT_SKILLS_COMMAND: &str =
+    "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
+const CI_POLICY_COMMAND: &str =
+    "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
 const REQUIRED_GATES: &[(&str, &str)] = &[
     ("formatting", "cargo fmt --check"),
-    ("agent_skills", "cargo policy preflight"),
-    ("precommit", "cargo xtask ci-policy"),
+    ("agent_skills", AGENT_SKILLS_COMMAND),
+    ("precommit", CI_POLICY_COMMAND),
     (
         "promotion_honesty",
         "cargo xtask check-evidence-promotion-honesty",
@@ -58,8 +62,28 @@ fn step_id(block: &str) -> Option<&str> {
         .find_map(|line| line.strip_prefix("        id: "))
 }
 
+fn job_body<'a>(workflow: &'a str, id: &str) -> Option<&'a str> {
+    let marker = format!("\n  {id}:\n");
+    if workflow.matches(&marker).count() != 1 {
+        return None;
+    }
+    let (_, tail) = workflow.split_once(&marker)?;
+    let mut end = 0;
+    for line in tail.split_inclusive('\n') {
+        if !line.trim().is_empty() && !line.starts_with("    ") {
+            break;
+        }
+        end += line.len();
+    }
+    Some(&tail[..end])
+}
+
 fn contract_violations(workflow: &str) -> Vec<String> {
-    let blocks: Vec<_> = workflow.split("\n      - ").skip(1).collect();
+    let blocks: Vec<_> = job_body(workflow, "rust-gates")
+        .unwrap_or_default()
+        .split("\n      - ")
+        .skip(1)
+        .collect();
     let mut findings = Vec::new();
     let mut previous = None;
     for &(id, command) in REQUIRED_GATES {
@@ -517,10 +541,7 @@ fn verdict_corpus_gate_cannot_be_replaced_by_check_affected() {
 
 #[test]
 fn rust_gate_workflow_rejects_missing_required_command() {
-    let changed = WORKFLOW.replace(
-        "        run: cargo xtask ci-policy",
-        "        run: echo policy omitted",
-    );
+    let changed = WORKFLOW.replace(CI_POLICY_COMMAND, "echo policy omitted");
     let findings = contract_violations(&changed);
     assert!(findings.contains(&"precommit: exact command missing".to_owned()));
 }
@@ -781,7 +802,7 @@ fn combined_pr_evidence_summary_cannot_swap_or_fabricate_its_outcome() {
 
 #[test]
 fn rust_gate_workflow_rejects_local_convenience_clippy_composition() {
-    let changed = WORKFLOW.replace("run: cargo xtask ci-policy", "run: cargo xtask precommit");
+    let changed = WORKFLOW.replace(CI_POLICY_COMMAND, "cargo xtask precommit");
     assert!(contract_violations(&changed).contains(&"precommit: exact command missing".to_owned()));
 }
 
@@ -943,6 +964,140 @@ fn rust_gate_workflow_rejects_missing_unlocked_suppressed_or_duplicate_property_
 
 // Only these complete transport/observation steps may fail softly. Native
 // compilation, tests, verifier handoff and job-level failures remain required.
+const OPTIONAL_GATE_DEPENDENCY_SEED_STEPS: &[&str] = &[
+    r#"name: Restore gate dependency seed
+        id: gate-dependency-seed
+        if: ${{ !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -I tools/ci/dependency-seed.py restore
+          --receipt "$RUNNER_TEMP/ripr-gate-deps-read.json""#,
+    r#"name: Retain gate dependency seed observations
+        if: ${{ !cancelled() && !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl" "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
+          mkdir -p target/ripr/reports/dependency-seed/
+          for receipt in "$RUNNER_TEMP"/ripr-gate-deps-*.json "$RUNNER_TEMP"/ripr-gate-*.artifacts.jsonl; do
+            if [ -f "$receipt" ]; then cp -- "$receipt" target/ripr/reports/dependency-seed/; fi
+          done"#,
+];
+
+fn gate_dependency_seed_scope_is_closed(workflow: &str) -> bool {
+    let Some(job) = job_body(workflow, "rust-gates") else {
+        return false;
+    };
+    let mut seen = vec![0usize; OPTIONAL_GATE_DEPENDENCY_SEED_STEPS.len()];
+    for block in job.split("\n      - ").skip(1) {
+        let mut lines: Vec<_> = block.lines().collect();
+        while lines
+            .last()
+            .is_some_and(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+        {
+            lines.pop();
+        }
+        let body = lines.join("\n");
+        if let Some(index) = OPTIONAL_GATE_DEPENDENCY_SEED_STEPS
+            .iter()
+            .position(|expected| *expected == body)
+        {
+            seen[index] += 1;
+        } else if block.contains("continue-on-error") && step_id(block) != Some("group_receipt") {
+            // Preserve the pre-existing optional group observer. This leaf
+            // adds no other authority to soften implementation proof.
+            return false;
+        }
+    }
+    seen.iter().all(|count| *count == 1)
+        && count(workflow, "continue-on-error") == OPTIONAL_GATE_DEPENDENCY_SEED_STEPS.len() + 1
+}
+
+fn measured_gate_exits_are_native(workflow: &str) -> bool {
+    let Some(job) = job_body(workflow, "rust-gates") else {
+        return false;
+    };
+    for (id, phase, command) in [
+        ("agent_skills", "agent-skills", AGENT_SKILLS_COMMAND),
+        ("precommit", "ci-policy", CI_POLICY_COMMAND),
+    ] {
+        let steps: Vec<_> = job
+            .split("\n      - ")
+            .filter(|block| step_id(block) == Some(id))
+            .collect();
+        let [step] = steps.as_slice() else {
+            return false;
+        };
+        let Some((_, script)) = step.split_once("        run: |\n") else {
+            return false;
+        };
+        let lines: Vec<_> = script
+            .lines()
+            .take_while(|line| line.is_empty() || line.starts_with("          "))
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        if lines
+            != [
+                "set +e",
+                "{",
+                command,
+                &format!(
+                    "}} | tee --output-error=warn \"$RUNNER_TEMP/ripr-gate-{phase}.artifacts.jsonl\""
+                ),
+                "native_exit=${PIPESTATUS[0]}",
+                "set -e",
+                "exit \"$native_exit\"",
+            ]
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn gate_dependency_reader_and_observation_have_closed_optional_scope() {
+    assert!(gate_dependency_seed_scope_is_closed(WORKFLOW));
+    assert!(measured_gate_exits_are_native(WORKFLOW));
+    for &step in OPTIONAL_GATE_DEPENDENCY_SEED_STEPS {
+        for changed in [
+            WORKFLOW.replace(step, ""),
+            WORKFLOW.replace(step, &step.replace("continue-on-error: true", "")),
+            WORKFLOW.replace(step, &format!("{step}\n          {CI_POLICY_COMMAND}")),
+            format!("{WORKFLOW}\n      - {step}\n"),
+            format!(
+                "{}\n  wrong-job:\n    runs-on: ubuntu-latest\n    steps:\n      - {step}\n",
+                WORKFLOW.replace(&format!("      - {step}"), "")
+            ),
+        ] {
+            assert_ne!(changed, WORKFLOW);
+            assert!(!gate_dependency_seed_scope_is_closed(&changed));
+        }
+    }
+    for command in [AGENT_SKILLS_COMMAND, CI_POLICY_COMMAND] {
+        let changed = WORKFLOW.replace(command, "true");
+        assert!(!measured_gate_exits_are_native(&changed));
+        assert!(!contract_violations(&changed).is_empty());
+    }
+    for (before, after) in [
+        (
+            "native_exit=${PIPESTATUS[0]}",
+            "native_exit=${PIPESTATUS[1]}",
+        ),
+        ("native_exit=${PIPESTATUS[0]}", "native_exit=0"),
+        ("exit \"$native_exit\"", "exit 0"),
+        ("tee --output-error=warn", "tee"),
+    ] {
+        let changed = WORKFLOW.replace(before, after);
+        assert_ne!(changed, WORKFLOW);
+        assert!(!measured_gate_exits_are_native(&changed));
+    }
+}
+
 const OPTIONAL_DEPENDENCY_SEED_STEPS: &[&str] = &[
     r#"name: Restore landed dependency seed
         id: dependency-seed
@@ -1154,7 +1309,7 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     // without them.
     for required in [
         "      test-shards: 2\n",
-        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, route, detect-docs-only, rust-cx43, rust-cpx42, rust-cx53]\n    if: >-\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true' &&\n      (needs.route.outputs.router_target == 'github' ||\n      (needs.route.outputs.router_target == 'cx43' && needs.rust-cx43.outputs.scratch_status == 'tempfail') ||\n      (needs.route.outputs.router_target == 'cpx42' && needs.rust-cpx42.outputs.scratch_status == 'tempfail') ||\n      (needs.route.outputs.router_target == 'cx53' && needs.rust-cx53.outputs.scratch_status == 'tempfail'))\n    uses: ./.github/workflows/rust-test-shards.yml\n",
+        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only]\n    if: >-\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.admission.outputs.proof_phase == 'qualification' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml\n",
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
@@ -1163,12 +1318,12 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
             findings.push(format!("routed: lost `{required}`"));
         }
     }
-    if count(
-        routed,
-        "[ \"$GITHUB_RESULT\" = \"success\" ] && [ \"$GITHUB_TESTS_RESULT\" = \"success\" ]",
-    ) != 3
-    {
-        findings.push("routed: every tempfail fallback must require the sharded tests".to_owned());
+    for retired in ["needs.route", "rust-cx43", "rust-cpx42", "rust-cx53"] {
+        if routed.contains(retired) {
+            findings.push(format!(
+                "routed: retired inventory route `{retired}` returned"
+            ));
+        }
     }
     findings
 }
@@ -1423,8 +1578,8 @@ fn routed_result_cannot_pass_without_the_hosted_shards() {
             "rust-github, docs-gate,",
         ),
         (
-            "scratch_status == 'tempfail'))\n    uses: ./.github/workflows/rust-test-shards.yml",
-            "scratch_status == 'tempfail')) || always()\n    uses: ./.github/workflows/rust-test-shards.yml",
+            "needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml",
+            "needs.admission.outputs.docs_only != 'true' || always()\n    uses: ./.github/workflows/rust-test-shards.yml",
         ),
     ] {
         let changed = ROUTED.replace(from, to);

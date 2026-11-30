@@ -33,6 +33,7 @@ fn dependency_seed_source_archive_and_native_fact_controls() -> TestResult {
         "SourceControls",
         "CompatibilityControls",
         "WorkflowControls",
+        "GateWorkflowControls",
         "ArchiveControls",
         "NativeFactsControls",
     ])

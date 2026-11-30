@@ -196,6 +196,9 @@ class SourceControls(SourceFixture):
 
 
 class CompatibilityControls(unittest.TestCase):
+    def test_gate_consumer_is_bound_to_the_same_generation_as_the_producer(self):
+        self.assertIn(".github/workflows/rust-gates.yml", SEED.GENERATION_FILES)
+
     def test_key_tracks_build_domain_but_not_changed_workspace_source(self):
         with tempfile.TemporaryDirectory(prefix="dependency-key-") as temporary:
             root = Path(temporary)
@@ -372,6 +375,121 @@ class WorkflowControls(unittest.TestCase):
                                      {"reason": "build-finished", "success": True})
                     self.assertNotIn(b"build-finished", result.stdout)
 
+
+
+class GateWorkflowControls(unittest.TestCase):
+    step = staticmethod(WorkflowControls.step)
+    script = staticmethod(WorkflowControls.script)
+
+    def test_observed_gate_commands_expand_the_actual_cargo_aliases(self):
+        aliases = tomllib.loads((ROOT / ".cargo/config.toml").read_text())["alias"]
+        self.assertEqual(aliases["policy"], "run --locked -p repo-policy --")
+        self.assertEqual(aliases["xtask"], "run -p xtask --")
+
+    def test_gate_reader_precedes_actual_compatible_builds_and_has_only_read_authority(self):
+        workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
+        caller = re.split(r"\n  [^ ]", (ROOT / ".github/workflows/routed-rust.yml").read_text().split("  rust-github:\n", 1)[1], maxsplit=1)[0]
+        self.assertIn('      cargo-build-jobs: "3"\n', caller)
+        self.assertIn("      CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}\n", workflow)
+        for source in (caller, workflow.split("  rust-gates:\n", 1)[1]):
+            for permission in ("contents", "actions", "checks"):
+                self.assertIn(f"      {permission}: read\n", source)
+            self.assertNotRegex(source, r"(?m)^\s+(?:contents|actions|checks): write$")
+        names = ["Restore hosted Rust cache", "Restore gate dependency seed", "Agent skill contracts",
+                 "Repository policy preflight", "Retain gate dependency seed observations"]
+        offsets = [workflow.index(f"      - name: {name}\n") for name in names]
+        self.assertEqual(offsets, sorted(offsets))
+        restore = self.step(workflow, names[1])
+        self.assertIn("        if: ${{ !inputs.use-scratch }}\n", restore)
+        self.assertIn("        timeout-minutes: 2\n", restore)
+        self.assertIn("          GH_TOKEN: ${{ github.token }}\n", restore)
+        self.assertNotIn("CARGO_BUILD_JOBS", restore, "the reader must use the actual job build domain")
+        for name in names[2:4]:
+            build = self.step(workflow, name)
+            self.assertNotIn("        if:", build)
+            self.assertNotIn("continue-on-error", build)
+            self.assertNotIn("CARGO_BUILD_JOBS", build)
+            self.assertNotIn("GH_TOKEN", build)
+        retain = self.step(workflow, names[4])
+        self.assertIn("        if: ${{ !cancelled() && !inputs.use-scratch }}\n", retain)
+        self.assertIn("        timeout-minutes: 1\n", retain)
+        self.assertIn("target/ripr/reports/dependency-seed/", retain)
+        self.assertNotIn("upload-artifact", retain, "reuse existing failure/manual artifacts")
+
+    def test_each_literal_gate_build_preserves_native_exit_when_observation_output_fails(self):
+        workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
+        for name, phase, command in (
+            ("Agent skill contracts", "agent-skills", "run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight"),
+            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy"),
+        ):
+            script = self.script(self.step(workflow, name))
+            for native_exit in (0, 23, 101, 143):
+                for unavailable in (False, True):
+                    with self.subTest(phase=phase, native_exit=native_exit, unavailable=unavailable), tempfile.TemporaryDirectory(prefix="gate-seed-exit-") as temporary:
+                        root = Path(temporary)
+                        binary = root / "bin"
+                        binary.mkdir()
+                        cargo = binary / "cargo"
+                        cargo.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$TRACE"\nprintf \'{"reason":"build-finished","success":true}\\n\'\nprintf "native output\\n"\nprintf "native diagnostic\\n" >&2\nexit "$NATIVE_EXIT"\n')
+                        cargo.chmod(0o755)
+                        messages = root / f"ripr-gate-{phase}.artifacts.jsonl"
+                        if unavailable:
+                            messages.mkdir()
+                        env = {**SEED.clean_environment(), "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+                               "TRACE": str(root / "trace"), "NATIVE_EXIT": str(native_exit), "RUNNER_TEMP": str(root)}
+                        for variable in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"):
+                            env.pop(variable, None)
+                        result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root, env=env,
+                                                capture_output=True, check=False, timeout=5)
+                        self.assertEqual(result.returncode, native_exit, result.stderr.decode(errors="replace"))
+                        self.assertEqual((root / "trace").read_text(), command + "\n")
+                        self.assertIn(b"native output\n", result.stdout)
+                        self.assertIn(b"native diagnostic\n", result.stderr)
+                        if unavailable:
+                            self.assertTrue(messages.is_dir())
+                        else:
+                            self.assertIn(b'"reason":"build-finished"', messages.read_bytes())
+
+    def test_literal_gate_report_discloses_missing_and_failed_phase_without_running_cargo(self):
+        workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
+        script = self.script(self.step(workflow, "Retain gate dependency seed observations"))
+        for outcome in ("success", "failure", "missing"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory(prefix="gate-seed-report-") as temporary:
+                root = Path(temporary)
+                binary = root / "bin"
+                binary.mkdir()
+                cargo = binary / "cargo"
+                cargo.write_text('#!/bin/bash\nprintf "unexpected Cargo execution\\n" >> "$TRACE"\nexit 97\n')
+                cargo.chmod(0o755)
+                helpers = root / "tools/ci"
+                helpers.mkdir(parents=True)
+                for name in ("dependency-seed.py", "main-qualification.py"):
+                    (helpers / name).write_bytes((ROOT / "tools/ci" / name).read_bytes())
+                read_receipt = root / "ripr-gate-deps-read.json"
+                read_receipt.write_text('{"status":"miss","reason":"no_qualified_seed"}\n')
+                for phase in ("agent-skills", "ci-policy"):
+                    if outcome == "missing" and phase == "ci-policy":
+                        continue
+                    rows = [{"reason": "compiler-artifact", "package_id": PACKAGE, "fresh": phase == "ci-policy"},
+                            {"reason": "build-finished", "success": outcome != "failure" or phase != "ci-policy"}]
+                    (root / f"ripr-gate-{phase}.artifacts.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root,
+                                        env={**SEED.clean_environment(), "RUNNER_TEMP": str(root),
+                                             "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+                                             "TRACE": str(root / "trace")},
+                                        capture_output=True, check=False, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                self.assertFalse((root / "trace").exists(), "observation must execute no Cargo command")
+                retained = root / "target/ripr/reports/dependency-seed"
+                self.assertEqual((retained / read_receipt.name).read_bytes(), read_receipt.read_bytes())
+                report = json.loads((retained / "ripr-gate-deps-cargo.json").read_bytes())
+                self.assertEqual(report["status"], "reported" if outcome == "success" else "unavailable")
+                if outcome == "success":
+                    self.assertEqual([row["phase"] for row in report["phases"]], ["ripr-gate-agent-skills.artifacts.jsonl", "ripr-gate-ci-policy.artifacts.jsonl"])
+                    self.assertEqual(report["phases"][0]["compiler_artifact_records"]["registry"], {"fresh": 0, "rebuilt": 1})
+                    self.assertEqual(report["phases"][1]["compiler_artifact_records"]["registry"], {"fresh": 1, "rebuilt": 0})
+                else:
+                    self.assertNotIn("phases", report)
 
 
 class ArchiveControls(SourceFixture):
