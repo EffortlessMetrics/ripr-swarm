@@ -81,6 +81,9 @@ elif '/contents/.gitattributes?' in url:
     sys.exit(0)
 elif '/contents/policy/release-hard-cut-admission.json?' in url:
     ref=url.rsplit('ref=',1)[-1]
+    if ref==head:
+        Path(os.environ['CONTROL_PACKET_READ']).touch()
+        if d.get('missing_head_packet'): raise SystemExit('gh: Not Found (HTTP 404)')
     if ref==d.get('anchor'): packet=d.get('anchor_packet') or d['inactive']
     elif ref==base: packet=d['packet']
     else: packet=d['inactive']
@@ -99,7 +102,7 @@ class Bundle(unittest.TestCase):
     def run_case(self, *, damage="", poison="wrapper", lines=1, active=False,
                  attributes="", filename="src/lib.rs", base_attributes="", mutant=False,
                  trusted_sha=None, anchor_active=False, anchor_attributes=None,
-                 unresolved_anchor=False):
+                 unresolved_anchor=False, event="pull_request", expect_packet_read=None, missing_head_packet=False):
         with tempfile.TemporaryDirectory(prefix="ripr-trusted-bundle-") as temporary:
             tmp = Path(temporary)
             workspace = tmp / "candidate"
@@ -173,17 +176,37 @@ class Bundle(unittest.TestCase):
             case = tmp / "case.json"
             case.write_text(json.dumps(dict(lines=lines, packet=packet, inactive=inactive,
                                            filename=filename, base_attributes=base_attributes,
-                                           anchor=trusted_sha, anchor_packet=anchor_packet,
+                                           anchor=trusted_sha, anchor_packet=anchor_packet, missing_head_packet=missing_head_packet,
                                            anchor_attributes=anchor_attributes,
                                            unresolved=trusted_sha if unresolved_anchor else None)), encoding="utf-8")
             env["CONTROL_CASE"] = str(case)
+            env["GITHUB_EVENT_NAME"] = event
+            packet_read = tmp / "head-packet-read"
+            env["CONTROL_PACKET_READ"] = str(packet_read)
             (tmp / "gh").write_bytes(GH.encode("utf-8"))  # LF: a CRLF shebang cannot run
             (tmp / "gh").chmod(0o755)
             (tmp / "gh.cmd").write_text(f'@"{sys.executable}" "%~dp0gh" %*\r\n', encoding="utf-8")
             env["PATH"] = str(tmp) + os.pathsep + env["PATH"]
             result = run(*script_argv(shell((action / "action.yml").read_text(encoding="utf-8")), tmp), cwd=workspace)
+            if expect_packet_read is not None:
+                self.assertEqual(packet_read.exists(), expect_packet_read, result.stderr)
             outputs = (tmp / "outputs").read_text(encoding="utf-8") if (tmp / "outputs").exists() else ""
             return result.returncode, outputs + result.stdout + result.stderr, marker.exists()
+
+    def test_head_packet_read_follows_pr_scope(self):
+        packet_path = "policy/release-hard-cut-admission.json"
+        cases = [
+            ({}, False, 0, "cut_inactive"),
+            ({"active": True}, False, 1, "cut_frozen"),
+            ({"filename": packet_path}, True, 0, "cut_inactive"),
+            ({"filename": packet_path, "missing_head_packet": True}, True, 1, "cut_packet_transition_invalid"),
+            ({"event": "merge_group"}, True, 0, "cut_inactive"),
+        ]
+        for options, read, expected_code, reason in cases:
+            with self.subTest(options=options):
+                code, output, _ = self.run_case(**options, expect_packet_read=read)
+                self.assertEqual(code, expected_code, output)
+                self.assertIn("cut_reason=" + reason, output)
 
     def test_candidate_wrapper_and_both_interpreters_are_data(self):
         for poison in ("wrapper", "interpreters"):
