@@ -211,7 +211,7 @@ where
     I: IntoIterator<Item = &'a Path>,
 {
     let mut external_packages = BTreeMap::new();
-    let mut walks: BTreeMap<PathBuf, Option<PackageWalk>> = BTreeMap::new();
+    let mut walks = BTreeMap::new();
     let mut listing: Option<Option<WorkspaceListing>> = None;
     let mut member_packages: Option<BTreeSet<PathBuf>> = None;
     let mut external_declarers: Option<(BTreeSet<PathBuf>, bool)> = None;
@@ -252,15 +252,15 @@ where
         let mut reached = false;
         let mut owner_reaches_production = false;
         for dir in &owners {
-            let Some(walk) = walks
+            let walk = match walks
                 .entry(dir.clone())
                 .or_insert_with(|| PackageWalk::new(workspace_root, dir))
-                .as_mut()
-            else {
-                // A workspace-only manifest compiles nothing; anything else
-                // without a readable package is unknown.
-                owner_proves_unreached &= is_workspace_only_manifest(workspace_root, dir);
-                continue;
+            {
+                Ok(walk) => walk,
+                Err(reason) => {
+                    owner_proves_unreached &= *reason == UnwalkedManifest::VirtualWorkspace;
+                    continue;
+                }
             };
             owner_walked = true;
             match walk.find(workspace_root, &targets) {
@@ -301,10 +301,9 @@ where
         let mut declarers_prove_unreached = declarers_listed;
         let mut declaring_packages = BTreeSet::new();
         for package_dir in &declarers {
-            let Some(walk) = walks
+            let Ok(walk) = walks
                 .entry(package_dir.clone())
                 .or_insert_with(|| PackageWalk::new(workspace_root, package_dir))
-                .as_mut()
             else {
                 declarers_prove_unreached = false;
                 continue;
@@ -361,7 +360,8 @@ where
             let route = owners.iter().find_map(|dir| {
                 walks
                     .get_mut(dir)?
-                    .as_mut()?
+                    .as_mut()
+                    .ok()?
                     .unresolved_route_to(workspace_root, &targets)
             });
             // A resolved `#[path]` or `include!` in another package can still
@@ -584,21 +584,6 @@ fn member_package_dirs(workspace_root: &Path) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// Whether `dir/Cargo.toml` is a virtual workspace manifest, which compiles
-/// nothing. A missing, invalid or legacy `[project]` manifest is not.
-fn is_workspace_only_manifest(workspace_root: &Path, dir: &Path) -> bool {
-    let SourceRead::Text(text) = read_source(workspace_root, &dir.join("Cargo.toml")) else {
-        return false;
-    };
-    // Cargo still builds a legacy `[project]` table, so only a manifest with
-    // `[workspace]` and neither table is workspace-only.
-    toml::from_str::<toml::Value>(&text).is_ok_and(|value| {
-        value.get("workspace").is_some()
-            && value.get("package").is_none()
-            && value.get("project").is_none()
-    })
-}
-
 /// What reaches files from outside the walks a verdict asks: every
 /// `#[path]` and `include!` edge declared anywhere in the workspace, walked
 /// with its own `mod` children, and every symlink, which gives a file a
@@ -720,7 +705,7 @@ fn external_root_declarers(
     };
     let mut declarers = BTreeSet::new();
     for package_dir in package_dirs {
-        let Some((manifest_text, manifest)) = read_manifest(workspace_root, &package_dir) else {
+        let Ok((manifest_text, manifest)) = read_manifest(workspace_root, &package_dir) else {
             continue;
         };
         if production_roots(workspace_root, &manifest, &package_dir)
@@ -739,18 +724,35 @@ fn external_root_declarers(
     (declarers, listing.is_some())
 }
 
-/// The package manifest text and its parsed value, or `None` for a missing,
-/// invalid or virtual (workspace-only) manifest, which compiles nothing.
-/// Read through the same committed-source view as the module files, so a
-/// dirty manifest cannot describe a different crate than the sources walked.
-fn read_manifest(workspace_root: &Path, package_dir: &Path) -> Option<(String, toml::Value)> {
+/// A virtual workspace compiles nothing. An unreadable or unrecognized
+/// manifest cannot establish that a source is unreached.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnwalkedManifest {
+    VirtualWorkspace,
+    Unknown,
+}
+
+/// Read through the same committed-source view as the module files. Return
+/// the reason a walk is unavailable so each candidate can reuse that decision.
+fn read_manifest(
+    workspace_root: &Path,
+    package_dir: &Path,
+) -> Result<(String, toml::Value), UnwalkedManifest> {
     let SourceRead::Text(text) = read_source(workspace_root, &package_dir.join("Cargo.toml"))
     else {
-        return None;
+        return Err(UnwalkedManifest::Unknown);
     };
-    let value = toml::from_str::<toml::Value>(&text).ok()?;
-    value.get("package")?;
-    Some((text, value))
+    #[cfg(test)]
+    tests::MANIFEST_PARSES.with(|count| count.set(count.get() + 1));
+    let value = toml::from_str::<toml::Value>(&text).map_err(|_| UnwalkedManifest::Unknown)?;
+    if value.get("package").is_some() {
+        Ok((text, value))
+    } else if value.get("workspace").is_some() && value.get("project").is_none() {
+        Err(UnwalkedManifest::VirtualWorkspace)
+    } else {
+        // Cargo still builds a legacy `[project]` table.
+        Err(UnwalkedManifest::Unknown)
+    }
 }
 
 /// [`production_roots`] for one package manifest's text: empty for an
@@ -1084,16 +1086,15 @@ fn autodiscovered(dir: &Path) -> Vec<PathBuf> {
 }
 
 impl PackageWalk {
-    /// A walk over the package in `package_dir`, or `None` when the
-    /// directory holds no package manifest.
-    fn new(workspace_root: &Path, package_dir: &Path) -> Option<Self> {
+    /// A walk over the package in `package_dir`, or its non-package classification.
+    fn new(workspace_root: &Path, package_dir: &Path) -> Result<Self, UnwalkedManifest> {
         let (manifest_text, manifest) = read_manifest(workspace_root, package_dir)?;
         let production_roots = production_roots(workspace_root, &manifest, package_dir);
         let evidence_roots = evidence_roots(workspace_root, &manifest, &manifest_text, package_dir);
         let production_root_read =
             manifest_rules_out_production(workspace_root, &manifest, package_dir);
         let package_dir = lexical(&normalize(package_dir));
-        Some(Self {
+        Ok(Self {
             queue: production_roots
                 .iter()
                 .map(|root| (root.clone(), ChildAnchor::Directory))
@@ -1758,6 +1759,53 @@ fn read_source(workspace_root: &Path, file: &Path) -> SourceRead {
 mod tests {
     use super::*;
 
+    thread_local! {
+        pub(super) static MANIFEST_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn scoped_check_parses_virtual_and_member_manifests_once_for_compiled_files()
+    -> Result<(), String> {
+        let root = fixture(
+            "manifest-parses",
+            &[
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers=['member']\nresolver='2'\n",
+                ),
+                ("member/Cargo.toml", MANIFEST),
+                ("member/src/lib.rs", "pub mod one;\npub mod two;\n"),
+                ("member/src/one.rs", "pub fn one(x: u32) -> u32 { x + 2 }\n"),
+                ("member/src/two.rs", "pub fn two(x: u32) -> u32 { x + 2 }\n"),
+            ],
+        )?;
+        let mut diff = String::new();
+        for name in ["one", "two"] {
+            let path = format!("member/src/{name}.rs");
+            diff.push_str(&format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-pub fn {name}(x: u32) -> u32 {{ x + 1 }}\n+pub fn {name}(x: u32) -> u32 {{ x + 2 }}\n"
+            ));
+        }
+        let patch = root.join("change.diff");
+        std::fs::write(&patch, diff).map_err(|error| error.to_string())?;
+        MANIFEST_PARSES.set(0);
+        let output = crate::check_workspace(crate::CheckInput {
+            root: root.clone(),
+            base: Some("HEAD".to_owned()),
+            diff_file: Some(patch),
+            ..Default::default()
+        })?;
+        assert_eq!(output.summary.changed_rust_files, 2);
+        assert_eq!(output.summary.probes, 2);
+        assert_eq!(output.summary.no_static_path, 2);
+        assert_eq!(
+            MANIFEST_PARSES.get(),
+            2,
+            "one parse per manifest in the module walk"
+        );
+        std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+    }
+
     #[test]
     fn shared_prefix_len_matches_the_component_comparison() {
         let paths = [
@@ -1858,13 +1906,15 @@ mod tests {
         let root = fixture("read-ahead-limit", &files)?;
         let package = lexical(&normalize(&root));
         let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-        let mut unbounded = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut unbounded =
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert!(unbounded.find(&root, &[path("src/m00.rs")]).is_some());
         assert!(
             unbounded.read_ahead.len() > 2,
             "fixture control: the default limit reads more than two siblings ahead"
         );
-        let mut bounded = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut bounded =
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         bounded.pending_read_ahead_limit = 2;
         assert!(bounded.find(&root, &[path("src/m00.rs")]).is_some());
         assert!(
@@ -1910,7 +1960,8 @@ mod tests {
             }
             let package = lexical(&normalize(&root));
             let target = lexical(&normalize(&root.join("src/forged.rs")));
-            let mut walk = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+            let mut walk =
+                PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
             let origin = walk.find(&root, &[target]);
             std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
             Ok(origin)
@@ -1963,7 +2014,7 @@ mod tests {
             .map_err(|error| error.to_string())?;
         let package = lexical(&normalize(&root));
         let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-        let mut walk = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut walk = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             walk.find(&root, &[path("src/a.rs")]),
             Some(Origin::Production)
@@ -2697,7 +2748,7 @@ mod tests {
         let root = fixture("evidence-first-scans", &wide_package_refs(&files))?;
         let package = lexical(&normalize(&root));
         let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-        let mut walk = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut walk = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             walk.find(&root, &[path("tests/it.rs")]),
             Some(Origin::Evidence)
@@ -2712,7 +2763,8 @@ mod tests {
             "production root must stay unexpanded after an evidence-only hit"
         );
 
-        let mut benches = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut benches =
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             benches.find(&root, &[path("benches/hot.rs")]),
             Some(Origin::Evidence)
@@ -2723,7 +2775,8 @@ mod tests {
             "a benches/*.rs hit must not expand the production tree: {scanned} scans"
         );
 
-        let mut examples = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut examples =
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             examples.find(&root, &[path("examples/demo.rs")]),
             Some(Origin::Evidence)
@@ -2734,7 +2787,8 @@ mod tests {
             "an examples/*.rs hit must not expand the production tree: {scanned} scans"
         );
 
-        let mut production = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut production =
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             production.find(&root, &[path("src/m00.rs")]),
             Some(Origin::Production)
@@ -2758,14 +2812,14 @@ mod tests {
         let path = |relative: &str| lexical(&normalize(&root.join(relative)));
 
         let mut production_first =
-            PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             production_first.find(&root, &[path("src/missing.rs")]),
             None,
             "exhaust production then evidence so origins are the pre-reorder baseline"
         );
         let mut evidence_first =
-            PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             evidence_first.find(&root, &[path("tests/it.rs")]),
             production_first.reached.get(&path("tests/it.rs")).copied()
@@ -2835,7 +2889,7 @@ mod tests {
         let root = fixture("evidence-first-escape", &wide_package_refs(&files))?;
         let package = lexical(&normalize(&root));
         let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-        let mut walk = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut walk = PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             walk.find(&root, &[path("tests/it.rs")]),
             Some(Origin::Evidence)
@@ -2850,7 +2904,8 @@ mod tests {
             "production must win when both phases reach the file"
         );
 
-        let mut baseline = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut baseline =
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(baseline.find(&root, &[path("src/missing.rs")]), None);
         assert_eq!(
             walk.reached.get(&path("tests/it.rs")).copied(),
@@ -2860,7 +2915,8 @@ mod tests {
             walk.reached.get(&path("src/m00.rs")).copied(),
             baseline.reached.get(&path("src/m00.rs")).copied()
         );
-        let mut leftover = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut leftover =
+            PackageWalk::new(&root, &package).map_err(|_| "fixture has no package")?;
         assert_eq!(
             leftover.find(&root, &[path("tests/it.rs")]),
             Some(Origin::Evidence)
