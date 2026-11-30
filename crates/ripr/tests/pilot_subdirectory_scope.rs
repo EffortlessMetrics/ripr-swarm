@@ -727,7 +727,10 @@ fn pilot_subdirectory_without_verified_cargo_ancestor_records_no_recovery_comman
     )?;
     assert!(correct.summary.get("analysis_status").is_none());
     assert_eq!(correct.summary["language_routes"]["state"], "required");
-    assert_eq!(correct.summary["actionable_seams_total_is_lower_bound"], false);
+    assert_eq!(
+        correct.summary["actionable_seams_total_is_lower_bound"],
+        false
+    );
     if cfg!(feature = "lang-typescript") {
         let command = correct.summary["language_routes"]["routes"][0]["command"]
             .as_str()
