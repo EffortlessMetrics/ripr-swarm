@@ -499,13 +499,8 @@ jobs:
           test "$(jq 'length' payload-identities.json)" -eq 5
           test "$(jq 'length' producer-builds.json)" -eq 5
 
-      - name: Verify aggregate checksums and write receipt
+      - name: Verify aggregate checksums and artifact identities
         shell: bash
-        env:
-          RULESET_MODE: ${{ needs.verify-candidate.outputs.ruleset_mode }}
-          RULESET_SOURCE_URL: ${{ needs.verify-candidate.outputs.ruleset_source_url }}
-          RULESET_RESPONSE_SHA256: ${{ needs.verify-candidate.outputs.ruleset_response_sha256 }}
-          RULESET_ID: ${{ needs.verify-candidate.outputs.ruleset_id }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
@@ -569,6 +564,19 @@ jobs:
                (.archive_file == ("ripr-server-v" + $version + "-" + .target +
                  (if .target == "x86_64-pc-windows-msvc" then ".zip" else ".tar.gz" end))))' \
             build-identities.json >/dev/null
+
+      - name: Write qualification receipt
+        shell: bash
+        env:
+          RULESET_MODE: ${{ needs.verify-candidate.outputs.ruleset_mode }}
+          RULESET_SOURCE_URL: ${{ needs.verify-candidate.outputs.ruleset_source_url }}
+          RULESET_RESPONSE_SHA256: ${{ needs.verify-candidate.outputs.ruleset_response_sha256 }}
+          RULESET_ID: ${{ needs.verify-candidate.outputs.ruleset_id }}
+        run: |
+          set -euo pipefail
+          version="${QUALIFICATION_VERSION#v}"
+          candidate_sha="${CANDIDATE_SHA,,}"
+          candidate_tree="$(git rev-parse 'HEAD^{tree}')"
           manifest_sha256="$(sha256sum "dist/ripr-server-manifest-v${version}.json" | cut -d ' ' -f 1)"
           checksums_sha256="$(sha256sum dist/SHA256SUMS | cut -d ' ' -f 1)"
           jq -n \

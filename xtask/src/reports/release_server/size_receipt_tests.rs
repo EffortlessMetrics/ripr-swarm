@@ -4,7 +4,7 @@ use crate::policy::distribution::parse_distribution_contract;
 use crate::run::{capture_output_in_dir_with_envs, run_output_owned_in};
 use serde_json::{Value, json};
 use std::error::Error;
-use yaml_rust2::YamlLoader;
+use yaml_rust2::{Yaml, YamlLoader};
 
 const WORKFLOW: &str = ".github/workflows/server-archive-qualification.yml";
 const REHEARSAL: &str = ".github/workflows/release-server-binaries.yml";
@@ -22,6 +22,7 @@ struct Fixture {
     sha: String,
     tree: String,
     git_dir: String,
+    steps: Vec<Yaml>,
     expected: Vec<Value>,
 }
 
@@ -33,8 +34,15 @@ impl Fixture {
             run_output_owned_in("git", &["rev-parse".into(), rev.into()], &repo)
                 .map(|value| value.trim().to_owned())
         };
+        let workflow = fs::read_to_string(repo.join(WORKFLOW))?;
+        let yaml = YamlLoader::load_from_str(&workflow)?;
+        let steps = yaml[0]["jobs"]["manifest"]["steps"]
+            .as_vec()
+            .ok_or("manifest steps missing")?
+            .clone();
         let mut fixture = Self {
             root,
+            steps,
             sha: git("HEAD")?,
             tree: git("HEAD^{tree}")?,
             git_dir: git("--absolute-git-dir")?,
@@ -126,15 +134,16 @@ impl Fixture {
     }
 
     fn step(&self, name: &str) -> TestResult<std::process::ExitStatus> {
-        let source = fs::read_to_string(self.root.join(WORKFLOW))?;
-        let yaml = YamlLoader::load_from_str(&source)?;
-        let steps = yaml[0]["jobs"]["manifest"]["steps"]
-            .as_vec()
-            .ok_or("manifest steps missing")?;
-        let step = steps
+        let step = self
+            .steps
             .iter()
             .find(|step| step["name"].as_str() == Some(name))
             .ok_or("manifest step missing")?;
+        // The writer must use Actions' default success condition after verification.
+        assert!(
+            step["if"].is_badvalue(),
+            "unexpected step condition on {name}"
+        );
         assert_eq!(step["shell"].as_str(), Some("bash"));
         let expected_targets = step["env"]["EXPECTED_TARGETS"].as_str().unwrap_or("");
         let output = capture_output_in_dir_with_envs(
@@ -168,10 +177,19 @@ impl Fixture {
 fn manifest_receipt_binds_each_size_to_its_target_and_executable_digest() -> TestResult {
     let fx = Fixture::new()?;
     let assemble = "Assemble retained payload and producer identities";
-    let verify = "Verify aggregate checksums and write receipt";
+    let verify = "Verify aggregate checksums and artifact identities";
+    let write = "Write qualification receipt";
+    assert!(
+        fx.steps
+            .windows(2)
+            .any(|pair| pair[0]["name"].as_str() == Some(verify)
+                && pair[1]["name"].as_str() == Some(write)),
+        "receipt writer must follow verification"
+    );
     assert!(fx.step("Verify exact manifest inventory")?.success());
     assert!(fx.step(assemble)?.success());
     assert!(fx.step(verify)?.success());
+    assert!(fx.step(write)?.success());
     let receipt_path = fx.root.join(RECEIPT);
     let receipt: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
     let rows = receipt["build_identities"]
