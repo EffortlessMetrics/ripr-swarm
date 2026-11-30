@@ -1,1 +1,2 @@
 tools/repo-policy/tests/queue_group_current.rs|Command::new|1|ci/queue-currentness-fixture|#16731: bounded test-only launcher executes the real composite Bash guard and production phase boundaries against local Git and framed GitHub API fixtures; no credentials or network, child is waited on.
+tools/repo-policy/tests/queue_group_current.rs|use std::process::Command|1|ci/queue-currentness-fixture|#16731: import for the bounded test-only launcher of the real composite Bash guard and production phase controls; no credentials or network, child is waited on.
