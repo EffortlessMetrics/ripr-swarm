@@ -1142,7 +1142,8 @@ fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transpor
         assert!(!dependency_seed_error_scope_is_closed(&changed));
     }
     let observer = OPTIONAL_DEPENDENCY_SEED_STEPS[2];
-    let moved = SHARDS.replacen(SHARDED_TEST_COMMAND, "true", 1).replacen(
+    let without_test = SHARDS.replacen(SHARDED_TEST_COMMAND, "true", 1);
+    let moved = without_test.replacen(
         observer,
         &format!("{observer}\n          {SHARDED_TEST_COMMAND}"),
         1,
