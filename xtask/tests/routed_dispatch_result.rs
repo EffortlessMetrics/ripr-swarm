@@ -820,7 +820,14 @@ fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), 
         ("GITHUB_PR_EVIDENCE", ""),
     ];
     let result = |source: &str, bindings: &[(&str, &str)]| {
-        run_result(source, "pull_request", "pr", "success", "admitted", bindings)
+        run_result(
+            source,
+            "pull_request",
+            "pr",
+            "success",
+            "admitted",
+            bindings,
+        )
     };
     let (success, report) = result(&source, &bindings)?;
     assert!(success, "current H admission should pass: {report}");
@@ -859,13 +866,19 @@ fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), 
         ("MOCK_GRAPHQL", page.as_str()),
         ("MOCK_GRAPHQL_NEXT", unresolved.as_str()),
     ]);
-    assert!(!result(&source, &bindings)?.0, "later unresolved page must refuse H");
+    assert!(
+        !result(&source, &bindings)?.0,
+        "later unresolved page must refuse H"
+    );
     bindings.truncate(bindings.len() - 2);
     let own = run_entry("pull_request", 100, 7, 1);
     let newer = run_entry("pull_request", 101, 8, 1);
     let runs = runs_page(2, &[own, newer]);
     bindings.push(("MOCK_RUNS_1", &runs));
-    assert!(!result(&source, &bindings)?.0, "superseded H admission must refuse");
+    assert!(
+        !result(&source, &bindings)?.0,
+        "superseded H admission must refuse"
+    );
     bindings.pop();
 
     // Same negative, deliberately removed production guard: the behavioral
@@ -874,7 +887,10 @@ fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), 
     assert_eq!(source.matches(guard).count(), 1);
     let removed = source.replace(guard, "            break\n");
     bindings.push(("MOCK_PR", &closed));
-    assert!(result(&removed, &bindings)?.0, "control must expose stale H success");
+    assert!(
+        result(&removed, &bindings)?.0,
+        "control must expose stale H success"
+    );
     Ok(())
 }
 

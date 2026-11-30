@@ -1046,7 +1046,10 @@ mod tests {
 
         let report = build_report("Routed Rust Small", 40, &runs);
         assert_eq!(report.total_runs, 3, "admission stays in the denominator");
-        assert_eq!(report.total_attempts, 4, "old attempts stay in the denominator");
+        assert_eq!(
+            report.total_attempts, 4,
+            "old attempts stay in the denominator"
+        );
         let not_executed = report
             .by_lane
             .iter()
