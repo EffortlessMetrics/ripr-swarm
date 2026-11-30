@@ -145,22 +145,143 @@ fn record_no_test_reads_is_weakly_exposed() -> Result<(), String> {
     Ok(())
 }
 
-/// A test that names the container, calls a reader, or calls a function
-/// that reaches a reader keeps the oracle verdict. `count` and `total` read
-/// only the size, so these keep the verdict the gate found without judging
-/// whether the read distinguishes the edit; the advice asks for the values.
+/// A test that names the container keeps the oracle verdict: it asserts
+/// the recorded values, which distinguishes `append(n)` from
+/// `append(n + 1)` (#16569).
 #[test]
 fn record_a_test_reads_keeps_the_oracle_verdict() -> Result<(), String> {
+    let finding = analyze(
+        "named",
+        CLOCK_PY,
+        &tests_then("    assert c._seen == [3]\n"),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "named: {finding:?}");
+    Ok(())
+}
+
+/// `count` and `total` project only the container's size. The edit appends
+/// one value either way, so a size-only assertion passes on the old and the
+/// new code and must not read `exposed` for the value change (#16569).
+#[test]
+fn record_size_only_readers_do_not_confirm_a_value_edit() -> Result<(), String> {
     for (label, after) in [
-        ("named", "    assert c._seen == [3]\n"),
         ("reader", "    assert c.count() == 1\n"),
         ("caller", "    assert c.total() == 2\n"),
     ] {
         let finding = analyze(label, CLOCK_PY, &tests_then(after))?;
         assert_eq!(
             finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {finding:?}"
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|missing| missing.contains("`self._seen`")
+                    && missing.contains("not only its size")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// A size assertion does discriminate an edit that changes how many values
+/// are recorded: replacing a two-item `extend` with a one-item `append`
+/// moves `count` from 2 to 1, so the reader keeps the verdict (#16569).
+#[test]
+fn record_size_reader_confirms_a_cardinality_edit() -> Result<(), String> {
+    let finding = analyze_edit(
+        "cardinality",
+        CLOCK_PY,
+        Some("        self._seen.extend([n, n + 1])"),
+        &tests_then("    assert c.count() == 1\n"),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// `add` may collapse distinct values. These two calls leave the old set
+/// at size 2 and the new set at size 1, so `count` separates the edit.
+/// Subtraction keeps both arguments inside the inert-argument envelope.
+#[test]
+fn record_size_reader_confirms_a_set_collision() -> Result<(), String> {
+    let source = CLOCK_PY
+        .replace("self._seen = []", "self._seen = set()")
+        .replace("self._seen.append(n + 1)", "self._seen.add(n - n)");
+    let tests = concat!(
+        "from src.clock import Clock\n\n\ndef test_tick():\n",
+        "    c = Clock(1)\n",
+        "    assert c.tick(1) == 2\n",
+        "    assert c.tick(3) == 4\n",
+        "    assert c.count() == 1\n",
+    );
+    let finding = analyze_edit(
+        "set-collision",
+        &source,
+        Some("        self._seen.add(n)"),
+        tests,
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// The list has one item either way, but `str([9])` has length 3 and
+/// `str([10])` has length 4. Only a direct `len(container)` is size-only.
+#[test]
+fn record_derived_len_reader_confirms_a_value_edit() -> Result<(), String> {
+    let source = CLOCK_PY.replace("len(self._seen)", "len(str(self._seen))");
+    let tests = concat!(
+        "from src.clock import Clock\n\n\ndef test_tick():\n",
+        "    c = Clock(1)\n",
+        "    assert c.tick(9) == 10\n",
+        "    assert c.count() == 4\n",
+    );
+    let finding = analyze("derived-len", &source, tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// A same-spelled `len` can return the recorded value instead of its size.
+/// The module definition, parameter default and wildcard import all make
+/// `count() == 3` distinguish the old `[2]` from the new `[3]`.
+#[test]
+fn record_shadowed_len_reader_confirms_a_value_edit() -> Result<(), String> {
+    let module = format!("{CLOCK_PY}\ndef len(values):\n    return values[0]\n");
+    let parameter = format!(
+        "def first_value(values):\n    return values[0]\n\n{}",
+        CLOCK_PY.replace("def count(self):", "def count(self, len=first_value):")
+    );
+    let wildcard = format!("from src.projection import *\n{CLOCK_PY}");
+    for (label, source, line, extra) in [
+        ("module-len", module.as_str(), RECORD_LINE, false),
+        ("parameter-len", parameter.as_str(), RECORD_LINE + 3, false),
+        ("wildcard-len", wildcard.as_str(), RECORD_LINE + 1, true),
+    ] {
+        let extra_files = [(
+            "src/projection.py",
+            "def len(values):\n    return values[0]\n",
+        )];
+        let extra_files = if extra { &extra_files[..] } else { &[] };
+        let finding = analyze_files(
+            label,
+            source,
+            line,
+            None,
+            &tests_then("    assert c.count() == 3\n"),
+            extra_files,
+        )?;
+        assert_eq!(
+            finding.class,
             ExposureClass::Exposed,
             "{label}: {finding:?}"
+        );
+        let unread = analyze_files(label, source, line, None, &tests_then(""), extra_files)?;
+        assert_eq!(
+            unread.class,
+            ExposureClass::WeaklyExposed,
+            "{label} unread: {unread:?}"
         );
     }
     Ok(())

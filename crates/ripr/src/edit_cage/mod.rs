@@ -885,7 +885,11 @@ impl PathCommitOperation {
 /// The in-progress operation a path commit cannot run under, `Ok(None)` for
 /// none (including a rebase stop with no `CHERRY_PICK_HEAD`), `Err` when Git's operation markers
 /// could not be resolved. Markers are resolved with `rev-parse --git-path`,
-/// so a linked worktree reads its own state.
+/// so a linked worktree reads its own state. A repository whose refs live in
+/// the reftable backend (`reftable` beside the markers) is an `Err` too
+/// (#16653): there `CHERRY_PICK_HEAD`, `REVERT_HEAD` and `REBASE_HEAD` are
+/// refs inside the table, not files, so their absence as files establishes
+/// nothing.
 fn path_commit_operation(root: &Path) -> Result<Option<PathCommitOperation>, String> {
     let markers = git_text(
         root,
@@ -903,6 +907,8 @@ fn path_commit_operation(root: &Path) -> Result<Option<PathCommitOperation>, Str
             "REVERT_HEAD",
             "--git-path",
             "REBASE_HEAD",
+            "--git-path",
+            "reftable",
         ],
     )?;
     operation_from_markers(
@@ -945,6 +951,7 @@ fn operation_from_markers(
         cherry_pick,
         revert,
         rebase_head,
+        reftable,
     ] = present.as_slice()
     else {
         return Err(format!(
@@ -959,6 +966,15 @@ fn operation_from_markers(
     // a path commit ends it, so it blocks under a rebase too.
     if *merge {
         return Ok(Some(PathCommitOperation::Merge));
+    }
+    // #16653: `MERGE_HEAD` stays a file under the reftable backend, but the
+    // pick, revert and rebase heads become refs inside the table, so past
+    // the merge check nothing below can be read as files there.
+    if *reftable {
+        return Err(
+            "the repository stores its refs in reftable, where Git's operation markers are not files; run `git status` to check the repository state"
+                .to_string(),
+        );
     }
     if *cherry_pick {
         let head = |index: usize| read(paths[index]).map(|text| text.trim().to_string());
@@ -4275,7 +4291,7 @@ mod tests {
         // rebase pick only under `rebase-merge` with an equal `REBASE_HEAD`),
         // then a revert; a plain rebase stop allows a path commit; any other
         // answer shape is an error the callers treat as unverified.
-        let answer = ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD";
+        let answer = ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD\n.git/reftable";
         let heads = |cherry: &'static str, rebase: &'static str| {
             move |path: &str| -> Result<String, String> {
                 if path.ends_with("CHERRY_PICK_HEAD") {
@@ -4383,16 +4399,39 @@ mod tests {
         };
         assert_eq!(unexpected(".git/MERGE_HEAD"), Err(true));
         assert_eq!(unexpected(""), Err(true));
-        // The five-row answer from before `REBASE_HEAD` was asked is refused.
+        // The five-row answer from before `REBASE_HEAD` was asked, and the
+        // six-row one from before `reftable` was asked, are refused.
         assert_eq!(
             unexpected(
                 ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD"
             ),
             Err(true)
         );
+        assert_eq!(
+            unexpected(
+                ".git/rebase-merge\n.git/rebase-apply\n.git/MERGE_HEAD\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD"
+            ),
+            Err(true)
+        );
+        // #16653: under the reftable backend the absence of the pick and
+        // revert markers as files establishes nothing, so an answer with no
+        // pick or revert file present is an error, before any head is read.
+        // `MERGE_HEAD` stays a file there, so a merge is still named.
+        assert_eq!(
+            with(&["reftable"]).map_err(|error| error.contains("reftable")),
+            Err(true)
+        );
+        assert_eq!(
+            with(&["reftable", "rebase-merge"]).map_err(|error| error.contains("reftable")),
+            Err(true)
+        );
+        assert_eq!(
+            with(&["reftable", "MERGE_HEAD"]),
+            Ok(Some(PathCommitOperation::Merge))
+        );
         // A blank row inside the answer, and a presence test that cannot
         // answer, are errors too: neither establishes "no operation".
-        let blank = ".git/rebase-merge\n.git/rebase-apply\n\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD";
+        let blank = ".git/rebase-merge\n.git/rebase-apply\n\n.git/CHERRY_PICK_HEAD\n.git/REVERT_HEAD\n.git/REBASE_HEAD\n.git/reftable";
         assert_eq!(
             operation_from_markers(blank, |_| Ok(false), |_| Ok(String::new()))
                 .map_err(|error| error.starts_with("blank git-path row")),
