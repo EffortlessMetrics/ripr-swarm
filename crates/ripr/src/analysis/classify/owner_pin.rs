@@ -5882,8 +5882,8 @@ impl OwnerReturnPin {
                         // an owner the closed subset reads in both versions.
                         .or_else(|| {
                             closed_guard_return(
-                                &owner.body,
-                                name,
+                                owner,
+                                index,
                                 changed_line,
                                 &probe.expression,
                                 probe.before.as_deref(),
@@ -9938,8 +9938,8 @@ fn constructor_call_span(text: &str, head: &str) -> Option<usize> {
 /// guard condition and every other exit are then the same in both, and the
 /// pin's literal arguments decide per call which exit runs.
 fn closed_guard_return(
-    body: &str,
-    name: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
     changed_line: usize,
     expression: &str,
     before: Option<&str>,
@@ -9947,7 +9947,7 @@ fn closed_guard_return(
     let (expression, before) = (expression.trim(), before?.trim());
     let value = |text: &str| !text.trim().is_empty() && !text.contains([';', '{', '}']);
     let returned = |text: &str| text.strip_prefix("return ").is_some_and(value);
-    let after = body.lines().nth(changed_line)?;
+    let after = owner.body.lines().nth(changed_line)?;
     // A guard's `return <value>;`, or a tail branch's bare `<value>` on its
     // own line (`if c { .. } else { .. }`, probed since #14385): the closed subset then
     // reads both versions, so the line's place in the owner is its reading.
@@ -9976,7 +9976,22 @@ fn closed_guard_return(
         old_line.replace_range(arm.range, &old_statement);
         old_line
     };
-    let change = super::owner_value::ClosedChange::read(body, name, changed_line, &old_line)?;
+    let change =
+        super::owner_value::ClosedChange::read(&owner.body, &owner.name, changed_line, &old_line)?;
+    // The owner slice begins at `fn` and ends at its closing brace. The
+    // sole-change witness compares the complete removed physical line.
+    let old_line = if owner.start_line == owner.end_line {
+        let full_line = index
+            .files()
+            .get(&owner.file)?
+            .source
+            .lines()
+            .nth(owner.start_line.checked_sub(1)?)?;
+        let (prefix, suffix) = full_line.split_once(after)?;
+        format!("{prefix}{old_line}{suffix}")
+    } else {
+        old_line
+    };
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }
 

@@ -702,7 +702,7 @@ pub(super) fn inline_tail_if_arm(line: &str, arm: &str) -> Option<InlineTailIfAr
         return None;
     };
     let body = function.body()?.stmt_list()?;
-    if items.next().is_some() || body.statements().next().is_some() {
+    if items.next().is_some() || (!standalone && body.statements().next().is_some()) {
         return None;
     }
     let ast::Expr::IfExpr(if_expr) = body.tail_expr()? else {

@@ -468,8 +468,15 @@ fn inline_tail_if_arm_edit(
         suffix
     } else {
         let body = function.body()?.stmt_list()?;
+        // Attributes and doc comments on earlier lines are part of the
+        // function's syntax range. Start at a complete signature token on
+        // this line; a partial visibility or attribute cannot stand alone.
+        let starts_at_item = function.syntax().children_with_tokens().any(|child| {
+            !child.kind().is_trivia() && usize::from(child.text_range().start()) == first
+        });
         if body.statements().next().is_some()
-            || usize::from(function.syntax().text_range().start()) != first
+            || !starts_at_item
+            || usize::from(function.fn_token()?.text_range().start()) < first
         {
             return None;
         }

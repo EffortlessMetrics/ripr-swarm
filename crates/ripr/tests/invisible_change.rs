@@ -1115,23 +1115,32 @@ fn a_whole_function_arm_edit_credits_only_calls_taking_that_arm() -> Result<(), 
             let test = format!(
                 "use invisible::f;\n#[test]\nfn pins_value() {{\n    assert_eq!(f({input}), {expected});\n}}\n"
             );
-            let found = findings_at(&after, 1, before, &test)?;
-            let rows: Vec<_> = found
-                .iter()
-                .map(|f| {
-                    (
-                        f.probe.family.as_str(),
-                        f.probe.before.as_deref(),
-                        f.probe.expression.as_str(),
-                        &f.class,
-                    )
-                })
-                .collect();
-            assert_eq!(
-                rows,
-                [("return_value", Some(old), new, &class)],
-                "{after}, f({input})"
-            );
+            for (source, line, removed) in [
+                (after.clone(), 1, before.to_owned()),
+                (
+                    format!("/// Choose by threshold.\n#[inline]\n{after} // returns a score"),
+                    3,
+                    format!("{before} // returns a score"),
+                ),
+            ] {
+                let found = findings_at(&source, line, &removed, &test)?;
+                let rows: Vec<_> = found
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.probe.family.as_str(),
+                            f.probe.before.as_deref(),
+                            f.probe.expression.as_str(),
+                            &f.class,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    rows,
+                    [("return_value", Some(old), new, &class)],
+                    "{after}, f({input})"
+                );
+            }
         }
     }
     Ok(())
