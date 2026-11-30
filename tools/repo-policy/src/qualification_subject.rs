@@ -31,8 +31,8 @@ fn full_sha(value: &str, size: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// No bindings preserves local/legacy behavior. A native history request must
-/// still supply both: removing both fields cannot restore ordinary evaluation.
+/// No bindings preserves local/legacy behavior only after a dispatch's native
+/// payload identifies its mode. Lost history metadata cannot select maintenance.
 pub(crate) fn from_lookup(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<Subject>, String> {
@@ -40,25 +40,34 @@ pub(crate) fn from_lookup(
     let identity = lookup(IDENTITY_KEY).filter(|value| !value.is_empty());
     let dispatch = lookup("GITHUB_EVENT_NAME").as_deref() == Some("workflow_dispatch");
     let payload = if dispatch {
-        lookup("GITHUB_EVENT_PATH")
+        let path = lookup("GITHUB_EVENT_PATH")
             .filter(|value| !value.is_empty())
-            .map(|path| {
-                std::fs::read_to_string(path)
-                    .map_err(|error| format!("read explicit qualification event: {error}"))
-                    .and_then(|text| {
-                        serde_json::from_str::<serde_json::Value>(&text)
-                            .map_err(|error| format!("parse explicit qualification event: {error}"))
-                    })
-            })
-            .transpose()?
+            .ok_or("workflow_dispatch requires GITHUB_EVENT_PATH before selecting policy mode")?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("read explicit qualification event: {error}"))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| format!("parse explicit qualification event: {error}"))?;
+        if !value.is_object() {
+            return Err("workflow_dispatch requires an object event payload".into());
+        }
+        Some(value)
     } else {
         None
     };
-    let requested = payload
+    let mode = payload
         .as_ref()
         .and_then(|value| value.pointer("/inputs/mode"))
-        .and_then(serde_json::Value::as_str)
-        == Some("history-sync");
+        .and_then(serde_json::Value::as_str);
+    let requested = mode == Some("history-sync");
+    if dispatch
+        && !requested
+        && lookup("GITHUB_REF").as_deref() != Some("refs/heads/main")
+        && mode != Some("pr-admission")
+    {
+        return Err(
+            "non-main workflow_dispatch lacks a recognized explicit PR request mode".into(),
+        );
+    }
     if json.is_none() && identity.is_none() && !requested {
         return Ok(None);
     }

@@ -2776,6 +2776,98 @@ mod tests {
     }
 
     #[test]
+    fn explicit_history_missing_request_context_cannot_become_maintenance() -> Result<(), String> {
+        let (root, base, head, merge) = pr_event_repo(
+            "explicit-missing-context",
+            &[(A, "a seam\n")],
+            &[(A, "a seam\nmore seam\n")],
+        )?;
+        let values = explicit_history_environment(&root, &base, &head, &merge)?;
+        run_git(&root, &["branch", "-f", "main", "HEAD"])?;
+        let mut counts = Counts::new();
+        scan_goldens(&root, &mut counts)?;
+        let paths = scan_golden_paths(&root)?;
+        let baseline = BTreeMap::from([((GOLDEN_SURFACE.into(), "seam".into()), 5)]);
+        let judge = |values: &BTreeMap<String, String>| {
+            gate_goldens(
+                &root,
+                "main",
+                &Mode::from_lookup(&|key| values.get(key).cloned()),
+                &counts,
+                &paths,
+                &baseline,
+            )
+        };
+        assert_eq!(
+            judge(&values).0.violations.len(),
+            1,
+            "bound B sees +1 growth"
+        );
+        let mut omitted = values.clone();
+        omitted.remove("RIPR_QUALIFICATION_SUBJECT_JSON");
+        omitted.remove("RIPR_QUALIFICATION_SUBJECT_IDENTITY");
+        let event_path = omitted.remove("GITHUB_EVENT_PATH").ok_or("fixture event")?;
+        assert_eq!(omitted["GITHUB_ACTIONS"], "true");
+        assert_eq!(omitted["GITHUB_EVENT_NAME"], "workflow_dispatch");
+        assert_eq!(omitted["GITHUB_SHA"], head);
+        assert_ne!(omitted["GITHUB_REF"], "refs/heads/main");
+        let (evaluation, note) = judge(&omitted);
+        assert!(
+            !evaluation.violations.is_empty(),
+            "missing pair and payload: {note}"
+        );
+        omitted.insert("GITHUB_EVENT_PATH".into(), event_path.clone());
+        for payload in ["null", "[]", "{}", r#"{"inputs":{"mode":"unknown"}}"#] {
+            fs::write(&event_path, payload).map_err(|error| error.to_string())?;
+            let (evaluation, note) = judge(&omitted);
+            assert!(
+                !evaluation.violations.is_empty(),
+                "payload {payload}: {note}"
+            );
+        }
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_history_preserves_valid_main_and_ordinary_dispatch_modes() -> Result<(), String> {
+        let (root, base, head, merge) =
+            pr_event_repo("explicit-other-modes", &[(A, "plain\n")], &[(A, "plain\n")])?;
+        let mut values = explicit_history_environment(&root, &base, &head, &merge)?;
+        values.remove("RIPR_QUALIFICATION_SUBJECT_JSON");
+        values.remove("RIPR_QUALIFICATION_SUBJECT_IDENTITY");
+        let event_path = values["GITHUB_EVENT_PATH"].clone();
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&event_path).map_err(|e| e.to_string())?)
+                .map_err(|error| error.to_string())?;
+        payload["inputs"]["mode"] = serde_json::json!("pr-admission");
+        fs::write(&event_path, payload.to_string()).map_err(|error| error.to_string())?;
+        assert!(matches!(
+            Mode::from_lookup(&|key| values.get(key).cloned()),
+            Mode::Ci { event: Ok(_) }
+        ));
+        values.insert("GITHUB_REF".into(), "refs/heads/main".into());
+        values.insert("GITHUB_SHA".into(), merge.clone());
+        values.insert("GITHUB_WORKFLOW_SHA".into(), merge);
+        values.insert(
+            "GITHUB_WORKFLOW_REF".into(),
+            "EffortlessMetrics/ripr-swarm/.github/workflows/routed-rust.yml@refs/heads/main".into(),
+        );
+        for inputs in [
+            serde_json::json!({"mode":"main-qualification"}),
+            serde_json::json!({}),
+        ] {
+            payload["inputs"] = inputs;
+            fs::write(&event_path, payload.to_string()).map_err(|error| error.to_string())?;
+            let mode = Mode::from_lookup(&|key| values.get(key).cloned());
+            assert!(matches!(mode, Mode::Ci { event: Ok(_) }));
+            assert!(gate_in_ci(&root, "main", &mode)?.0.violations.is_empty());
+        }
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn explicit_history_requires_exact_p_parents_tree_and_selected_checkout() -> Result<(), String>
     {
         let (root, base, head, merge) =
