@@ -33,8 +33,8 @@
 //! The default expectation is the required shards' command. `--all-features`
 //! opts into the Test Analytics variant (#12916): the same hash partitions and
 //! `ci` profile, with the `--all-features` selection that lane has always run.
-//! The flag changes only the expected `command` receipt (and its combined
-//! echo); every other conservation check is unchanged.
+//! Analytics also requires a successful doctest status from the selected
+//! shard 1 artifact before publishing the combined evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -189,6 +189,12 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         };
         if shard == 1 {
             first_dir = Some(dir.clone());
+            if options.all_features
+                && let Some(status) = read_named(&dir, "doctest.status", &tag, &mut problems)
+                && status.trim() != "0"
+            {
+                problems.push(format!("{tag}: doctest status is `{}`", status.trim()));
+            }
         }
         used_attempts.insert(shard_attempt);
         let list = read_named(&dir, &format!("list-{shard}.txt"), &tag, &mut problems);
@@ -949,6 +955,9 @@ fn combined_context(first: &str, options: &Options, used_attempts: &BTreeSet<u32
     }
     out.push_str(&environment_of(first));
     out.push_str("nextest_exit=0\n");
+    if options.all_features {
+        out.push_str("doctest_command=cargo test --workspace --doc\ndoctest_exit=0\n");
+    }
     out
 }
 
@@ -1210,10 +1219,26 @@ mod tests {
                 &context_all_features(shard, 2),
             );
         }
-        let outcome = verify(
-            &options_all_features(&root, 2),
-            Ok(vec![BLOB.to_string(); 4]),
+        let analytics_options = options_all_features(&root, 2);
+        let replay = || verify(&analytics_options, Ok(vec![BLOB.to_string(); 4]));
+        assert!(
+            replay()
+                .problems
+                .iter()
+                .any(|why| why.contains("doctest.status is missing"))
         );
+        for status in ["", "101"] {
+            rewrite(&root, 1, "doctest.status", status);
+            assert!(
+                replay()
+                    .problems
+                    .iter()
+                    .any(|why| why.contains("doctest status is"))
+            );
+        }
+        rewrite(&root, 1, "doctest.status", "0\n");
+        let outcome = replay();
+        assert!(outcome.context.contains("doctest_exit=0\n"));
         let without_flag = verify(&options(&root, 2), Ok(vec![BLOB.to_string(); 4]));
         let _ = fs::remove_dir_all(&root);
         assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
