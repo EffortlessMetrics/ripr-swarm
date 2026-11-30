@@ -521,6 +521,7 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
                             options.base.as_deref(),
                             change,
                             total_seams,
+                            resolved.zero_seam_check,
                             &reasons,
                             reasons_total,
                         ),
@@ -1037,20 +1038,36 @@ fn start_fresh_clause(
 /// consults the same auto selector `ripr repair` runs, so a start the build
 /// would refuse is not offered.
 fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
-    match resolve_repair_start(root, None).map(|resolved| resolved.decision) {
-        Ok(RepairStartDecision::NoEligible {
+    let resolved = match resolve_repair_start(root, None) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            return format!(
+                "could not verify a repair start ({error}); rerun `ripr check --root {root_arg}` to re-read the current gaps"
+            );
+        }
+    };
+    match resolved.decision {
+        RepairStartDecision::NoEligible {
             total_seams,
             change,
             reasons,
             reasons_total,
-        }) => format!(
+        } => format!(
             "`ripr repair` starts nothing right now: {}",
-            no_eligible_seam_message(root, None, change, total_seams, &reasons, reasons_total)
+            no_eligible_seam_message(
+                root,
+                None,
+                change,
+                total_seams,
+                resolved.zero_seam_check,
+                &reasons,
+                reasons_total
+            )
         ),
         // The auto selector uses only the packet-eligibility gate; the start
         // itself also applies the edit-target and held-inline checks, so the
         // picked seam goes through the same shared gate before it is offered.
-        Ok(RepairStartDecision::Start { seam_id }) => {
+        RepairStartDecision::Start { seam_id } => {
             match crate::app::task_first::repair_start_refusal(root, &seam_id) {
                 Some(refusal) => crate::app::task_first::repair_start_withheld_note(
                     &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
@@ -1062,11 +1079,8 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
         }
         // The auto selector needs a named seam: `ripr repair` alone would
         // not start one, so it is not printed as the start.
-        Ok(RepairStartDecision::Action(..)) => format!(
+        RepairStartDecision::Action(..) => format!(
             "`ripr repair` cannot choose a start by itself right now; run `ripr pilot --root {root_arg}` to list current repair IDs and name one"
-        ),
-        Err(error) => format!(
-            "could not verify a repair start ({error}); rerun `ripr check --root {root_arg}` to re-read the current gaps"
         ),
     }
 }
@@ -1096,14 +1110,10 @@ fn no_eligible_seam_message(
     base: Option<&str>,
     change: crate::app::task_first::NoEligibleChange,
     total_seams: usize,
+    prior: Option<crate::app::diff_source::DefaultBranchCheck>,
     reasons: &[String],
     reasons_total: usize,
 ) -> String {
-    let changed_non_rust = if total_seams == 0 {
-        crate::app::task_first::changed_non_rust_languages(root, base)
-    } else {
-        Vec::new()
-    };
     let root_path = root;
     let root = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
         &root.to_string_lossy(),
@@ -1122,6 +1132,8 @@ fn no_eligible_seam_message(
         ". Next: write a test for this change by hand; `{check}` shows what ripr can tell about it"
     );
     if total_seams == 0 {
+        let changed_non_rust =
+            crate::app::task_first::changed_non_rust_languages(root_path, base, prior);
         if !changed_non_rust.is_empty() {
             // #13790: the reader runs the printed `ripr check` from here, so
             // name the root relative to the working directory when it is
@@ -1452,6 +1464,7 @@ mod tests {
             None,
             crate::app::task_first::NoEligibleChange::Other,
             9,
+            None,
             &reasons,
             5,
         );
@@ -1467,6 +1480,7 @@ mod tests {
             None,
             crate::app::task_first::NoEligibleChange::Other,
             9,
+            None,
             &reasons,
             3,
         );
@@ -1482,6 +1496,7 @@ mod tests {
             Some("main"),
             crate::app::task_first::NoEligibleChange::OpenOnChange,
             9,
+            None,
             &reasons,
             5,
         );
@@ -1841,17 +1856,26 @@ mod tests {
         use crate::app::task_first::NoEligibleChange;
         let root = Path::new("/ripr-task-first-root");
         let reasons = ["the code at src/lib.rs:2 `x`: existing tests already check it".to_string()];
-        let checked =
-            no_eligible_seam_message(root, None, NoEligibleChange::AlreadyChecked, 1, &reasons, 1);
+        let checked = no_eligible_seam_message(
+            root,
+            None,
+            NoEligibleChange::AlreadyChecked,
+            1,
+            None,
+            &reasons,
+            1,
+        );
         let no_code = no_eligible_seam_message(
             root,
             None,
             NoEligibleChange::NoRepairableCode,
             1,
+            None,
             &reasons,
             1,
         );
-        let other = no_eligible_seam_message(root, None, NoEligibleChange::Other, 1, &reasons, 1);
+        let other =
+            no_eligible_seam_message(root, None, NoEligibleChange::Other, 1, None, &reasons, 1);
         if !checked.contains("Nothing to do for this change")
             || checked.contains("names a gap in it")
         {
@@ -1872,6 +1896,7 @@ mod tests {
             Some("origin/release"),
             NoEligibleChange::AlreadyChecked,
             1,
+            None,
             &reasons,
             1,
         );
@@ -1888,6 +1913,7 @@ mod tests {
             Some("main"),
             NoEligibleChange::NoRepairableCode,
             0,
+            None,
             &lead,
             1,
         );
@@ -1910,11 +1936,26 @@ mod tests {
         use crate::app::task_first::NoEligibleChange;
         let root = Path::new("/ripr-task-first-root");
         let reasons = ["the code at src/lib.rs:2 `x`: repair route not ready".to_string()];
-        let open =
-            no_eligible_seam_message(root, None, NoEligibleChange::OpenOnChange, 2, &reasons, 1);
-        let other = no_eligible_seam_message(root, None, NoEligibleChange::Other, 2, &reasons, 1);
-        let checked =
-            no_eligible_seam_message(root, None, NoEligibleChange::AlreadyChecked, 2, &reasons, 1);
+        let open = no_eligible_seam_message(
+            root,
+            None,
+            NoEligibleChange::OpenOnChange,
+            2,
+            None,
+            &reasons,
+            1,
+        );
+        let other =
+            no_eligible_seam_message(root, None, NoEligibleChange::Other, 2, None, &reasons, 1);
+        let checked = no_eligible_seam_message(
+            root,
+            None,
+            NoEligibleChange::AlreadyChecked,
+            2,
+            None,
+            &reasons,
+            1,
+        );
         if !open.contains("Next: each changed spot below says what it still needs; write that test by hand (`ripr check --root ")
             || open.contains("explores the whole repository")
             || !open.contains("\n  - the code at src/lib.rs:2")
@@ -1942,6 +1983,7 @@ mod tests {
             None,
             crate::app::task_first::NoEligibleChange::Other,
             0,
+            None,
             &["unscoped note".to_string()],
             1,
         );
@@ -1957,6 +1999,7 @@ mod tests {
             None,
             crate::app::task_first::NoEligibleChange::Other,
             1,
+            None,
             &[],
             0,
         );
@@ -1972,6 +2015,7 @@ mod tests {
             None,
             crate::app::task_first::NoEligibleChange::Other,
             3,
+            None,
             &[
                 "repair route not ready".to_string(),
                 "configured off".to_string(),
@@ -2005,6 +2049,7 @@ mod tests {
             None,
             crate::app::task_first::NoEligibleChange::Other,
             5,
+            None,
             &["repair route not ready".to_string()],
             4,
         );
