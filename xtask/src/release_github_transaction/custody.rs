@@ -48,7 +48,7 @@ impl CapturedGithubBytes {
             return Err("byte custody: release body size or digest differs".to_string());
         }
         let body = String::from_utf8(body)
-            .map_err(|_| "byte custody: release body is not UTF-8".to_string())?;
+            .map_err(|_error| "byte custody: release body is not UTF-8".to_string())?;
         if subjects.len() != request.subjects.len() || subjects.len() > MAX_SUBJECTS {
             return Err("byte custody: subject count differs or exceeds the bound".to_string());
         }
@@ -155,7 +155,7 @@ pub(crate) fn inspect_retained_github_payload(
     request_bytes: &[u8],
 ) -> Result<Value, String> {
     let request: GitHubReleaseTransactionRequest = serde_json::from_slice(request_bytes)
-        .map_err(|_| "the authenticated GitHub request cannot be decoded")?;
+        .map_err(|_error| "the authenticated GitHub request cannot be decoded")?;
     let request_id = request.request_id()?;
     ship.check_request_id(&request_id)?;
     retained.receipt_evidence(ship, &request_id)?;

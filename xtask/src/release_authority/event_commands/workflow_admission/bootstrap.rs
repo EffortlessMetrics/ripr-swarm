@@ -83,7 +83,7 @@ pub(super) fn render(args: &[String]) -> Result<(), String> {
     let flags = Flags::parse(args, &["--input", "--out"])?;
     let bytes = crate::release_authority::read_bounded(flags.required("--input")?)?;
     let locator: BundleLocator = serde_json::from_slice(&bytes)
-        .map_err(|_| "workflow input locator is not a closed JSON record")?;
+        .map_err(|_error| "workflow input locator is not a closed JSON record")?;
     let out = PathBuf::from(
         flags
             .get("--out")
@@ -111,7 +111,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         )?;
         for (name, bytes) in &captured.members {
             let text =
-                std::str::from_utf8(bytes).map_err(|_| "workflow input data is not UTF-8")?;
+                std::str::from_utf8(bytes).map_err(|_error| "workflow input data is not UTF-8")?;
             crate::write_report_in(&out, name, text)?;
         }
         let receipt = captured.receipt(&runtime.runner);
@@ -213,9 +213,9 @@ fn exact_json(bytes: &[u8]) -> Result<Value, String> {
     if bytes.is_empty() || bytes.len() > INPUT_BYTES {
         return Err("workflow input JSON is empty or exceeds one MiB".into());
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "workflow input JSON is not UTF-8")?;
+    let text = std::str::from_utf8(bytes).map_err(|_error| "workflow input JSON is not UTF-8")?;
     let value = crate::python_judged_panel::parse_json_without_duplicate_keys(text)
-        .map_err(|_| "workflow input JSON is malformed or has duplicate fields")?;
+        .map_err(|_error| "workflow input JSON is malformed or has duplicate fields")?;
     if !value.is_object() {
         return Err("workflow input JSON is not an object".into());
     }
@@ -274,7 +274,7 @@ fn bundle_locator(body: &str) -> Result<BundleLocator, String> {
         _ => return Err("workflow input locator block is incomplete".into()),
     };
     let locator: BundleLocator = serde_json::from_str(line)
-        .map_err(|_| "workflow input locator is malformed or ambiguous")?;
+        .map_err(|_error| "workflow input locator is malformed or ambiguous")?;
     locator.validate()?;
     if serde_json::to_string(&locator).map_err(|error| error.to_string())? != line {
         return Err("workflow input locator bytes are not canonical".into());
