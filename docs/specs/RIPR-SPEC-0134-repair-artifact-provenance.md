@@ -514,3 +514,16 @@ requirements. Actual unpublished package controls retain a healthy complete
 roster and exact wire-body positive before mutation/refusal/restoration;
 stand-in metadata and raw-archive controls establish the bounded negative
 cases, not live registry publication or hostile filesystem race safety.
+
+The existing read-only registry observer captures public HTTPS observations
+through the shared owned process. Its child environment is cleared without
+enumerating ambient values, with only the required Windows OS paths restored.
+Fixed paths/arguments prevent credential-bearing URLs, redirects, user config,
+proxy inference, globbing and retries. Null stdin, a 125-second deadline,
+32 MiB stdout and 16 KiB stderr bounds make an incomplete transfer unavailable;
+raw diagnostics cannot be promoted into evidence or disclose inherited values.
+The classifier still requires API/index agreement and exact downloaded bytes.
+Native no-network controls retain useful byte/status observations and refuse
+ambient-value inheritance, nonliteral endpoints, overflow, timeout and failed
+transfers. This process boundary does not authorize publication, prove registry
+availability, or establish native Windows execution from Unix-only controls.
