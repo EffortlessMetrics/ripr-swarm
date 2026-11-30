@@ -14,6 +14,7 @@ crates/ripr/src/analysis/classifier/evidence/tuple_match/derived_admission/retur
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived_tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
+crates/ripr/src/analysis/facts/index_build_probe_tests.rs
 crates/ripr/src/analysis/facts/index_tests.rs
 crates/ripr/src/analysis/file_guidance_inventory_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
