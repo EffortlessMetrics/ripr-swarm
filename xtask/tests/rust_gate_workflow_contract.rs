@@ -941,6 +941,86 @@ fn rust_gate_workflow_rejects_missing_unlocked_suppressed_or_duplicate_property_
     }
 }
 
+// Only these complete transport/observation steps may fail softly. Native
+// compilation, tests, verifier handoff and job-level failures remain required.
+const OPTIONAL_DEPENDENCY_SEED_STEPS: &[&str] = &[
+    r#"name: Restore landed dependency seed
+        id: dependency-seed
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_BUILD_JOBS: "3"
+        run: >-
+          python3 -I tools/ci/dependency-seed.py restore
+          --receipt "$RUNNER_TEMP/ripr-deps-read.json""#,
+    r#"name: Freeze registry dependency seed
+        id: dependency-snapshot
+        if: github.event_name == 'merge_group' && matrix.shard == 1 && github.run_attempt == 1
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_BUILD_JOBS: "3"
+          RIPR_SEED_SHARD: ${{ matrix.shard }}
+        run: >-
+          python3 -I tools/ci/dependency-seed.py snapshot
+          --read-receipt "$RUNNER_TEMP/ripr-deps-read.json"
+          --receipt "$RUNNER_TEMP/ripr-deps-snapshot.json"
+          --messages target/nextest/ci/build-metrics/without-xtask.artifacts.jsonl target/nextest/ci/build-metrics/workspace.artifacts.jsonl"#,
+    r#"name: Retain dependency seed observations
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages target/nextest/ci/build-metrics/without-xtask.artifacts.jsonl target/nextest/ci/build-metrics/workspace.artifacts.jsonl
+          mkdir -p target/nextest/ci/build-metrics
+          for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
+            if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
+          done"#,
+    r#"name: Upload dependency seed candidate
+        if: success() && github.event_name == 'merge_group' && matrix.shard == 1 && github.run_attempt == 1 && steps.dependency-snapshot.outcome == 'success' && steps.dependency-snapshot.outputs.directory != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.dependency-snapshot.outputs.artifact-name }}
+          path: ${{ steps.dependency-snapshot.outputs.directory }}
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error"#,
+];
+
+fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
+    let mut seen = vec![0usize; OPTIONAL_DEPENDENCY_SEED_STEPS.len()];
+    for block in shards.split("\n      - ").skip(1) {
+        let body = block
+            .split("\n  rust-test-shards-verify:\n")
+            .next()
+            .unwrap_or(block);
+        let mut lines: Vec<_> = body.lines().collect();
+        while lines
+            .last()
+            .is_some_and(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+        {
+            lines.pop();
+        }
+        let body = lines.join("\n");
+        if let Some(index) = OPTIONAL_DEPENDENCY_SEED_STEPS
+            .iter()
+            .position(|expected| *expected == body)
+        {
+            seen[index] += 1;
+        }
+    }
+    seen.iter().all(|count| *count == 1)
+        && shards
+            .lines()
+            .filter(|line| line.contains("continue-on-error"))
+            .count()
+            == OPTIONAL_DEPENDENCY_SEED_STEPS.len()
+}
+
 fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     let mut findings = Vec::new();
     let count = |text: &str, needle: &str| {
@@ -975,8 +1055,8 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     {
         findings.push("shards: nextest must remain pinned to 0.9.149".to_owned());
     }
-    if count(shards, "continue-on-error") != 0 {
-        findings.push("shards: no step may continue on error".to_owned());
+    if !dependency_seed_error_scope_is_closed(shards) {
+        findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
     }
     if !shards.contains("        shard: [1, 2]\n") {
         findings.push("shards: the matrix must stay shards 1 to 2".to_owned());
@@ -1037,6 +1117,45 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         findings.push("routed: every tempfail fallback must require the sharded tests".to_owned());
     }
     findings
+}
+
+#[test]
+fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transport() {
+    assert!(dependency_seed_error_scope_is_closed(SHARDS));
+    for &step in OPTIONAL_DEPENDENCY_SEED_STEPS {
+        for changed in [
+            SHARDS.replacen(step, &step.replace("continue-on-error: true", ""), 1),
+            SHARDS.replacen(step, &format!("{step}\n        run: true"), 1),
+            format!("{SHARDS}\n      - {step}\n"),
+        ] {
+            assert_ne!(changed, SHARDS, "control must change the optional step");
+            assert!(!dependency_seed_error_scope_is_closed(&changed));
+        }
+    }
+    for step in [
+        "name: Build the test binaries one memory-heavy crate at a time",
+        "name: Required Rust tests (shard ${{ matrix.shard }} of 2)",
+        "name: Check the shards are a complete, disjoint, green cover",
+    ] {
+        let changed = SHARDS.replacen(step, &format!("{step}\n        continue-on-error: true"), 1);
+        assert_ne!(changed, SHARDS, "control must soften a native proof step");
+        assert!(!dependency_seed_error_scope_is_closed(&changed));
+    }
+    let observer = OPTIONAL_DEPENDENCY_SEED_STEPS[2];
+    let moved = SHARDS.replacen(SHARDED_TEST_COMMAND, "true", 1).replacen(
+        observer,
+        &format!("{observer}\n          {SHARDED_TEST_COMMAND}"),
+        1,
+    );
+    assert_eq!(
+        moved
+            .lines()
+            .filter(|line| line.trim() == SHARDED_TEST_COMMAND)
+            .count(),
+        1,
+        "the moved command must remain present exactly once"
+    );
+    assert!(!dependency_seed_error_scope_is_closed(&moved));
 }
 
 #[test]
@@ -1339,8 +1458,8 @@ fn hosted_build_metrics_keep_commands_and_the_existing_artifact_root() -> Result
     assert_eq!(
         commands,
         [
-            "build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask",
-            "build_phase workspace cargo test --no-run --locked --workspace",
+            "build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
+            "build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
         ]
     );
     for required in [
@@ -1509,9 +1628,9 @@ exit "$status"
             );
             let trace = fs::read_to_string(scratch.0.join("trace"))?;
             let expected = if first != 0 {
-                "test --no-run --locked --workspace --exclude xtask\n"
+                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\n"
             } else {
-                "test --no-run --locked --workspace --exclude xtask\ntest --no-run --locked --workspace\n"
+                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\ntest --no-run --locked --workspace --message-format=json-render-diagnostics\n"
             };
             assert_eq!(trace, expected, "{name}: Cargo count/order/argv changed");
             let metrics = scratch.0.join("target/nextest/ci/build-metrics");

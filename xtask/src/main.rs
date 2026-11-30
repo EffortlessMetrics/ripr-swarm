@@ -22954,6 +22954,14 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
     if matches!(
         path,
+        "tools/ci/dependency-seed.py" | "tools/ci/test_dependency_seed.py"
+    ) {
+        return Some(
+            "The optional dependency seed must validate landed native provenance and restore before Cargo builds workspace binaries; runner-provided stdlib Python avoids compiling its own cache reader. Its source, archive, workflow and native Cargo freshness controls run through the Rust-owned dependency_seed integration target (#7827).",
+        );
+    }
+    if matches!(
+        path,
         "tools/ci/main-qualification.py" | "tools/ci/test_main_qualification.py"
     ) {
         return Some(

@@ -794,6 +794,10 @@ jobs:
       (needs.route.outputs.router_target == 'cpx42' && needs.rust-cpx42.outputs.scratch_status == 'tempfail') ||
       (needs.route.outputs.router_target == 'cx53' && needs.rust-cx53.outputs.scratch_status == 'tempfail'))
     uses: ./.github/workflows/rust-test-shards.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     with:
       artifact-name: ripr-rust-small-github
 
