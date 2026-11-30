@@ -100,6 +100,51 @@ fn require_refusal<T>(result: Result<T, String>, expected: &str) -> Result<(), S
     }
 }
 
+/// Independent receipt oracle: hash the retained tar entries directly,
+/// without asking the production inventory owner for its claimed digest.
+fn fixture_archive_inventory_sha256(path: &Path, prefix: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use std::io::Read;
+
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
+    let mut entries = BTreeMap::new();
+    for entry in archive.entries().map_err(|error| error.to_string())? {
+        let mut entry = entry.map_err(|error| error.to_string())?;
+        if entry.header().entry_type().is_dir() {
+            continue;
+        }
+        if !entry.header().entry_type().is_file() {
+            return Err("receipt oracle found a non-file archive entry".to_string());
+        }
+        let path = entry.path().map_err(|error| error.to_string())?.into_owned();
+        let relative = path
+            .strip_prefix(prefix)
+            .map_err(|error| error.to_string())?
+            .to_str()
+            .ok_or_else(|| "receipt oracle path is not UTF-8".to_string())?
+            .replace('\\', "/");
+        let mode = entry.header().mode().map_err(|error| error.to_string())?;
+        let mut contents = Vec::new();
+        entry
+            .read_to_end(&mut contents)
+            .map_err(|error| error.to_string())?;
+        if entries.insert(relative, (mode, contents)).is_some() {
+            return Err("receipt oracle found a duplicate archive entry".to_string());
+        }
+    }
+    let mut digest = Sha256::new();
+    for (path, (mode, contents)) in entries {
+        digest.update((path.len() as u64).to_be_bytes());
+        digest.update(path.as_bytes());
+        digest.update(mode.to_be_bytes());
+        digest.update((contents.len() as u64).to_be_bytes());
+        digest.update(Sha256::digest(&contents));
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 fn initialize(root: &Path) -> Result<(), String> {
     git(root, &["init", "--initial-branch=main"])?;
     for (key, value) in [
@@ -706,12 +751,18 @@ version = '0.11.0'
         return Err("dependency custody hash does not bind the retained archive".to_string());
     }
     assert_eq!(
-        dependency["inventory_sha256"].as_str().map(str::len),
-        Some(64)
+        dependency["inventory_sha256"],
+        json!(fixture_archive_inventory_sha256(
+            &dependency_archive,
+            "ripr-contract-0.11.0"
+        )?)
     );
     assert_eq!(
-        custody["archive_inventory_sha256"].as_str().map(str::len),
-        Some(64)
+        custody["archive_inventory_sha256"],
+        json!(fixture_archive_inventory_sha256(
+            &owned.join("package-target/package/ripr-0.11.0.crate"),
+            "ripr-0.11.0"
+        )?)
     );
     assert_eq!(dependency["version_requirement"], json!("=0.11.0"));
     assert_eq!(
@@ -728,14 +779,16 @@ version = '0.11.0'
             .as_str()
             .ok_or_else(|| "product custody lacks extracted manifest".to_string())?,
     );
-    for (extracted_manifest, expected_refusal) in [
+    for (extracted_manifest, expected_refusal, backslash_alias) in [
         (
             &product_extracted_manifest,
             "attributed extraction bytes changed during installation",
+            r"src\main.rs",
         ),
         (
             &dependency_manifest,
             "attributed dependency extraction bytes changed during installation",
+            r"src\lib.rs",
         ),
     ] {
         assert!(extracted_manifest.starts_with(&owned));
@@ -762,6 +815,72 @@ version = '0.11.0'
             return Err(format!(
                 "restored packaged pair did not execute the contract-dependent binary: {restored:?}"
             ));
+        }
+        let extracted_root = extracted_manifest
+            .parent()
+            .ok_or_else(|| "extracted manifest has no parent".to_string())?;
+        #[cfg(not(unix))]
+        let _ = backslash_alias;
+        // On Unix a literal backslash is part of the file name, not a path
+        // separator. Keep the expected src file while adding this alias.
+        for unlisted_name in [
+            "unlisted-custody-input",
+            #[cfg(unix)]
+            backslash_alias,
+        ] {
+            let unlisted = extracted_root.join(unlisted_name);
+            fs::write(&unlisted, b"unattributed input\n").map_err(|error| error.to_string())?;
+            require_refusal(
+                CandidateExecution::Qualified(&installed).run(
+                    &[],
+                    &fixture.guard.root,
+                    "refuse unlisted package input before frozen execution",
+                ),
+                &format!("{expected_refusal}: unlisted or non-regular extracted path"),
+            )?;
+            fs::remove_file(&unlisted).map_err(|error| error.to_string())?;
+            let restored = CandidateExecution::Qualified(&installed).run(
+                &[],
+                &fixture.guard.root,
+                "restored file-set frozen execution",
+            )?;
+            if !restored.success || restored.stdout != "fixture source A\n" {
+                return Err(format!("restored file-set execution failed: {restored:?}"));
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        // Move an ancestor, so the retained package root itself remains an
+        // ordinary directory behind the symlink. Its original canonical
+        // location, not only the leaf's file type, must bind consumption.
+        let dependency_parent = dependency_manifest
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| "dependency extraction has no owned parent".to_string())?;
+        let relocated = fixture.guard.root.join("relocated-dependencies");
+        assert!(!relocated.starts_with(&owned));
+        fs::rename(dependency_parent, &relocated).map_err(|error| error.to_string())?;
+        std::os::unix::fs::symlink(&relocated, dependency_parent)
+            .map_err(|error| error.to_string())?;
+        let moved = CandidateExecution::Qualified(&installed).run(
+            &[],
+            &fixture.guard.root,
+            "refuse relocated extraction before frozen execution",
+        );
+        fs::remove_file(dependency_parent).map_err(|error| error.to_string())?;
+        fs::rename(&relocated, dependency_parent).map_err(|error| error.to_string())?;
+        require_refusal(
+            moved,
+            "attributed dependency extraction bytes changed during installation: retained extraction root changed",
+        )?;
+        let restored = CandidateExecution::Qualified(&installed).run(
+            &[],
+            &fixture.guard.root,
+            "restored extraction-location frozen execution",
+        )?;
+        if !restored.success || restored.stdout != "fixture source A\n" {
+            return Err(format!("restored extraction execution failed: {restored:?}"));
         }
     }
     fixture.guard.finish()?;

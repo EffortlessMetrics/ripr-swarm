@@ -572,7 +572,7 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
     if packages != ["ripr", "ripr-contract"] {
         return Err(format!("unexpected packaged packages: {packages:?}"));
     }
-    let config = owned_cargo_config(root, "package", None, &BTreeMap::new())?;
+    let config = owned_cargo_config(root, "package", &target, None, &BTreeMap::new())?;
     let args = package_args(
         &config,
         &stage.join("Cargo.toml"),
@@ -625,13 +625,13 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
 
     let package_boundary = root.join("target/package");
     std::fs::create_dir_all(&package_boundary).map_err(io)?;
-    let extracted = package_boundary.join("extracted");
-    let product_extracted = extracted.clone();
     let dependency_base = package_boundary.join("dependencies");
     std::fs::create_dir(&dependency_base).map_err(io)?;
-    let contract_extracted = dependency_base.join("ripr-contract-0.11.0");
-    extract_archive(&product_extracted, &inventory)?;
-    extract_archive(&contract_extracted, &contract_inventory)?;
+    let product_extracted = extract_archive(&package_boundary.join("extracted"), &inventory)?;
+    let contract_extracted = extract_archive(
+        &dependency_base.join("ripr-contract-0.11.0"),
+        &contract_inventory,
+    )?;
 
     // Discriminating control: the pre-repair shape has no patch table, so the
     // exact same offline install cannot resolve the unpublished contract. Give
@@ -642,12 +642,19 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
         .to_str()
         .ok_or_else(|| "isolated Cargo home is not UTF-8".to_string())?;
     let isolated_cargo = [("CARGO_HOME", cargo_home)];
-    let no_patch_config = owned_cargo_config(root, "no-patch-install", None, &BTreeMap::new())?;
+    let no_patch_target = root.join("no-patch-target");
+    let no_patch_config = owned_cargo_config(
+        root,
+        "no-patch-install",
+        &no_patch_target,
+        None,
+        &BTreeMap::new(),
+    )?;
     let no_patch_args = install_args(
         &no_patch_config,
         &product_extracted,
         &root.join("no-patch-root"),
-        &root.join("no-patch-target"),
+        &no_patch_target,
         None,
     );
     match qualified_command_with_environment(
@@ -669,9 +676,9 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
 
     let mut patches = BTreeMap::new();
     patches.insert("ripr-contract".to_string(), contract_extracted.clone());
-    let install_config = owned_cargo_config(root, "install", None, &patches)?;
     let install_root = root.join("installed");
     let install_target = root.join("install-target");
+    let install_config = owned_cargo_config(root, "install", &install_target, None, &patches)?;
     let args = install_args(
         &install_config,
         &product_extracted,
@@ -706,6 +713,83 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
             String::from_utf8_lossy(&output.stdout)
         ));
     }
+
+    // A configured intermediate directory can override --target-dir. The
+    // owned --config must override that inherited environment and retain
+    // both compiler outputs and useful execution inside this second target.
+    let inherited_target = root.join("inherited-install-target");
+    let inherited_root = root.join("inherited-installed");
+    let inherited_config = owned_cargo_config(
+        root,
+        "inherited-install",
+        &inherited_target,
+        None,
+        &patches,
+    )?;
+    let foreign_build = root.join("foreign-build-directory");
+    let foreign_build_text = foreign_build
+        .to_str()
+        .ok_or_else(|| "foreign build control path is not UTF-8".to_string())?;
+    let inherited_args = install_args(
+        &inherited_config,
+        &product_extracted,
+        &inherited_root,
+        &inherited_target,
+        None,
+    );
+    let inherited = qualified_command_with_environment(
+        Path::new("cargo"),
+        &inherited_args,
+        &product_extracted,
+        Duration::from_mins(5),
+        "packaged pair install with inherited build directory",
+        &[
+            ("CARGO_HOME", cargo_home),
+            ("CARGO_BUILD_BUILD_DIR", foreign_build_text),
+        ],
+    )?;
+    assert!(!foreign_build.exists(), "inherited build directory was used");
+    let inherited_target = inherited_target.canonicalize().map_err(io)?;
+    let mut compiler_artifacts = 0;
+    for line in inherited.stdout.split(|byte| *byte == b'\n') {
+        let Ok(artifact) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        if artifact["reason"] != "compiler-artifact" {
+            continue;
+        }
+        compiler_artifacts += 1;
+        let filenames = artifact["filenames"]
+            .as_array()
+            .ok_or_else(|| "compiler artifact has no filenames".to_string())?;
+        assert!(!filenames.is_empty(), "empty compiler output evidence");
+        for filename in filenames {
+            let filename = filename
+                .as_str()
+                .ok_or_else(|| "compiler filename is not a path".to_string())?;
+            assert!(
+                Path::new(filename)
+                    .canonicalize()
+                    .map_err(io)?
+                    .starts_with(&inherited_target),
+                "compiler artifact escaped the owned target: {filename}"
+            );
+        }
+    }
+    assert!(compiler_artifacts >= 2, "paired compiler evidence is missing");
+    let inherited_binary = inherited_root
+        .join("bin")
+        .join(format!("ripr{}", std::env::consts::EXE_SUFFIX));
+    let inherited_output = qualified_command(
+        &inherited_binary,
+        &[],
+        &product_extracted,
+        Duration::from_secs(30),
+        "installed pair with inherited build directory",
+    )?;
+    assert_eq!(inherited_output.stdout, b"1\n");
+    revalidate_extracted_files(&product_extracted, &inventory)?;
+    revalidate_extracted_files(&contract_extracted, &contract_inventory)?;
 
     std::fs::write(
         contract_extracted.join("src/lib.rs"),

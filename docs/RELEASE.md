@@ -359,7 +359,19 @@ workspace-inherited version must equal the selected release, and its declared
 requirement must pin that exact version. Qualification custody renders both
 archive and inventory hashes with the installed executable and toolchain
 identity; both retained extractions are revalidated before installed or frozen
-reference execution (#16567).
+reference execution (#16567). Each extraction retains its original canonical
+root and exact regular-file set and bytes. Only the parent directories required
+by those files are allowed: extra files, empty unlisted directories, symlinks,
+special entries and a relocated root or ancestor are refused. Both inventory
+receipt hashes are checked against the retained tar entries in the real pair
+fixture. Cargo's intermediate `build.build-dir` is explicitly pinned to the
+same owned target as `--target-dir` through the owned `--config` file, including
+when the environment sets `CARGO_BUILD_BUILD_DIR` elsewhere.
+
+The selected pair uses `ripr-contract` as an unconditional normal dependency;
+the installer requires one non-test library artifact per companion. Acceptance
+of future target-conditional or split-feature package graphs is outside this
+qualification claim, and the artifact checks may conservatively refuse them.
 
 From the stage the crate measured 7,384,939 bytes on 2026-11-19 (3,100,821
 bytes, about 29.6%, under the limit; 728 inline test modules, 19,361,471

@@ -1,11 +1,13 @@
 //! Actual Cargo producer, archive inventory, install and executable custody.
 use super::{
     AdmittedSource,
-    input::{CapturedFile, capture_retained_executable_with, revalidate_retained_file},
+    input::{
+        CapturedFile, capture_retained_executable_with, read_snapshot, revalidate_retained_file,
+    },
     safe_artifact_path,
 };
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -105,7 +107,7 @@ impl AttributedArchive {
         let workspace = stage.as_deref().unwrap_or_else(|| source.root());
         let manifest = workspace.join("Cargo.toml");
         let no_patches = BTreeMap::new();
-        let config = owned_cargo_config(owned_root, "package", None, &no_patches)?;
+        let config = owned_cargo_config(owned_root, "package", &target, None, &no_patches)?;
         let packages = packaged_packages(&source)?;
         let package_names = packages
             .iter()
@@ -203,8 +205,8 @@ impl AttributedArchive {
         let package_boundary = owned_root.join("target/package");
         std::fs::create_dir_all(&package_boundary)
             .map_err(|error| format!("create owned Cargo package boundary: {error}"))?;
-        let product_extracted = package_boundary.join("extracted");
-        extract_archive(&product_extracted, &self.inventory)?;
+        let product_extracted =
+            extract_archive(&package_boundary.join("extracted"), &self.inventory)?;
         self.extracted_root = Some(product_extracted.clone());
         let dependency_base = package_boundary.join("dependencies");
         std::fs::create_dir(&dependency_base)
@@ -215,14 +217,20 @@ impl AttributedArchive {
                 "{}-{}",
                 dependency.package_name, dependency.version
             ));
-            extract_archive(&root, &dependency.inventory)?;
+            let root = extract_archive(&root, &dependency.inventory)?;
             patch_paths.insert(dependency.package_name.clone(), root.clone());
             dependency.extracted_root = Some(root);
         }
         let install_root = owned_root.join("installed");
         let target_root = owned_root.join("install-target");
         let toolchain = InstallToolchain::observe(&product_extracted)?;
-        let config = owned_cargo_config(owned_root, "install", Some(&toolchain), &patch_paths)?;
+        let config = owned_cargo_config(
+            owned_root,
+            "install",
+            &target_root,
+            Some(&toolchain),
+            &patch_paths,
+        )?;
         let args = install_args(
             &config,
             &product_extracted,
@@ -230,6 +238,7 @@ impl AttributedArchive {
             &target_root,
             qualified_cargo_jobs(),
         );
+        self.revalidate()?;
         let output = qualified_command_with_environment(
             Path::new("cargo"),
             &args,
@@ -292,9 +301,15 @@ impl AttributedArchive {
     }
 }
 
-fn extract_archive(root: &Path, inventory: &BTreeMap<String, ArchiveFile>) -> Result<(), String> {
+fn extract_archive(
+    root: &Path,
+    inventory: &BTreeMap<String, ArchiveFile>,
+) -> Result<PathBuf, String> {
     std::fs::create_dir(root)
         .map_err(|error| format!("create owned package extraction root: {error}"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("resolve owned package extraction root: {error}"))?;
     for (path, file) in inventory {
         let output = root.join(path);
         if let Some(parent) = output.parent() {
@@ -312,7 +327,7 @@ fn extract_archive(root: &Path, inventory: &BTreeMap<String, ArchiveFile>) -> Re
         #[cfg(not(unix))]
         let _mode = file.mode;
     }
-    Ok(())
+    Ok(root)
 }
 
 fn revalidate_extracted_files(
@@ -331,8 +346,61 @@ fn revalidate_extracted_files_with(
     inventory: &BTreeMap<String, ArchiveFile>,
     mismatch: &str,
 ) -> Result<(), String> {
+    let canonical = root
+        .canonicalize()
+        .map_err(|error| format!("{mismatch}: resolve retained extraction root: {error}"))?;
+    let root_type = std::fs::symlink_metadata(root)
+        .map_err(|error| format!("{mismatch}: inspect retained extraction root: {error}"))?
+        .file_type();
+    if canonical != root || !root_type.is_dir() || root_type.is_symlink() {
+        return Err(format!("{mismatch}: retained extraction root changed"));
+    }
+    // Extraction creates only the directories needed by inventory files.
+    // Refuse extra files, empty directories, symlinks and special entries;
+    // never walk through a symbolic link to discover its children.
+    let files: BTreeSet<PathBuf> = inventory.keys().map(PathBuf::from).collect();
+    let directories: BTreeSet<PathBuf> = files
+        .iter()
+        .flat_map(|path| {
+            path.ancestors()
+                .skip(1)
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+        })
+        .collect();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory)
+            .map_err(|error| format!("{mismatch}: list retained extraction: {error}"))?
+        {
+            let entry = entry
+                .map_err(|error| format!("{mismatch}: read retained extraction entry: {error}"))?;
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|error| format!("{mismatch}: extraction entry root: {error}"))?;
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("{mismatch}: inspect extraction entry: {error}"))?;
+            if kind.is_dir() && directories.contains(relative) {
+                pending.push(path);
+            } else if kind.is_file() && files.contains(relative) {
+                // Every expected regular file is read through the bounded
+                // root-relative snapshot below, which also refuses absence.
+            } else {
+                return Err(format!(
+                    "{mismatch}: unlisted or non-regular extracted path {}",
+                    relative.display()
+                ));
+            }
+        }
+    }
     for (path, file) in inventory {
-        revalidate_retained_file(&root.join(path), &file.bytes, mismatch)?;
+        let bytes = read_snapshot(root, path, file.bytes.len() as u64)
+            .map_err(|error| format!("{mismatch}: {error}"))?;
+        if bytes != file.bytes {
+            return Err(mismatch.to_string());
+        }
     }
     Ok(())
 }
@@ -363,7 +431,7 @@ mod tests {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         std::fs::create_dir(&root).map_err(|error| error.to_string())?;
-        let fixture = OwnedExtraction(root);
+        let fixture = OwnedExtraction(root.canonicalize().map_err(|error| error.to_string())?);
         let mut inventory = BTreeMap::new();
         for (path, bytes) in [("empty", b"".as_slice()), ("ordinary", b"1234".as_slice())] {
             std::fs::write(fixture.0.join(path), bytes).map_err(|error| error.to_string())?;
@@ -385,6 +453,38 @@ mod tests {
         }
         std::fs::remove_dir_all(&fixture.0)
             .map_err(|error| format!("extracted-input fixture cleanup: {error}"))
+    }
+
+    #[test]
+    fn retained_extraction_refuses_unlisted_empty_directories() -> Result<(), String> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ripr-extraction-directory-{}-{stamp}",
+            std::process::id()
+        ));
+        let inventory = BTreeMap::from([(
+            "src/value.rs".to_string(),
+            ArchiveFile {
+                bytes: b"pub const VALUE: u8 = 1;\n".to_vec(),
+                mode: 0o644,
+            },
+        )]);
+        let fixture = OwnedExtraction(extract_archive(&root, &inventory)?);
+        revalidate_extracted_files(&fixture.0, &inventory)?;
+        let unlisted = fixture.0.join("empty-unlisted-directory");
+        std::fs::create_dir(&unlisted).map_err(|error| error.to_string())?;
+        let expected = "unlisted or non-regular extracted path empty-unlisted-directory";
+        match revalidate_extracted_files(&fixture.0, &inventory) {
+            Err(error) if error.contains(expected) => {}
+            result => {
+                return Err(format!("unlisted empty directory escaped custody: {result:?}"));
+            }
+        }
+        std::fs::remove_dir(&unlisted).map_err(|error| error.to_string())?;
+        revalidate_extracted_files(&fixture.0, &inventory)
     }
 
     #[test]
@@ -445,9 +545,18 @@ mod tests {
         }
         std::fs::create_dir(&root).map_err(|error| error.to_string())?;
         let fixture = OwnedExtraction(root);
-        let config_path = owned_cargo_config(&fixture.0, "install", None, &BTreeMap::new())?;
+        let target = fixture.0.join("install-target");
+        let config_path =
+            owned_cargo_config(&fixture.0, "install", &target, None, &BTreeMap::new())?;
         let raw = std::fs::read_to_string(&config_path).map_err(|error| error.to_string())?;
         let parsed: toml::Value = toml::from_str(&raw).map_err(|error| error.to_string())?;
+        assert_eq!(
+            parsed["build"]["build-dir"].as_str(),
+            target
+                .canonicalize()
+                .map_err(|error| error.to_string())?
+                .to_str()
+        );
         assert_eq!(
             parsed
                 .get("target")
@@ -737,6 +846,7 @@ fn inventory_sha256(inventory: &BTreeMap<String, ArchiveFile>) -> String {
 fn owned_cargo_config(
     root: &Path,
     phase: &str,
+    target_root: &Path,
     toolchain: Option<&InstallToolchain>,
     patch_paths: &BTreeMap<String, PathBuf>,
 ) -> Result<PathBuf, String> {
@@ -806,6 +916,42 @@ fn owned_cargo_config(
     if let Some(toolchain) = toolchain {
         toolchain.configure(&mut config)?;
     }
+    // Cargo's intermediate build directory is independent of --target-dir.
+    // A --config-file setting overrides CARGO_BUILD_BUILD_DIR, so both final
+    // and intermediate compiler artifacts stay under this owned target.
+    let owned_root = root
+        .canonicalize()
+        .map_err(|error| format!("resolve owned Cargo build root: {error}"))?;
+    let target_parent = target_root
+        .parent()
+        .ok_or_else(|| "owned Cargo target has no parent".to_string())?
+        .canonicalize()
+        .map_err(|error| format!("resolve owned Cargo target parent: {error}"))?;
+    if !target_parent.starts_with(&owned_root) {
+        return Err("Cargo build target parent escapes its owned root".to_string());
+    }
+    std::fs::create_dir_all(target_root)
+        .map_err(|error| format!("create owned Cargo build target: {error}"))?;
+    let target_root = target_root
+        .canonicalize()
+        .map_err(|error| format!("resolve owned Cargo build target: {error}"))?;
+    if target_root == owned_root || !target_root.starts_with(&owned_root) {
+        return Err("Cargo build target escapes its owned root".to_string());
+    }
+    let build = config
+        .entry("build".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+        .as_table_mut()
+        .ok_or_else(|| "owned Cargo build configuration is not a table".to_string())?;
+    build.insert(
+        "build-dir".to_string(),
+        toml::Value::String(
+            target_root
+                .to_str()
+                .ok_or_else(|| "owned Cargo build target is not UTF-8".to_string())?
+                .to_string(),
+        ),
+    );
     let path = root.join(format!("{phase}-cargo-config.toml"));
     std::fs::write(
         &path,
