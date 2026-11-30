@@ -238,8 +238,6 @@ Native activation remains incomplete; these event edges are bootstrap debt:
 | Retained source | Event and purpose | Retirement condition |
 | --- | --- | --- |
 | `routed-rust.yml` | `pull_request: labeled` requests the current protected H Result; the known protected-base generation selects admission only, while other labels start its nonrequest wrapper | Retire the label interface after its native replacement is qualified; full G proof remains required |
-| `merge-ready-conflict-notice.yml` | `pull_request_target: labeled` reports the legacy request's conflict | Native queue request/refusal replaces the label interface |
-| `hard-cut-watch.yml` | Every main push allocates its release-cut observer, even when it only reports an inactive cut | Transitional debt: retire the automatic trigger after protected G/cut enforcement replaces it, or move its selected release purpose to an explicit operation |
 | `main-health-sentinel.yml` | Existing `9,39 * * * *` timer and manual observation; exact landed native qualification, no build/test | Further timer retirement remains with #4842; no replacement cadence or product warmer is introduced |
 
 Do not convert the protected PR result into a cheap success while a direct merge
@@ -285,10 +283,21 @@ the separate `ci_scratch` policy rejects automatic triggers for this lane.
 | --- | --- |
 | Open, development-branch push, synchronize, reopen, edit, Draft or Ready transition | No development workflow |
 | Review or ordinary Conversation comment | No development workflow |
-| Apply a label | The two retained legacy subscribers may start; this is an unresolved cutover edge, not the final zero-label design |
+| Apply a label | The one retained legacy label subscriber may start; this is an unresolved cutover edge, not the final zero-label design |
 | Native queue `checks_requested` | Existing composed-candidate qualification route |
-| Ordinary main push | No routed product replay; the separate every-main cut observer remains transitional debt |
+| Ordinary main push | No push-triggered workflow; native G supplies qualification |
 | Explicit selected proof | Its named callable/manual authority; no automatic admission or landing |
+
+`hard-cut-watch.yml` is an explicit main-only release/incident audit. Its required
+`release_or_incident` input names the question, and its unchanged whole-range
+checker judges the cut through the dispatched commit. The release owner keeps
+the coordinated merge/queue hold, dispatches the audit on the exact current
+control tip, and retains the successful `Hard-cut main watch` check for
+`freeze-readiness` predicate 8. A green native Result or main-health observation
+does not supply that receipt. Missing, failed, cancelled, skipped or wrong-head
+audit evidence leaves the release predicate unmet; later main movement requires
+fresh ancestry judgment and an explicitly selected audit. Follow the
+[freeze activation procedure](releases/0.11.0-cut-checklist.md#25-freeze-activation-5391).
 
 The required check's source and live enforcement remain separate from this
 inventory. Inspect current source, exact head, review findings and native state
@@ -1545,16 +1554,28 @@ lane remains advisory and the required shards retain blocking enforcement.
 A `merge-ready` label on a PR that conflicts with its base starts no
 `routed-rust.yml` run, because GitHub creates no `pull_request` run without a
 test-merge ref (#9842, #9250).
-`.github/workflows/merge-ready-conflict-notice.yml` closes that silence. It runs
-on `pull_request_target: [labeled]` for the `merge-ready` label only, reads the
-PR's `mergeable_state` through the API (retrying while GitHub computes it), and
-for a `dirty` PR posts one comment per head SHA plus a failing
-`merge-ready conflict` commit status. A mergeable PR gets nothing from it except the clearing of a conflict status it posted earlier on the same head, and a
-head or base branch that changed after the request is ignored. If mergeability is still uncomputed after the retries it warns and exits, and the label can be re-applied. The failing status is keyed to the head SHA: it clears with the next push, or when a re-applied label finds the conflict gone. The workflow checks out and runs
-no PR code, takes only the PR number, head SHA and base branch name as `env` values, uses no
-third-party actions, and holds job-level `pull-requests: write` and
-`statuses: write` only. It is a notice, not a required check; the author merges
-the base branch, resolves the conflict, and re-applies `merge-ready`.
+The label-time `merge-ready-conflict-notice.yml` companion is retired (#14500).
+[GitHub's default event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+blocks `pull_request_target` in affected public repositories from December 2,
+2026; a source change to `pull_request` would still leave conflicting PRs
+without a run. No event-policy exception replaces the retired subscriber.
+
+The existing [PR Staleness Watchdog](#pr-staleness-watchdog) supplies the
+supplemental comment and `merge-ready conflict` status for a current, same-repo,
+non-draft, labelled head whose mergeability is `dirty`. It needs no test-merge
+ref and keeps the historical per-head/base marker, status identity, final
+eligibility reads and clearing behavior. Its scheduled entrypoint, permissions
+and no-checkout/no-dispatch boundary are unchanged.
+
+This intentionally replaces the old label-time notice with the next healthy
+scheduled sweep: the nominal cadence is 30 minutes, plus scheduling, runner
+queue and execution time. It is not a 30-minute maximum or a five-minute
+admission promise. Unreadable mergeability or API errors can defer a head to
+later sweeps; queued heads whose mergeability remains unknown are not covered
+by this notice. GitHub still blocks merging a conflict immediately, and the
+required native G proof remains mandatory. The supplemental status/comment is
+not the required Result. Resolve the conflict before requesting the current PR
+Result; do not repeatedly relabel an in-flight request to obtain a notice.
 
 ### Base Still Merges Cleanly (rust-gates)
 
@@ -1622,7 +1643,7 @@ per head and in its totals rather than implying coverage; the queue's own
 `removed_from_merge_queue` event with `reason=merge_conflict` is the only signal
 that exists for a queued head, and watching it is a separate change. Drafts and
 fork heads are
-not qualified, as are PRs without the `merge-ready` label (no request was made); the sweep still clears their stale conflict status, as described below. The one write is the conflict report (#10136): a labeled, non-draft, same-repo PR that is `dirty` and whose head has no `merge-ready conflict` failure from the actions bot gets one comment per head and base plus that failing status (the same marker and context the label-time notice uses, so the two never double up), and a PR that is no longer conflicting and still carries that failure gets a success status. The job holds `pull-requests: write` and `statuses: write` and still never dispatches. A labeled, non-draft, same-repo head that is not conflicting (mergeability computed), has no required check and no merge-ready run in flight was pushed after the label or lost its label event: the sweep comments once per head (marker `merge-ready-dark`) asking the author to remove and re-apply `merge-ready` (#10136). The comment names the cause (no run exists, or a run finished without the check, for example an admission refusal), and the sweep stays quiet for 10 minutes after any PR activity so a label just applied is not mistaken for a dropped one. A draft or unlabeled same-repo PR whose head still carries the actions bot's failing `merge-ready conflict` status gets a success status, so a removed label or a draft conversion does not leave a stale red status (#10136). Each sweep's summary table is the audit
+not qualified, as are PRs without the `merge-ready` label (no request was made); the sweep still clears their stale conflict status, as described below. The one write is the conflict report (#10136): a labeled, non-draft, same-repo PR that is `dirty` and whose head has no `merge-ready conflict` failure from the actions bot gets one comment per head and base plus that failing status (preserving the marker and context of the retired label-time notice), and a PR that is no longer conflicting and still carries that failure gets a success status. The job holds `pull-requests: write` and `statuses: write` and still never dispatches. A labeled, non-draft, same-repo head that is not conflicting (mergeability computed), has no required check and no merge-ready run in flight was pushed after the label or lost its label event: the sweep comments once per head (marker `merge-ready-dark`) asking the author to remove and re-apply `merge-ready` (#10136). The comment names the cause (no run exists, or a run finished without the check, for example an admission refusal), and the sweep stays quiet for 10 minutes after any PR activity so a label just applied is not mistaken for a dropped one. A draft or unlabeled same-repo PR whose head still carries the actions bot's failing `merge-ready conflict` status gets a success status, so a removed label or a draft conversion does not leave a stale red status (#10136). Each sweep's summary table is the audit
 trail. `xtask/tests/pr_readiness_workflow_contract.rs` pins the alert-only
 shape (no dispatch command, no `actions: write`), the in-flight check, and
 the `mergeable_state` column.
