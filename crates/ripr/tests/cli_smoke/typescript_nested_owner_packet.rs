@@ -176,6 +176,18 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
     let fixture = workspace_root().join("fixtures/typescript_vitest_class_method_boundary");
     for (observed, setup, ready_shape) in [
         (
+            "new Cart(new (class extends (class { value = new Cart().discount<number>(50) }) {})()).discount<number>(90)",
+            "",
+            None,
+        ),
+        (
+            "new Cart(class extends (class { value = new Cart().discount<number>(50) }) {}).discount<number>(90)",
+            "",
+            Some(
+                "expect(new Cart(class extends (class { value = new Cart().discount<number>(50) }) {}).discount<number>(90)).toBe(expected)",
+            ),
+        ),
+        (
             "new Cart(class { value = new Cart().discount<number>(50) }).discount<number>(90)",
             "",
             Some(

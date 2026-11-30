@@ -94,8 +94,9 @@ fn parsed_nested_owner_callee(
 
         fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
             walk::walk_new_expression(self, new);
-            if let Expression::ClassExpression(class) = new.callee.get_inner_expression() {
-                // Only this class is constructed. A class returned by an initializer is still deferred.
+            let mut callee = new.callee.get_inner_expression();
+            while let Expression::ClassExpression(class) = callee {
+                // Class definition work was already visited. Only instance values run here.
                 for element in &class.body.body {
                     let value = match element {
                         ClassElement::PropertyDefinition(field) if !field.r#static => &field.value,
@@ -106,6 +107,18 @@ fn parsed_nested_owner_callee(
                         self.visit_expression(value);
                     }
                 }
+                // A default derived constructor forwards to its base. An explicit constructor
+                // can return an object without constructing the base.
+                if class.body.body.iter().any(|element| {
+                    element.method_definition_kind()
+                        == Some(oxc_ast::ast::MethodDefinitionKind::Constructor)
+                }) {
+                    break;
+                }
+                let Some(base) = &class.super_class else {
+                    break;
+                };
+                callee = base.get_inner_expression();
             }
         }
 
