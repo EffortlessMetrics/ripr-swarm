@@ -5452,7 +5452,11 @@ fn run_gap_bound_before_phase(
     {
         return Err(dirty_premise_hold(
             refusal,
-            crate::app::repair_attempt::dirty_premise_refusal(root, &restart, &preflight_violations),
+            crate::app::repair_attempt::dirty_premise_refusal(
+                root,
+                &restart,
+                &preflight_violations,
+            ),
         ));
     }
     // The snapshot is produced against the commit the base resolves to, and

@@ -357,7 +357,10 @@ fn before_phase_dirty_premise_refusal_withholds_commands_when_git_is_unverified(
     );
     assert!(message.contains("Nothing was started."), "{message}");
     assert!(!message.contains("git commit --"), "{message}");
-    assert!(!message.contains("ripr repair 6c0f2a8a6134d929"), "{message}");
+    assert!(
+        !message.contains("ripr repair 6c0f2a8a6134d929"),
+        "{message}"
+    );
     assert!(!message.contains("--phase before"), "{message}");
 }
 

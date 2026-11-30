@@ -1,8 +1,9 @@
 //! #6837: ambient diff ordering cannot abort or bypass repair admission.
 use super::{
     REPAIR_ROUTE_BOUNDARY_TEST, REPAIR_ROUTE_SEAM, REPAIR_ROUTE_WEAK_TEST, assert_success,
-    git_stdout, ignore_remove_dir_all, repair_route_after, repair_route_attempt_id, repair_route_before,
-    repair_route_manifest, repair_route_workspace, run_command_with_env, run_git, run_ripr,
+    git_stdout, ignore_remove_dir_all, repair_route_after, repair_route_attempt_id,
+    repair_route_before, repair_route_manifest, repair_route_workspace, run_command_with_env,
+    run_git, run_ripr,
 };
 use std::path::PathBuf;
 
@@ -245,14 +246,7 @@ fn direct_before_phase_refusals_preserve_staged_work() -> TestResult {
             ),
         ] {
             let mut args = vec![
-                "agent",
-                "repair",
-                "--json",
-                "--root",
-                root_arg,
-                selector,
-                subject,
-                "--phase",
+                "agent", "repair", "--json", "--root", root_arg, selector, subject, "--phase",
                 "before",
             ];
             if selector == "--gap-id" {
