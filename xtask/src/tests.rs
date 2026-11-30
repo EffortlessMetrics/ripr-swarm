@@ -10018,9 +10018,12 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&spaced_uppercase)
     );
 
-    let step_level_cleanup = workflow.replace(
-        "    uses: ./.github/workflows/rust-gates.yml\n    with:\n      runner-config: '\"ubuntu-latest\"'",
-        "    uses: ./.github/workflows/rust-gates.yml\n    # cleanup may use always()\n    with:\n      runner-config: '\"ubuntu-latest\"'",
+    let gate_call = "    uses: ./.github/workflows/rust-gates.yml\n";
+    assert_eq!(workflow.matches(gate_call).count(), 1, "unique gate call");
+    let step_level_cleanup = workflow.replacen(
+        gate_call,
+        "    uses: ./.github/workflows/rust-gates.yml\n    # cleanup may use always()\n",
+        1,
     );
     assert_ne!(step_level_cleanup, workflow, "fixture must add the comment");
     assert!(
