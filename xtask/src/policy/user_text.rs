@@ -2026,6 +2026,7 @@ mod tests {
         if image.file_stem() == Some(std::ffi::OsStr::new(DRIVER)) {
             // The copied test image exercises the real resolver with no sibling ripr.
             let path = fs::canonicalize(resolve_ripr_binary(None)?)?;
+            assert!(path.is_file(), "resolved path is not a file: {path:?}");
             assert!(path.starts_with(fs::canonicalize("target")?));
             assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(&binary)));
             assert!(!image.with_file_name(binary).exists());
