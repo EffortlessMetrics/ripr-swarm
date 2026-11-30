@@ -37,7 +37,11 @@ pub(super) fn validate(catalog: &Catalog, projection: &Projection) -> Result<(),
             if expected
                 .insert(
                     key,
-                    (RetainedRole::PublicSubject, subject.size, subject.sha256.as_str()),
+                    (
+                        RetainedRole::PublicSubject,
+                        subject.size,
+                        subject.sha256.as_str(),
+                    ),
                 )
                 .is_some()
             {
@@ -195,7 +199,8 @@ impl<'a> Sources<'a> {
         }
         if !self.members.insert(key) {
             return Err(
-                "one physical retained member is reused under multiple catalog roles or names".into(),
+                "one physical retained member is reused under multiple catalog roles or names"
+                    .into(),
             );
         }
         Ok(())

@@ -287,9 +287,7 @@ fn refused_ship_input_observation_invalidates_only_its_own_receipt() -> Result<(
         crate::write_report_in(&root, SHIP_INPUTS_RECEIPT, "{\"outcome\":\"admitted\"}")
     })?;
     assert!(receipt.is_file(), "prior admitted result setup");
-    let refused = with_current_receipt(&root, SHIP_INPUTS_RECEIPT, || {
-        Err("changed ship".into())
-    });
+    let refused = with_current_receipt(&root, SHIP_INPUTS_RECEIPT, || Err("changed ship".into()));
     assert_eq!(refused, Err("changed ship".into()));
     assert!(!receipt.exists());
     assert_eq!(

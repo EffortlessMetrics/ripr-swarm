@@ -210,9 +210,13 @@ fn whole_workflow_observation_constructs_and_revalidates_bound_ship_inputs() -> 
         ProvenanceDisposition::Required
     ));
     assert_eq!(selected.retained_members().len(), 3);
-    assert!(selected.check_request_id("another request").is_err_and(|error| {
-        error == "transaction request differs from the authenticated ship inputs"
-    }));
+    assert!(
+        selected
+            .check_request_id("another request")
+            .is_err_and(|error| {
+                error == "transaction request differs from the authenticated ship inputs"
+            })
+    );
     let (inputs, observed) = observations(&case, true)?;
     admitted.accept_revalidation(construct(inputs, observed)?)?;
     selected.revalidate(&admitted, &git)?;
@@ -317,9 +321,9 @@ fn whole_workflow_observation_constructs_and_revalidates_bound_ship_inputs() -> 
         }
         let fresh = construct(inputs, observed)?;
         assert!(
-            admitted.accept_revalidation(fresh).is_err_and(|error| {
-                error == "workflow admission changed during revalidation"
-            }),
+            admitted
+                .accept_revalidation(fresh)
+                .is_err_and(|error| { error == "workflow admission changed during revalidation" }),
             "{change}"
         );
     }

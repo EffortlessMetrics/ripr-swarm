@@ -47,7 +47,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((sub, rest)) if sub == "prepare-tag" => event_commands::prepare_tag(rest),
         Some((sub, rest)) if sub == "verify-event" => event_commands::verify_event(rest),
         Some((sub, rest)) if sub == "verify-workflow" => event_commands::verify_workflow(rest),
-        Some((sub, rest)) if sub == "verify-ship-inputs" => event_commands::verify_ship_inputs(rest),
+        Some((sub, rest)) if sub == "verify-ship-inputs" => {
+            event_commands::verify_ship_inputs(rest)
+        }
         Some((flag, [])) if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
             Ok(())

@@ -21,9 +21,11 @@ pub(in crate::release_authority) struct Case {
 }
 
 fn bytes(value: &Json) -> Result<Vec<u8>, String> {
-    Ok(crate::exact_schema_json::parse(value.to_string().as_bytes())?
-        .to_string()
-        .into_bytes())
+    Ok(
+        crate::exact_schema_json::parse(value.to_string().as_bytes())?
+            .to_string()
+            .into_bytes(),
+    )
 }
 
 fn refusal<T>(result: Result<T, String>, label: &str) -> Result<String, String> {
@@ -182,7 +184,11 @@ impl Case {
     }
 
     pub(in crate::release_authority) fn wire(&self) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
-        Ok((bytes(&self.ship)?, bytes(&self.catalog)?, bytes(&self.request)?))
+        Ok((
+            bytes(&self.ship)?,
+            bytes(&self.catalog)?,
+            bytes(&self.request)?,
+        ))
     }
 
     fn check(&self) -> Result<Inputs, String> {
@@ -212,7 +218,10 @@ fn ship_inputs_bind_existing_request_owners_and_manifest_versions() -> Result<()
     for kind in [Kind::PublicRc, Kind::StableGithub, Kind::StableCrates] {
         let case = case(kind)?;
         let bound = case.check()?;
-        assert_eq!(bound.request_id, case.packet_draft["transaction"]["request_id"]);
+        assert_eq!(
+            bound.request_id,
+            case.packet_draft["transaction"]["request_id"]
+        );
         assert!(!bound.catalog.members.is_empty());
         assert!(matches!(
             bound.projection.signed_provenance,
@@ -287,9 +296,15 @@ fn ship_nonclaim_requires_explicit_approved_scope_and_exact_bytes() -> Result<()
     }
     for (field, expected) in [
         ("disposition", "publication_inputs: unknown variant ``"),
-        ("nonclaim", "selected nonclaim lacks an exact supported scope binding"),
+        (
+            "nonclaim",
+            "selected nonclaim lacks an exact supported scope binding",
+        ),
         ("accepted_scope", "publication_inputs: invalid type: string"),
-        ("reason", "selected nonclaim lacks an exact supported scope binding"),
+        (
+            "reason",
+            "selected nonclaim lacks an exact supported scope binding",
+        ),
     ] {
         let previous = case.ship["publication_inputs"]["signed_provenance"].clone();
         case.ship["publication_inputs"]["signed_provenance"][field] = json!("");
@@ -308,17 +323,38 @@ fn ship_nonclaim_requires_explicit_approved_scope_and_exact_bytes() -> Result<()
 #[test]
 fn ship_input_join_refuses_rebound_source_version_request_and_inventory() -> Result<(), String> {
     for (changed, expected) in [
-        ("repository", "ship projection schema, decision or source identity is not admitted"),
-        ("commit", "ship projection schema, decision or source identity is not admitted"),
-        ("tree", "GitHub request differs from the authenticated ship/packet identities"),
-        ("version", "GitHub request differs from the authenticated ship/packet identities"),
-        ("body", "GitHub request differs from the authenticated ship/packet identities"),
-        ("stable", "GitHub request differs from the authenticated ship/packet identities"),
+        (
+            "repository",
+            "ship projection schema, decision or source identity is not admitted",
+        ),
+        (
+            "commit",
+            "ship projection schema, decision or source identity is not admitted",
+        ),
+        (
+            "tree",
+            "GitHub request differs from the authenticated ship/packet identities",
+        ),
+        (
+            "version",
+            "GitHub request differs from the authenticated ship/packet identities",
+        ),
+        (
+            "body",
+            "GitHub request differs from the authenticated ship/packet identities",
+        ),
+        (
+            "stable",
+            "GitHub request differs from the authenticated ship/packet identities",
+        ),
         (
             "subjects",
             "exact request identity or complete subject inventory differs from the live packet",
         ),
-        ("schema", "GitHub request differs from the authenticated ship/packet identities"),
+        (
+            "schema",
+            "GitHub request differs from the authenticated ship/packet identities",
+        ),
     ] {
         let mut case = case(Kind::StableGithub)?;
         match changed {
@@ -354,11 +390,23 @@ fn ship_input_projection_refuses_unknown_missing_and_noncanonical_wire() -> Resu
     for (changed, expected) in [
         ("extra", "publication_inputs: unknown field `permit`"),
         ("missing", "publication_inputs: missing field `crates_io`"),
-        ("decision", "ship projection schema, decision or source identity is not admitted"),
+        (
+            "decision",
+            "ship projection schema, decision or source identity is not admitted",
+        ),
         ("policy", "publication_inputs: unknown variant `verified`"),
-        ("required_extra", "publication_inputs: unknown field `waiver`"),
-        ("artifact_attempt", "retained catalog: unknown field `run_attempt`"),
-        ("git_repository_id", "retained catalog: missing field `repository_id`"),
+        (
+            "required_extra",
+            "publication_inputs: unknown field `waiver`",
+        ),
+        (
+            "artifact_attempt",
+            "retained catalog: unknown field `run_attempt`",
+        ),
+        (
+            "git_repository_id",
+            "retained catalog: missing field `repository_id`",
+        ),
     ] {
         let mut case = case(Kind::StableGithub)?;
         match changed {
@@ -411,8 +459,10 @@ fn ship_input_projection_refuses_unknown_missing_and_noncanonical_wire() -> Resu
             Some(format!("sha256:{}", sha256_hex(changed.as_bytes()))),
         );
         assert!(
-            bind_inputs(&packet, changed.as_bytes(), &catalog, &request, |_| Ok(None))
-                .is_err_and(|error| error == "publication input is not exact canonical JSON")
+            bind_inputs(&packet, changed.as_bytes(), &catalog, &request, |_| Ok(
+                None
+            ))
+            .is_err_and(|error| error == "publication input is not exact canonical JSON")
         );
     }
     Ok(())
@@ -438,21 +488,42 @@ fn retained_catalog_refuses_omissions_aliases_and_source_rebinding() -> Result<(
     assert_eq!(useful.check()?.catalog.members.len(), 4);
 
     for (changed, expected) in [
-        ("missing", "catalog is missing selected members or has an ambiguous release body"),
-        ("extra", "catalog public member differs from the complete selected inventory"),
-        ("case_alias", "catalog member name/size/digest is invalid, duplicated or case-aliased"),
-        ("control_role", "a public subject cannot be relabelled as retained control"),
+        (
+            "missing",
+            "catalog is missing selected members or has an ambiguous release body",
+        ),
+        (
+            "extra",
+            "catalog public member differs from the complete selected inventory",
+        ),
+        (
+            "case_alias",
+            "catalog member name/size/digest is invalid, duplicated or case-aliased",
+        ),
+        (
+            "control_role",
+            "a public subject cannot be relabelled as retained control",
+        ),
         (
             "physical_alias",
             "one physical retained member is reused under multiple catalog roles or names",
         ),
-        ("artifact_head", "one artifact id is rebound to different origin facts"),
-        ("foreign_repository", "catalog source belongs to another repository identity"),
+        (
+            "artifact_head",
+            "one artifact id is rebound to different origin facts",
+        ),
+        (
+            "foreign_repository",
+            "catalog source belongs to another repository identity",
+        ),
         (
             "traversal",
             "Actions catalog source needs exact run/artifact/head/archive/member identities",
         ),
-        ("size", "catalog public member differs from the complete selected inventory"),
+        (
+            "size",
+            "catalog public member differs from the complete selected inventory",
+        ),
     ] {
         let mut case = case(Kind::StableGithub)?;
         match changed {
@@ -522,9 +593,11 @@ fn publication_input_capture_is_bounded_and_owns_the_read_bytes() -> Result<(), 
         std::fs::write(&path, content).map_err(|e| e.to_string())?;
         assert!(read_input(path_text).is_err_and(|error| error == expected));
     }
-    assert!(read_input(dir.to_str().ok_or("fixture root UTF-8")?).is_err_and(|error| {
-        error == "publication input must be a regular file of at most 1 MiB"
-            || error.starts_with("open publication input")
-    }));
+    assert!(
+        read_input(dir.to_str().ok_or("fixture root UTF-8")?).is_err_and(|error| {
+            error == "publication input must be a regular file of at most 1 MiB"
+                || error.starts_with("open publication input")
+        })
+    );
     std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
 }

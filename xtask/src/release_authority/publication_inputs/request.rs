@@ -77,7 +77,8 @@ pub(super) fn bind(
                 || !stable_decision_matches(packet, Some(&request.stable_decision_sha256))
             {
                 return Err(
-                    "crates.io request differs from the authenticated ship/packet identities".into(),
+                    "crates.io request differs from the authenticated ship/packet identities"
+                        .into(),
                 );
             }
             let subjects = request
@@ -114,7 +115,8 @@ pub(super) fn bind(
         .collect::<Vec<_>>();
     if expected != actual || request_id != packet.transaction_request_id {
         return Err(
-            "exact request identity or complete subject inventory differs from the live packet".into(),
+            "exact request identity or complete subject inventory differs from the live packet"
+                .into(),
         );
     }
     Ok(request_id)
@@ -122,7 +124,10 @@ pub(super) fn bind(
 
 fn reject_violations(violations: Vec<String>) -> Result<(), String> {
     if !violations.is_empty() {
-        return Err(format!("transaction request rejected: {}", violations.join("; ")));
+        return Err(format!(
+            "transaction request rejected: {}",
+            violations.join("; ")
+        ));
     }
     Ok(())
 }

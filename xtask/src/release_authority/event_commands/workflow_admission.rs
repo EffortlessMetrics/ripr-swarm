@@ -165,7 +165,9 @@ impl VerifiedWorkflowEvent {
             || source_tree.as_deref() != Some(packet.source_tree.as_str())
             || !checkout_clean
         {
-            return Err("workflow checkout or candidate tree differs from the authorization".into());
+            return Err(
+                "workflow checkout or candidate tree differs from the authorization".into(),
+            );
         }
         let receipt = decide_event(
             &facts,
@@ -364,7 +366,11 @@ fn observe_workflow(flags: &Flags<'_>, out: &Path) -> Result<(), String> {
 
 pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
     let mut known = WORKFLOW_FLAGS.to_vec();
-    known.extend(["--ship-packet", "--retained-catalog", "--transaction-request"]);
+    known.extend([
+        "--ship-packet",
+        "--retained-catalog",
+        "--transaction-request",
+    ]);
     let flags = Flags::parse(args, &known)?;
     let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
     with_current_receipt(&out, SHIP_INPUTS_RECEIPT, || {
