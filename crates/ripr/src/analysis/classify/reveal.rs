@@ -2665,6 +2665,21 @@ fn analyze_related_assertions(
                 .filter(|token| !before_tokens.contains(token))
                 .cloned()
                 .collect();
+            // #10479: the folded value of the changed expression is the
+            // probe's own value token, so an exact-value assertion bound to
+            // the owner's result and carrying the folded literal confirms
+            // observation, as an unrewritten literal of three or more digits
+            // already does (RIPR-SPEC-0158). The before spelled the same
+            // value, so the subtraction above dropped it; the fold is derived
+            // from the changed expression, not shared with the before.
+            for token in super::value_transfer::fold_literal_integer(analysis_expression)
+                .into_iter()
+                .flat_map(|folded| extract_identifier_tokens(&folded))
+            {
+                if !delta.contains(&token) {
+                    delta.push(token);
+                }
+            }
             // #13533: an owner parameter the change depends on may confirm
             // observation when the edit introduced a token of its own AND
             // that token is derived from the parameter — the changed

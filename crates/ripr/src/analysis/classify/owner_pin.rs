@@ -8715,6 +8715,9 @@ impl OwnerReturnPin {
     /// of the file that names `T` must be such an import: an alias (`as`),
     /// an unproved glob, a brace list or another root refuses, and so does a
     /// declaration of `T` in the test's file. Any doubt refuses.
+    /// #10479: an owner-library glob reaches the owner, but it does not pin a
+    /// returned value the analyzer reads on its own: the folded value confirms
+    /// the assertion that carries it instead (RIPR-SPEC-0158).
     fn associated_type_reaches_owner(
         &self,
         type_name: &str,
@@ -8875,14 +8878,14 @@ impl OwnerReturnPin {
                 && is_plain_identifier(root)
                 && binding.krate_root_names_owner_crate(root, &test.file, test_source, index)
                 && (!test_crate_binds_root(test, root, index, syntax)
-                    || associated_glob_root_is_unrebound(
+                    || (associated_glob_root_is_unrebound(
                         &binding,
                         root,
                         test,
                         test_source,
                         index,
                         syntax,
-                    ))
+                    ) && !owner_returns_a_constant_rewrite(&binding, index)))
         };
         if !file_level.iter().any(imports_owner_type) {
             return false;
@@ -16656,6 +16659,35 @@ fn local_parent_type_import(
 /// captured test-root file, explicit manifest identity, and an owner library
 /// that cannot supply that root name. Other globs and all remaining bindings
 /// still pass through the existing root refusal authority.
+/// #10479: whether the owner returns a value the analyzer reads on its own:
+/// an arithmetic rewrite of constants. The owner-return pin observes the
+/// owner's whole return value, so it cannot tell such a rewrite's equal value
+/// from a changed one; the folded value confirms the assertion that carries
+/// it instead (RIPR-SPEC-0158, RIPR-SPEC-0172).
+fn owner_returns_a_constant_rewrite(binding: &FreeOwnerBinding<'_>, index: &RustIndex) -> bool {
+    let Some(owner) = index.functions().iter().find(|function| {
+        function.name == *binding.name
+            && function.start_line == binding.owner_start_line
+            && function.file == *binding.owner_file
+    }) else {
+        return false;
+    };
+    let Some(parse) = parse_clean_source_file(&owner.body) else {
+        return false;
+    };
+    let Some(function) = parse.tree().syntax().descendants().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let Some(list) = function.body().and_then(|body| body.stmt_list()) else {
+        return false;
+    };
+    let Some(tail) = list.tail_expr() else {
+        return false;
+    };
+    let expression = tail.syntax().text().to_string();
+    super::value_transfer::constant_value_rewrite(&expression)
+}
+
 fn associated_glob_root_is_unrebound(
     binding: &FreeOwnerBinding<'_>,
     root: &str,

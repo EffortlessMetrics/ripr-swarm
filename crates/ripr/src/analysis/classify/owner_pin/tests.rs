@@ -13719,10 +13719,16 @@ fn associated_function_pin_resolves_the_importing_crate_through_manifests() -> R
     // supply the `meter` root name, and no captured file binds that root, so
     // `use meter::*;` is proved to reach the owner (see
     // `associated_glob_memo`). Unauthenticated globs still refuse.
+    // #10479: the glob reaches the owner, but it does not pin a returned
+    // value the analyzer reads on its own. `40 + 2` is a literal-only
+    // arithmetic rewrite, so a pin over the owner's whole return value
+    // cannot tell its equal value from a changed one; the folded value
+    // confirms the assertion that carries it instead (RIPR-SPEC-0158).
+    // The direct import of the same owner keeps the pin.
     assert_eq!(
         globbed,
-        Some(1),
-        "authenticated owner-crate glob must pin the owner"
+        Some(0),
+        "an owner-library glob must not pin a literal-only rewrite"
     );
     for (label, refused) in [
         ("sibling crate", sibling),

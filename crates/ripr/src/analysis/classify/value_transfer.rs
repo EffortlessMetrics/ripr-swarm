@@ -115,6 +115,60 @@ pub(crate) fn evaluate_initializer(initializer: &str, inputs: &ExactInputs) -> E
     }
 }
 
+/// #10479: whether the expression rewrites a constant value the analyzer
+/// reads on its own.
+///
+/// Such an expression is an arithmetic operator between two operands over
+/// constants: no field read, no call, no index and no string among the
+/// operands. Its value is the analyzer's to read — the fold reads it, or
+/// fails to — and the owner's value flow says nothing about the value an
+/// assertion pins: a pin that observes the owner's whole return value cannot
+/// tell an equal value from a changed one (RIPR-SPEC-0158). A field read, a
+/// call, an index or a string makes the value something else, and the pin
+/// keeps its authority there.
+pub(super) fn constant_value_rewrite(expression: &str) -> bool {
+    if expression.contains('"') || expression.contains('\'') {
+        return false;
+    }
+    let text = expression.trim();
+    if text.is_empty() || text.contains('.') || text.contains('[') {
+        return false;
+    }
+    if names_a_call(text) {
+        return false;
+    }
+    operator_between_operands(text)
+}
+
+/// Whether the text spells a call: an identifier immediately followed by `(`.
+fn names_a_call(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(index, byte)| {
+        *byte == b'('
+            && index > 0
+            && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_')
+    })
+}
+
+/// Whether the text carries an arithmetic operator between two operands: a
+/// leading sign is not a rewrite.
+fn operator_between_operands(text: &str) -> bool {
+    let mut operand = false;
+    for byte in text.bytes() {
+        match byte {
+            b'+' | b'-' | b'*' | b'/' | b'%' => {
+                if operand {
+                    return true;
+                }
+                operand = false;
+            }
+            b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' => {}
+            _ => operand = true,
+        }
+    }
+    false
+}
+
 /// The folded decimal value of a literal-only integer expression (#10479):
 /// plain decimal literals joined by `+ - * / %` and parentheses, with no
 /// names, suffixes, signs or method calls. A bare literal is not an

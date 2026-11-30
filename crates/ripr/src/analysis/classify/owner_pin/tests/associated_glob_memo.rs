@@ -23,7 +23,7 @@ fn associated_glob_memo_reuses_full_decisions_without_changing_refusals() -> Res
             ),
             (
                 "meter/src/lib.rs",
-                "pub struct Lamp;\nimpl Lamp {\n    pub fn lumens() -> u32 {\n        8 * 100\n    }\n}\n",
+                "pub struct Lamp;\nimpl Lamp {\n    pub fn lumens() -> u32 {\n        800\n    }\n}\n",
             ),
             ("spare/src/lib.rs", "pub fn lumens() -> u32 { 0 }\n"),
             ("panel/src/lib.rs", ""),
@@ -66,7 +66,7 @@ fn associated_glob_memo_reuses_full_decisions_without_changing_refusals() -> Res
         owner_start_line: owner.start_line,
     };
     let syntax = OwnerPinSyntax::default();
-    let pin = OwnerReturnPin::establish(&return_probe(owner, "8 * 100"), owner, &index)
+    let pin = OwnerReturnPin::establish(&return_probe(owner, "800"), owner, &index)
         .ok_or("pin missing")?;
     assert_eq!(test.assertions.len(), 2);
     for _ in 0..32 {
