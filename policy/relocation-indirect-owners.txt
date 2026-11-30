@@ -52,6 +52,7 @@ crates/ripr/src/cli/commands/check_fanout.rs
 crates/ripr/src/cli/commands/check_gap_ledger_legend_tests.rs
 crates/ripr/src/cli/commands/check_json_compact_tests.rs
 crates/ripr/src/cli/commands/check_member_selector_tests.rs
+crates/ripr/src/cli/commands/check_route_budget_tests.rs
 crates/ripr/src/cli/commands/ci_packet.rs
 crates/ripr/src/cli/commands/ci_summary.rs
 crates/ripr/src/cli/commands/completions.rs
