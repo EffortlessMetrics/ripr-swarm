@@ -190,9 +190,11 @@ fn missing_native_case_is_refused() -> Result<(), String> {
         .find(|case| !case.linux_only && case.old_binary != "hosted_cache_continuity")
         .ok_or("no portable baseline case")?;
     let actual = native_inventory()?;
-    for case in std::iter::once((first.new_test.clone(), first.ignored))
-        .chain(ADDED_WORKFLOW_CASES.iter().map(|name| ((*name).to_string(), false)))
-    {
+    for case in std::iter::once((first.new_test.clone(), first.ignored)).chain(
+        ADDED_WORKFLOW_CASES
+            .iter()
+            .map(|name| ((*name).to_string(), false)),
+    ) {
         let mut missing = actual.clone();
         assert!(missing.remove(&case));
         assert!(validate(&cases, &missing).is_err());
@@ -208,9 +210,11 @@ fn changed_ignore_state_is_refused() -> Result<(), String> {
         .find(|case| !case.linux_only && case.old_binary != "hosted_cache_continuity")
         .ok_or("no portable baseline case")?;
     let actual = native_inventory()?;
-    for (name, ignored) in std::iter::once((first.new_test.clone(), first.ignored))
-        .chain(ADDED_WORKFLOW_CASES.iter().map(|name| ((*name).to_string(), false)))
-    {
+    for (name, ignored) in std::iter::once((first.new_test.clone(), first.ignored)).chain(
+        ADDED_WORKFLOW_CASES
+            .iter()
+            .map(|name| ((*name).to_string(), false)),
+    ) {
         let mut changed = actual.clone();
         assert!(changed.remove(&(name.clone(), ignored)));
         changed.insert((name, !ignored));
