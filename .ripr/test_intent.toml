@@ -33,7 +33,7 @@ reason = "BDD-style integration test of classify_probe; setup builds a function 
 
 [[test_intent]]
 test = "classifies_snapshot_mock_relational_smoke_and_unknown_oracles"
-path = "crates/ripr/src/analysis/rust_index.rs"
+path = "crates/ripr/src/analysis/rust_index/tests.rs"
 intent = "integration_contract"
 owner = "ripr"
 reason = "Table-driven test of classify_assertion across the 5 supported oracle shapes (snapshot, mock, relational, smoke, unknown). Each table row is the literal oracle string, which the analyzer reads as setup-from-detected-owner-path; the shape is intentional and the only way to keep oracle classification cases readable in one test."
