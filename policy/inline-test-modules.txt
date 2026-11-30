@@ -238,7 +238,6 @@ crates/ripr/src/domain/verification_result.rs|1
 crates/ripr/src/edit_cage/mod.rs|1
 crates/ripr/src/lsp/action_contract.rs|1
 crates/ripr/src/lsp/actions.rs|2
-crates/ripr/src/lsp/agent_protocol.rs|1
 crates/ripr/src/lsp/analysis_thread.rs|1
 crates/ripr/src/lsp/backend.rs|15
 crates/ripr/src/lsp/capabilities.rs|1
