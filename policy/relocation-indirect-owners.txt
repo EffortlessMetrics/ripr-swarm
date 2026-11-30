@@ -31,6 +31,7 @@ crates/ripr/src/app/agent_review_summary/root_tests.rs
 crates/ripr/src/app/test_stub_inventory_tests.rs
 crates/ripr/src/bounded_input_kani.rs
 crates/ripr/src/build_commit_record.rs
+crates/ripr/src/build_compiler_record.rs
 crates/ripr/src/cli/commands/agent.rs
 crates/ripr/src/cli/commands/agent_card.rs
 crates/ripr/src/cli/commands/agent_dispatch.rs
