@@ -661,7 +661,7 @@ version = '0.11.0'
     )?;
     fs::write(&dependency_archive, dependency_bytes).map_err(|error| error.to_string())?;
     archive.revalidate()?;
-    let installed = archive.install(&owned)?;
+    let mut installed = archive.install(&owned)?;
     let output = CandidateExecution::Qualified(&installed).run(
         &[],
         &fixture.guard.root,
@@ -672,7 +672,13 @@ version = '0.11.0'
             "packaged pair did not execute the contract-dependent binary: {output:?}"
         ));
     }
+    let retained = owned
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .join(format!("package-pair-reference{}", std::env::consts::EXE_SUFFIX));
+    installed.freeze_into(&retained)?;
     let custody = installed.custody_json();
+    assert_eq!(custody["capture_mode"], json!("exclusive_frozen_reference"));
     let dependencies = custody["dependency_archives"]
         .as_array()
         .ok_or_else(|| "custody lacks dependency archive array".to_string())?;
@@ -709,35 +715,51 @@ version = '0.11.0'
         dependency["install_patch"],
         json!("patch.crates-io.ripr-contract.path")
     );
-    let extracted_manifest = PathBuf::from(
+    let dependency_manifest = PathBuf::from(
         dependency["extracted_manifest"]
             .as_str()
             .ok_or_else(|| "dependency custody lacks extracted manifest".to_string())?,
     );
-    assert!(extracted_manifest.starts_with(&owned));
-    assert!(extracted_manifest.ends_with("Cargo.toml"));
-    let original_manifest = fs::read(&extracted_manifest).map_err(|error| error.to_string())?;
-    let mut changed_manifest = original_manifest.clone();
-    changed_manifest.push(b' ');
-    fs::write(&extracted_manifest, changed_manifest).map_err(|error| error.to_string())?;
-    require_refusal(
-        CandidateExecution::Qualified(&installed).run(
+    let product_extracted_manifest = PathBuf::from(
+        custody["archive_extracted_manifest"]
+            .as_str()
+            .ok_or_else(|| "product custody lacks extracted manifest".to_string())?,
+    );
+    for (extracted_manifest, expected_refusal) in [
+        (
+            &product_extracted_manifest,
+            "attributed extraction bytes changed during installation",
+        ),
+        (
+            &dependency_manifest,
+            "attributed dependency extraction bytes changed during installation",
+        ),
+    ] {
+        assert!(extracted_manifest.starts_with(&owned));
+        assert!(extracted_manifest.ends_with("Cargo.toml"));
+        let original_manifest = fs::read(extracted_manifest).map_err(|error| error.to_string())?;
+        let mut changed_manifest = original_manifest.clone();
+        changed_manifest.push(b' ');
+        fs::write(extracted_manifest, changed_manifest).map_err(|error| error.to_string())?;
+        require_refusal(
+            CandidateExecution::Qualified(&installed).run(
+                &[],
+                &fixture.guard.root,
+                "refuse changed package input before qualified execution",
+            ),
+            expected_refusal,
+        )?;
+        fs::write(extracted_manifest, original_manifest).map_err(|error| error.to_string())?;
+        let restored = CandidateExecution::Qualified(&installed).run(
             &[],
             &fixture.guard.root,
-            "refuse changed dependency before qualified execution",
-        ),
-        "attributed dependency extraction bytes changed during installation",
-    )?;
-    fs::write(&extracted_manifest, original_manifest).map_err(|error| error.to_string())?;
-    let restored = CandidateExecution::Qualified(&installed).run(
-        &[],
-        &fixture.guard.root,
-        "restored package-pair installed execution",
-    )?;
-    if !restored.success || restored.stdout != "fixture source A\n" {
-        return Err(format!(
-            "restored packaged pair did not execute the contract-dependent binary: {restored:?}"
-        ));
+            "restored package-pair frozen execution",
+        )?;
+        if !restored.success || restored.stdout != "fixture source A\n" {
+            return Err(format!(
+                "restored packaged pair did not execute the contract-dependent binary: {restored:?}"
+            ));
+        }
     }
     fixture.guard.finish()?;
 

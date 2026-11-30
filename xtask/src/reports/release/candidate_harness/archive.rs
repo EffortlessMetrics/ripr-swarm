@@ -36,6 +36,7 @@ pub(crate) struct AttributedArchive {
     path: PathBuf,
     bytes: Vec<u8>,
     inventory: BTreeMap<String, ArchiveFile>,
+    extracted_root: Option<PathBuf>,
     dependencies: BTreeMap<String, DependencyArchive>,
     staged: bool,
 }
@@ -166,6 +167,7 @@ impl AttributedArchive {
             path,
             bytes,
             inventory,
+            extracted_root: None,
             dependencies,
             staged: stage.is_some(),
         };
@@ -180,6 +182,9 @@ impl AttributedArchive {
             &self.bytes,
             "produced archive bytes changed after attribution",
         )?;
+        if let Some(root) = &self.extracted_root {
+            revalidate_extracted_files(root, &self.inventory)?;
+        }
         for dependency in self.dependencies.values() {
             dependency.revalidate()?;
         }
@@ -198,9 +203,9 @@ impl AttributedArchive {
         let package_boundary = owned_root.join("target/package");
         std::fs::create_dir_all(&package_boundary)
             .map_err(|error| format!("create owned Cargo package boundary: {error}"))?;
-        let extracted = package_boundary.join("extracted");
-        let product_extracted = extracted.clone();
+        let product_extracted = package_boundary.join("extracted");
         extract_archive(&product_extracted, &self.inventory)?;
+        self.extracted_root = Some(product_extracted.clone());
         let dependency_base = package_boundary.join("dependencies");
         std::fs::create_dir(&dependency_base)
             .map_err(|error| format!("create owned dependency extraction root: {error}"))?;
@@ -235,7 +240,6 @@ impl AttributedArchive {
         )?;
         toolchain.revalidate(&product_extracted)?;
         self.revalidate()?;
-        revalidate_extracted_files(&product_extracted, &self.inventory)?;
         let binary = install_root.join("bin").join(format!(
             "{}{}",
             self.source.package_name(),
@@ -698,13 +702,15 @@ impl InstalledCandidate {
             "archive_package_version": self.archive.source.version(),
             "archive_sha256": format!("{:x}", Sha256::digest(&self.archive.bytes)),
             "archive_inventory_sha256": inventory_sha256(&self.archive.inventory),
+            "archive_extracted": self.archive.extracted_root,
+            "archive_extracted_manifest": self.archive.extracted_root.as_ref().map(|root| root.join("Cargo.toml")),
             "dependency_archives": self.archive.dependencies.values()
                 .map(|dependency| dependency.custody_json(archive_source))
                 .collect::<Vec<_>>(),
             "executable_sha256": format!("{:x}", Sha256::digest(&self.executable_bytes)),
             "archive": self.archive.path, "executable": self.binary,
             "archive_source": archive_source,
-            "archive_entry_contract": "ordinary product and dependency archive entries are committed blobs, or for the stripped source root exactly the inline-test strip of one; a dirty Cargo VCS record requires the stage marker naming the admitted commit",
+            "archive_entry_contract": "ordinary product archive entries are committed blobs, or under the stripped source root exactly the inline-test strip of one; product dirty Cargo VCS evidence requires the stage marker naming the admitted commit and the exact strip; companions outside the strip root retain committed ordinary bytes and no marker or strip evidence even when the shared workspace is dirty",
             "installed_executable": self.installed_binary,
             "compiler_artifact": self.producer.artifact,
             "compiler_installed_bytes_equal_at_capture": true,

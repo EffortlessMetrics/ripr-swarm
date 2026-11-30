@@ -248,7 +248,7 @@ after movement succeeds but discloses `historical_noncurrent`.
   public registry version, and requires compiler-artifact evidence from the
   extracted companion manifest before attributing the installed executable.
   The companion's committed direct or inherited version must equal the selected
-  release (#16567). Archive, retained companion extraction and installed
+  release (#16567). Archive bytes, both retained extractions and installed
   executable bytes are revalidated before consumption by installed doctor and
   the authentic chain. Controller-owned
   reports disclose `qualification_mode`, custody and the exclusive evidence

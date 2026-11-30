@@ -358,8 +358,8 @@ installed executable is attributed. The companion's direct or committed
 workspace-inherited version must equal the selected release, and its declared
 requirement must pin that exact version. Qualification custody renders both
 archive and inventory hashes with the installed executable and toolchain
-identity; the retained companion extraction is revalidated before installed
-execution (#16567).
+identity; both retained extractions are revalidated before installed or frozen
+reference execution (#16567).
 
 From the stage the crate measured 7,384,939 bytes on 2026-11-19 (3,100,821
 bytes, about 29.6%, under the limit; 728 inline test modules, 19,361,471
