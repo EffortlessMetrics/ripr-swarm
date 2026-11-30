@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0134"
 tests = [
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::a_publish_stage_archive_of_the_admitted_commit_is_accepted",
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::a_committed_archive_without_stage_is_still_accepted",
+  "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::a_companion_archive_accepts_workspace_dirty_only_with_committed_bytes",
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::a_hand_edited_stripped_source_file_is_refused_with_marker_and_record_intact",
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::an_edited_or_extra_non_source_entry_is_refused",
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::the_strip_is_accepted_only_under_the_stripped_source_root",
@@ -14,4 +15,5 @@ tests = [
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::packaged_package_specs_require_exact_committed_path_dependencies",
   "xtask/src/reports/release/candidate_harness/archive/inventory_tests.rs::a_real_multi_package_publish_stage_archive_passes_the_inventory",
   "xtask/src/policy/release_targets/candidate_registry/tests/source_fixture.rs::real_packaged_contract_pair_install_binds_dependency_archive_custody",
+  "xtask/src/reports/release/candidate_harness/archive/producer.rs::tests::foreign_dependency_compiler_evidence_is_refused",
 ]

@@ -696,6 +696,49 @@ version = '0.11.0'
     if dependency["archive_sha256"] != json!(sha256_hex(&archive_bytes)) {
         return Err("dependency custody hash does not bind the retained archive".to_string());
     }
+    assert_eq!(
+        dependency["inventory_sha256"].as_str().map(str::len),
+        Some(64)
+    );
+    assert_eq!(
+        custody["archive_inventory_sha256"].as_str().map(str::len),
+        Some(64)
+    );
+    assert_eq!(dependency["version_requirement"], json!("=0.11.0"));
+    assert_eq!(
+        dependency["install_patch"],
+        json!("patch.crates-io.ripr-contract.path")
+    );
+    let extracted_manifest = PathBuf::from(
+        dependency["extracted_manifest"]
+            .as_str()
+            .ok_or_else(|| "dependency custody lacks extracted manifest".to_string())?,
+    );
+    assert!(extracted_manifest.starts_with(&owned));
+    assert!(extracted_manifest.ends_with("Cargo.toml"));
+    let original_manifest = fs::read(&extracted_manifest).map_err(|error| error.to_string())?;
+    let mut changed_manifest = original_manifest.clone();
+    changed_manifest.push(b' ');
+    fs::write(&extracted_manifest, changed_manifest).map_err(|error| error.to_string())?;
+    require_refusal(
+        CandidateExecution::Qualified(&installed).run(
+            &[],
+            &fixture.guard.root,
+            "refuse changed dependency before qualified execution",
+        ),
+        "attributed dependency extraction bytes changed during installation",
+    )?;
+    fs::write(&extracted_manifest, original_manifest).map_err(|error| error.to_string())?;
+    let restored = CandidateExecution::Qualified(&installed).run(
+        &[],
+        &fixture.guard.root,
+        "restored package-pair installed execution",
+    )?;
+    if !restored.success || restored.stdout != "fixture source A\n" {
+        return Err(format!(
+            "restored packaged pair did not execute the contract-dependent binary: {restored:?}"
+        ));
+    }
     fixture.guard.finish()?;
 
     let loose_manifest = product_manifest.replace("version='=0.11.0'", "version='0.11.0'");
@@ -715,7 +758,35 @@ version = '0.11.0'
     let loose =
         AttributedArchive::produce(AdmittedSource::admit(&loose_input, "0.11.0")?, &loose_owned);
     require_refusal(loose, "requirement is not exact")?;
-    loose_fixture.guard.finish()
+    loose_fixture.guard.finish()?;
+
+    let wrong_product = product_manifest.replace("=0.11.0", "=0.10.0");
+    let wrong_contract = contract_manifest.replace("version.workspace=true", "version='0.10.0'");
+    let wrong_lock = lock.replace(
+        "name = 'ripr-contract'\nversion = '0.11.0'",
+        "name = 'ripr-contract'\nversion = '0.10.0'",
+    );
+    if wrong_product == product_manifest
+        || wrong_contract == contract_manifest
+        || wrong_lock == lock
+    {
+        return Err("wrong-version fixture setup did not change the package pair".to_string());
+    }
+    let wrong_fixture = create_source_fixture_with(&[
+        ("Cargo.toml", workspace_manifest),
+        ("Cargo.lock", wrong_lock.as_str()),
+        ("crates/ripr/Cargo.toml", wrong_product.as_str()),
+        ("crates/ripr/src/main.rs", product_main),
+        ("crates/ripr-contract/Cargo.toml", wrong_contract.as_str()),
+        ("crates/ripr-contract/src/lib.rs", contract_lib),
+    ])?;
+    let (wrong_input, wrong_owned) =
+        capture_fixture_input(&wrong_fixture, "wrong release package-pair producer")?;
+    require_refusal(
+        AttributedArchive::produce(AdmittedSource::admit(&wrong_input, "0.11.0")?, &wrong_owned),
+        "version is not the exact release version",
+    )?;
+    wrong_fixture.guard.finish()
 }
 
 // Real dependency-free Cargo package -> install -> retained selected artifact ->

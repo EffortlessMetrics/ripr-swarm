@@ -239,8 +239,18 @@ after movement succeeds but discloses `historical_noncurrent`.
   inline-test strip of its committed blob. Such an archive is accepted only
   with all of: a dirty Cargo VCS record, the `.ripr-publish-stage` marker
   naming the admitted commit, at least one stripped entry and no strippable
-  entry left unstripped; any other difference is refused (#15204). Archive and installed executable bytes are revalidated before
-  consumption by installed doctor and the authentic chain. Controller-owned
+  entry left unstripped; any other difference is refused (#15204). Exact-version
+  path companions are packaged in the same invocation and validated against the
+  same admitted commit; because they are outside the strip root they carry no
+  marker or strip evidence. The installer retains and revalidates product and
+  companion archives, extracts them outside the checkout, resolves the companion
+  through owned Cargo patch configuration rather than a workspace sibling or
+  public registry version, and requires compiler-artifact evidence from the
+  extracted companion manifest before attributing the installed executable.
+  The companion's committed direct or inherited version must equal the selected
+  release (#16567). Archive, retained companion extraction and installed
+  executable bytes are revalidated before consumption by installed doctor and
+  the authentic chain. Controller-owned
   reports disclose `qualification_mode`, custody and the exclusive evidence
   root. Without the group, the command remains unqualified legacy smoke;
   partial/refused qualification never falls back. These unlocked checks are

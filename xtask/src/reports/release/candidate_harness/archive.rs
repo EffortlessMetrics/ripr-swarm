@@ -14,7 +14,7 @@ mod help_contract;
 #[cfg(test)]
 mod inventory_tests;
 mod producer;
-use producer::{InstallProducer, InstallToolchain};
+use producer::{InstallDependency, InstallProducer, InstallToolchain};
 
 /// Bounded process deadlines for qualified Cargo packaging and installation (#15216).
 const PACKAGE_TIMEOUT: Duration = Duration::from_mins(15);
@@ -55,6 +55,7 @@ struct DependencyArchive {
     path: PathBuf,
     bytes: Vec<u8>,
     inventory: BTreeMap<String, ArchiveFile>,
+    extracted_root: Option<PathBuf>,
 }
 
 impl DependencyArchive {
@@ -63,7 +64,15 @@ impl DependencyArchive {
             &self.path,
             &self.bytes,
             "produced dependency archive bytes changed after attribution",
-        )
+        )?;
+        if let Some(root) = &self.extracted_root {
+            revalidate_extracted_files_with(
+                root,
+                &self.inventory,
+                "attributed dependency extraction bytes changed during installation",
+            )?;
+        }
+        Ok(())
     }
 
     fn custody_json(&self, archive_source: &str) -> serde_json::Value {
@@ -73,7 +82,12 @@ impl DependencyArchive {
             "package_prefix": self.package_prefix,
             "archive": self.path,
             "archive_sha256": format!("{:x}", Sha256::digest(&self.bytes)),
+            "inventory_sha256": inventory_sha256(&self.inventory),
             "archive_source": archive_source,
+            "version_requirement": format!("={}", self.version),
+            "extracted": self.extracted_root,
+            "extracted_manifest": self.extracted_root.as_ref().map(|root| root.join("Cargo.toml")),
+            "install_patch": format!("patch.crates-io.{}.path", self.package_name),
         })
     }
 }
@@ -137,6 +151,7 @@ impl AttributedArchive {
                         path,
                         bytes,
                         inventory,
+                        extracted_root: None,
                     },
                 )
                 .is_some()
@@ -176,7 +191,7 @@ impl AttributedArchive {
         &self.path
     }
 
-    pub(crate) fn install(self, owned_root: &Path) -> Result<InstalledCandidate, String> {
+    pub(crate) fn install(mut self, owned_root: &Path) -> Result<InstalledCandidate, String> {
         self.revalidate()?;
         // Cargo 1.95 stops workspace ancestor discovery at target/package.
         // Keep attributed manifests unchanged while isolating this owned extraction.
@@ -190,15 +205,14 @@ impl AttributedArchive {
         std::fs::create_dir(&dependency_base)
             .map_err(|error| format!("create owned dependency extraction root: {error}"))?;
         let mut patch_paths = BTreeMap::new();
-        let mut dependency_roots = BTreeMap::new();
-        for dependency in self.dependencies.values() {
+        for dependency in self.dependencies.values_mut() {
             let root = dependency_base.join(format!(
                 "{}-{}",
                 dependency.package_name, dependency.version
             ));
             extract_archive(&root, &dependency.inventory)?;
             patch_paths.insert(dependency.package_name.clone(), root.clone());
-            dependency_roots.insert(dependency.package_name.clone(), root);
+            dependency.extracted_root = Some(root);
         }
         let install_root = owned_root.join("installed");
         let target_root = owned_root.join("install-target");
@@ -222,12 +236,6 @@ impl AttributedArchive {
         toolchain.revalidate(&product_extracted)?;
         self.revalidate()?;
         revalidate_extracted_files(&product_extracted, &self.inventory)?;
-        for dependency in self.dependencies.values() {
-            let root = dependency_roots
-                .get(&dependency.package_name)
-                .ok_or_else(|| "dependency extraction root missing".to_string())?;
-            revalidate_extracted_files(root, &dependency.inventory)?;
-        }
         let binary = install_root.join("bin").join(format!(
             "{}{}",
             self.source.package_name(),
@@ -238,11 +246,29 @@ impl AttributedArchive {
         if executable_bytes.is_empty() {
             return Err("installed candidate executable is empty".to_string());
         }
+        let expected_dependencies = self
+            .dependencies
+            .values()
+            .map(|dependency| {
+                let root = dependency.extracted_root.as_ref().ok_or_else(|| {
+                    format!(
+                        "dependency {} has no owned extraction root",
+                        dependency.package_name
+                    )
+                })?;
+                Ok(InstallDependency {
+                    package_name: dependency.package_name.clone(),
+                    package_version: dependency.version.clone(),
+                    manifest: root.join("Cargo.toml"),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let producer = InstallProducer::from_output(
             &output.stdout,
             &product_extracted,
             &target_root,
             self.source.package_name(),
+            &expected_dependencies,
             toolchain,
             &executable_bytes,
         )?;
@@ -289,12 +315,20 @@ fn revalidate_extracted_files(
     root: &Path,
     inventory: &BTreeMap<String, ArchiveFile>,
 ) -> Result<(), String> {
+    revalidate_extracted_files_with(
+        root,
+        inventory,
+        "attributed extraction bytes changed during installation",
+    )
+}
+
+fn revalidate_extracted_files_with(
+    root: &Path,
+    inventory: &BTreeMap<String, ArchiveFile>,
+    mismatch: &str,
+) -> Result<(), String> {
     for (path, file) in inventory {
-        revalidate_retained_file(
-            &root.join(path),
-            &file.bytes,
-            "attributed extraction bytes changed during installation",
-        )?;
+        revalidate_retained_file(&root.join(path), &file.bytes, mismatch)?;
     }
     Ok(())
 }
@@ -663,6 +697,7 @@ impl InstalledCandidate {
             "archive_package_name": self.archive.source.package_name(),
             "archive_package_version": self.archive.source.version(),
             "archive_sha256": format!("{:x}", Sha256::digest(&self.archive.bytes)),
+            "archive_inventory_sha256": inventory_sha256(&self.archive.inventory),
             "dependency_archives": self.archive.dependencies.values()
                 .map(|dependency| dependency.custody_json(archive_source))
                 .collect::<Vec<_>>(),
@@ -679,6 +714,18 @@ impl InstalledCandidate {
             "capture_mode": if self.captured.is_some() { "exclusive_frozen_reference" } else { "installed_output" },
             "claim": "unlocked byte custody checks; not authenticated or atomic provenance"})
     }
+}
+
+fn inventory_sha256(inventory: &BTreeMap<String, ArchiveFile>) -> String {
+    let mut digest = Sha256::new();
+    for (path, file) in inventory {
+        digest.update((path.len() as u64).to_be_bytes());
+        digest.update(path.as_bytes());
+        digest.update(file.mode.to_be_bytes());
+        digest.update((file.bytes.len() as u64).to_be_bytes());
+        digest.update(Sha256::digest(&file.bytes));
+    }
+    format!("{:x}", digest.finalize())
 }
 
 fn owned_cargo_config(
@@ -965,7 +1012,17 @@ fn packaged_packages_in(
         .get(&manifest_path)
         .ok_or_else(|| "candidate source lacks committed package Cargo.toml".to_string())?;
     let manifest = parse_manifest(manifest)?;
-    let identity = package_identity(&manifest, version, "candidate package")?;
+    let workspace = blobs
+        .get("Cargo.toml")
+        .map(|manifest| parse_manifest(manifest))
+        .transpose()?;
+    let inherited_version = workspace
+        .as_ref()
+        .and_then(|manifest| manifest.get("workspace"))
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(|package| package.get("version"))
+        .and_then(toml::Value::as_str);
+    let identity = package_identity(&manifest, inherited_version, "candidate package")?;
     if identity != (package_name.to_string(), version.to_string()) {
         return Err("committed package identity differs from admitted package".to_string());
     }
@@ -979,16 +1036,33 @@ fn packaged_packages_in(
         },
     );
     for (name, dependency) in path_dependencies(&manifest, package_prefix)? {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(format!(
+                "path dependency package name is not a safe Cargo package name: {name}"
+            ));
+        }
         let dependency_manifest_path = format!("{}Cargo.toml", dependency.prefix);
         let dependency_manifest = blobs
             .get(&dependency_manifest_path)
             .ok_or_else(|| format!("path dependency {name} lacks committed Cargo.toml"))?;
         let dependency_manifest = parse_manifest(dependency_manifest)?;
-        let dependency_identity =
-            package_identity(&dependency_manifest, version, "path dependency package")?;
+        let dependency_identity = package_identity(
+            &dependency_manifest,
+            inherited_version,
+            "path dependency package",
+        )?;
         if dependency_identity.0 != name {
             return Err(format!(
                 "path dependency package name differs from its dependency declaration: {name}"
+            ));
+        }
+        if dependency_identity.1 != version {
+            return Err(format!(
+                "path dependency {name} version is not the exact release version {version}"
             ));
         }
         let requirement = dependency
@@ -1034,7 +1108,7 @@ fn parse_manifest(manifest: &[u8]) -> Result<toml::Value, String> {
 
 fn package_identity(
     manifest: &toml::Value,
-    inherited_version: &str,
+    inherited_version: Option<&str>,
     context: &str,
 ) -> Result<(String, String), String> {
     let package = manifest
@@ -1054,7 +1128,8 @@ fn package_identity(
                 .and_then(|value| value.get("workspace"))
                 .and_then(toml::Value::as_bool)
                 .filter(|workspace| *workspace)
-                .map(|_| inherited_version.to_string())
+                .and(inherited_version)
+                .map(str::to_string)
         })
         .ok_or_else(|| format!("{context} package version missing"))?;
     Ok((name.to_string(), version))
@@ -1159,6 +1234,11 @@ impl<'a> ArchiveRules<'a> {
         self.blobs.get(path).map(Vec::as_slice)
     }
 
+    fn strip_scope_package(&self) -> bool {
+        let strip_root = format!("{}/", crate::publish_stage::STRIPPED_SOURCE_ROOT);
+        self.package_prefix.is_empty() || strip_root.starts_with(self.package_prefix)
+    }
+
     /// The publish-stage strip of the committed blob at `committed_path`,
     /// when it is under the stripped source root and removes a module.
     fn committed_strip(&self, committed_path: &str) -> Option<String> {
@@ -1230,7 +1310,9 @@ fn archive_inventory(
                     .map_err(|error| format!("Cargo VCS info: {error}"))?;
                 // Cargo may omit false. A present dirty field must be a
                 // boolean; absence is accepted, not a provenance claim. A
-                // dirty record is accepted below only with the stage marker.
+                // product's dirty record needs the stage marker below;
+                // companions outside the strip root still require every
+                // ordinary byte to match the admitted commit.
                 vcs_dirty = match vcs.pointer("/git/dirty") {
                     None => false,
                     Some(value) => value.as_bool().ok_or_else(|| {
@@ -1331,14 +1413,25 @@ fn archive_inventory(
             return Err(format!("produced archive lacks {required}"));
         }
     }
-    // A publish-stage archive is exactly: a dirty record, the marker naming
-    // the admitted commit, and at least one stripped entry, with no
-    // strippable source left unstripped. Any part without the rest is refused.
+    // A publish-stage product archive is exactly: a dirty record, the marker
+    // naming the admitted commit, and at least one stripped entry, with no
+    // strippable source left unstripped. Companion packages share that dirty
+    // workspace but are outside the strip root, so their dirty bit is not
+    // stage evidence either way; every ordinary byte still had to match the
+    // admitted commit above, and any marker/strip shape is refused.
     let marked = inventory.contains_key(crate::publish_stage::PUBLISH_STAGE_MARKER);
-    if vcs_dirty != marked || marked != (stripped_entries > 0) || (marked && unstripped_entries > 0)
-    {
+    if rules.strip_scope_package() {
+        if vcs_dirty != marked
+            || marked != (stripped_entries > 0)
+            || (marked && unstripped_entries > 0)
+        {
+            return Err(format!(
+                "produced archive is not a committed or publish-stage package: dirty={vcs_dirty}, marker={marked}, stripped entries={stripped_entries}, unstripped strippable entries={unstripped_entries}"
+            ));
+        }
+    } else if marked || stripped_entries > 0 || unstripped_entries > 0 {
         return Err(format!(
-            "produced archive is not a committed or publish-stage package: dirty={vcs_dirty}, marker={marked}, stripped entries={stripped_entries}, unstripped strippable entries={unstripped_entries}"
+            "produced dependency archive carries foreign publish-stage evidence: marker={marked}, stripped entries={stripped_entries}, unstripped strippable entries={unstripped_entries}"
         ));
     }
     Ok(inventory)
