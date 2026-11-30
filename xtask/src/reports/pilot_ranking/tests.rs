@@ -491,6 +491,7 @@ fn report_pools_scored_repos_and_marks_an_unavailable_one_incomplete() {
     ];
     let report = build_report(&manifest, Path::new("ripr"), &repos);
     assert_eq!(report["status"], "complete");
+    assert_eq!(report["scoring_rule_id"], "pilot-ranking-2026-11-21");
     assert_eq!(report["pooled"]["top1"]["confirmed"], 1);
     assert_eq!(report["pooled"]["top1"]["refuted"], 1);
     assert_eq!(report["pooled"]["top2"]["picks"], 3);

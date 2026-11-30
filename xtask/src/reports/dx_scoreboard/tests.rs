@@ -74,7 +74,7 @@ source = "ingest:first-run"
 fn sample(metric: &str, repo: Option<&str>, outcome: SampleOutcome) -> Sample {
     Sample {
         metric: metric.to_string(),
-        repo: repo.map(str::to_string),
+        repo: repo.map(SampleRepo::named),
         outcome,
         detail: String::new(),
     }
@@ -955,7 +955,7 @@ fn first_run_receipt_counts_install_through_first_successful_check() -> Result<(
     let find = |metric: &str, repo: Option<&str>| {
         samples
             .iter()
-            .find(|s| s.metric == metric && s.repo.as_deref() == repo)
+            .find(|s| s.metric == metric && s.repo_name() == repo)
             .map(|s| s.outcome.clone())
     };
     assert_eq!(
@@ -3066,7 +3066,7 @@ fn measured(timed_out: bool, peak_rss_bytes: Option<u64>) -> MeasuredOutput {
 fn the_peak_of_an_incomplete_run_is_not_a_value() {
     let sample = |metric: &str, outcome: SampleOutcome, detail: String| Sample {
         metric: metric.to_string(),
-        repo: Some("r".to_string()),
+        repo: Some(SampleRepo::named("r")),
         outcome,
         detail,
     };
@@ -3594,7 +3594,7 @@ fn pilot_ranking_receipt_maps_pooled_cuts_and_marks_a_lost_crate_incomplete() ->
     assert!(
         samples
             .iter()
-            .all(|sample| sample.repo.as_deref() == Some("pilot-ranking corpus 2026-10-04.1"))
+            .all(|sample| sample.repo_name() == Some("pilot-ranking corpus 2026-10-04.1"))
     );
     assert!(
         samples
@@ -3668,33 +3668,106 @@ fn pilot_ranking_receipt_maps_pooled_cuts_and_marks_a_lost_crate_incomplete() ->
     Ok(())
 }
 
+fn ranking_receipt(corpus: &str, picks: u64, confirmed: u64, scored: u64) -> Value {
+    let cut = json!({
+        "picks": picks,
+        "confirmed": confirmed,
+        "refuted": scored - confirmed,
+        "unscored": picks - scored,
+        "precision": confirmed as f64 / scored as f64,
+        "scored_share": scored as f64 / picks as f64,
+        "distinct_functions": picks,
+        "distinct_function_share": 1.0,
+    });
+    json!({
+        "schema_version": "ripr-pilot-ranking-v1",
+        "scoring_rule_id": "fixture-rule",
+        "corpus_version": corpus,
+        "status": "complete",
+        "repos_total": 5,
+        "unavailable_repos": 0,
+        "pooled": {"top5": cut.clone(), "top10": cut},
+    })
+}
+
+#[test]
+fn ranking_gate_compares_only_same_scoring_rule() -> Result<(), String> {
+    let config = load_config(&committed_config())?;
+    let boards = vec!["ranking".to_string()];
+    let report = |receipt: &Value, baseline: Option<&Value>| -> Result<Value, String> {
+        let samples = parse_ingest(receipt, &config)?;
+        Ok(build_report_with_options(
+            &config,
+            &boards,
+            &samples,
+            &context("r"),
+            baseline,
+            true,
+            true,
+        ))
+    };
+    let receipt = ranking_receipt("same", 10, 4, 8);
+    let base = report(&receipt, None)?;
+    let mut other = receipt.clone();
+    other["scoring_rule_id"] = json!("other-rule");
+    let mut legacy = receipt.clone();
+    legacy
+        .as_object_mut()
+        .ok_or("receipt object")?
+        .remove("scoring_rule_id");
+    let legacy_base = report(&legacy, None)?;
+    let mut mixed_base = base.clone();
+    for row in mixed_base["metrics"].as_array_mut().ok_or("metrics")? {
+        let samples = row["samples"].as_array_mut().ok_or("samples")?;
+        let mut other_sample = samples[0].clone();
+        other_sample["scoring_rule_id"] = json!("other-rule");
+        samples.push(other_sample);
+    }
+    for (current, baseline) in [
+        (&other, &base),
+        (&legacy, &base),
+        (&receipt, &legacy_base),
+        (&legacy, &legacy_base),
+        (&receipt, &mixed_base),
+    ] {
+        let result = report(current, Some(baseline))?;
+        assert_eq!(result["gate"]["failure_kind"], "completeness_failed");
+        assert_eq!(result["gate"]["regressions"], json!([]));
+        let metrics = result["metrics"].as_array().ok_or("metrics")?;
+        assert_eq!(metrics.len(), 9);
+        for row in metrics {
+            let pairing = &row["baseline"];
+            assert_eq!(pairing["comparable"], false);
+            assert!(
+                pairing["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("scoring rule"))
+            );
+            assert!(pairing["delta"].is_null());
+        }
+    }
+    let mut better = ranking_receipt("same", 10, 5, 8);
+    better["claim_boundary"] = json!("edited explanation");
+    assert_eq!(report(&better, Some(&base))?["gate"]["status"], "pass");
+    let worse = report(&ranking_receipt("same", 10, 3, 8), Some(&base))?;
+    assert_eq!(worse["gate"]["failure_kind"], "regression");
+    assert!(
+        worse["gate"]["regressions"]
+            .as_array()
+            .ok_or("regressions")?
+            .iter()
+            .any(|r| r["metric"] == "ranking.pilot_precision_top10")
+    );
+    Ok(())
+}
+
 /// The committed floors must fail a single pick moving the wrong way, even
 /// in the tightest case where every top-10 pick is judged (one flip moves
 /// precision by exactly 0.02), and any lost pick.
 #[test]
 fn ranking_gate_fails_one_flipped_pick_and_one_lost_pick() -> Result<(), String> {
-    let receipt_on = |corpus: &str, picks: u64, confirmed: u64, scored: u64| {
-        let cut = json!({
-            "picks": picks,
-            "confirmed": confirmed,
-            "refuted": scored - confirmed,
-            "unscored": picks - scored,
-            "precision": confirmed as f64 / scored as f64,
-            "scored_share": scored as f64 / picks as f64,
-            "distinct_functions": picks,
-            "distinct_function_share": 1.0,
-        });
-        json!({
-            "schema_version": "ripr-pilot-ranking-v1",
-            "corpus_version": corpus,
-            "status": "complete",
-            "repos_total": 5,
-            "unavailable_repos": 0,
-            "pooled": {"top5": cut.clone(), "top10": cut},
-        })
-    };
     let receipt =
-        |picks: u64, confirmed: u64, scored: u64| receipt_on("test", picks, confirmed, scored);
+        |picks: u64, confirmed: u64, scored: u64| ranking_receipt("test", picks, confirmed, scored);
     let config = load_config(&committed_config())?;
     let boards = vec!["ranking".to_string()];
     let report = |value: &Value, baseline: Option<&Value>| -> Result<Value, String> {
@@ -3743,7 +3816,7 @@ fn ranking_gate_fails_one_flipped_pick_and_one_lost_pick() -> Result<(), String>
     // A baseline from another answer key is reported uncompared, never
     // compared as the same population.
     // The run is worse on every axis, so any compared row would regress.
-    let other = report(&receipt_on("other", 50, 3, 50), None)?;
+    let other = report(&ranking_receipt("other", 50, 3, 50), None)?;
     let crossed = report(&receipt(40, 1, 40), Some(&other))?;
     assert!(regressed(&crossed).is_empty(), "{}", crossed["gate"]);
     let uncompared: std::collections::BTreeSet<&str> = crossed["gate"]["uncompared"]
@@ -3780,6 +3853,7 @@ fn ranking_gate_allows_refuted_counts_to_grow_with_admitted_picks_only() -> Resu
     let receipt = |top5: Value, top10: Value| {
         json!({
             "schema_version": "ripr-pilot-ranking-v1",
+            "scoring_rule_id": "fixture-rule",
             "corpus_version": "test",
             "status": "complete",
             "repos_total": 5,
@@ -3873,6 +3947,7 @@ fn pick_growth_allowance_is_judged_per_repository() -> Result<(), String> {
             "status": "below_target",
             "value": refuted as f64,
             "detail": format!("0 confirmed, {refuted} refuted of {picks} picks"),
+            "scoring_rule_id": "fixture-rule",
         })
     };
     let row = |a: (u64, u64), b: (u64, u64)| {
@@ -4678,7 +4753,7 @@ fn complete_check_json(findings: usize) -> Value {
 fn repo_sample(metric: &str, outcome: SampleOutcome, detail: String) -> Sample {
     Sample {
         metric: metric.to_string(),
-        repo: Some("serde".to_string()),
+        repo: Some(SampleRepo::named("serde")),
         outcome,
         detail,
     }

@@ -72,8 +72,14 @@ refuted one can leave the rates inside their floors while adding a wrong
 recommendation. The floors sit just under one pick, because nothing here
 varies between runs. Every row is tagged with the corpus version as its
 repository, so a baseline from another corpus version is listed as
-uncompared rather than compared across different crates. A run that cannot fetch or
-score a crate, or that `--repo` narrowed to a subset, reports every row
+uncompared rather than compared across different crates. Each ranking sample
+also carries the receipt's `scoring_rule_id`. The scoreboard compares a row
+only if all its samples on both sides record the same nonempty rule ID.
+Missing, mixed, or changed IDs appear in `gate.uncompared` and fail strict
+completeness. Update the ID when the judging semantics change.
+
+A run that cannot fetch or score a crate, or that `--repo` narrowed to a
+subset, reports every row
 incomplete, which the gate treats as lost completion rather than a comparable
 rate.
 

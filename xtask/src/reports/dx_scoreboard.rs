@@ -266,9 +266,32 @@ pub(crate) struct Options {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sample {
     pub(crate) metric: String,
-    pub(crate) repo: Option<String>,
+    pub(crate) repo: Option<SampleRepo>,
     pub(crate) outcome: SampleOutcome,
     pub(crate) detail: String,
+}
+
+/// Identity attached to a repository sample. Pilot ranking pools one corpus
+/// under one scoring rule; other instruments only name the repository.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SampleRepo {
+    name: String,
+    scoring_rule_id: Option<String>,
+}
+
+impl SampleRepo {
+    fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            scoring_rule_id: None,
+        }
+    }
+}
+
+impl Sample {
+    fn repo_name(&self) -> Option<&str> {
+        self.repo.as_ref().map(|repo| repo.name.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -775,7 +798,7 @@ fn ceiling_breaches(
 ) -> Vec<Value> {
     let mut breaches = Vec::new();
     for entry in &config.corpus {
-        let of_row = |sample: &&Sample| sample.repo.as_deref() == Some(entry.id.as_str());
+        let of_row = |sample: &&Sample| sample.repo_name() == Some(entry.id.as_str());
         let selected = context
             .corpus
             .iter()
@@ -1002,6 +1025,11 @@ pub(crate) fn parse_ingest(value: &Value, config: &Config) -> Result<Vec<Sample>
         .as_str()
         .filter(|source| !source.is_empty())
         .ok_or("ingest file needs a non-empty `source`")?;
+    let scoring_rule_id = if source == "pilot-ranking" {
+        value["scoring_rule_id"].as_str()
+    } else {
+        None
+    };
     let evidence_default = value["evidence"].as_str().unwrap_or_default();
     let rows = value["metrics"]
         .as_array()
@@ -1038,7 +1066,10 @@ pub(crate) fn parse_ingest(value: &Value, config: &Config) -> Result<Vec<Sample>
             .to_string();
         samples.push(Sample {
             metric: id.to_string(),
-            repo: row["repo"].as_str().map(str::to_string),
+            repo: row["repo"].as_str().map(|name| SampleRepo {
+                name: name.to_owned(),
+                scoring_rule_id: scoring_rule_id.map(str::to_owned),
+            }),
             outcome: if completed {
                 SampleOutcome::Value(number)
             } else {
@@ -1847,6 +1878,7 @@ pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
     Ok(json!({
         "schema_version": INPUT_SCHEMA_VERSION,
         "source": "pilot-ranking",
+        "scoring_rule_id": value["scoring_rule_id"],
         "evidence": format!("ripr-pilot-ranking-v1 receipt, corpus {corpus}, {total} repositories"),
         "metrics": rows,
     }))
@@ -2762,11 +2794,18 @@ fn metric_row(def: &MetricDef, samples: &[&Sample]) -> Value {
         .map(|sample| {
             let (value, status) = sample_value_status(def, &sample.outcome);
             let mut rendered = json!({
-                "repo": sample.repo,
+                "repo": sample.repo_name(),
                 "value": value,
                 "status": status,
                 "detail": sample.detail,
             });
+            if let Some(rule) = sample
+                .repo
+                .as_ref()
+                .and_then(|repo| repo.scoring_rule_id.as_ref())
+            {
+                rendered["scoring_rule_id"] = json!(rule);
+            }
             if let SampleOutcome::Corpus(population) = &sample.outcome {
                 rendered["population"] = json!(population);
             }
@@ -3126,6 +3165,18 @@ fn common_repo_worst(
     Some((pair, new_repos))
 }
 
+/// A pooled metric can be compared only when every contributing sample
+/// records the same nonempty rule ID. Legacy samples have no ID.
+fn pilot_scoring_rule(row: &Value) -> Option<&str> {
+    let samples = row["samples"].as_array()?;
+    let rule = samples.first()?["scoring_rule_id"].as_str()?;
+    (!rule.trim().is_empty()
+        && samples
+            .iter()
+            .all(|sample| sample["scoring_rule_id"] == rule))
+    .then_some(rule)
+}
+
 /// Compare one metric with the same metric in an earlier report, as the
 /// worst value and per repository.
 pub(crate) fn compare_with_baseline(
@@ -3163,6 +3214,18 @@ pub(crate) fn compare_with_baseline(
             return population::failure("duplicate baseline metric evidence");
         }
         return population::compare(def, row, base_row);
+    }
+    if def.source == "ingest:pilot-ranking" {
+        let before = pilot_scoring_rule(base_row);
+        let now = pilot_scoring_rule(row);
+        if before.is_none() || before != now {
+            return json!({
+                "comparable": false,
+                "value": base_row["value"],
+                "reason": format!("pilot scoring rule identity: baseline {}, current {}",
+                    before.unwrap_or("missing or mixed"), now.unwrap_or("missing or mixed")),
+            });
+        }
     }
     if def.source == "ingest:mutation-spot-check" {
         if !from_spot_check_v2(base_row) {
@@ -3934,13 +3997,13 @@ mod eval_guard_tests {
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-1".to_string()),
+                repo: Some(SampleRepo::named("repo-1")),
                 outcome: SampleOutcome::Value(50.0),
                 detail: "ok".to_string(),
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-2".to_string()),
+                repo: Some(SampleRepo::named("repo-2")),
                 outcome: SampleOutcome::NotMeasured,
                 detail: "missing".to_string(),
             },
@@ -3970,13 +4033,13 @@ mod eval_guard_tests {
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-1".to_string()),
+                repo: Some(SampleRepo::named("repo-1")),
                 outcome: SampleOutcome::Value(150.0),
                 detail: "below target".to_string(),
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-2".to_string()),
+                repo: Some(SampleRepo::named("repo-2")),
                 outcome: SampleOutcome::NotMeasured,
                 detail: "missing".to_string(),
             },
