@@ -23,7 +23,8 @@ const API: &str = "https://crates.io/api/v1/crates";
 const INDEX: &str = "https://index.crates.io";
 const ARCHIVES: &str = "https://static.crates.io/crates";
 const USER_AGENT: &str = "ripr-xtask-release-crates-io-transaction-observe";
-const TRANSFER_ERROR: &str = "registry GET did not produce a complete bounded HTTP observation; response details withheld";
+const TRANSFER_ERROR: &str =
+    "registry GET did not produce a complete bounded HTTP observation; response details withheld";
 const READ_BUDGET: ByteCaptureBudget = ByteCaptureBudget {
     timeout: Duration::from_secs(125),
     stdout_bytes: 32 * 1024 * 1024,

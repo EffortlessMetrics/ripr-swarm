@@ -33,8 +33,7 @@ impl Root {
 
     fn transfer(&self, body: &str) -> Result<PathBuf, String> {
         let path = self.0.join("curl");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n"))
-            .map_err(|error| error.to_string())?;
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).map_err(|error| error.to_string())?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
         Ok(path)
@@ -170,8 +169,9 @@ fn registry_get_refuses_unbounded_or_failed_process_observations() -> Result<(),
         b"x"
     );
     assert!(
-        get_with(&program, &root.0, "http://example.invalid/", budget()).is_err_and(|error| error
-            == "registry GET endpoint is outside the fixed HTTPS registry paths")
+        get_with(&program, &root.0, "http://example.invalid/", budget()).is_err_and(
+            |error| error == "registry GET endpoint is outside the fixed HTTPS registry paths"
+        )
     );
     assert_eq!(
         fs::read(root.0.join("starts")).map_err(|error| error.to_string())?,

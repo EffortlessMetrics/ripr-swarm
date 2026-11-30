@@ -285,7 +285,10 @@ fn bounded_byte_capture_clears_unselected_environment() -> Result<(), String> {
             .err()
             .ok_or("absent program unexpectedly executed")?;
         assert!(error.contains("synthetic unavailable program"));
-        assert!(!error.contains(VALUE), "argv/environment appeared in an error");
+        assert!(
+            !error.contains(VALUE),
+            "argv/environment appeared in an error"
+        );
         println!("clean-environment-child-executed");
         return Ok(());
     }
