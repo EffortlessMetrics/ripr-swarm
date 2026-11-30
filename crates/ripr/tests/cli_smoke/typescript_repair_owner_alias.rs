@@ -72,6 +72,26 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
     }
     for (name, production) in [("discount", "d"), ("d", "discount")] {
         for keyword in ["const", "let", "var"] {
+            let binding = format!("{keyword} {name} = Math.round;");
+            let outside = format!("{{ {binding} }} {production}(90); expect({name}(90)).toBe(90);");
+            let inside = format!("{production}(90); {{ {binding} expect({name}(90)).toBe(90); }}");
+            let before = format!("{production}(90); expect({name}(90)).toBe(90); {{ {binding} }}");
+            let nested = format!(
+                "function sibling() {{ {binding} }} {production}(90); expect({name}(90)).toBe(90);"
+            );
+            let inner_free =
+                format!("{{ {production}(90); expect({name}(90)).toBe(90); }} {{ {binding} }}");
+            for (body, shadowed) in [
+                (outside, keyword == "var"),
+                (inside, true),
+                (before, keyword == "var"),
+                (nested, false),
+                (inner_free, keyword == "var"),
+            ] {
+                check_scope_body(root, name, &body, shadowed)?;
+            }
+        }
+        for keyword in ["const", "let", "var"] {
             for trivia in [" ", "/* local */", "\n", "// local\n"] {
                 for (setup, shadowed) in [
                     (format!("{keyword}{trivia}{name} = Math.round;"), true),
@@ -121,18 +141,28 @@ fn check_declaration_case(
     setup: &str,
     shadowed: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    check_scope_body(
+        root,
+        name,
+        &format!("{setup}\n  {production}(90);\n  expect({name}(90)).toBe(90);"),
+        shadowed,
+    )
+}
+
+fn check_scope_body(
+    root: &std::path::Path,
+    name: &str,
+    body: &str,
+    shadowed: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let expected = format!("expect({name}(100)).toBe(expected)");
     fs::write(
         root.join("test/price.test.ts"),
         format!(
-            "import {{ it, expect }} from 'vitest';\nimport {{ discount, discount as d }} from '../src/price';\nit('checks price', () => {{\n  {setup}\n  {production}(90);\n  expect({name}(90)).toBe(90);\n}});\n"
+            "import {{ it, expect }} from 'vitest';\nimport {{ discount, discount as d }} from '../src/price';\nit('checks price', () => {{\n  {body}\n}});\n"
         ),
     )?;
-    assert_repair(
-        root,
-        &format!("{setup} / {name}"),
-        (!shadowed).then_some(expected.as_str()),
-    )
+    assert_repair(root, body, (!shadowed).then_some(expected.as_str()))
 }
 
 #[test]

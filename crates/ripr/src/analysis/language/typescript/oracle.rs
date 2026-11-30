@@ -4386,28 +4386,91 @@ fn repair_call_binding(
         }
     }
 
+    // OXC supplies the lexical scope boundaries, including loops, catch
+    // parameters and functions. On exit only the call propagates to its
+    // ancestors. A sibling scope never contributes its lexical bindings.
+    #[derive(Default)]
+    struct Scope {
+        var_scope: bool,
+        has_binding: bool,
+        has_call: bool,
+    }
     struct Bindings<'s> {
         name: &'s str,
         call: Span,
+        scopes: Vec<Scope>,
         shadowed: bool,
     }
     impl<'a> Visit<'a> for Bindings<'_> {
+        fn enter_scope(
+            &mut self,
+            flags: oxc_syntax::scope::ScopeFlags,
+            _: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
+        ) {
+            self.scopes.push(Scope {
+                var_scope: flags.is_var(),
+                ..Scope::default()
+            });
+        }
+        fn leave_scope(&mut self) {
+            if let Some(scope) = self.scopes.pop() {
+                self.shadowed |= scope.has_call && scope.has_binding;
+                if let Some(parent) = self.scopes.last_mut() {
+                    parent.has_call |= scope.has_call;
+                }
+            }
+        }
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if call.span == self.call
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.has_call = true;
+            }
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+            if decl.kind.is_var()
+                && decl
+                    .id
+                    .get_binding_identifiers()
+                    .iter()
+                    .any(|id| id.name == self.name)
+                && let Some(scope) = self.scopes.iter_mut().rev().find(|scope| scope.var_scope)
+            {
+                scope.has_binding = true;
+            }
+            walk::walk_variable_declarator(self, decl);
+        }
+        fn visit_function(
+            &mut self,
+            function: &Function<'a>,
+            flags: oxc_syntax::scope::ScopeFlags,
+        ) {
+            // OXC visits the function's id inside its own scope. A declaration
+            // also binds that name in the surrounding scope.
+            if function.is_declaration()
+                && let Some(id) = &function.id
+            {
+                self.visit_binding_identifier(id);
+            }
+            walk::walk_function(self, function, flags);
+        }
         fn visit_expression(&mut self, expr: &Expression<'a>) {
-            // Names and parameters of a function/class expression are private
-            // to it. A sibling initializer cannot bind the selected call.
-            if matches!(
-                expr,
-                Expression::FunctionExpression(_)
-                    | Expression::ArrowFunctionExpression(_)
-                    | Expression::ClassExpression(_)
-            ) && !expr.span().contains_inclusive(self.call)
+            // A class expression's private id is visited before its class
+            // scope opens. It can only bind a call within the expression.
+            if matches!(expr, Expression::ClassExpression(_))
+                && !expr.span().contains_inclusive(self.call)
             {
                 return;
             }
             walk::walk_expression(self, expr);
         }
         fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
-            self.shadowed |= id.name == self.name;
+            if id.name == self.name
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.has_binding = true;
+            }
         }
     }
     let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -4427,6 +4490,7 @@ fn repair_call_binding(
     let mut bindings = Bindings {
         name,
         call: *span,
+        scopes: Vec::new(),
         shadowed: false,
     };
     bindings.visit_program(&parsed.program);
