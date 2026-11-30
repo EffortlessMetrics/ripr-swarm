@@ -452,7 +452,11 @@ fn packaged_package_specs_require_exact_committed_path_dependencies() -> Result<
     );
     match packaged_packages_in(&blobs, "crates/ripr/", "ripr", "0.11.0") {
         Err(error) if error.contains("version is not the exact release version") => {}
-        result => return Err(format!("wrong inherited release version was accepted: {result:?}")),
+        result => {
+            return Err(format!(
+                "wrong inherited release version was accepted: {result:?}"
+            ));
+        }
     }
     blobs.insert("Cargo.toml".to_string(), workspace.as_bytes().to_vec());
 

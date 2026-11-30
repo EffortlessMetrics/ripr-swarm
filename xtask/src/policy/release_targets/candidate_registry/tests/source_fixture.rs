@@ -675,7 +675,10 @@ version = '0.11.0'
     let retained = owned
         .canonicalize()
         .map_err(|error| error.to_string())?
-        .join(format!("package-pair-reference{}", std::env::consts::EXE_SUFFIX));
+        .join(format!(
+            "package-pair-reference{}",
+            std::env::consts::EXE_SUFFIX
+        ));
     installed.freeze_into(&retained)?;
     let custody = installed.custody_json();
     assert_eq!(custody["capture_mode"], json!("exclusive_frozen_reference"));
