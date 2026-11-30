@@ -418,10 +418,10 @@ pub(super) fn python_self_container_reader_gap(
     let cardinality_preserving = matches!(
         mutator_of(new_line, &spelled),
         Some("append" | "appendleft" | "insert")
-    ) && mutator_of(new_line, &spelled) == mutator_of(old_line, &spelled);
-    let size_only_is_sound = cardinality_preserving
-        && !size_only.is_empty()
-        && builtin_len_is_unshadowed(owner_source);
+    ) && mutator_of(new_line, &spelled)
+        == mutator_of(old_line, &spelled);
+    let size_only_is_sound =
+        cardinality_preserving && !size_only.is_empty() && builtin_len_is_unshadowed(owner_source);
     let mut size_only_mentioned: Vec<&str> = Vec::new();
     let mut eligible = related_candidates
         .iter()

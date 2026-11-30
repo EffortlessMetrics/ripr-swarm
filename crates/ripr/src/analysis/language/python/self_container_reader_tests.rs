@@ -259,7 +259,10 @@ fn record_shadowed_len_reader_confirms_a_value_edit() -> Result<(), String> {
         ("parameter-len", parameter.as_str(), RECORD_LINE + 3, false),
         ("wildcard-len", wildcard.as_str(), RECORD_LINE + 1, true),
     ] {
-        let extra_files = [("src/projection.py", "def len(values):\n    return values[0]\n")];
+        let extra_files = [(
+            "src/projection.py",
+            "def len(values):\n    return values[0]\n",
+        )];
         let extra_files = if extra { &extra_files[..] } else { &[] };
         let finding = analyze_files(
             label,
