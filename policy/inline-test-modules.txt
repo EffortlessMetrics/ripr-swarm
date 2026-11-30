@@ -80,7 +80,7 @@ crates/ripr/src/analysis/syntax/owner_pin/slice_table.rs|1
 crates/ripr/src/analysis/syntax/parent_module_cfg_gate.rs|1
 crates/ripr/src/analysis/syntax/passthrough_item_macros.rs|1
 crates/ripr/src/analysis/syntax/proptest.rs|1
-crates/ripr/src/analysis/syntax/ra.rs|6
+crates/ripr/src/analysis/syntax/ra.rs|5
 crates/ripr/src/analysis/syntax/ra/owner_scopes.rs|1
 crates/ripr/src/analysis/syntax/ra/property_macros.rs|1
 crates/ripr/src/analysis/syntax/run_memo.rs|1

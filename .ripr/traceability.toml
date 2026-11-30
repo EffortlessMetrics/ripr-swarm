@@ -7524,7 +7524,7 @@ tests = [
   "crates/ripr/src/analysis/language/rust/oracles/tests.rs::pyo3_binding_attrs_are_ffi_on_the_function_or_its_impl",
   "crates/ripr/src/analysis/language/rust/oracles/tests.rs::cross_language_limit_replaces_the_co_located_test_step_on_no_static_path",
   "crates/ripr/src/analysis/language/rust/oracles/tests.rs::ffi_attr_matches_the_parsed_path_not_the_attribute_text",
-  "crates/ripr/src/analysis/syntax/ra.rs::tests::impl_block_attrs_are_kept_apart_from_the_method_attrs",
+  "crates/ripr/src/analysis/syntax/ra/tests.rs::impl_block_attrs_are_kept_apart_from_the_method_attrs",
 ]
 fixtures = [
   "fixtures/rust_ffi_attribute_literals",
@@ -13271,7 +13271,7 @@ tests = [
   "crates/ripr/src/analysis/committed_source/tests.rs::cargo_config_symlink_target_cannot_change_snapshot_binding",
   "crates/ripr/src/analysis/committed_source/tests.rs::cargo_config_directory_symlink_remains_unresolved",
   "crates/ripr/tests/cli_smoke/binary_alias_authority.rs::binary_alias_manifest_authority_follows_the_selected_snapshot",
-  "crates/ripr/src/analysis/syntax/ra.rs::tests::ra_adapter_marks_direct_cfg_helpers_without_registering_tests",
+  "crates/ripr/src/analysis/syntax/ra/tests.rs::ra_adapter_marks_direct_cfg_helpers_without_registering_tests",
   "crates/ripr/src/analysis/facts/test_styles/tests.rs::direct_cfg_helpers_have_evidence_role_on_parser_and_lexical_paths",
   "crates/ripr/src/analysis/source_role_corpus.rs::direct_cfg_helpers_keep_one_executable_test_and_production_controls",
   "crates/ripr/src/analysis/language/rust/tests.rs::diff_analysis_skips_direct_cfg_helpers_and_keeps_production_controls",
@@ -14243,7 +14243,7 @@ tests = [
   "crates/ripr/src/analysis/classify/related_tests/tests.rs::inherent_type_path_call_admits_on_narrowed_index_with_whole_owner_package",
   "crates/ripr/src/analysis/classify/related_tests/tests.rs::inherent_type_path_call_on_narrowed_index_fails_closed",
   "crates/ripr/src/analysis/classify/related_tests/tests.rs::manifests_with_unindexed_files_names_partial_packages",
-  "crates/ripr/src/analysis/syntax/ra.rs::tests::impl_context_names_the_self_type_only_for_plain_named_impls",
+  "crates/ripr/src/analysis/syntax/ra/tests.rs::impl_context_names_the_self_type_only_for_plain_named_impls",
   "crates/ripr/src/analysis/classify/call_identity/tests.rs::qualified_calls_settle_on_the_module_they_spell",
   "crates/ripr/src/analysis/classify/call_identity/tests.rs::a_bare_call_bound_by_a_local_value_item_never_names_the_owner",
   "crates/ripr/src/analysis/classify/call_identity/tests.rs::a_local_value_item_withholds_only_the_bare_calls_it_binds",
@@ -16012,7 +16012,7 @@ tests = [
   "crates/ripr/tests/returned_comparison_boundary.rs::an_inline_unit_test_bare_call_is_still_a_boundary_input",
   "crates/ripr/tests/returned_comparison_boundary.rs::a_bare_call_with_no_placeable_owner_identity_reads_infection_unknown",
   "crates/ripr/tests/returned_comparison_boundary.rs::an_integration_test_crate_relative_rival_import_is_not_a_boundary_input",
-  "crates/ripr/src/analysis/syntax/ra.rs::tests::let_inside_macro_token_tree_is_recorded_as_a_shadow",
+  "crates/ripr/src/analysis/syntax/ra/tests.rs::let_inside_macro_token_tree_is_recorded_as_a_shadow",
   "crates/ripr/src/analysis/classify/call_identity/tests.rs::qualified_calls_lend_inputs_only_when_they_resolve_to_the_owner",
   "crates/ripr/tests/returned_comparison_boundary.rs::pattern_and_loop_rebindings_of_the_parameter_keep_the_gap",
   "crates/ripr/tests/returned_comparison_boundary.rs::an_unrelated_differently_named_local_keeps_the_intermediate_input_credit",
@@ -19271,8 +19271,8 @@ id = "RIPR-SPEC-0231"
 name = "Rust oracle kind and strength admission"
 spec = "docs/specs/RIPR-SPEC-0231-rust-oracle-kind-admission.md"
 tests = [
-  "crates/ripr/src/analysis/syntax/ra.rs::tests::lexical_placeholder_reads_follow_the_assertion_scope",
-  "crates/ripr/src/analysis/syntax/ra.rs::tests::placeholder_operands_and_inline_helpers_resolve_at_the_read",
+  "crates/ripr/src/analysis/syntax/ra/tests.rs::lexical_placeholder_reads_follow_the_assertion_scope",
+  "crates/ripr/src/analysis/syntax/ra/tests.rs::placeholder_operands_and_inline_helpers_resolve_at_the_read",
   "crates/ripr/src/analysis/extract/oracles/placeholder_scope/tests.rs::associated_type_equals_in_a_spaced_generic_preserves_the_initializer",
   "crates/ripr/src/analysis/classify/reveal.rs",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::probe_relative_oracle_strength_never_promotes_an_inequality",
