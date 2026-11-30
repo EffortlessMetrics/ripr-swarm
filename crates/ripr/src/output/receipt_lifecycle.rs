@@ -243,6 +243,7 @@ mod tests {
 
     #[test]
     fn canonical_receipt_write_artifact_is_found_not_missing() -> Result<(), String> {
+        let _cwd = crate::testing::cwd_lock::hold_cwd();
         let rendered =
             crate::app::receipt::write_receipt(&crate::app::receipt::ReceiptWriteOptions {
                 canonical_gap_id: "gap:5a536229e5ed368b".to_string(),
