@@ -188,6 +188,23 @@ pub(crate) type Extraction = (
     Option<super::suite_factory::SuiteFactoryExpansion>,
 );
 
+fn type_only_import_names(statements: &[Statement<'_>]) -> Shared<String> {
+    let mut names = Vec::new();
+    for statement in statements {
+        let Statement::ImportDeclaration(import) = statement else {
+            continue;
+        };
+        for specifier in import.specifiers.iter().flatten() {
+            if import.import_kind.is_type()
+                || matches!(specifier, ImportDeclarationSpecifier::ImportSpecifier(named) if named.import_kind.is_type())
+            {
+                names.push(specifier.local().name.to_string());
+            }
+        }
+    }
+    names.into()
+}
+
 /// `expand` is off for the rerun on an already-expanded source, whose
 /// factory calls are still present.
 fn extract_tests_expanding_suite_factories(
@@ -280,7 +297,9 @@ fn extract_tests_expanding_suite_factories(
         // File-wide lists are held once and shared by every test of the file.
         let shared_mocks: Shared<String> = mocks.into();
         let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
+        let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
+            test.type_only_import_locals = type_only_import_locals.clone();
             test.mocks_in_file = shared_mocks.clone();
             test.imports_in_file = shared_imports.clone();
         }
@@ -3665,6 +3684,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         assertions,
         // Populated by `extract_tests` (the only public extractor) once
         // per file before the test is returned to the caller.
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         imports_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),

@@ -107,6 +107,10 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
             }
         }
         for (declaration, shadowed) in [
+            ("type NAME = number;", false),
+            ("interface NAME { x: number }", false),
+            ("enum NAME { x }", true),
+            ("class NAME {}", true),
             ("function NAME(value: number) { return value; }", true),
             ("function NAME<T>(value: T): T { return value; }", true),
             ("async function NAME(value: number) { return value; }", true),
@@ -130,6 +134,26 @@ fn repair_preserves_test_scope_owner_identity() -> Result<(), Box<dyn std::error
                 shadowed,
             )?;
         }
+    }
+    for (imports, production, selected) in [
+        (
+            "import { discount, type discount as d } from '../src/price';",
+            "discount",
+            "d",
+        ),
+        (
+            "import { discount as d } from '../src/price';\nimport type { discount } from '../src/price';",
+            "d",
+            "discount",
+        ),
+    ] {
+        fs::write(
+            root.join("test/price.test.ts"),
+            format!(
+                "import {{ it, expect }} from 'vitest';\n{imports}\nit('checks price', () => {{\n  {production}(90);\n  expect({selected}(90)).toBe(90);\n}});\n"
+            ),
+        )?;
+        assert_repair(root, imports, None)?;
     }
     Ok(())
 }

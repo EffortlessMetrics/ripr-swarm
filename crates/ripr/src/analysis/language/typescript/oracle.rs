@@ -4312,6 +4312,32 @@ fn repair_callable_evidence(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         })
         .collect();
+    // Runtime imports omit erased names. Refuse an observed call through one
+    // even when the owner's only value import uses its original spelling.
+    if !test.type_only_import_locals.is_empty() {
+        let erased = test
+            .type_only_import_locals
+            .iter()
+            .filter(|name| !imports.iter().any(|import| import.local == **name))
+            .cloned()
+            .collect();
+        let uses_erased = parse_on_worker(&test.file, observed, move |file, text, allocator| {
+            let Ok(expr) = Parser::new(allocator, text, source_type_for(file)).parse_expression()
+            else {
+                return true;
+            };
+            let mut reads = RepairValueReads {
+                names: &erased,
+                count: 0,
+            };
+            oxc_ast_visit::Visit::visit_expression(&mut reads, &expr);
+            reads.count > 0
+        })
+        .unwrap_or(true);
+        if uses_erased {
+            return Some("typescript_repair_owner_identity: unresolved".to_string());
+        }
+    }
     if !imports.iter().any(|import| {
         import.local != owner.name && import.imported.as_deref() == Some(owner.name.as_str())
     }) {
@@ -4341,6 +4367,17 @@ fn repair_callable_evidence(
     })
 }
 
+struct RepairValueReads<'s> {
+    names: &'s std::collections::BTreeSet<String>,
+    count: usize,
+}
+impl<'a> oxc_ast_visit::Visit<'a> for RepairValueReads<'_> {
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.count += usize::from(self.names.contains(id.name.as_str()));
+    }
+}
+
 /// Locate the observed call in the parsed registration body. The parser
 /// decides which side of a declaration or expression a binding belongs to.
 fn repair_call_binding(
@@ -4350,7 +4387,7 @@ fn repair_call_binding(
     observed: &str,
     owner_names: &std::collections::BTreeSet<String>,
 ) -> Option<String> {
-    use oxc_ast::ast::{BindingIdentifier, CallExpression, IdentifierReference};
+    use oxc_ast::ast::{BindingIdentifier, CallExpression};
     use oxc_ast_visit::{Visit, walk};
     use oxc_span::Span;
 
@@ -4360,21 +4397,12 @@ fn repair_call_binding(
         matches: Vec<(String, Span, usize)>,
         owner_names: &'s std::collections::BTreeSet<String>,
     }
-    struct Reads<'s> {
-        names: &'s std::collections::BTreeSet<String>,
-        count: usize,
-    }
-    impl<'a> Visit<'a> for Reads<'_> {
-        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-            self.count += usize::from(self.names.contains(id.name.as_str()));
-        }
-    }
     impl<'a> Visit<'a> for Calls<'_> {
         fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
             if let Expression::Identifier(id) = &call.callee
                 && call.span.source_text(self.source) == self.observed
             {
-                let mut reads = Reads {
+                let mut reads = RepairValueReads {
                     names: self.owner_names,
                     count: 0,
                 };
@@ -4402,6 +4430,20 @@ fn repair_call_binding(
         shadowed: bool,
     }
     impl<'a> Visit<'a> for Bindings<'_> {
+        // Only value-space declarations can shadow the runtime callable.
+        // OXC classifies interfaces and type aliases separately from enums,
+        // namespaces, classes and functions, which can all bind a value.
+        fn visit_declaration(&mut self, decl: &Declaration<'a>) {
+            if !decl.is_type() {
+                walk::walk_declaration(self, decl);
+            }
+        }
+        fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+        fn visit_ts_type_parameter_declaration(
+            &mut self,
+            _: &oxc_ast::ast::TSTypeParameterDeclaration<'a>,
+        ) {
+        }
         fn enter_scope(
             &mut self,
             flags: oxc_syntax::scope::ScopeFlags,
