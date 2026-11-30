@@ -376,9 +376,16 @@ cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
 ls -lh lcov.info
 ```
 
-Build `ripr` first. Tests that spawn the binary look for a pre-built
-`target/debug/ripr`, and `cargo llvm-cov` builds into its own target directory,
-so from a clean checkout those tests fail without it.
+The Coverage workflow pre-builds an ordinary analyzer and runs the coverage
+diagnostic adapter. The replay, feedback, report and eval-sweep refresh tests
+use an explicit `RIPR_TEST_BINARY` when set. Otherwise they look under a
+nonempty `CARGO_LLVM_COV_TARGET_DIR`, then the ordinary Cargo and workspace
+targets. An invalid explicit binary or selected coverage target fails the
+test. Eval refresh stages a private copy of the selected binary.
+
+These tests can consume an instrumented analyzer when a runner supplies one.
+The workflow's plain pre-build does not establish analyzer entrypoint hits
+from those tests. #16128 tracks the instrumented build and LCOV evidence.
 
 To view the LCOV report in a browser (if you have `genhtml` installed):
 

@@ -112,6 +112,8 @@ mod schema_compat;
 mod schema_pattern;
 mod size_scaling;
 mod termination_qualification;
+#[cfg(test)]
+mod test_binary;
 mod tool_capabilities;
 mod types;
 mod warm_ab;
