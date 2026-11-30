@@ -33,6 +33,7 @@
 mod input;
 mod measure;
 mod muse_plugin;
+mod pilot_pairing;
 mod population;
 mod workloads;
 
@@ -1758,7 +1759,10 @@ fn spot_check_population(row: &Value) -> Option<Value> {
 /// different population than its baseline, so every row is incomplete (lost
 /// completion to the gate) rather than a rate compared as like for like.
 pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
-    let corpus = value["corpus_version"].as_str().unwrap_or("unknown");
+    let version = value["corpus_version"]
+        .as_str()
+        .filter(|v| !v.trim().is_empty());
+    let corpus = version.unwrap_or("unknown");
     let unavailable = value["unavailable_repos"]
         .as_u64()
         .ok_or("pilot-ranking receipt needs unavailable_repos as a non-negative integer")?;
@@ -1869,7 +1873,7 @@ pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
         // reported uncompared instead of compared as the same population.
         rows.push(json!({
             "id": metric,
-            "repo": format!("pilot-ranking corpus {corpus}"),
+            "repo": version.map(|v| format!("pilot-ranking corpus {v}")),
             "value": rate.unwrap_or(0.0),
             "completed": complete && rate.is_some(),
             "evidence": evidence,
@@ -3165,18 +3169,6 @@ fn common_repo_worst(
     Some((pair, new_repos))
 }
 
-/// A pooled metric can be compared only when every contributing sample
-/// records the same nonempty rule ID. Legacy samples have no ID.
-fn pilot_scoring_rule(row: &Value) -> Option<&str> {
-    let samples = row["samples"].as_array()?;
-    let rule = samples.first()?["scoring_rule_id"].as_str()?;
-    (!rule.trim().is_empty()
-        && samples
-            .iter()
-            .all(|sample| sample["scoring_rule_id"] == rule))
-    .then_some(rule)
-}
-
 /// Compare one metric with the same metric in an earlier report, as the
 /// worst value and per repository.
 pub(crate) fn compare_with_baseline(
@@ -3216,16 +3208,14 @@ pub(crate) fn compare_with_baseline(
         return population::compare(def, row, base_row);
     }
     if def.source == "ingest:pilot-ranking" {
-        let before = pilot_scoring_rule(base_row);
-        let now = pilot_scoring_rule(row);
-        if before.is_none() || before != now {
-            return json!({
-                "comparable": false,
-                "value": base_row["value"],
-                "reason": format!("pilot scoring rule identity: baseline {}, current {}",
-                    before.unwrap_or("missing or mixed"), now.unwrap_or("missing or mixed")),
-            });
+        if baseline["metrics"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().filter(|r| r["id"] == def.id).count() != 1)
+        {
+            return json!({"comparable": false, "value": base_row["value"],
+                "reason": "duplicate pilot ranking metric in baseline"});
         }
+        return pilot_pairing::compare(def, row, base_row, context, baseline);
     }
     if def.source == "ingest:mutation-spot-check" {
         if !from_spot_check_v2(base_row) {
@@ -3264,6 +3254,16 @@ pub(crate) fn compare_with_baseline(
             ),
         });
     }
+    compare_sample_rows(def, row, base_row, context, baseline)
+}
+
+fn compare_sample_rows(
+    def: &MetricDef,
+    row: &Value,
+    base_row: &Value,
+    context: &RunContext,
+    baseline: &Value,
+) -> Value {
     // Samples with a repository are judged per repository below.
     let incomplete = |r: &Value| {
         r["samples"].as_array().is_some_and(|samples| {

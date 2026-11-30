@@ -3761,6 +3761,83 @@ fn ranking_gate_compares_only_same_scoring_rule() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn ranking_gate_isolates_corpora_and_refuses_ambiguous_samples() -> Result<(), String> {
+    let config = load_config(&committed_config())?;
+    let report = |receipts: &[&Value], baseline: Option<&Value>| -> Result<Value, String> {
+        let mut samples = Vec::new();
+        for receipt in receipts {
+            samples.extend(parse_ingest(receipt, &config)?);
+        }
+        Ok(build_report_with_options(
+            &config,
+            &["ranking".into()],
+            &samples,
+            &context("r"),
+            baseline,
+            true,
+            true,
+        ))
+    };
+    let a = ranking_receipt("A", 30, 7, 14);
+    let a_loss = ranking_receipt("A", 29, 6, 13);
+    let mut b = ranking_receipt("B", 30, 7, 14);
+    b["scoring_rule_id"] = json!("B-rule");
+    let base = report(&[&a, &b], None)?;
+    assert_eq!(report(&[&b, &a], Some(&base))?["gate"]["status"], "pass");
+    let control = report(&[&a_loss, &b], Some(&base))?;
+    let expected = &control["gate"]["regressions"];
+    let share = expected
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|r| r["metric"] == "ranking.pilot_scored_share_top10")
+        })
+        .ok_or("corpus A scored-share regression")?;
+    assert_eq!(share["allowed_worsening"], json!(0.015));
+    assert_eq!(
+        share["regressed_repos"][0]["repo"],
+        "pilot-ranking corpus A"
+    );
+    let mut drift = b.clone();
+    drift["scoring_rule_id"] = json!("new-B-rule");
+    let mut legacy = b.clone();
+    legacy["scoring_rule_id"] = Value::Null;
+    let old_order = report(&[&a, &b, &drift], None)?;
+    let new_order = report(&[&drift, &b, &a], None)?;
+    for (current, baseline) in [
+        (vec![&a_loss, &drift], &base),
+        (vec![&a_loss, &legacy], &base),
+        (vec![&a_loss, &b, &b], &base),
+        (vec![&a_loss, &b], &old_order),
+        (vec![&a_loss, &b], &new_order),
+    ] {
+        let result = report(&current, Some(baseline))?;
+        assert_eq!(&result["gate"]["regressions"], expected);
+        assert_eq!(result["gate"]["failure_kind"], "regression");
+        for row in result["metrics"].as_array().ok_or("metrics")? {
+            let excluded = row["baseline"]["uncompared_repos"]
+                .as_array()
+                .ok_or("exclusions")?;
+            assert_eq!(excluded.len(), 1);
+            assert_eq!(excluded[0]["repo"], "pilot-ranking corpus B");
+        }
+    }
+    assert_eq!(
+        report(&[&a, &drift], Some(&base))?["gate"]["failure_kind"],
+        "completeness_failed"
+    );
+    for name in [Value::Null, json!(""), json!("  ")] {
+        let mut anonymous = a.clone();
+        anonymous["corpus_version"] = name;
+        let baseline = report(&[&anonymous], None)?;
+        let result = report(&[&anonymous], Some(&baseline))?;
+        assert_eq!(result["gate"]["failure_kind"], "completeness_failed");
+        assert_eq!(result["gate"]["regressions"], json!([]));
+    }
+    Ok(())
+}
+
 /// The committed floors must fail a single pick moving the wrong way, even
 /// in the tightest case where every top-10 pick is judged (one flip moves
 /// precision by exactly 0.02), and any lost pick.
