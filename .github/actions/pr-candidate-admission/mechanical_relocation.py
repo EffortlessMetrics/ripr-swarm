@@ -1381,6 +1381,12 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
                 text = (repo / m.target).read_text(encoding="utf-8")
                 if significant(text) != expected_body_tokens(m) or comment_texts(text) != comment_texts(m.body):
                     raise Refusal(f"{m.target}: rustfmt output is not the token-identical body of {m.owner}::{m.name}")
+            # The owner must already be rustfmt-clean: a new `mod x;` that
+            # joins a run of `mod` declarations is re-sorted by rustfmt, which
+            # `cargo fmt --check` would fail and `verify` would refuse.
+            for owner in dict.fromkeys(m.owner for m in moves):
+                if subprocess.run([*command, "--check", str(repo / owner)], capture_output=True).returncode != 0:
+                    raise Refusal(f"{owner}: rustfmt would reformat the owner after the move (often by reordering its `mod` declarations); move it by hand")
         removed: dict[str, int] = {}
         for m in moves:
             removed[m.owner] = removed.get(m.owner, 0) + 1
@@ -1627,8 +1633,9 @@ def _self_test_apply() -> None:
         assert (repo / owner).read_text(encoding="utf-8") == text, "owner restored after a metadata failure"
         assert not (repo / "crates/ripr/src/output/deep").exists(), "target removed after a metadata failure"
     for formatter, needle in (
-        ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]: open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
+        ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]:\n    if not p.startswith('--'): open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
         ([sys.executable, "-I", "-c", "raise SystemExit(3)"], "returned non-zero"),
+        ([sys.executable, "-I", "-c", "import sys\nraise SystemExit(1 if '--check' in sys.argv else 0)"], "rustfmt would reformat the owner"),
     ):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
