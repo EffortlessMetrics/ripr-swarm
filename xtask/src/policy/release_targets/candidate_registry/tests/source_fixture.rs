@@ -118,7 +118,10 @@ fn fixture_archive_inventory_sha256(path: &Path, prefix: &str) -> Result<String,
         if !entry.header().entry_type().is_file() {
             return Err("receipt oracle found a non-file archive entry".to_string());
         }
-        let path = entry.path().map_err(|error| error.to_string())?.into_owned();
+        let path = entry
+            .path()
+            .map_err(|error| error.to_string())?
+            .into_owned();
         let relative = path
             .strip_prefix(prefix)
             .map_err(|error| error.to_string())?
@@ -880,7 +883,9 @@ version = '0.11.0'
             "restored extraction-location frozen execution",
         )?;
         if !restored.success || restored.stdout != "fixture source A\n" {
-            return Err(format!("restored extraction execution failed: {restored:?}"));
+            return Err(format!(
+                "restored extraction execution failed: {restored:?}"
+            ));
         }
     }
     fixture.guard.finish()?;

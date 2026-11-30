@@ -719,13 +719,8 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
     // both compiler outputs and useful execution inside this second target.
     let inherited_target = root.join("inherited-install-target");
     let inherited_root = root.join("inherited-installed");
-    let inherited_config = owned_cargo_config(
-        root,
-        "inherited-install",
-        &inherited_target,
-        None,
-        &patches,
-    )?;
+    let inherited_config =
+        owned_cargo_config(root, "inherited-install", &inherited_target, None, &patches)?;
     let foreign_build = root.join("foreign-build-directory");
     let foreign_build_text = foreign_build
         .to_str()
@@ -748,7 +743,10 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
             ("CARGO_BUILD_BUILD_DIR", foreign_build_text),
         ],
     )?;
-    assert!(!foreign_build.exists(), "inherited build directory was used");
+    assert!(
+        !foreign_build.exists(),
+        "inherited build directory was used"
+    );
     let inherited_target = inherited_target.canonicalize().map_err(io)?;
     let mut compiler_artifacts = 0;
     for line in inherited.stdout.split(|byte| *byte == b'\n') {
@@ -776,7 +774,10 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
             );
         }
     }
-    assert!(compiler_artifacts >= 2, "paired compiler evidence is missing");
+    assert!(
+        compiler_artifacts >= 2,
+        "paired compiler evidence is missing"
+    );
     let inherited_binary = inherited_root
         .join("bin")
         .join(format!("ripr{}", std::env::consts::EXE_SUFFIX));

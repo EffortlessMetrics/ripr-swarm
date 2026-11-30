@@ -480,7 +480,9 @@ mod tests {
         match revalidate_extracted_files(&fixture.0, &inventory) {
             Err(error) if error.contains(expected) => {}
             result => {
-                return Err(format!("unlisted empty directory escaped custody: {result:?}"));
+                return Err(format!(
+                    "unlisted empty directory escaped custody: {result:?}"
+                ));
             }
         }
         std::fs::remove_dir(&unlisted).map_err(|error| error.to_string())?;
