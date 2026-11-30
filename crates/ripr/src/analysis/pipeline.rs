@@ -1515,6 +1515,18 @@ fn run_pipeline_for_diff_text_with_language_config(
     // parse-time file bound measures only what was asked for.
     let mut parsed_diff =
         diff::parse_unified_diff_bounded_scoped(diff_text, |path| diff_scope.admits(path))?;
+    // A root file can acquire a different integer binding through another
+    // target. The reversal proof needs the same contexts on both revisions.
+    let single_file_patch = parsed_diff.changed_files.len() == 1
+        && parsed_diff.out_of_scope_file_count == 0
+        && parsed_diff.deleted_file_count == 0
+        && parsed_diff.binary_paths.is_empty()
+        && parsed_diff.submodule_file_count == 0
+        && parsed_diff.symlink_file_count == 0
+        && parsed_diff.renamed_file_count == 0
+        && parsed_diff.copy_destination_paths.is_empty()
+        && parsed_diff.truncated_file_sections == 0
+        && parsed_diff.limitations.is_empty();
     // #15121: a file the diff creates by copy is new code the patch does not
     // carry; read it as an added file before any guard or adapter counts it.
     // A hunkless copy that was read as an added file is a text change, even
@@ -1667,6 +1679,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 options,
                 oracle_policy,
                 &analysis_changed_files,
+                single_file_patch,
                 languages,
                 rust_config,
                 language_config,
