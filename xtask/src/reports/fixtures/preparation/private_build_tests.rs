@@ -309,7 +309,46 @@ fn run_case_in(root: &Path, inherited: bool) -> Result<(), String> {
                 fs::read(out_dir.join("owner-marker")).map_err(|error| error.to_string())?,
                 b"private build artifact\n"
             );
-            assert!(target.join("debug/.fingerprint").is_dir());
+            // Cargo 1.100 keeps fingerprints beside the build-script unit's
+            // reported OUT_DIR. Older Cargo keeps one profile-level store.
+            // Both stores must remain inside this owner; unrelated units and
+            // unreadable paths are not fallbacks for missing evidence.
+            let unit = out_dir.parent().ok_or("OUT_DIR has no build unit")?;
+            let mut fingerprint_store = None;
+            for path in [target.join("debug/.fingerprint"), unit.join("fingerprint")] {
+                let mut entries = match fs::read_dir(&path) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => {
+                        return Err(format!(
+                            "read private fingerprints {}: {error}",
+                            path.display()
+                        ));
+                    }
+                };
+                if entries
+                    .next()
+                    .transpose()
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+                {
+                    return Err(format!(
+                        "empty private fingerprint store: {}",
+                        path.display()
+                    ));
+                }
+                let canonical = fs::canonicalize(&path).map_err(|error| error.to_string())?;
+                if !canonical.starts_with(&canonical_target) || fingerprint_store.is_some() {
+                    return Err(format!(
+                        "escaped or ambiguous private fingerprint store: {}",
+                        path.display()
+                    ));
+                }
+                fingerprint_store = Some(canonical);
+            }
+            if fingerprint_store.is_none() {
+                return Err(format!("missing private fingerprints for {subject}/{owner}"));
+            }
             // Receipts and observations are independent retained evidence, not
             // descendants of the disposable final/intermediate output owner.
             let retained = root.join("evidence").join(format!("{subject}-{owner}.txt"));

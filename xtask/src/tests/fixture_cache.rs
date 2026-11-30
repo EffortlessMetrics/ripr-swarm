@@ -453,13 +453,15 @@ fn artifact_lock_name(version: &str) -> Result<&'static str, String> {
         .and_then(|tail| tail.split_whitespace().next())
         .ok_or_else(invalid)?;
     let (minor, patch) = release.split_once('.').ok_or_else(invalid)?;
-    let minor = minor.parse::<u32>().map_err(|_| invalid())?;
+    let minor = minor
+        .parse::<u32>()
+        .map_err(|error| format!("{}: minor version: {error}", invalid()))?;
     patch
         .split('-')
         .next()
         .ok_or_else(invalid)?
         .parse::<u32>()
-        .map_err(|_| invalid())?;
+        .map_err(|error| format!("{}: patch version: {error}", invalid()))?;
     Ok(if minor >= 100 {
         ".cargo-artifact-lock"
     } else {
@@ -503,6 +505,10 @@ fn fixture_artifact_lock_tracks_the_active_cargo_version() -> Result<(), String>
         "",
         "rustc 1.100.0",
         "cargo 1.100",
+        "cargo 1.invalid.0",
+        "cargo 1.100.invalid",
+        "cargo 1.4294967296.0",
+        "cargo 1.100.4294967296",
         "cargo 2.0.0",
         "cargo nightly",
     ] {
