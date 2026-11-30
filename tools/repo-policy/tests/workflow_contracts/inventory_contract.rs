@@ -139,7 +139,8 @@ fn validate(cases: &[Case], actual: &BTreeSet<(String, bool)>) -> Result<(), Str
             continue;
         }
         if case.old_binary == "runner_inventory_diagnostics" {
-            if case.ignored || !case.linux_only || !RETIRED_RUNNER.contains(&case.old_test.as_str()) {
+            if case.ignored || !case.linux_only || !RETIRED_RUNNER.contains(&case.old_test.as_str())
+            {
                 return Err("unreviewed historical runner migration".into());
             }
             retired_runner.insert(case.old_test.as_str());

@@ -9303,9 +9303,11 @@ jobs:
       - run: echo "inline proof must not replace the shared authority"
 "#;
     let violations = routed_rust_workflow_contract_violations(workflow, None, None);
-    assert!(violations.iter().any(|violation| {
-        violation.contains("must delegate the hosted implementation job")
-    }));
+    assert!(
+        violations
+            .iter()
+            .any(|violation| { violation.contains("must delegate the hosted implementation job") })
+    );
 }
 
 #[test]
@@ -9499,9 +9501,11 @@ jobs = ["Ripr Rust Small Result"]
         Some(settings),
         Some(lane),
     );
-    assert!(partial_violations.iter().any(|violation| {
-        violation.contains("must delegate the hosted implementation job")
-    }));
+    assert!(
+        partial_violations
+            .iter()
+            .any(|violation| { violation.contains("must delegate the hosted implementation job") })
+    );
 
     let wrong_threshold = workflow
         .replace("disk-guard-threshold: 0", "disk-guard-threshold: 35")

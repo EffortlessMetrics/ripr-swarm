@@ -1031,7 +1031,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     }
     for retired in ["needs.route", "rust-cx43", "rust-cpx42", "rust-cx53"] {
         if routed.contains(retired) {
-            findings.push(format!("routed: retired inventory route `{retired}` returned"));
+            findings.push(format!(
+                "routed: retired inventory route `{retired}` returned"
+            ));
         }
     }
     findings
