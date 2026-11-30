@@ -6502,21 +6502,19 @@ fn check_json_bound_subject_config_timeout_names_timeout_identity() -> Result<()
         "check waited: the hang ran to its end instead of being cut by the timeout"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("git_invocation_timeout") {
-        return Err(format!("stderr must keep the timeout prose: {stderr}"));
-    }
     let message = value["run_limitations"][0]["message"]
         .as_str()
         .ok_or("refusal must carry a message")?;
-    if !message.contains("git_invocation_timeout") {
-        return Err(format!(
-            "the envelope message must echo the timeout diagnostic: {message}"
-        ));
-    }
-    if !message.contains("1000ms") {
-        return Err(format!(
-            "the timeout must name the caller-supplied 1s deadline, got: {message}"
-        ));
+    // Every Git command stalls. A timeout on another object would otherwise
+    // satisfy the same refusal family, repair route, and one-second deadline.
+    let expected =
+        format!(" show {tree}:ripr.toml exceeded the 1000ms deadline (process terminated)");
+    for (surface, diagnostic) in [("stderr", stderr.as_ref()), ("envelope", message)] {
+        if !diagnostic.contains("git_invocation_timeout") || !diagnostic.contains(&expected) {
+            return Err(format!(
+                "{surface} must identify the timed-out candidate config read {expected:?}, got: {diagnostic}"
+            ));
+        }
     }
     ignore_remove_dir_all(&root);
     ignore_remove_dir_all(&shim_dir);
