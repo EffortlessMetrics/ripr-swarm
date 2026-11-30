@@ -11,22 +11,41 @@ pub(super) struct Checkout {
     base: (String, String),
 }
 
-pub(super) async fn primary_stack(root: &Path, config: &LspAnalysisConfig) -> bool {
-    if !root.join(STACK).is_file() {
-        return false;
-    }
+pub(super) async fn primary_stack(root: &Path, config: &LspAnalysisConfig) -> Option<bool> {
     let root = root.to_owned();
     let timeout = Some(config.git_timeout);
     tokio::task::spawn_blocking(move || {
-        crate::git::run_git_output_with_deadline(
+        match std::fs::metadata(root.join(STACK)) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Some(false),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Some(false);
+            }
+            Err(_) => return None,
+        }
+        let output = crate::git::run_git_output_with_deadline(
             &root,
             &["rev-parse", "--show-ref-format"],
             timeout,
         )
-        .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"reftable")
+        .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        match output.stdout.trim_ascii() {
+            b"reftable" => Some(true),
+            b"files" => Some(false),
+            _ => None,
+        }
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
 }
 
 pub(super) async fn checkout(root: PathBuf, config: LspAnalysisConfig) -> Option<Checkout> {

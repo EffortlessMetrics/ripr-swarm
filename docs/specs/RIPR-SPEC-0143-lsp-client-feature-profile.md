@@ -85,7 +85,9 @@ profile fields.
   in a primary reftable checkout, register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
   as absolute string globs (skipped when the root path contains glob
-  metacharacters), and are re-registered on every root transition. A stack
+  metacharacters), and are re-registered on every root transition. If the
+  initial Git format probe is inconclusive, each ordinary analysis attempt
+  can retry it. Confirming a primary stack adds its watcher on the same root. A stack
   event refreshes when the active HEAD name or commit or the effective analysis
   base changes, or when that identity cannot be read. Other diagnostic inputs
   in the same notification retain their own refresh rules. The same

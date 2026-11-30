@@ -34,7 +34,7 @@ async fn checkout_tracks_active_branch_commit_and_requested_base() -> Result<(),
     // exercises Git identity even on Git versions with only the files backend.
     let mut watch = backend.diagnostics_input_watch.lock().await;
     watch.synced_root = Some(root.to_owned());
-    watch.primary_reftable = true;
+    watch.primary_reftable = Some(true);
     watch.checkout = crate::lsp::reftable_watch::checkout(root.to_owned(), config).await;
     assert!(watch.checkout.is_some());
     drop(watch);
@@ -53,5 +53,47 @@ async fn checkout_tracks_active_branch_commit_and_requested_base() -> Result<(),
     git(&["branch", "-f", "main", "topic"])?;
     assert!(changed().await, "requested analysis base advanced");
     assert!(!changed().await);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_stack_probe_is_retried_on_the_next_analysis() -> Result<(), String> {
+    let temp = unique_lsp_test_root("reftable-watch-recovery")?;
+    let root = temp.path();
+    run_lsp_scope_git(root, &["init"])?;
+    // A candidate path makes the zero-deadline probe consult Git. Removing it
+    // later proves an ordinary refresh can settle the same root without
+    // replacing the client's already-correct files-backend registration.
+    let stack = root.join(crate::lsp::reftable_watch::STACK);
+    std::fs::create_dir_all(root.join(".git/reftable")).map_err(|e| e.to_string())?;
+    std::fs::write(&stack, "").map_err(|e| e.to_string())?;
+    let (service, socket) = LspService::new(|client| Backend::new(client, root.to_owned()));
+    drop(socket);
+    let backend = service.inner();
+    backend.initialize_test_workspace_root();
+    *backend
+        .dynamic_file_watch_registration
+        .lock()
+        .map_err(|e| e.to_string())? = true;
+    backend.diagnostics_input_watch.lock().await.armed = true;
+    backend.set_analysis_config(LspAnalysisConfig {
+        git_timeout: Duration::ZERO,
+        ..Default::default()
+    });
+    backend.sync_diagnostics_input_watch().await;
+    let mut watch = backend.diagnostics_input_watch.lock().await;
+    assert_eq!(watch.synced_root.as_deref(), Some(root));
+    assert_eq!(watch.primary_reftable, None);
+    watch.registered = true;
+    drop(watch);
+
+    std::fs::remove_file(stack).map_err(|e| e.to_string())?;
+    backend.set_analysis_config(LspAnalysisConfig::default());
+    backend
+        .refresh_diagnostics(RefreshScope::Full, RefreshReason::ExplicitRefresh)
+        .await;
+    let watch = backend.diagnostics_input_watch.lock().await;
+    assert_eq!(watch.primary_reftable, Some(false));
+    assert!(watch.registered);
     Ok(())
 }

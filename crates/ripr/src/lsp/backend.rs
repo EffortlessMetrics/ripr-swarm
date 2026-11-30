@@ -354,7 +354,8 @@ struct DiagnosticsInputWatch {
     synced_root: Option<PathBuf>,
     /// Whether the client currently holds the registration.
     registered: bool,
-    primary_reftable: bool,
+    /// An inconclusive probe is retried on the next ordinary analysis attempt.
+    primary_reftable: Option<bool>,
     checkout: Option<super::reftable_watch::Checkout>,
 }
 
@@ -698,6 +699,9 @@ impl Backend {
         if !self.refresh_request_is_current(request) {
             return RefreshAttemptOutcome::NotStarted;
         }
+        // An ordinary analysis attempt can recover an inconclusive startup probe.
+        // Synchronize before analysis so a subsequent checkout is observable.
+        self.sync_diagnostics_input_watch().await;
         let enabled_languages = request.config.repo_config().languages().enabled().to_vec();
         let started = Instant::now();
         self.log_refresh_started(request).await;
@@ -1933,7 +1937,19 @@ impl Backend {
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         let root = self.effective_root();
-        if !watch.armed || watch.synced_root == root {
+        let same_root = watch.synced_root == root;
+        if !watch.armed || (same_root && (root.is_none() || watch.primary_reftable.is_some())) {
+            return;
+        }
+        let config = self.analysis_config().unwrap_or_default();
+        let primary_reftable = match &root {
+            Some(root) => super::reftable_watch::primary_stack(root, &config).await,
+            None => None,
+        };
+        watch.primary_reftable = primary_reftable;
+        // The current registration already contains the ordinary inputs. Only a
+        // confirmed primary stack adds a pattern on a retry for the same root.
+        if same_root && primary_reftable != Some(true) {
             return;
         }
         if watch.registered {
@@ -1950,13 +1966,12 @@ impl Backend {
                     .log_message(
                         MessageType::WARNING,
                         format!(
-                            "ripr could not release previous-root diagnostics watchers: {error}"
+                            "ripr could not release the previous diagnostics watcher registration: {error}"
                         ),
                     )
                     .await;
             }
         }
-        watch.primary_reftable = false;
         watch.checkout = None;
         watch.synced_root = root.clone();
         let Some(root) = root else {
@@ -1965,15 +1980,13 @@ impl Backend {
         let relative_pattern_support = self
             .watched_files_relative_pattern_support
             .load(Ordering::SeqCst);
-        let config = self.analysis_config().unwrap_or_default();
-        watch.primary_reftable = super::reftable_watch::primary_stack(&root, &config).await;
-        if watch.primary_reftable {
+        if primary_reftable == Some(true) {
             watch.checkout = super::reftable_watch::checkout(root.clone(), config).await;
         }
         let mut watchers = match diagnostics_input_watchers(
             &root,
             relative_pattern_support,
-            watch.primary_reftable,
+            primary_reftable == Some(true),
         ) {
             Ok(watchers) => watchers,
             Err(reason) => {
@@ -2039,7 +2052,7 @@ impl Backend {
             return false;
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
-        if !watch.primary_reftable || watch.synced_root.as_ref() != Some(&root) {
+        if watch.primary_reftable != Some(true) || watch.synced_root.as_ref() != Some(&root) {
             return false;
         }
         let next =
