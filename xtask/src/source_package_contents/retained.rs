@@ -246,7 +246,7 @@ mod tests {
             "src/./lib.rs",
             "src//lib.rs",
             "src\\lib.rs",
-            "C:/file",
+            "C:/path/to/file",
             "src/line\n.rs",
         ] {
             assert!(!safe_path(name), "{name:?}");
