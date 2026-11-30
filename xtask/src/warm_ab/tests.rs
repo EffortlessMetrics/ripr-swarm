@@ -383,6 +383,19 @@ fi"#;
             control.ratio, control.detail
         );
         assert_eq!(control.control_slowdown, Some(1.6));
+
+        let markdown = super::super::render_markdown(&control);
+        let mut rows = markdown
+            .lines()
+            .skip_while(|line| !line.starts_with("|---"))
+            .skip(1);
+        for prefix in ["| baseline |", "| candidate |"] {
+            assert!(
+                rows.next().is_some_and(|row| row.starts_with(prefix)),
+                "{markdown}"
+            );
+        }
+
         assert!(
             control.ratio.is_some_and(|ratio| ratio >= 1.55),
             "the injected ratio did not reach the judge: {:?}",

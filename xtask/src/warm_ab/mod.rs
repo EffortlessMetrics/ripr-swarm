@@ -559,11 +559,6 @@ fn render_markdown(packet: &Packet) -> String {
         packet.verdict,
         packet.detail,
     );
-    if let Some(ratio) = packet.control_slowdown {
-        text.push_str(&format!(
-            "\n**Negative control: candidate times were injected at {ratio}x the baseline. This is not a measurement of the candidate.**\n\n"
-        ));
-    }
     for (name, side) in [
         ("baseline", &packet.baseline),
         ("candidate", &packet.candidate),
@@ -574,6 +569,11 @@ fn render_markdown(packet: &Packet) -> String {
             side.cold_ms,
             times(side),
             side.findings
+        ));
+    }
+    if let Some(ratio) = packet.control_slowdown {
+        text.push_str(&format!(
+            "\n**Negative control: candidate times were injected at {ratio}x the baseline. This is not a measurement of the candidate.**\n"
         ));
     }
     text.push_str(&format!(
