@@ -1433,26 +1433,45 @@ pub(crate) fn declared_crate_root_paths_from_manifest(
 }
 
 fn explicit_crate_root_paths(value: &toml::Value, manifest_dir: &Path) -> BTreeSet<PathBuf> {
-    let mut normalized = BTreeSet::new();
-    for key in ["lib", "bin", "test", "bench", "example"] {
-        let entries = match value.get(key) {
-            // `[lib]` is a single table; the targets are arrays of tables.
-            Some(toml::Value::Array(entries)) => entries.iter().collect::<Vec<_>>(),
-            Some(table @ toml::Value::Table(_)) => vec![table],
-            _ => continue,
-        };
-        for entry in entries {
-            let Some(path) = entry.get("path").and_then(|path| path.as_str()) else {
-                continue;
+    explicit_crate_root_spellings(value)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(|path| normalize(&manifest_dir.join(path)))
+        .collect()
+}
+
+fn explicit_crate_root_spellings(value: &toml::Value) -> impl Iterator<Item = &str> {
+    ["lib", "bin", "test", "bench", "example"]
+        .into_iter()
+        .flat_map(|key| {
+            let entries: &[toml::Value] = match value.get(key) {
+                Some(toml::Value::Array(entries)) => entries,
+                Some(table @ toml::Value::Table(_)) => std::slice::from_ref(table),
+                _ => &[],
             };
-            let path = path.trim();
-            if path.is_empty() {
-                continue;
-            }
-            normalized.insert(normalize(&manifest_dir.join(path)));
-        }
-    }
-    normalized
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("path")?.as_str())
+        })
+}
+
+/// Match Cargo's native path spelling against files actually read. Display
+/// normalization can conflate distinct filenames on a case-sensitive host.
+pub(in crate::analysis) fn manifest_targets_scanned(
+    text: &str,
+    dir: &Path,
+    scanned: &BTreeSet<PathBuf>,
+) -> Option<bool> {
+    let value = toml::from_str::<toml::Value>(text).ok()?;
+    let build = value
+        .get("package")
+        .or_else(|| value.get("project"))
+        .and_then(|package| package.get("build"))
+        .and_then(toml::Value::as_str);
+    let covered = explicit_crate_root_spellings(&value)
+        .chain(build)
+        .all(|path| scanned.contains(&dir.join(path)));
+    Some(covered)
 }
 
 /// Workspace-relative crate roots that the owning packages' manifests name
