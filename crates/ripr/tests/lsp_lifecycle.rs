@@ -3627,6 +3627,111 @@ fn real_seam_start_prints_no_commit_over_a_file_staged_apart() -> Result<(), Str
     Ok(())
 }
 
+/// #16440: Git refuses a path commit during a merge ("cannot do a partial
+/// commit during a merge", git 2.43). With the production change uncommitted
+/// and a conflicted merge's resolution staged, the inert start and the hover
+/// name the merge with its own continue and abort commands and `git status`,
+/// print no commit and no start, and leave `MERGE_HEAD` and the staged
+/// resolution untouched. The ordinary-checkout control is
+/// `real_seam_diagnostic_names_the_commit_step_on_an_uncommitted_change`.
+#[test]
+fn real_seam_start_prints_no_commit_during_a_merge() -> Result<(), String> {
+    let (_base, root) = boundary_change_fixture("repair-start-merge", false)?;
+    let git = |args: &[&str]| run_compat_git(&root, args);
+    let side = |text: &str| {
+        fs::write(
+            root.join("src/side.rs"),
+            format!("pub fn side() -> u8 {{\n    {text}\n}}\n"),
+        )
+        .map_err(|err| format!("write src/side.rs: {err}"))
+    };
+    let main = compat_git_stdout(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    side("0")?;
+    git(&["add", "src/side.rs"])?;
+    git(&["commit", "-q", "-m", "side", "--", "src/side.rs"])?;
+    git(&["checkout", "-q", "-b", "other"])?;
+    side("1")?;
+    git(&["commit", "-q", "-m", "other", "--", "src/side.rs"])?;
+    git(&["checkout", "-q", main.trim()])?;
+    side("2")?;
+    git(&["commit", "-q", "-m", "main", "--", "src/side.rs"])?;
+    if git(&["-c", "core.editor=true", "merge", "-q", "other"]).is_ok() {
+        return Err("precondition: the merge must conflict".to_string());
+    }
+    side("9")?;
+    git(&["add", "src/side.rs"])?;
+    let merge_head = compat_git_stdout(&root, &["rev-parse", "--git-path", "MERGE_HEAD"])?;
+    let merge_head = root.join(merge_head.trim());
+    let resolution = compat_git_stdout(&root, &["rev-parse", ":src/side.rs"])?;
+    if !merge_head.exists() {
+        return Err("precondition: MERGE_HEAD".to_string());
+    }
+
+    let (mut session, uri, diagnostic) = refreshed_seam_session(&root, "HEAD")?;
+    let actions = session.request(
+        "textDocument/codeAction",
+        serde_json::json!({
+            "textDocument": {"uri": uri},
+            "range": diagnostic["range"].clone(),
+            "context": {"diagnostics": [diagnostic.clone()]},
+        }),
+    )?;
+    let actions = expect_result(&actions, "textDocument/codeAction")?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let start = actions
+        .iter()
+        .find(|action| action["title"] == "Start repair: copy repair command")
+        .ok_or_else(|| format!("the inert start must be listed: {actions:?}"))?;
+    let reason = start
+        .pointer("/disabled/reason")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("the start must be inert: {start}"))?;
+    let merge = "a merge is in progress (Git refuses a commit naming files until it is finished); finish it with `git merge --continue` or abort it with `git merge --abort`";
+    let printed = serde_json::to_string(&actions).map_err(|err| err.to_string())?;
+    if start.get("command").is_some()
+        || printed.contains("--literal-pathspecs commit")
+        || !reason.contains(merge)
+        || !reason.contains(&format!(
+            "git -C {} status",
+            root.canonicalize()
+                .map_err(|err| err.to_string())?
+                .display()
+        ))
+    {
+        return Err(format!(
+            "the inert start must name the merge, not a commit: {start}"
+        ));
+    }
+    let hover = session.request(
+        "textDocument/hover",
+        serde_json::json!({
+            "textDocument": {"uri": uri}, "position": diagnostic["range"]["start"]
+        }),
+    )?;
+    let contents = expect_result(&hover, "textDocument/hover")?
+        .pointer("/contents/value")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if contents.contains("--literal-pathspecs commit")
+        || contents.contains("repair (start here)")
+        || !contents.contains(merge)
+    {
+        return Err(format!(
+            "the hover must name the merge, not a commit:\n{contents}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)?;
+    if !merge_head.exists()
+        || compat_git_stdout(&root, &["rev-parse", ":src/side.rs"])? != resolution
+    {
+        return Err("the editor must leave MERGE_HEAD and the staged resolution".to_string());
+    }
+    Ok(())
+}
+
 /// #16518 review: the editor memoizes the dirty premise for one second per
 /// root. A hover that cached a safe commit (the file only unstaged) must not
 /// print that commit again once the same file is staged apart inside the

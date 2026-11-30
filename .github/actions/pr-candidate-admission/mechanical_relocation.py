@@ -633,6 +633,142 @@ def target_for(owner: str, name: str, indirect: bool = False) -> tuple[str, str 
     return file, posixpath.relpath(file, posixpath.dirname(owner))
 
 
+def seed_file(source: str) -> str | None:
+    """Proptest's default failure persistence (`SourceParallel`) keeps the
+    seeds of tests in `<crate>/src/<rel>.rs` at
+    `<crate>/proptest-regressions/<rel>.txt`, so the path follows the file
+    that holds the test."""
+    root, sep, rest = source.partition("/src/")
+    if not sep or not rest.endswith(".rs"):
+        return None
+    return f"{root}/proptest-regressions/{rest[:-3]}.txt"
+
+
+def seed_records(text: str) -> set[str]:
+    """The persisted cases of a proptest seed file (comments dropped)."""
+    return {line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")}
+
+
+def seed_refusal(moves: list["Move"], content: Callable[[str, str], str | None]) -> str | None:
+    """A tracked seed file of an owner whose moved body runs proptest stops
+    replaying unless the target's seed path already holds every one of its
+    records (`content` reads the base, then the head side). An empty or stale
+    destination is refused like a missing one. The copy lands first, in its
+    own PR."""
+    for m in moves:
+        old, new = seed_file(m.owner), seed_file(m.target)
+        if not (old and new and "proptest" in m.body):
+            continue
+        before = content(old, "base")
+        if before is None:
+            continue
+        after = content(new, "head")
+        if after is None or not seed_records(before) <= seed_records(after):
+            return f"{old} holds proptest seeds that stop replaying once {m.owner}'s module `{m.name}` moves; land a copy holding all of them at {new} first"
+    return None
+
+
+_INCLUDE_READ = re.compile(
+    r'\binclude_(?:str|bytes)\s*!\s*[(\[{]\s*'
+    r'(?P<manifest>concat\s*!\s*[(\[{]\s*env\s*!\s*[(\[{]\s*"CARGO_MANIFEST_DIR"\s*[)\]}]\s*,\s*)?'
+    r'r?(?P<hashes>#*)"(?P<path>[^"\\]+)"(?P=hashes)'
+)
+
+
+def include_readers(repo: Path, owners: Iterable[str]) -> list[tuple[str, str, int]]:
+    """`(owner, reader, line)` for each `include_str!`/`include_bytes!` in a
+    tracked Rust file that reads an owner's source. A reader that asserts on
+    the owner's test text breaks (or silently stops checking) once the tests
+    move, so each one needs a look; most read production text only."""
+    wanted = set(owners)
+    found = []
+    listed = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "*.rs"], capture_output=True, check=True)
+    for reader in listed.stdout.decode("utf-8").split("\0"):
+        if not reader:
+            continue
+        path = repo / reader
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        package = posixpath.dirname(reader)
+        while package and not (repo / package / "Cargo.toml").is_file():
+            package = posixpath.dirname(package)
+        for target, line in included_sources(reader, text, package):
+            if target in wanted and target != reader:
+                found.append((target, reader, line))
+    return sorted(found)
+
+
+_ESCAPE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f_]{1,6})\}|\n\s*|(.))', re.S)
+_SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", "'": "'", '"': '"'}
+
+
+def string_value(lit: str) -> str | None:
+    """The value of a Rust string token (plain, byte, C or raw), with plain
+    escapes decoded; `None` for a malformed one."""
+    body = lit.lstrip("bc")
+    raw = _RAW_STR.match(lit)
+    if raw:
+        hashes = raw.group(1)
+        start = raw.end()
+        end = len(lit) - 1 - len(hashes)
+        return lit[start:end] if end >= start else None
+    if len(body) < 2 or body[0] != '"' or body[-1] != '"':
+        return None
+
+    def decode(m: re.Match[str]) -> str:
+        if m.group(1):
+            return chr(int(m.group(1), 16))
+        if m.group(2):
+            return chr(int(m.group(2).replace("_", ""), 16))
+        if m.group(3) is None:
+            return ""  # line continuation
+        return _SIMPLE_ESCAPES.get(m.group(3), m.group(0))
+
+    return _ESCAPE.sub(decode, body[1:-1])
+
+
+def self_path_mentions(moves: Iterable["Move"]) -> list[tuple[str, str]]:
+    """`(owner, literal)` for each string literal in a moved body that ends
+    with the owner's own file name (`x.rs`, or `x/mod.rs` for a `mod.rs`
+    owner). A test that skips its own owner by path (`ends_with`, a
+    `file_name()` comparison) then misses the new test file and can flag
+    itself; one that reads its own production text still works. Advisory:
+    each one needs a look."""
+    found = []
+    for m in moves:
+        base = posixpath.basename(m.owner)
+        name = posixpath.join(posixpath.basename(posixpath.dirname(m.owner)), base) if base == "mod.rs" else base
+        for tok in lex(m.body):
+            if tok.kind != "str":
+                continue
+            literal = m.body[tok.start : tok.end]
+            text = string_value(literal)
+            if text is not None and (text == name or text.endswith("/" + name)):
+                found.append((m.owner, literal))
+    return found
+
+
+def included_sources(reader: str, text: str, package: str | None = None) -> list[tuple[str, int]]:
+    """`(path, line)` for each literal `include_str!`/`include_bytes!` in
+    `reader`: relative to the reader's directory, or with
+    `concat!(env!("CARGO_MANIFEST_DIR"), "..")` relative to its package root
+    (`package`, the nearest directory holding `Cargo.toml`, when known)."""
+    out = []
+    for m in _INCLUDE_READ.finditer(text):
+        if m.group("manifest"):
+            root = package if package is not None else posixpath.dirname(reader)
+            for marker in ("/src/", "/tests/", "/benches/", "/examples/"):
+                if package is None and marker in f"/{reader}":
+                    root = f"/{reader}".split(marker, 1)[0].lstrip("/")
+                    break
+            target = posixpath.normpath(posixpath.join(root, m.group("path").lstrip("/")))
+        else:
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(reader), m.group("path")))
+        out.append((target, text.count("\n", 0, m.start()) + 1))
+    return out
+
+
 def in_scope(path: str) -> bool:
     return path.endswith(".rs") and path.startswith(SOURCE_ROOTS)
 
@@ -1092,6 +1228,9 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
     targets = {m.target for m in moves}
     if len(targets) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
+    seeds = seed_refusal(moves, read)
+    if seeds:
+        raise Refusal(seeds)
     if targets != added:
         raise Refusal(
             f"new files {sorted(added - targets)} are not relocation targets; targets {sorted(targets - added)} were not added"
@@ -1215,6 +1354,9 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
         moves.extend(planned)
     if len({m.target for m in moves}) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
+    seeds = seed_refusal(moves, lambda path, side: (repo / path).read_text(encoding="utf-8") if (repo / path).is_file() else None)
+    if seeds:
+        raise Refusal(seeds)
     originals: dict[Path, str | None] = {}
     created_dirs: list[Path] = []
 
@@ -1694,6 +1836,46 @@ def self_test() -> None:
     refused(good, "keyed on the owner", unchanged={ARCHITECTURE_PATH: deny})
     refused(good, "must be re-keyed", unchanged={"policy/process_allowlist.txt": allow})
     assert run(good, unchanged={"policy/process_allowlist.txt": f"crates/ripr/src/a.rs|include_str|1|x\n"}).status == "validated"
+    # Proptest seeds follow the source file; a moved proptest module whose
+    # owner has a tracked seed file needs the copy to land first.
+    assert seed_file(owner) == "crates/ripr/proptest-regressions/output/foo.txt"
+    assert seed_file("crates/ripr/src/output/json/mod.rs") == "crates/ripr/proptest-regressions/output/json/mod.txt"
+    assert seed_file(target) == "crates/ripr/proptest-regressions/output/foo/tests.txt"
+    prop_owner = base_owner.replace("    // keeps its comment\n", "    // keeps its comment\n    // proptest! { }\n", 1)
+    prop_files = {**good, owner: (prop_owner, owner_after(prop_owner, owner, {"tests"})), target: (None, target_text(plan_moves(owner, prop_owner)[0]))}
+    seed = seed_file(owner)
+    assert seed is not None
+    refused(prop_files, "stop replaying", unchanged={seed: "cc 1\n"})
+    assert run(prop_files, unchanged={seed: "cc 1\n", seed_file(target) or "": "cc 1\n"}).status == "validated"
+    # A destination missing one of the source's records (stale or empty copy)
+    # is refused; extra destination records are fine.
+    refused(prop_files, "stop replaying", unchanged={seed: "# header\ncc 1\ncc 2\n", seed_file(target) or "": "cc 1\n"})
+    refused(prop_files, "stop replaying", unchanged={seed: "cc 1\n", seed_file(target) or "": ""})
+    assert run(prop_files, unchanged={seed: "# a\ncc 1\n", seed_file(target) or "": "# b\ncc 1\ncc 3\n"}).status == "validated"
+    assert run(prop_files).status == "validated"
+    assert run(good, unchanged={seed: "cc 1\n"}).status == "validated"
+    # `include_str!` readers resolve against the reader's directory, or its
+    # package root for CARGO_MANIFEST_DIR.
+    reader_text = 'const A: &str = include_str!("../../crates/ripr/src/output/foo.rs");\nlet b = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/output/foo.rs"));\nlet c = include_bytes!("foo.rs");\n'
+    assert included_sources("xtask/src/a.rs", reader_text) == [("crates/ripr/src/output/foo.rs", 1), ("xtask/src/output/foo.rs", 2), ("xtask/src/foo.rs", 3)]
+    assert included_sources("crates/ripr/tests/t.rs", reader_text)[1] == ("crates/ripr/src/output/foo.rs", 2)
+    # A build script's package root is its own directory; raw strings and
+    # bracket delimiters read sources too.
+    assert included_sources("crates/ripr/build.rs", reader_text, "crates/ripr")[1] == ("crates/ripr/src/output/foo.rs", 2)
+    odd = 'let d = include_str![r#"../output/foo.rs"#];\nlet e = include_bytes!(r"foo.rs");\n'
+    assert included_sources("crates/ripr/src/x/a.rs", odd) == [("crates/ripr/src/output/foo.rs", 1), ("crates/ripr/src/x/foo.rs", 2)]
+    # A moved test naming its own file: a self-exemption by path, or a self-read.
+    exempt = Move("crates/ripr/src/output/gap.rs", "tests", "crates/ripr/src/output/gap/tests.rs", None,
+                  'if name == "gap.rs" { continue; }\nlet s = include_str!("gap.rs");\nlet f = "fixtures/other.rs";\nlet g = "biggap.rs";\n', 4)
+    assert self_path_mentions([exempt]) == [(exempt.owner, '"gap.rs"'), (exempt.owner, '"gap.rs"')], self_path_mentions([exempt])
+    nested = Move("crates/ripr/src/a/mod.rs", "tests", "crates/ripr/src/a/tests.rs", None, 'p.ends_with(r"src/a/mod.rs");\nlet m = "mod.rs";\n', 2)
+    assert self_path_mentions([nested]) == [(nested.owner, 'r"src/a/mod.rs"')], self_path_mentions([nested])
+    # Whole string tokens: a literal after an escaped one, an escaped owner
+    # name, and quoted text in a comment (ignored).
+    escaped = Move("crates/ripr/src/output/gap.rs", "tests", "crates/ripr/src/output/gap/tests.rs", None,
+                   'let s = "a\\n"; if name == "gap.rs" { }\n// "gap.rs" in a comment\nlet t = "gap\\x2ers";\n', 3)
+    assert self_path_mentions([escaped]) == [(escaped.owner, '"gap.rs"'), (escaped.owner, '"gap\\x2ers"')], self_path_mentions([escaped])
+    assert string_value('r#"a"b"#') == 'a"b' and string_value('"x\\u{41}\\\n   y"') == "xAy" and string_value('b"q"') == "q"
     # `[[allow]]` blocks keyed by path follow their subject: the function that
     # contains a no-panic site, or the `exit(literal)` sites of the CLI-exit pins.
     panic_block = f'[[allow]]\nid = "p1"\npath = "{owner}"\nfamily = "unwrap"\n\n[allow.selector]\ncontainer = "reads"\n\n[[allow]]\nid = "p2"\npath = "{owner}"\n\n[allow.selector]\ncontainer = "shown"\n'
@@ -1980,6 +2162,9 @@ def main() -> int:
     p_indirect.add_argument("--repo", type=Path, default=Path("."))
     p_indirect.add_argument("--check", action="store_true")
     p_indirect.add_argument("--write", action="store_true")
+    p_readers = sub.add_parser("include-readers", help="list tracked files that include_str! an owner's source (advisory)")
+    p_readers.add_argument("--repo", type=Path, default=Path("."))
+    p_readers.add_argument("owners", nargs="+")
     p_verify = sub.add_parser("verify", help="verify base..head (head may be WORKTREE)")
     p_verify.add_argument("--repo", type=Path, default=Path("."))
     p_verify.add_argument("--base", required=True)
@@ -2008,13 +2193,27 @@ def main() -> int:
         else:
             sys.stdout.write(expected)
         return 0
+    if args.command == "include-readers":
+        for owner, reader, line in include_readers(args.repo, args.owners):
+            print(f"{owner}\t{reader}:{line}")
+        return 0
     if args.command == "apply":
         try:
+            # Scanned before writing: a reader inside a module that moves in
+            # this same run is no longer in a tracked file afterwards.
+            before = include_readers(args.repo, args.owners)
             moves = apply(args.repo, args.owners, rustfmt=not args.no_rustfmt)
         except Refusal as why:
             print(json.dumps({"status": "refused", "detail": str(why)}))
             return 1
         print(json.dumps([{"owner": m.owner, "module": m.name, "target": m.target, "lines": m.body_lines} for m in moves]))
+        moved = {m.owner for m in moves}
+        for owner, reader, line in before:
+            if owner not in moved:
+                continue
+            print(f"apply: check {reader}:{line}, which reads {owner} with include_str!/include_bytes!", file=sys.stderr)
+        for owner, literal in self_path_mentions(moves):
+            print(f"apply: check {owner}: a moved test names its own file ({literal}); a path exemption no longer covers the new test file", file=sys.stderr)
         return 0
     verdict = verify(git_changed(args.repo, args.base, args.head), git_reader(args.repo, args.base, args.head))
     print(json.dumps(verdict.record(), sort_keys=True))

@@ -1707,17 +1707,21 @@ the human screen applies (the gap-bound route wins over the seam route, and a
 static-limited finding gets none). A blocked start names `uncommitted_file` or
 `uncommitted_files` and carries no `command`: a seam route names
 `uncommitted_file` for a held inline test target and `uncommitted_files` for the
-uncommitted production files `ripr repair` refuses to start over (#13636), and a
+uncommitted files `ripr repair` refuses to start over (#13636), and a
 gap route names `uncommitted_files`. Both routes spell the files relative to the
 analyzed root (files outside it as `../...`). The seam route lists the dirty files
-the start's early preflight refuses; a `ready` seam route can still be refused by
-the start's full check (for example a dirty production file carrying an inline
-test module), which names the files itself.
+the start's early preflight refuses, then those its exact surface check refuses
+(#16519): the selected external test file, test files outside the packet's
+surface, and oversized or unreadable files that differ from HEAD. The human
+screen then reads "Commit your change first" instead of "Commit your production
+change first". A `ready` seam route can still be refused for reasons outside the
+dirty premise, which the start names itself.
 When the check did not analyze those files (a committed-only run, or source or
 test changes it left unanalyzed), neither route prints a commit step and the
 route is refused instead. When no path commit records those files as the
 user has them (a file staged apart from its worktree copy, a staged-only mode
-change, or an untracked file), the route is refused too and the human screen
+change, an untracked file, or a merge, cherry-pick or revert in progress,
+#16440), the route is refused too and the human screen
 names the reasons and a read-only inspect command instead of the commit, as
 pilot's `path_commit_unsafe` does (#16518). An absent key means no route
 was offered, not that none exists. The member is present only on the navigation-aware CLI path
@@ -19788,20 +19792,25 @@ Field contract:
   `git -C <root> --literal-pathspecs status -v --untracked-files=all --
   <files>` for a mix (`--untracked-files=all` names an untracked file even
   under `status.showUntrackedFiles=no`), which prints the staged diff and names
-  the untracked files; otherwise `null`),
+  the untracked files, or `git -C <root> status` while a merge, cherry-pick or
+  revert is in progress, #16440; otherwise `null`),
   and `withheld_repair_command` (the start withheld from `repair_command`, or
   `null` when `repair_command` carries it). States:
-  - `no_known_block` — the preflight names no file and no held inline target
-    differs from HEAD; `repair_command` carries the start. This is not a
-    clean claim: the preflight defers dirty test-surface files (the selected
-    external test file and other test files), symlinks, oversized and
-    unreadable files to the start's exact check, which can still refuse
-    them.
+  - `no_known_block` — neither the preflight nor the start's exact surface
+    check names a file, and no held inline target differs from HEAD;
+    `repair_command` carries the start. Since #16519 the exact surface check
+    (the selected external test file, test files outside the packet's
+    surface, symlinks, oversized and unreadable files) is asked before this
+    state is reported, and the files it names are committed by
+    `commit_required`. It is still not a clean claim: the start can refuse
+    for reasons outside the dirty premise, which it reports itself.
   - `commit_required` — the start refuses until `files` are committed: every
     file the preflight names (staged or unstaged tracked production files,
     deleted files, dirty files carrying another inline `#[cfg(test)]`
-    module), then a held inline target that differs from HEAD, each once. A
-    held target alone is enough. Every listed file is one `git commit --
+    module), then the files the start's exact surface check names (#16519:
+    the selected external test file and other test-surface, oversized or
+    unreadable files that differ from HEAD), then a held inline target that
+    differs from HEAD, each once. A held target alone is enough. Every listed file is one `git commit --
     <files>` records as the user has it: its staged copy equals its worktree
     copy or still equals HEAD (otherwise the state is `path_commit_unsafe`).
     `repair_command` is `null`; run `commit_prerequisite_command`, then
@@ -19828,7 +19837,21 @@ Field contract:
     names those files, `advisory` gives each file's reason, and
     `inspect_command` shows them read-only. Pilot writes nothing to the
     index. An added file whose staged copy equals its worktree copy (`A`)
-    commits correctly and stays `commit_required`.
+    commits correctly and stays `commit_required`. A merge, cherry-pick or
+    revert in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`
+    with no rebase state, #16440) is the same state for every file: Git
+    refuses a path commit during a merge or cherry-pick, and during a
+    conflicted revert the path commit succeeds but ends the revert.
+    `advisory` names the operation once with its own `--continue` and
+    `--abort` commands, and `inspect_command` is `git -C <root> status`. A
+    rebase stop keeps `commit_required`, because Git records a path commit
+    there and keeps the rebase state. That holds unless a merge or pick
+    marker exists beside it, because Git's own guard checks those first. A
+    `MERGE_HEAD` (for example `git rebase -r` stopped on a merge) reads as a
+    merge. A `CHERRY_PICK_HEAD` reads as a rebase when it equals
+    `REBASE_HEAD` under `rebase-merge`, and otherwise as a cherry-pick (for
+    example a `git cherry-pick` run at an edit stop). A revert begun at a
+    rebase stop still blocks.
   - `start_withheld` — the start refuses whatever is committed here (a root
     that is not the exact Git top-level, #15488), or its prerequisite cannot
     be printed as one command; `repair_command` is `null`.

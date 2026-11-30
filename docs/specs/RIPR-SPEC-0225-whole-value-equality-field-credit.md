@@ -445,6 +445,36 @@ rejected alternative. Any can be reversed later without touching the rest.
     `retries: n + 1` (was `n + 2`) stays `weakly_exposed`. Rejected: a
     separate parser for associated-call literals beside the owner pin.
 
+11. **Field reads on a value the test built (2026-11-29, #16551).** A
+    `.field` read named like a changed field confirmed it from a value that
+    was not the owner's result where the assertion read it: a `for p in
+    [Point { .. }]` loop, `let (p, _) = (Point { .. }, 0)`, `p = Point { .. }`
+    or `mem::replace(&mut p, Point { .. })` after `let p = shift(3)` read
+    `field_construction` and `return_value` `exposed`, and `return_value`
+    did so for `q.lift` on a hand-built `q` too. Adopted: one reading of what
+    a local holds, followed from its nearest visible `let` through later
+    binders and whole-value writes (`activation::holding_after`). It is
+    `owner` (built from the owner's result or a name derived from it),
+    `foreign` (only literals, struct literals, `Some`/`Ok`/`Err`,
+    `default()`, macros and field reads on those) or `unknown` (a bare
+    local, an index, a helper's result, any other lowercase call such as an
+    associated function `Point::new(3)` or a method `p.shift()` that may
+    delegate to the owner, a closure or nested `fn` parameter, another
+    `&mut` loan, a write in a block that may not run). The owner-result field read credits only
+    `owner`; the return-value token for a changed literal field is dropped
+    only for a read on a local shown `foreign`
+    (`activation::field_read_known_foreign`), so a read through a helper, an
+    alias, a tuple pattern, a closure argument or an index keeps the credit
+    it had. A binder whose scope closed before the read (`for p in [..] {
+    .. }` then `p.lift`) leaves the owner's value. Rejected: requiring the
+    return-value read to be proven on the owner's result, which turned eight
+    reads that do catch the edit (`let p = make()`, `let q = p;`, `for p in
+    [shift(1), shift(2)]`, `let (p, n) = (shift(3), 1)`, `vec![shift(3)]`
+    then `v[0].lift`, ...) into gaps. Known limit: a struct pattern that
+    binds a name spelled like a later literal's field label
+    (`let Point { lift: _, .. } = p; let p = Point { lift: 1, .. }`) reads
+    the literal as owner-derived and keeps the credit, as before.
+
 ## Required Evidence
 
 - The reproduction above reads `exposed`.
@@ -551,6 +581,14 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `crates/ripr/src/analysis/classify/owner_pin/tests.rs`, the fixture
   `fixtures/rust_whole_value_associated_constructor_field` and its control
   `fixtures/rust_whole_value_associated_constructor_unpinned_field`.
+- Decision 11: `a_field_read_is_foreign_only_on_a_value_the_test_built` and
+  the #16551 rows of
+  `a_field_overwritten_before_the_assertion_is_not_the_owner_field` in
+  `crates/ripr/src/analysis/classify/activation.rs`; fixtures
+  `fixtures/rust_field_construction_long_field_name_loop_shadow`,
+  `fixtures/rust_return_value_field_read_on_other_value` and the credited
+  control `fixtures/rust_return_value_field_read_through_alias`, with their
+  honesty-corpus rows.
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
