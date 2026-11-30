@@ -476,7 +476,7 @@ fn block_conditions(
     let mut needs = if is_else { inherited } else { Vec::new() };
     let mut next = needs.clone();
     // Masked literals must not hide a preceding executable expression.
-    let at_entry = at_entry && original.trim_start().starts_with("if");
+    let at_entry = at_entry && !is_else && strip_comments(&original[..lead]).trim().is_empty();
     needs.push(GuardCondition {
         text: condition.clone(),
         want: true,
@@ -1218,7 +1218,8 @@ impl CallInputs<'_> {
         if name.trim() != key {
             return None;
         }
-        let value = parse_literal(value)?;
+        let value = value.trim_end();
+        let value = parse_literal(value.strip_suffix(',').unwrap_or(value))?;
         // An identifier named undefined can be shadowed in the caller.
         if value == Lit::Undef {
             return None;
