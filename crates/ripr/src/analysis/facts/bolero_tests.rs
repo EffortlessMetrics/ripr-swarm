@@ -111,12 +111,15 @@ fn same_named_tests_on_one_line_cannot_share_a_bolero_receipt() -> Result<(), St
     let index = build_index(&fixture.0, &[PathBuf::from("tests/property.rs")])?;
     assert_eq!(
         index
-            .tests()
+            .files()
+            .at(Path::new("tests/property.rs"))
+            .functions
             .iter()
-            .filter(|test| test.name == "same")
+            .filter(|function| function.start_line == 2 && function.name == "same")
             .count(),
         2
     );
+    assert!(index.tests().iter().any(|test| test.name == "same"));
     assert!(index.bolero_receipts.is_empty());
     Ok(())
 }

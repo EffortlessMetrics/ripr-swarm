@@ -23,7 +23,23 @@ pub(super) fn register_bolero_tests(
         .files()
         .iter()
         .filter(|(_, file)| !file.used_lexical_fallback && file.source.contains("bolero"))
-        .map(|(path, file)| (path.clone(), bolero_profiles(&file.source)))
+        .map(|(path, file)| {
+            let mut profiles = bolero_profiles(&file.source);
+            // Test normalization can collapse declarations with the same line
+            // and name. Check the file's declarations before using that key.
+            profiles.retain(|profile| {
+                file.functions
+                    .iter()
+                    .filter(|function| {
+                        function.start_line == profile.function_line
+                            && function.name == profile.function_name
+                    })
+                    .take(2)
+                    .count()
+                    == 1
+            });
+            (path.clone(), profiles)
+        })
         .filter(|(_, profiles)| !profiles.is_empty())
         .collect::<Vec<_>>();
     for (path, profiles) in files {
