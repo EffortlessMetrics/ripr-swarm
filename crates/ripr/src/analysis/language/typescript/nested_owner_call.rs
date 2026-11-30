@@ -19,12 +19,11 @@ pub(crate) enum NestedOwnerIdentity<'a> {
 pub(crate) fn nested_owner_call(
     observed: &str,
     identity: NestedOwnerIdentity<'_>,
-) -> Result<Option<String>, ()> {
+) -> Result<Option<String>, Vec<impl std::error::Error + PartialEq>> {
     let allocator = Allocator::default();
-    let expression = Parser::new(&allocator, observed, SourceType::ts())
+    Parser::new(&allocator, observed, SourceType::ts())
         .parse_expression()
-        .map_err(|_| ())?;
-    Ok(parsed_nested_owner_callee(&expression, &identity))
+        .map(|expression| parsed_nested_owner_callee(&expression, &identity))
 }
 
 fn parsed_nested_owner_callee(
@@ -223,21 +222,4 @@ fn parsed_nested_owner_callee(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_owner_packet_evaluates_computed_class_keys() {
-        for observed in [
-            "discount(class { [discount(50)] = 0 })",
-            "discount(class { [discount(50)]() {} })",
-            "discount(class { accessor [discount(50)] = 0 })",
-        ] {
-            assert_eq!(
-                nested_owner_call(observed, NestedOwnerIdentity::Selected(&["discount"])),
-                Ok(Some("discount".to_string())),
-                "{observed}"
-            );
-        }
-    }
-}
+mod tests;
