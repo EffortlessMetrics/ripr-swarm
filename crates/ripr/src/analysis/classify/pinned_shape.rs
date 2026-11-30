@@ -868,19 +868,4 @@ fn walk_outside_closures(root: &SyntaxNode, visit: &mut impl FnMut(&SyntaxNode))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_closure_bound_by_let_in_the_tail_block_is_not_a_closure_tail() {
-        let body =
-            "fn f(x: u32) -> u32 {\n    {\n        let _unused = || x + 1;\n        7\n    }\n}\n";
-        assert!(unread_shape(body, 2, &ProbeFamily::ReturnValue).is_none());
-        let called =
-            "fn f(x: u32) -> u32 {\n    std::thread::spawn(move || x + 1).join().unwrap()\n}\n";
-        assert!(matches!(
-            unread_shape(called, 1, &ProbeFamily::ReturnValue),
-            Some(Shape::ClosureTail)
-        ));
-    }
-}
+mod tests;

@@ -5,8 +5,11 @@
 //! assertion that calls the owner away from that boundary (`reserve(10, 3)`)
 //! still passes after the change, so reach plus a strong oracle does not
 //! discriminate it. The same rule covers an equality-to-equality constant
-//! change (`n == 11` -> `n == 10`): input 20 takes the else branch both ways.
-//! `!=` and `is` stay outside this gate.
+//! change (`n == 11` -> `n == 10`): input 20 takes the else branch both ways,
+//! and a `!=` comparison whose operands changed (`n != 11` -> `n != 10`,
+//! `tag[:4] != "musl"` -> `tag[:3] != "mus"`): only an input that gives the
+//! old and the new comparison different results notices it (#15287). `is`
+//! and operator flips stay outside this gate.
 //!
 //! This mirrors the Rust activation rule
 //! (`analysis/classify/activation.rs::missing_boundary_discriminator`):
@@ -49,8 +52,9 @@ use super::no_behavior::{
     split_top_level_args,
 };
 use super::related_tests::{
-    PythonRelatedCandidate, import_source_module_matches_owner, is_python_identifier_char,
-    owner_module_callees, owner_module_paths, python_text_hides_code, test_body_binds_local,
+    PythonHiddenCode, PythonRelatedCandidate, import_module_may_be_owners,
+    import_source_module_matches_owner, is_python_identifier_char, owner_module_callees,
+    owner_module_paths, python_text_hides_code, test_body_binds_local,
 };
 use super::{PythonOwner, PythonTest};
 use crate::{
@@ -67,6 +71,12 @@ pub(super) struct PythonOwnerCallValues {
     pub(super) line: usize,
     pub(super) text: String,
     pub(super) values: BTreeMap<String, String>,
+    /// The scalar literals of each parameter bound to a list, tuple or set
+    /// display, as [`CallRow::elements`] reads them.
+    pub(super) elements: BTreeMap<String, Vec<String>>,
+    /// The scalar key literals of each parameter bound to a dict display, as
+    /// [`CallRow::dict_keys`] reads them.
+    pub(super) dict_keys: BTreeMap<String, Vec<String>>,
 }
 
 /// The owner calls the boundary rule reads, for another activation rule
@@ -96,6 +106,8 @@ pub(super) fn strong_owner_call_values(
                 .into_iter()
                 .map(|(parameter, binding)| (parameter, binding.value))
                 .collect(),
+            elements: row.elements,
+            dict_keys: row.dict_keys,
         })
         .collect();
     Some(rows)
@@ -133,6 +145,14 @@ pub(super) enum BoundaryActivation {
     /// No strong related call binds a literal owner input, so static evidence
     /// cannot see the activating inputs either way.
     Unresolved,
+    /// Strong related tests do call the owner, but pass the inputs through a
+    /// channel the reader cannot see (a `*args` unpack, a test local, a
+    /// parametrize row naming a value), so no call is established to reach
+    /// the boundary (#15287). Unlike `Unresolved`, the activating input is
+    /// test-side text the analysis failed to read, not owner-internal state,
+    /// so the finding fails closed; no repair target is named because the
+    /// unread input may already sit on the boundary.
+    UnreadInput,
 }
 
 /// Boundary activation evidence for one changed relational predicate.
@@ -151,9 +171,10 @@ pub(super) struct PythonBoundaryEvidence {
 }
 
 /// Boundary evidence for a changed Predicate line that contains a relational
-/// comparison (`<`, `<=`, `>`, `>=`) or a same-operator equality (`==` ->
-/// `==`). Returns None when the line has no such comparison (for example
-/// `if flag:`, `if x != 5:`, or `if x is None:`), leaving the caller's
+/// comparison (`<`, `<=`, `>`, `>=`), a same-operator equality (`==` ->
+/// `==`) or a changed same-operator inequality (`!=` -> `!=`). Returns None
+/// when the line has no such comparison (for example `if flag:`, an added
+/// `if x != 5:`, or `if x is None:`), leaving the caller's
 /// existing classification untouched. `relational_operators` still skips
 /// `==`/`!=` so returned equalities stay return-value probes.
 pub(super) fn python_boundary_evidence(
@@ -166,7 +187,8 @@ pub(super) fn python_boundary_evidence(
 ) -> Option<PythonBoundaryEvidence> {
     let condition = predicate_condition(line_text);
     let relational = relational_operators(&condition);
-    let (operators, old_equality_operands) = if relational.is_empty() {
+    let equality_gate = relational.is_empty();
+    let (operators, old_equality_operands, negated) = if equality_gate {
         let Some(gate) = equality_predicate_gate(&condition, old_line_text) else {
             // A single-operand test swap (`x is None` -> `not x`, #9186).
             use super::truthiness_swap::strip_trailing_comment;
@@ -185,21 +207,56 @@ pub(super) fn python_boundary_evidence(
                 focus,
             );
         };
-        (gate.operators, gate.old_operands)
+        (gate.operators, gate.old_operands, gate.negated)
     } else {
-        (relational, None)
+        (relational, None, false)
     };
     let operands = match operators.as_slice() {
+        [(start, len)] if equality_gate => comparison_operands(&condition, *start, *len),
         [(start, len)] => simple_comparison_operands(&condition, *start, *len),
         _ => None,
     };
+    // The comparison itself changed (`n == 11` -> `n == 10`, `tag[:4] !=
+    // "musl"` -> `tag[:3] != "mus"`): a call is a witness only when the old
+    // and the new comparison give it different results. An input that
+    // satisfies both, or neither, passes either way (#15287).
+    let changed_comparison = match (&old_equality_operands, &operands) {
+        (Some(old), Some(new)) => old != new,
+        // An old `!=` comparison the reader cannot take apart: no call can
+        // be shown to split it from the new one.
+        (None, Some(_)) => negated,
+        _ => false,
+    };
+    // When the two comparisons share no operand (a slice bound and its
+    // literal moved together), one input can satisfy both, so the equality
+    // alone is not the discriminator: the two results must differ.
+    // A slice of the same name is not independent of another slice of it
+    // either: `tag[:4] == "mus"` holds only where `tag[:3] == "mus"` does, so
+    // the new equality alone would name an input both versions treat alike.
+    let two_results = match (&old_equality_operands, &operands) {
+        (Some((old_left, old_right)), Some((left, right))) if changed_comparison => {
+            (old_left != left && old_right != right)
+                || [old_left, old_right, left, right]
+                    .into_iter()
+                    .any(|operand| literal_slice(operand).is_some())
+        }
+        _ => false,
+    };
     let discriminator = operands
         .as_ref()
-        .map(|(left, right)| format!("{left} == {right}"));
+        .map(|(left, right)| match &old_equality_operands {
+            Some((old_left, old_right)) if two_results => {
+                format!("({left} == {right}) != ({old_left} == {old_right})")
+            }
+            _ => format!("{left} == {right}"),
+        });
 
     let constants = unrebound_constants(owner, related_candidates);
-    let (mut rows, gaps) =
-        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+    let StrongOwnerCallRows {
+        mut rows,
+        gaps,
+        unread_inputs,
+    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
     // A once-bound `local = len(param)` takes the length of the literal string
     // each call passes, so the comparison against it is readable (#11103).
     let mut derived_locals: Vec<String> = Vec::new();
@@ -218,8 +275,8 @@ pub(super) fn python_boundary_evidence(
         && rows.iter().any(|row| {
             matches!(
                 (
-                    resolve_operand(left, row, &constants),
-                    resolve_operand(right, row, &constants),
+                    resolve_gate_operand(left, row, &constants),
+                    resolve_gate_operand(right, row, &constants),
                 ),
                 (Some(l), Some(r)) if literals_equal(&l, &r) == Some(false)
             )
@@ -247,7 +304,7 @@ pub(super) fn python_boundary_evidence(
         (!gaps
             && !rows.is_empty()
             && rows.iter().all(|row| {
-                resolve_operand(left, row, &constants)
+                resolve_gate_operand(left, row, &constants)
                     .is_some_and(|value| value.parse::<i128>().is_ok())
                     && super::loop_walk::sequence_oracle_observes_row(
                         row,
@@ -258,21 +315,45 @@ pub(super) fn python_boundary_evidence(
         .then_some(walk)
     });
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
-        for operand in [left, right] {
+        // A changed `!=` comparison reads its old operands against the same
+        // call arguments, so a rebound old operand is as unplaceable as a
+        // rebound new one.
+        let old_pairs = old_equality_operands
+            .as_ref()
+            .filter(|_| negated)
+            .map(|(old_left, old_right)| [(old_left, old_right), (old_right, old_left)]);
+        for (operand, other) in [(left, right), (right, left)]
+            .into_iter()
+            .chain(old_pairs.into_iter().flatten())
+        {
+            let small_bound = static_operand(other, &constants)
+                .and_then(|value| value.parse::<f64>().ok())
+                .is_some_and(|value| value.abs() < 9_007_199_254_740_992.0);
+            let operand = operand_name(operand);
             if owner
                 .parameters
                 .iter()
-                .any(|parameter| parameter.name == *operand)
+                .any(|parameter| parameter.name == operand)
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
+                && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
                 // value the predicate reads and the boundary may be reached
                 // inside the owner. Static evidence cannot place the input
-                // either way: unknown, never a missing-boundary gap.
+                // either way: unknown, never a missing-boundary gap. When
+                // the tests also pass inputs the reader could not see, the
+                // unread input fails closed the same as an unrebound one
+                // (#15287), still without naming a repair target.
+                // A changed `!=` comparison is credited only on a read
+                // difference, so it fails closed here too.
                 return Some(PythonBoundaryEvidence {
-                    activation: BoundaryActivation::Unresolved,
+                    activation: if unread_inputs || negated {
+                        BoundaryActivation::UnreadInput
+                    } else {
+                        BoundaryActivation::Unresolved
+                    },
                     discriminator: None,
                     observed_values: Vec::new(),
                     reason: format!(
@@ -315,7 +396,25 @@ pub(super) fn python_boundary_evidence(
             })
         }));
     }
-    if observed_values.is_empty() {
+    // A changed `!=` comparison is judged on every recognized call, including
+    // one that passes nothing and takes the parameter's literal default.
+    if observed_values.is_empty() && (!negated || rows.is_empty()) {
+        // A recognized strong call whose arguments went unread (a `*` unpack,
+        // a bare name it could not bind) is test-side input the analysis could
+        // not see. A call it did read (a list display, a constructor call) and
+        // no recognized call at all (an implicit dunder, a construct-call)
+        // keep the oracle verdict with the named limitation (#15287).
+        if unread_inputs {
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::UnreadInput,
+                discriminator: None,
+                observed_values,
+                reason: format!(
+                    "no strong related test call to `{}` binds a literal argument, and some pass inputs in a form static evidence cannot read (a `*args` unpack, a test local, a parametrize row naming a value), so no call is established to reach the changed boundary of `{condition}`",
+                    owner.name
+                ),
+            });
+        }
         return Some(PythonBoundaryEvidence {
             activation: BoundaryActivation::Unresolved,
             discriminator,
@@ -360,7 +459,7 @@ pub(super) fn python_boundary_evidence(
                 .cloned()
                 .unwrap_or_default(),
             _ => {
-                let mut values: Vec<_> = resolve_operand(operand, row, &constants)
+                let mut values: Vec<_> = resolve_gate_operand(operand, row, &constants)
                     .into_iter()
                     .collect();
                 if let Some(walk) = &walk
@@ -380,7 +479,7 @@ pub(super) fn python_boundary_evidence(
     // the resolved values hide a call that could be at the boundary.
     let unresolved = |operand: &str, row: &CallRow| match &filter {
         Some(filter) if filter.local == operand => !row.elements.contains_key(filter.iterable),
-        _ => resolve_operand(operand, row, &constants).is_none(),
+        _ => resolve_gate_operand(operand, row, &constants).is_none(),
     };
     let unplaced_call = gaps
         || rows.iter().any(|row| {
@@ -397,7 +496,7 @@ pub(super) fn python_boundary_evidence(
     // unresolved call-bound operand (a parameter, its attribute, or a
     // comprehension local over a parameter), makes placement unknown.
     let call_bound = |operand: &str| {
-        let root = operand
+        let root = operand_name(operand)
             .trim_start_matches('-')
             .split('.')
             .next()
@@ -425,15 +524,74 @@ pub(super) fn python_boundary_evidence(
                 .iter()
                 .any(|operand| call_bound(operand) && unresolved(operand, row))
         });
+    let mut same_result = false;
     for row in &rows {
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
-        if let Some((left_value, right_value)) = left_candidates.iter().find_map(|left_value| {
+        let placed_new = left_candidates.iter().find_map(|left_value| {
             right_candidates
                 .iter()
                 .find(|right_value| literals_equal(left_value, right_value) == Some(true))
                 .map(|right_value| (left_value, right_value))
-        }) {
+        });
+        let old_values = old_equality_operands
+            .as_ref()
+            .and_then(|(old_left, old_right)| {
+                Some((
+                    resolve_gate_operand(old_left, row, &constants)?,
+                    resolve_gate_operand(old_right, row, &constants)?,
+                ))
+            });
+        let placed_old = old_values
+            .as_ref()
+            .filter(|(old_left, old_right)| literals_equal(old_left, old_right) == Some(true));
+        // A changed comparison is witnessed by a different result. When both
+        // sides are read, equal results credit nothing; an unread side keeps
+        // the equality the call does place, except for `!=`, where only a
+        // read difference counts.
+        let witness = if changed_comparison {
+            let new_equal = if placed_new.is_some() {
+                Some(true)
+            } else {
+                match (
+                    resolve_gate_operand(&left, row, &constants),
+                    resolve_gate_operand(&right, row, &constants),
+                ) {
+                    (Some(left_value), Some(right_value)) => {
+                        literals_equal(&left_value, &right_value)
+                    }
+                    _ => None,
+                }
+            };
+            let old_equal = old_values
+                .as_ref()
+                .and_then(|(old_left, old_right)| literals_equal(old_left, old_right));
+            // `literals_equal` compares string bodies as written, so an
+            // escape (`"\u006dusl"`) could read unequal to the text it
+            // spells. For `!=` such a value is unread.
+            let escaped = |value: &String| negated && value.contains('\\');
+            let escaped_operand = [&left, &right]
+                .into_iter()
+                .chain(old_equality_operands.iter().flat_map(|(l, r)| [l, r]))
+                .any(|operand| {
+                    resolve_gate_operand(operand, row, &constants).is_some_and(|v| escaped(&v))
+                });
+            let (new_equal, old_equal) = if escaped_operand {
+                (None, None)
+            } else {
+                (new_equal, old_equal)
+            };
+            match (new_equal, old_equal) {
+                (Some(new_equal), Some(old_equal)) => {
+                    same_result |= new_equal == old_equal;
+                    new_equal != old_equal
+                }
+                _ => !negated,
+            }
+        } else {
+            true
+        };
+        if witness && let Some((left_value, right_value)) = placed_new {
             observed_new = true;
             observed_values.push(ValueFact {
                 file: Some(row.file.clone()),
@@ -454,27 +612,23 @@ pub(super) fn python_boundary_evidence(
         }
         left_values.extend(left_candidates);
         right_values.extend(right_candidates);
-        if let Some((old_left, old_right)) = &old_equality_operands {
-            let old_left_value = resolve_operand(old_left, row, &constants);
-            let old_right_value = resolve_operand(old_right, row, &constants);
-            if let (Some(old_left_value), Some(old_right_value)) =
-                (&old_left_value, &old_right_value)
-                && literals_equal(old_left_value, old_right_value) == Some(true)
-            {
-                observed_old = true;
-                observed_values.push(ValueFact {
-                    file: Some(row.file.clone()),
-                    line: row.line,
-                    text: format!(
-                        "{} | {}; {}",
-                        row.text,
-                        operand_provenance(old_left, old_left_value, &constants),
-                        operand_provenance(old_right, old_right_value, &constants)
-                    ),
-                    value: format!("{old_left} == {old_right}"),
-                    context: ValueContext::FunctionArgument,
-                });
-            }
+        if witness
+            && let (Some((old_left, old_right)), Some((old_left_value, old_right_value))) =
+                (&old_equality_operands, placed_old)
+        {
+            observed_old = true;
+            observed_values.push(ValueFact {
+                file: Some(row.file.clone()),
+                line: row.line,
+                text: format!(
+                    "{} | {}; {}",
+                    row.text,
+                    operand_provenance(old_left, old_left_value, &constants),
+                    operand_provenance(old_right, old_right_value, &constants)
+                ),
+                value: format!("{old_left} == {old_right}"),
+                context: ValueContext::FunctionArgument,
+            });
         }
     }
     // A rewrite that keeps the predicate on every integer (`v >= 100` ->
@@ -563,6 +717,22 @@ pub(super) fn python_boundary_evidence(
     } else if unplaced_call_input {
         format!(
             "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
+        )
+    } else if let Some((old_left, old_right)) = &old_equality_operands
+        && same_result
+        && two_results
+    {
+        let operator = if negated { "!=" } else { "==" };
+        format!(
+            "No strong related test call gives `{old_left} {operator} {old_right}` and `{left} {operator} {right}` different results; {}",
+            [(&left, left_values), (&right, right_values)]
+                .into_iter()
+                .filter(|(operand, _)| static_operand(operand, &constants).is_none())
+                .map(|(operand, values)| {
+                    format!("observed {operand} values: {}", list_or_unresolved(values))
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
         )
     } else {
         // A literal operand is its own value and a module constant names its
@@ -709,6 +879,10 @@ pub(super) fn python_row_boundary_omission(
         let Some(gate) = equality_predicate_gate(&condition, old_line_text) else {
             return false;
         };
+        // A `!=` change has no single constant move to name by omission.
+        if gate.negated {
+            return false;
+        }
         let Some(old_pair) = gate.old_operands else {
             return false;
         };
@@ -1287,35 +1461,170 @@ fn relational_operators(text: &str) -> Vec<(usize, usize)> {
 struct EqualityGate {
     operators: Vec<(usize, usize)>,
     old_operands: Option<(String, String)>,
+    /// `!=` -> `!=`: only an input that gives the old and the new comparison
+    /// different results is a witness (#15287).
+    negated: bool,
 }
 
-/// `==` -> `==` only. Mixed old forms (`!=`, `is`, relational) stay outside
-/// the gate so complementary mutations keep today's verdict.
+/// `==` -> `==`, or `!=` -> `!=` with a changed comparison. Mixed old forms
+/// (`is`, relational, `==` against `!=`) stay outside the gate so
+/// complementary mutations keep today's verdict.
 fn equality_predicate_gate(condition: &str, old_line_text: Option<&str>) -> Option<EqualityGate> {
-    if contains_ungated_identity_or_inequality(condition) {
-        return None;
-    }
-    let operators = equality_operators(condition);
-    if operators.len() != 1 {
-        return None;
-    }
     // `==` -> `==` only: an added line has no old equality to compare.
     let old = old_line_text?;
     let old_condition = predicate_condition(old);
-    if contains_ungated_identity_or_inequality(&old_condition)
+    if live_keyword(condition, "is")
+        || live_keyword(&old_condition, "is")
         || !relational_operators(&old_condition).is_empty()
     {
         return None;
     }
-    let old_eq = equality_operators(&old_condition);
-    let [(start, len)] = old_eq.as_slice() else {
+    let negated = live_token(condition, "!=");
+    let operators_of = |text: &str| match (negated, live_token(text, "!=")) {
+        (false, false) => Some(equality_operators(text)),
+        // An `==` beside the `!=` is a second comparison the gate cannot read.
+        (true, true) if equality_operators(text).is_empty() => Some(inequality_operators(text)),
+        _ => None,
+    };
+    let operators = operators_of(condition)?;
+    let old_operators = operators_of(&old_condition)?;
+    let ([(start, len)], [(old_start, old_len)]) = (operators.as_slice(), old_operators.as_slice())
+    else {
         return None;
     };
-    let old_operands = simple_comparison_operands(&old_condition, *start, *len);
+    let old_operands = comparison_operands(&old_condition, *old_start, *old_len);
+    // The text around the `!=` comparison changed too (`n != 11 and on` ->
+    // `n != 10 or on`): a call can split the whole conditions without
+    // splitting the comparisons, so the comparison-only witness does not
+    // apply and the edit stays outside the gate.
+    if negated
+        && let (Some(old), Some(new)) =
+            (&old_operands, comparison_operands(condition, *start, *len))
+        && comparison_surroundings(&old_condition, *old_start, *old_len, old)
+            != comparison_surroundings(condition, *start, *len, &new)
+    {
+        return None;
+    }
+    // An unchanged `!=` comparison is not what the edit changed: an input on
+    // the equality skips the arm and says nothing about the changed text.
+    if negated
+        && old_operands.is_some()
+        && old_operands == comparison_operands(condition, *start, *len)
+    {
+        return None;
+    }
     Some(EqualityGate {
         operators,
         old_operands,
+        negated,
     })
+}
+
+/// The condition text outside one comparison, whitespace removed: what sits
+/// before its left operand and after its right operand.
+fn comparison_surroundings(
+    condition: &str,
+    operator_start: usize,
+    operator_len: usize,
+    (left, right): &(String, String),
+) -> Option<String> {
+    let before = condition.get(..operator_start)?.trim_end();
+    let after = condition.get(operator_start + operator_len..)?.trim_start();
+    let around = [
+        before.strip_suffix(left.as_str())?,
+        after.strip_prefix(right.as_str())?,
+    ];
+    Some(around.concat().split_whitespace().collect())
+}
+
+/// Byte offset and length of every `!=` comparison outside string literals
+/// and comments.
+fn inequality_operators(text: &str) -> Vec<(usize, usize)> {
+    let mut hidden = PythonHiddenCode::new(text);
+    text.match_indices("!=")
+        .filter(|(idx, _)| !hidden.hides(*idx))
+        .map(|(idx, token)| (idx, token.len()))
+        .collect()
+}
+
+/// The operands of an equality gate comparison: two simple operands
+/// ([`simple_comparison_operands`]), or, when the comparison is the whole
+/// condition, simple operands and literal-bounded slices of a name
+/// (`tag[:4] != "musl"`, #15287).
+fn comparison_operands(
+    condition: &str,
+    operator_start: usize,
+    operator_len: usize,
+) -> Option<(String, String)> {
+    simple_comparison_operands(condition, operator_start, operator_len).or_else(|| {
+        let left = condition.get(..operator_start)?.trim();
+        let right = condition.get(operator_start + operator_len..)?.trim();
+        let operand_ok =
+            |operand: &str| is_simple_operand(operand) || literal_slice(operand).is_some();
+        (operand_ok(left)
+            && operand_ok(right)
+            && (literal_slice(left).is_some() || literal_slice(right).is_some()))
+        .then(|| (left.to_string(), right.to_string()))
+    })
+}
+
+/// `name[lower:upper]` with optional integer-literal bounds and no step: the
+/// name and the two bounds.
+fn literal_slice(operand: &str) -> Option<(&str, Option<i64>, Option<i64>)> {
+    let (name, rest) = operand.split_once('[')?;
+    let (lower, upper) = rest.strip_suffix(']')?.split_once(':')?;
+    let bound = |text: &str| {
+        let text = text.trim();
+        if text.is_empty() {
+            return Some(None);
+        }
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        (!digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit()))
+            .then(|| text.parse::<i64>().ok())
+            .flatten()
+            .map(Some)
+    };
+    super::static_limits::is_simple_python_identifier(name)
+        .then(|| Some((name, bound(lower)?, bound(upper)?)))?
+}
+
+/// The name a gate operand reads from the call: the sliced name, or the
+/// operand itself.
+fn operand_name(operand: &str) -> &str {
+    literal_slice(operand).map_or(operand, |(name, _, _)| name)
+}
+
+/// [`resolve_operand`], reading a literal-bounded slice of a name bound to a
+/// plain string literal as the string Python's slice yields. A string whose
+/// slice would need quoting or escaping stays unresolved.
+fn resolve_gate_operand(
+    operand: &str,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+) -> Option<String> {
+    let Some((name, lower, upper)) = literal_slice(operand) else {
+        return resolve_operand(operand, row, constants);
+    };
+    let text = python_string_literal_value(&resolve_operand(name, row, constants)?)
+        .filter(|text| !text.contains('\\'))?;
+    let characters: Vec<char> = text.chars().collect();
+    let length = i64::try_from(characters.len()).ok()?;
+    let index = |bound: Option<i64>, default: i64| {
+        let bound = bound.unwrap_or(default);
+        usize::try_from(if bound < 0 {
+            (bound + length).max(0)
+        } else {
+            bound.min(length)
+        })
+        .ok()
+    };
+    let (lower, upper) = (index(lower, 0)?, index(upper, length)?);
+    let slice: String = characters.get(lower..upper.max(lower))?.iter().collect();
+    // ASCII only: a non-ASCII slice stays unresolved.
+    slice
+        .chars()
+        .all(|ch| ch == ' ' || (ch.is_ascii_graphic() && !matches!(ch, '"' | '\'')))
+        .then(|| format!("\"{slice}\""))
 }
 
 /// Byte offset and length of every `==` comparison outside string literals.
@@ -1364,19 +1673,16 @@ fn equality_operators(text: &str) -> Vec<(usize, usize)> {
     operators
 }
 
-fn contains_ungated_identity_or_inequality(text: &str) -> bool {
-    live_token(text, "!=") || live_keyword(text, "is")
-}
-
 fn live_token(text: &str, token: &str) -> bool {
-    text.match_indices(token)
-        .any(|(idx, _)| !python_text_hides_code(text, idx))
+    let mut hidden = PythonHiddenCode::new(text);
+    text.match_indices(token).any(|(idx, _)| !hidden.hides(idx))
 }
 
 fn live_keyword(text: &str, keyword: &str) -> bool {
+    let mut hidden = PythonHiddenCode::new(text);
     text.match_indices(keyword).any(|(idx, _)| {
         let end = idx + keyword.len();
-        !python_text_hides_code(text, idx)
+        !hidden.hides(idx)
             && !text[..idx]
                 .chars()
                 .next_back()
@@ -1563,11 +1869,21 @@ fn starts_with_keyword(text: &str, keyword: &str) -> bool {
 type CaseArguments = Vec<(String, String)>;
 
 /// What one call's arguments bind: scalar literals, the parametrize pairing,
-/// and the element literals of list-like arguments.
+/// the element literals of list-like arguments, the key literals of dict
+/// arguments, and whether an explicit argument was a bare name the reader
+/// could not bind (#15287).
 type BoundArguments = (
     BTreeMap<String, Binding>,
     CaseArguments,
     BTreeMap<String, Vec<String>>,
+    BTreeMap<String, Vec<String>>,
+    bool,
+);
+
+/// The element literals and dict key literals one call binds, by parameter.
+type ArgumentDisplays<'a> = (
+    &'a BTreeMap<String, Vec<String>>,
+    &'a BTreeMap<String, Vec<String>>,
 );
 
 /// A literal binding for one owner parameter in one test call.
@@ -1589,6 +1905,10 @@ pub(super) struct CallRow {
     /// set display (`prices` in `fetch_total([3, -1, 4])`), for the
     /// comprehension-element boundary rule. Never read as a scalar binding.
     pub(super) elements: BTreeMap<String, Vec<String>>,
+    /// The scalar key literals of each owner parameter bound to a dict
+    /// display (`d` in `score({"k": 2})`), for the `dict.get` fallback rule
+    /// (#16203).
+    pub(super) dict_keys: BTreeMap<String, Vec<String>>,
 }
 
 /// Owner calls from related tests whose strongest assertion is strong: the
@@ -1606,6 +1926,27 @@ pub(super) fn strong_owner_call_rows_with_gaps(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
+    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus);
+    (detail.rows, detail.gaps)
+}
+
+/// [`strong_owner_call_rows_with_gaps`], also saying whether some strong
+/// related test has a recognized owner call whose inputs went unread: an
+/// argument list that did not bind (a `*args` unpack, a comment inside it) or
+/// an argument that is a bare name the reader could not bind (a reassigned
+/// test local, a parametrize argname without readable cases).
+struct StrongOwnerCallRows {
+    rows: Vec<CallRow>,
+    gaps: bool,
+    unread_inputs: bool,
+}
+
+fn strong_owner_call_rows_detail(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> StrongOwnerCallRows {
     let (method_call, skip) = match owner.owner_kind {
         Some(OwnerKind::Method) => (true, 1),
         Some(OwnerKind::ClassMethod) => (
@@ -1618,10 +1959,17 @@ pub(super) fn strong_owner_call_rows_with_gaps(
             ),
         ),
         Some(OwnerKind::Function) => (false, 0),
-        _ => return (Vec::new(), true),
+        _ => {
+            return StrongOwnerCallRows {
+                rows: Vec::new(),
+                gaps: true,
+                unread_inputs: false,
+            };
+        }
     };
     let mut rows = Vec::new();
     let mut gaps = false;
+    let mut unread_inputs = false;
     for candidate in related_candidates {
         if !candidate.relation.uses_oracle() {
             continue;
@@ -1636,12 +1984,17 @@ pub(super) fn strong_owner_call_rows_with_gaps(
         if !strong {
             continue;
         }
-        let (candidate_rows, candidate_gaps) =
+        let (candidate_rows, candidate_gaps, candidate_unread) =
             candidate_call_rows(owner, constants, candidate, method_call, skip);
         rows.extend(candidate_rows);
         gaps |= candidate_gaps;
+        unread_inputs |= candidate_unread;
     }
-    (rows, gaps)
+    StrongOwnerCallRows {
+        rows,
+        gaps,
+        unread_inputs,
+    }
 }
 
 /// The analyzable owner calls of one related test regardless of how strong
@@ -1656,21 +2009,23 @@ pub(super) fn owner_call_rows_for_candidate(
     if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
         return None;
     }
-    let (rows, gaps) = candidate_call_rows(owner, constants, candidate, false, 0);
+    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0);
     (!gaps && !rows.is_empty()).then_some(rows)
 }
 
-/// One related test's owner-call rows, and whether some call went unbound or
-/// none was recognized.
+/// One related test's owner-call rows, whether some call went unbound or
+/// none was recognized, and whether some recognized call went unbound or
+/// passed a bare name the reader could not bind.
 fn candidate_call_rows(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
     candidate: &PythonRelatedCandidate<'_>,
     method_call: bool,
     skip: usize,
-) -> (Vec<CallRow>, bool) {
+) -> (Vec<CallRow>, bool, bool) {
     let mut rows = Vec::new();
     let mut gaps = false;
+    let mut unbound = false;
     // The test body, plus the call each callable-form exception assertion
     // makes (RIPR-SPEC-0238 rule 13: `assertRaisesRegex(E, 'm', owner, 20)`
     // calls `owner(20)`).
@@ -1689,17 +2044,21 @@ fn candidate_call_rows(
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
                     .then(|| arglist.as_ptr().addr() - text.as_ptr().addr());
-                let Some((bindings, case_arguments, elements)) = bind_call_arguments(
-                    owner,
-                    constants,
-                    candidate.test,
-                    skip,
-                    arglist,
-                    call_start,
-                ) else {
+                let Some((bindings, case_arguments, elements, dict_keys, unread_name)) =
+                    bind_call_arguments(
+                        owner,
+                        constants,
+                        candidate.test,
+                        skip,
+                        arglist,
+                        call_start,
+                    )
+                else {
                     gaps = true;
+                    unbound = true;
                     continue;
                 };
+                unbound |= unread_name;
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
                 // The call runs from its name to its closing parenthesis,
@@ -1709,13 +2068,22 @@ fn candidate_call_rows(
                 let text = call_line_text(text, offset, arglist_end + 1 - offset);
                 match (&candidate.test.parametrize, case_arguments.is_empty()) {
                     (Some(parametrize), false) => {
+                        // A case row naming a value (`(MUSL_AMD64, (1, 2))`)
+                        // passes an input the reader does not bind (#15287).
+                        unbound |= parametrize.cases.iter().any(|case| {
+                            case_arguments.iter().any(|(_, argname)| {
+                                case.get(argname).is_some_and(|value| {
+                                    literal_value(value).is_none() && is_bare_name(value.trim())
+                                })
+                            })
+                        });
                         rows.extend(parametrize.cases.iter().map(|case| {
                             parametrize_case_row(
                                 &candidate.test.file,
                                 line,
                                 &text,
                                 &bindings,
-                                &elements,
+                                (&elements, &dict_keys),
                                 &case_arguments,
                                 case,
                             )
@@ -1727,13 +2095,14 @@ fn candidate_call_rows(
                         text,
                         bindings,
                         elements,
+                        dict_keys,
                     }),
                 }
             }
         }
     }
     gaps |= candidate_rows == 0;
-    (rows, gaps)
+    (rows, gaps, unbound)
 }
 
 /// The owner's own name plus any `from M import owner as alias` alias and
@@ -1851,7 +2220,9 @@ fn bind_call_arguments(
     let mut bound_names = Vec::new();
     let mut bindings = BTreeMap::new();
     let mut elements = BTreeMap::new();
+    let mut dict_keys = BTreeMap::new();
     let mut case_arguments = Vec::new();
+    let mut unread_name = false;
     let mut position = 0usize;
     for segment in split_top_level_args(arglist) {
         let segment = segment.trim();
@@ -1891,6 +2262,9 @@ fn bind_call_arguments(
             continue;
         }
         bound_names.push(name.clone());
+        if let Some(keys) = super::call_variant::literal_dict_keys(value) {
+            dict_keys.insert(name.clone(), keys);
+        }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
         } else if let Some(value) =
@@ -1929,6 +2303,8 @@ fn bind_call_arguments(
             && !case_name_may_be_rebound(&test.body_text, value)
         {
             case_arguments.push((name, value.to_string()));
+        } else if is_bare_name(value) {
+            unread_name = true;
         }
     }
     for parameter in owner.parameters.iter().skip(skip) {
@@ -1945,7 +2321,21 @@ fn bind_call_arguments(
             );
         }
     }
-    Some((bindings, case_arguments, elements))
+    Some((bindings, case_arguments, elements, dict_keys, unread_name))
+}
+
+/// A bare (optionally dotted) name such as `quantity` or `cases.LOW`: test
+/// text whose value lives elsewhere, unlike a call or display the test
+/// spells out.
+fn is_bare_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('.').all(|part| {
+            part.chars()
+                .next()
+                .is_some_and(|first| first.is_alphabetic() || first == '_')
+                && part.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        })
+        && !matches!(text, "True" | "False" | "None")
 }
 
 /// The scalar literals of a list, tuple or set display whose every element is
@@ -1974,6 +2364,11 @@ pub(super) fn literal_elements(text: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// What a parametrize case row's text carries after the call: such a row
+/// binds the decorator's values, which the test body may change in place
+/// before the call.
+pub(super) const PARAMETRIZE_ROW_MARKER: &str = " [parametrize ";
+
 /// One call row per parametrize case: each paired owner parameter binds the
 /// case's argvalue when it is a literal and stays unresolved otherwise.
 fn parametrize_case_row(
@@ -1981,12 +2376,13 @@ fn parametrize_case_row(
     line: usize,
     text: &str,
     bindings: &BTreeMap<String, Binding>,
-    elements: &BTreeMap<String, Vec<String>>,
+    (elements, dict_keys): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
     case: &BTreeMap<String, String>,
 ) -> CallRow {
     let mut bindings = bindings.clone();
     let mut elements = elements.clone();
+    let mut dict_keys = dict_keys.clone();
     let mut shown = Vec::new();
     for (parameter, argname) in case_arguments {
         let Some(value) = case.get(argname) else {
@@ -1995,6 +2391,9 @@ fn parametrize_case_row(
         shown.push(format!("{argname}={value}"));
         if let Some(literals) = literal_elements(value) {
             elements.insert(parameter.clone(), literals);
+        }
+        if let Some(keys) = super::call_variant::literal_dict_keys(value) {
+            dict_keys.insert(parameter.clone(), keys);
         }
         if let Some(value) = literal_value(value) {
             bindings.insert(
@@ -2009,9 +2408,10 @@ fn parametrize_case_row(
     CallRow {
         file: file.to_path_buf(),
         line,
-        text: format!("{text} [parametrize {}]", shown.join(", ")),
+        text: format!("{text}{PARAMETRIZE_ROW_MARKER}{}]", shown.join(", ")),
         bindings,
         elements,
+        dict_keys,
     }
 }
 
@@ -2021,6 +2421,9 @@ fn parametrize_case_row(
 /// after `import pricing` / `from pkg import pricing`. The argument is then the
 /// boundary value by identity. A name the test did not import from the
 /// owner's module, or that the test or its module rebinds, stays unresolved.
+/// The module the attribute is read through must still identify the owner's
+/// module for this test: a test-local module of that name ahead on `sys.path`
+/// (#13706) or a rival project's module (#4566) leaves it unresolved (#14035).
 fn imported_constant_value(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2047,9 +2450,149 @@ fn imported_constant_value(
                 .and_then(|rest| rest.strip_prefix('.'))
                 .is_some_and(|name| name == constant.name)
                 && owner_modules.contains(&module)
+                && import_module_may_be_owners(import, owner, &test.file)
         })
     })?;
     Some(constant.value.clone())
+}
+
+/// Whether the owner's only binding of parameter `name` is its first body
+/// statement `name = float(name)` or `name = int(name)`, and every strong call
+/// row binds `name` to a numeric literal that conversion leaves equal
+/// (#15287: marshmallow `value = float(value)` before `if value < 0:`). The
+/// conversion then runs unconditionally before any comparison and the call's
+/// literal still fixes the compared value. An `int` conversion takes only
+/// integer literals (it truncates a float); a `float` one takes floats and
+/// integers within 2**53. A larger integer may round onto a neighbour, so it
+/// is taken only when the other operand is a literal below 2**53 in
+/// magnitude (`small_bound`): the rounded value can then never equal it, and
+/// equality is all the boundary rule reads.
+/// Anything else stays a rebinding the boundary rule cannot see through.
+fn numeric_coercion_rebinding(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+    rows: &[CallRow],
+    small_bound: bool,
+) -> bool {
+    let Some(conversion) = leading_numeric_coercion(owner_source, owner, name) else {
+        return false;
+    };
+    if rows.is_empty() {
+        return false;
+    }
+    rows.iter().all(|row| {
+        row.bindings.get(name).is_some_and(|binding| {
+            let value = binding.value.as_str();
+            match value.parse::<i128>() {
+                Ok(integer) => {
+                    conversion == "int" || integer.unsigned_abs() <= 1 << 53 || small_bound
+                }
+                // A float literal is kept only when its decimal spelling is
+                // the value Python stores: `1.0000000000000001` is the float
+                // `1.0`, so its spelling would compare unequal to a `1` bound
+                // that the call actually meets.
+                Err(_) => {
+                    conversion == "float"
+                        && value.bytes().any(|byte| matches!(byte, b'.' | b'e' | b'E'))
+                        && value.parse::<f64>().is_ok_and(|float| {
+                            float.is_finite()
+                                && canonical_decimal(value).is_some()
+                                && canonical_decimal(value)
+                                    == canonical_decimal(&format!("{float}"))
+                        })
+                }
+            }
+        })
+    })
+}
+
+/// `"float"` or `"int"` when the parsed module defines the function owner
+/// once, undecorated, and its body opens with `name = float(name)` (or
+/// `int`), after an optional docstring, and binds `name` nowhere else. The
+/// parse avoids the line reader's over-refusal (`fromtimestamp(value, tz=..)`
+/// reads like a tuple target there); a nested scope, `global`, `match` or any
+/// other binding the scope walk cannot enumerate refuses, and so does any
+/// binding of the conversion's own name in the module.
+fn leading_numeric_coercion(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+) -> Option<&'static str> {
+    use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || !owner.decorators.is_empty()
+    {
+        return None;
+    }
+    // A parameter named `float`/`int` (`fee(value, float=lambda x: 0)`)
+    // shadows the builtin inside the body.
+    if owner
+        .parameters
+        .iter()
+        .any(|parameter| matches!(parameter.name.as_str(), "float" | "int"))
+    {
+        return None;
+    }
+    let Ok(Mod::Module(module)) =
+        super::source_facts::parse_module_result(std::path::Path::new("<owner>"), owner_source)
+    else {
+        return None;
+    };
+    let mut definitions = module.body.iter().filter(|stmt| match stmt {
+        Stmt::FunctionDef(function) => function.name.as_str() == owner.name,
+        Stmt::AsyncFunctionDef(function) => function.name.as_str() == owner.name,
+        _ => false,
+    });
+    let Some(Stmt::FunctionDef(function)) = definitions.next() else {
+        return None;
+    };
+    if definitions.next().is_some() || !function.decorator_list.is_empty() {
+        return None;
+    }
+    let mut body = function.body.as_slice();
+    if let [Stmt::Expr(docstring), rest @ ..] = body
+        && matches!(
+            docstring.value.as_ref(),
+            Expr::Constant(constant) if matches!(constant.value, Constant::Str(_))
+        )
+    {
+        body = rest;
+    }
+    let [Stmt::Assign(assign), rest @ ..] = body else {
+        return None;
+    };
+    let [Expr::Name(target)] = assign.targets.as_slice() else {
+        return None;
+    };
+    let Expr::Call(call) = assign.value.as_ref() else {
+        return None;
+    };
+    let Expr::Name(callee) = call.func.as_ref() else {
+        return None;
+    };
+    let conversion = match callee.id.as_str() {
+        "float" => "float",
+        "int" => "int",
+        _ => return None,
+    };
+    let [Expr::Name(argument)] = call.args.as_slice() else {
+        return None;
+    };
+    if target.id.as_str() != name
+        || argument.id.as_str() != name
+        || !call.keywords.is_empty()
+        || super::module_constants::body_rebinds_name(rest, name)
+        || super::module_constants::body_bound_names(rest)?
+            .iter()
+            .any(|bound| bound == name)
+        // A module that binds `float`/`int` anywhere may shadow the builtin.
+        || super::related_tests::text_binds_name(owner_source, conversion)
+    {
+        return None;
+    }
+    Some(conversion)
 }
 
 /// A comparison operand's value in one call row: its own literal, the literal
@@ -2088,9 +2631,14 @@ pub(super) fn literal_value(text: &str) -> Option<String> {
 
 /// Literal equality as Python compares scalar values: decimals by value
 /// (`100 == 100.0`), bools against numbers (`True == 1`, `False == 0`),
-/// strings by decoded content, and `True`/`False`/`None` by identity.
+/// strings by decoded content, and `True`/`False`/`None` by identity. An int
+/// spelling is the exact number and a float spelling is the nearest double,
+/// so above `2^53` an int spelling and a `.0` spelling can be unequal
+/// (`9007199254740993 != 9007199254740993.0`) or equal to a neighbour
+/// (`9007199254740992 == 9007199254740993.0`).
 /// Returns `None` when static evidence cannot read the comparison (mixed
-/// unreadable kinds, escapes, prefixes) rather than a definite inequality.
+/// unreadable kinds, escapes, prefixes, a float that is not finite) rather
+/// than a definite inequality.
 pub(super) fn literals_equal(left: &str, right: &str) -> Option<bool> {
     match (bool_as_decimal(left), bool_as_decimal(right)) {
         (Some(left), Some(right)) => return Some(left == right),
@@ -2107,7 +2655,14 @@ pub(super) fn literals_equal(left: &str, right: &str) -> Option<bool> {
         (None, None) => {}
     }
     match (canonical_decimal(left), canonical_decimal(right)) {
-        (Some(left), Some(right)) => return Some(left == right),
+        (Some(canonical_left), Some(canonical_right)) => {
+            return decimal_spellings_equal(
+                &canonical_left,
+                left.contains('.'),
+                &canonical_right,
+                right.contains('.'),
+            );
+        }
         (Some(_), None) | (None, Some(_)) => return None,
         (None, None) => {}
     }
@@ -2176,6 +2731,59 @@ pub(super) fn canonical_decimal(text: &str) -> Option<String> {
     })
 }
 
+/// Whether Python finds two canonical decimal spellings equal. Two int
+/// spellings compare by their digits; two float spellings name a double each
+/// and are equal when it is one double (`0.1` and the full decimal of the
+/// double it names). An int spelling is exact and a float spelling is the
+/// nearest double, so above `2^53` that double can be a neighbour of the
+/// digits it spells: `9007199254740993.0` is `...992`, which equals the int
+/// `9007199254740992` and not the int `9007199254740993`. `None` when a float
+/// is not finite.
+fn decimal_spellings_equal(
+    left: &str,
+    left_is_float: bool,
+    right: &str,
+    right_is_float: bool,
+) -> Option<bool> {
+    match (left_is_float, right_is_float) {
+        (false, false) => Some(left == right),
+        (true, true) => {
+            let left: f64 = left.parse().ok()?;
+            let right: f64 = right.parse().ok()?;
+            if !left.is_finite() || !right.is_finite() {
+                return None;
+            }
+            // Compared as doubles, as Python compares them, not by a margin.
+            Some(left.partial_cmp(&right) == Some(std::cmp::Ordering::Equal))
+        }
+        (true, false) => int_equals_float(right, left),
+        (false, true) => int_equals_float(left, right),
+    }
+}
+
+/// Whether the int spelled by `int_text` equals the double spelled by
+/// `float_text`, as Python compares an int with a float: exactly, with the
+/// int unrounded.
+fn int_equals_float(int_text: &str, float_text: &str) -> Option<bool> {
+    let float = float_text.parse::<f64>().ok()?;
+    if !float.is_finite() {
+        return None;
+    }
+    if float.fract() != 0.0 {
+        return Some(false);
+    }
+    // Printed with no fraction digits, a double shows the exact integer it
+    // holds, whatever its size (`1e30` is `1000000000000000019884624838656`).
+    let spelled = format!("{float:.0}");
+    let (negative, digits) = spelled
+        .strip_prefix('-')
+        .map_or((false, spelled.as_str()), |rest| (true, rest));
+    if digits == "0" {
+        return Some(int_text == "0");
+    }
+    Some(negative == int_text.starts_with('-') && digits == int_text.trim_start_matches('-'))
+}
+
 /// Whether a parametrize argname may name something other than the case
 /// value where the owner call reads it, beyond the statement bindings the
 /// recorded cases already exclude (`parametrize.rs`, #4612 review): a
@@ -2240,6 +2848,81 @@ mod literals_equal_tests {
         assert_eq!(literals_equal("0", "False"), Some(true));
         assert_eq!(literals_equal("True", "2"), Some(false));
         assert_eq!(literals_equal("2", "True"), Some(false));
+    }
+
+    #[test]
+    fn an_int_spelling_its_float_spelling_above_two_to_the_53rd() {
+        // Python stores `9007199254740993.0` as `...992`, so the int spelling
+        // and the float spelling are unequal; `...994.0` is exact.
+        assert_eq!(
+            literals_equal("9007199254740993", "9007199254740993.0"),
+            Some(false)
+        );
+        assert_eq!(
+            literals_equal("9007199254740994", "9007199254740994.0"),
+            Some(true)
+        );
+        assert_eq!(
+            literals_equal("9007199254740992", "9007199254740992.0"),
+            Some(true)
+        );
+        assert_eq!(literals_equal("4", "4.0"), Some(true));
+    }
+
+    #[test]
+    fn a_float_spelling_is_the_nearest_double_not_its_digits() {
+        // Python: `9007199254740992 == 9007199254740993.0` is True, because
+        // the float spelling is the double `...992`, and the int is exact.
+        assert_eq!(
+            literals_equal("9007199254740992", "9007199254740993.0"),
+            Some(true)
+        );
+        assert_eq!(
+            literals_equal("9007199254740993.0", "9007199254740992"),
+            Some(true)
+        );
+        assert_eq!(
+            literals_equal("9007199254740996", "9007199254740995.0"),
+            Some(true)
+        );
+        assert_eq!(
+            literals_equal("-9007199254740992", "-9007199254740993.0"),
+            Some(true)
+        );
+        assert_eq!(
+            literals_equal("9007199254740993", "9007199254740993.0"),
+            Some(false)
+        );
+        assert_eq!(literals_equal("4", "4.5"), Some(false));
+        assert_eq!(literals_equal("0", "-0.0"), Some(true));
+        // Two float spellings of one double are equal, and two doubles are
+        // not. A float spelling past the last double is not compared, whether
+        // the two differ or are spelled alike: each names the same double,
+        // infinity.
+        let beyond = |digit: char| format!("1{}{digit}.0", "0".repeat(308));
+        assert_eq!(literals_equal(&beyond('1'), &beyond('2')), None);
+        assert_eq!(literals_equal(&beyond('1'), &beyond('1')), None);
+        assert_eq!(
+            literals_equal("0.1", "0.1000000000000000055511151231257827"),
+            Some(true)
+        );
+        assert_eq!(literals_equal("-0.0", "0.0"), Some(true));
+        assert_eq!(literals_equal("0.1", "0.2"), Some(false));
+        // Past every `u128`, the double is still compared exactly.
+        assert_eq!(
+            literals_equal(
+                "1000000000000000019884624838656",
+                "1000000000000000000000000000000.0"
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            literals_equal(
+                "1000000000000000000000000000000",
+                "1000000000000000000000000000000.0"
+            ),
+            Some(false)
+        );
     }
 }
 
@@ -2307,4 +2990,469 @@ mod call_line_text_tests {
         let text = call_line_text(&body, offset, call_len);
         assert!(text.contains(&format!("({argument})")), "{text}");
     }
+}
+
+/// A deliberately narrow unresolved case: an adjacent comparison change in
+/// the first statement of a loop, observed by one direct literal-sequence or literal-tuple value
+/// assertion. The loop element and accumulator are not owner arguments, so a
+/// literal list alone does not place either operand at the changed boundary.
+/// Identity assertions and other test shapes retain their existing treatment.
+pub(super) fn unresolved_loop_list_boundary(
+    line: usize,
+    line_text: &str,
+    old_line: Option<&str>,
+    source: Option<&str>,
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let Some(old_line) = old_line else {
+        return false;
+    };
+    if !line_text.trim_start().starts_with("if ") || !old_line.trim_start().starts_with("if ") {
+        return false;
+    }
+    let new = predicate_condition(line_text);
+    let old = predicate_condition(old_line);
+    let new_ops = relational_operators(&new);
+    let old_ops = relational_operators(&old);
+    let ([(ns, nl)], [(os, ol)]) = (new_ops.as_slice(), old_ops.as_slice()) else {
+        return false;
+    };
+    let (Some((left, right)), Some((old_left, old_right))) = (
+        simple_comparison_operands(&new, *ns, *nl),
+        simple_comparison_operands(&old, *os, *ol),
+    ) else {
+        return false;
+    };
+    if left != old_left
+        || right != old_right
+        || !matches!(
+            (old.get(*os..os + ol), new.get(*ns..ns + nl)),
+            (Some(">"), Some(">="))
+                | (Some(">="), Some(">"))
+                | (Some("<"), Some("<="))
+                | (Some("<="), Some("<"))
+        )
+    {
+        return false;
+    }
+    // The edit must change only the relational operator: any other change to
+    // the condition (for example removing `or True`) is a different edit.
+    let (Some(old_op), Some(new_prefix), Some(new_suffix)) =
+        (old.get(*os..os + ol), new.get(..*ns), new.get(ns + nl..))
+    else {
+        return false;
+    };
+    if format!("{new_prefix}{old_op}{new_suffix}").trim() != old.trim() {
+        return false;
+    }
+    // The condition must be the comparison alone. A further conjunct or
+    // disjunct (`if x >= best and xs.pop():`) can run on different iterations
+    // after the edit and change the selected value, so an integer pin can
+    // tell the two sides apart there.
+    let Some(new_op) = new.get(*ns..ns + nl) else {
+        return false;
+    };
+    let unspaced = |text: &str| text.split_whitespace().collect::<String>();
+    // The one exception is the `None`-seeded selector's own guard,
+    // `best is None or x > best`: `is None` has no effect and only holds
+    // before the first element is taken (checked with the body below).
+    let none_guarded =
+        unspaced(&new) == unspaced(&format!("{right} is None or {left}{new_op}{right}"));
+    if !none_guarded && unspaced(&new) != unspaced(&format!("{left}{new_op}{right}")) {
+        return false;
+    }
+    // Only the complete accumulator-selection owner is understood here. An
+    // arbitrary loop can visibly return or mutate on the equality branch.
+    let Some(source) = source else { return false };
+    let Some(parameter) = owner.parameters.first() else {
+        return false;
+    };
+    if !(1..=2).contains(&owner.parameters.len()) || parameter.keyword_only {
+        return false;
+    }
+    if owner.owner_kind != Some(OwnerKind::Function) || left == right {
+        return false;
+    }
+    if owner.parameters.get(1).is_some_and(|extra| {
+        extra.name == left
+            || extra.name == right
+            || matches!(extra.name.as_str(), "iter" | "next" | "StopIteration")
+    }) {
+        return false;
+    }
+    let Some(start) = owner.start_line.checked_sub(1) else {
+        return false;
+    };
+    let Some(length) = owner
+        .end_line
+        .checked_sub(owner.start_line)
+        .and_then(|n| n.checked_add(1))
+    else {
+        return false;
+    };
+    let lines: Vec<_> = source.lines().skip(start).take(length).collect();
+    let indentation = |text: &str| super::guard_activation::leading_whitespace(text);
+    let valid_shape = match lines.as_slice() {
+        [
+            definition,
+            iterator,
+            try_line,
+            initial,
+            handler,
+            empty,
+            loop_line,
+            condition,
+            update,
+            result,
+        ] if line == owner.start_line + 7 => {
+            let Some(iterator_name) = iterator
+                .trim()
+                .strip_suffix(&format!(" = iter({})", parameter.name))
+            else {
+                return false;
+            };
+            let indent = indentation(definition);
+            !none_guarded
+                && !iterator_name.is_empty()
+                && owner
+                    .parameters
+                    .get(1)
+                    .is_none_or(|extra| extra.name != iterator_name)
+                && iterator_name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && iterator.trim() == format!("{iterator_name} = iter({})", parameter.name)
+                && try_line.trim() == "try:"
+                && initial.trim() == format!("{right} = next({iterator_name})")
+                && handler.trim() == "except StopIteration:"
+                && empty.trim() == "return None"
+                && loop_line.trim() == format!("for {left} in {iterator_name}:")
+                && condition.trim() == line_text.trim()
+                && update.trim() == format!("{right} = {left}")
+                && result.trim() == format!("return {right}")
+                && [iterator, try_line, handler, loop_line, result]
+                    .iter()
+                    .all(|line| indentation(line) == indent + 4)
+                && [initial, empty, condition]
+                    .iter()
+                    .all(|line| indentation(line) == indent + 8)
+                && indentation(update) == indent + 12
+        }
+        [definition, initial, loop_line, condition, update, result]
+            if line == owner.start_line + 3 =>
+        {
+            let indent = indentation(definition);
+            let seeded = if none_guarded {
+                // `best = None` takes the first element through the guard,
+                // then compares the rest exactly as the `xs[0]` forms do.
+                initial.trim() == format!("{right} = None")
+                    && loop_line.trim() == format!("for {left} in {}:", parameter.name)
+            } else if initial.trim().starts_with(&format!("{right} = float(")) {
+                // `best = float("-inf")` (`"inf"` for a minimum) takes the first
+                // finite element under either operator, then compares the rest
+                // exactly as the `xs[0]` forms do.
+                let infinity = if new_op.starts_with('>') {
+                    "-inf"
+                } else {
+                    "inf"
+                };
+                [
+                    format!("{right} = float(\"{infinity}\")"),
+                    format!("{right} = float('{infinity}')"),
+                ]
+                .contains(&initial.trim().to_string())
+                    && loop_line.trim() == format!("for {left} in {}:", parameter.name)
+            } else if initial.trim().starts_with(&format!("{right} = "))
+                && initial.trim().ends_with("math.inf")
+            {
+                // `best = -math.inf` (`math.inf` for a minimum) is the same
+                // infinity once nothing in the module can rebind `math`.
+                let infinity = if new_op.starts_with('>') {
+                    "-math.inf"
+                } else {
+                    "math.inf"
+                };
+                initial.trim() == format!("{right} = {infinity}")
+                    && loop_line.trim() == format!("for {left} in {}:", parameter.name)
+                    && super::math_infinity::stdlib_math_unrebound(source)
+            } else {
+                initial.trim() == format!("{right} = {}[0]", parameter.name)
+                    // `for x in xs:` also visits `xs[0]` first; comparing it
+                    // with itself keeps `best` or rebinds it to the same object.
+                    && [
+                        format!("for {left} in {}[1:]:", parameter.name),
+                        format!("for {left} in {}:", parameter.name),
+                    ]
+                    .contains(&loop_line.trim().to_string())
+            };
+            seeded
+                && condition.trim() == line_text.trim()
+                && update.trim() == format!("{right} = {left}")
+                && result.trim() == format!("return {right}")
+                && [initial, loop_line, result]
+                    .iter()
+                    .all(|line| indentation(line) == indent + 4)
+                && indentation(condition) == indent + 8
+                && indentation(update) == indent + 12
+        }
+        _ => false,
+    };
+    if !valid_shape {
+        return false;
+    }
+    let constants = unrebound_constants(owner, candidates);
+    let (rows, _) = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
+    let oracle_candidates: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .collect();
+    !oracle_candidates.is_empty()
+        && oracle_candidates.iter().all(|candidate| {
+            // Every assertion must independently be a strong direct literal
+            // sequence value pin. In particular, an identity assertion must
+            // not disappear behind the selected stronger numeric assertion.
+            !candidate.test.assertions.is_empty()
+                && candidate.test.assertions.iter().all(|assertion| {
+                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                        && rows.iter().any(|row| {
+                            row.file == candidate.test.file
+                                && ((row.line == assertion.line
+                                    && is_direct_integer_sequence_assertion(row, owner, candidate))
+                                    || is_indirect_integer_sequence_assertion(
+                                        row, owner, candidate, assertion,
+                                    ))
+                        })
+                })
+        })
+}
+
+/// A literal a selection loop can compare and a value pin can check: an
+/// integer, float, string or boolean constant, optionally signed when numeric.
+/// Elements that compare equal under the selector's `>=`/`<=` also compare
+/// equal under `==` against any such literal, so a value pin cannot tell which
+/// of two equal elements was selected (#12954). `None`, containers and other
+/// expressions are left out.
+fn selection_literal(expr: &rustpython_parser::ast::Expr) -> bool {
+    use rustpython_parser::ast::{self, Expr};
+    match expr {
+        Expr::Constant(value) => matches!(
+            value.value,
+            ast::Constant::Int(_)
+                | ast::Constant::Float(_)
+                | ast::Constant::Str(_)
+                | ast::Constant::Bool(_)
+        ),
+        Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd) => {
+            matches!(
+                unary.operand.as_ref(),
+                Expr::Constant(value)
+                    if matches!(value.value, ast::Constant::Int(_) | ast::Constant::Float(_))
+            )
+        }
+        _ => false,
+    }
+}
+
+fn is_direct_integer_sequence_assertion(
+    row: &CallRow,
+    owner: &PythonOwner,
+    candidate: &PythonRelatedCandidate<'_>,
+) -> bool {
+    use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+    fn integer(expr: &Expr) -> bool {
+        match expr {
+            Expr::Constant(value) => matches!(value.value, ast::Constant::Int(_)),
+            Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd) => {
+                matches!(unary.operand.as_ref(), Expr::Constant(value) if matches!(value.value, ast::Constant::Int(_)))
+            }
+            _ => false,
+        }
+    }
+    let Ok(Mod::Module(module)) = super::source_facts::parse_module_result(
+        std::path::Path::new("<loop-boundary-oracle>"),
+        &row.text,
+    ) else {
+        return false;
+    };
+    fn callee_name(expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Name(name) => Some(name.id.to_string()),
+            Expr::Attribute(attribute) => Some(format!(
+                "{}.{}",
+                callee_name(&attribute.value)?,
+                attribute.attr
+            )),
+            _ => None,
+        }
+    }
+    fn value_pin(expr: &Expr, owner: &PythonOwner, candidate: &PythonRelatedCandidate<'_>) -> bool {
+        if let Expr::BoolOp(boolean) = expr {
+            return matches!(boolean.op, ast::BoolOp::And)
+                && !boolean.values.is_empty()
+                && boolean
+                    .values
+                    .iter()
+                    .all(|value| value_pin(value, owner, candidate));
+        }
+        let Expr::Compare(compare) = expr else {
+            return false;
+        };
+        let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+        else {
+            return false;
+        };
+        let observed = if selection_literal(right) {
+            compare.left.as_ref()
+        } else if selection_literal(&compare.left) {
+            right
+        } else {
+            return false;
+        };
+        let Expr::Call(call) = observed else {
+            return false;
+        };
+        let Some(callee) = callee_name(&call.func) else {
+            return false;
+        };
+        let bindings = &candidate.test.constant_rebinding;
+        let Some(root) = callee.split('.').next() else {
+            return false;
+        };
+        if !owner_module_callees(candidate.test, owner).contains(&callee)
+            || bindings.assigns_attribute(&owner.name)
+            || bindings.rebinds(root)
+        {
+            return false;
+        }
+        // Python evaluates defaults at definition time, even when the call
+        // supplies this argument. Do not bypass an effectful default.
+        if owner.parameters.len() == 2
+            && owner
+                .parameters
+                .iter()
+                .filter_map(|parameter| parameter.default.as_deref())
+                .any(|default| {
+                    super::approx_band::parse_expression(default)
+                        .is_none_or(|value| !integer(&value))
+                })
+        {
+            return false;
+        }
+        let argument = match (
+            owner.parameters.as_slice(),
+            call.args.as_slice(),
+            call.keywords.as_slice(),
+        ) {
+            ([_], [argument], []) => argument,
+            ([_, extra], [argument, value], []) if !extra.keyword_only && integer(value) => {
+                argument
+            }
+            ([_, extra], [argument], [keyword])
+                if !extra.positional_only
+                    && keyword
+                        .arg
+                        .as_ref()
+                        .is_some_and(|name| name.as_str() == extra.name)
+                    && integer(&keyword.value) =>
+            {
+                argument
+            }
+            ([_, extra], [argument], [])
+                if extra
+                    .default
+                    .as_deref()
+                    .and_then(super::approx_band::parse_expression)
+                    .is_some_and(|value| integer(&value)) =>
+            {
+                argument
+            }
+            _ => return false,
+        };
+        let elements = match argument {
+            Expr::List(list) => &list.elts,
+            Expr::Tuple(tuple) => &tuple.elts,
+            _ => return false,
+        };
+        !elements.is_empty() && elements.iter().all(selection_literal)
+    }
+    !module.body.is_empty() && module.body.iter().all(|statement| {
+        matches!(statement, Stmt::Assert(assertion) if assertion.msg.is_none() && value_pin(&assertion.test, owner, candidate))
+    })
+}
+
+/// A closed result alias: one direct numeric owner call assigned to a local,
+/// followed immediately by one literal equality assertion on that same local.
+/// Other statements and assertions, decorators, fixtures, and aliases through
+/// wrappers are deliberately outside the rule.
+fn is_indirect_integer_sequence_assertion(
+    row: &CallRow,
+    owner: &PythonOwner,
+    candidate: &PythonRelatedCandidate<'_>,
+    assertion: &super::PythonAssertion,
+) -> bool {
+    use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+    let rebinding = &candidate.test.constant_rebinding;
+    if row.line >= assertion.line
+        || candidate.test.assertions.len() != 1
+        || !candidate.test.decorators.is_empty()
+        || !candidate.test.fixtures.is_empty()
+        || rebinding.implicit_reach
+        || rebinding.header_reach
+        || rebinding.fixture_substitution
+        || rebinding.module_opaque
+        || rebinding.edited_in_diff
+    {
+        return false;
+    }
+    let Ok(Mod::Module(module)) = super::source_facts::parse_module_result(
+        std::path::Path::new("<loop-boundary-result>"),
+        &candidate.test.body_text,
+    ) else {
+        return false;
+    };
+    let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
+        return false;
+    };
+    let [Stmt::Assign(assignment), Stmt::Assert(check)] = function.body.as_slice() else {
+        return false;
+    };
+    let [Expr::Name(target)] = assignment.targets.as_slice() else {
+        return false;
+    };
+    if !matches!(assignment.value.as_ref(), Expr::Call(_)) || check.msg.is_some() {
+        return false;
+    }
+    let Expr::Compare(compare) = check.test.as_ref() else {
+        return false;
+    };
+    let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return false;
+    };
+    let same_local = |value: &Expr| matches!(value, Expr::Name(name) if name.id == target.id);
+    if !((same_local(&compare.left) && selection_literal(right))
+        || (selection_literal(&compare.left) && same_local(right)))
+    {
+        return false;
+    }
+    let Some((row_target, call)) = row.text.split_once('=') else {
+        return false;
+    };
+    if row_target.trim() != target.id.as_str() {
+        return false;
+    }
+    // The row must be this test's own assignment. Rows come from every
+    // related test of the file, and an earlier test's `result = owner([1, 5])`
+    // must not stand in for this test's call on other arguments.
+    let own_call = candidate.test.body_text.get(
+        assignment.value.range().start().to_usize()..assignment.value.range().end().to_usize(),
+    );
+    if own_call.is_none_or(|own| own.trim() != call.trim()) {
+        return false;
+    }
+    let mut direct = row.clone();
+    direct.text = format!("assert {} == 0", call.trim());
+    is_direct_integer_sequence_assertion(&direct, owner, candidate)
 }

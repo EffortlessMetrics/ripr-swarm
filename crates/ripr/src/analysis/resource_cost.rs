@@ -197,6 +197,46 @@ fn latency_trace_line_with_token(
     )
 }
 
+/// Nearest-rank percentiles of a set of durations, in whole milliseconds
+/// (#9575). Measurement only: the summary describes durations a caller
+/// already paid; computing it changes no scheduling or result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DurationPercentiles {
+    pub(crate) count: usize,
+    pub(crate) p50_ms: u64,
+    pub(crate) p90_ms: u64,
+    pub(crate) p99_ms: u64,
+    pub(crate) max_ms: u64,
+    pub(crate) mean_ms: u64,
+}
+
+/// Summarize `durations` as nearest-rank percentiles. `None` for an empty
+/// set, so an unmeasured phase cannot masquerade as all-zero percentiles.
+pub(crate) fn duration_percentiles(durations: &[Duration]) -> Option<DurationPercentiles> {
+    if durations.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<Duration> = durations.to_vec();
+    sorted.sort_unstable();
+    let nearest_rank = |percent: u64| -> u64 {
+        // ceil(percent / 100 * n), clamped to 1..=n, as a 1-based rank.
+        let n = sorted.len() as u64;
+        let rank = (percent * n).div_ceil(100).clamp(1, n);
+        sorted[(rank - 1) as usize].as_millis() as u64
+    };
+    // Sum sub-millisecond precision before converting: truncating each
+    // sample to whole ms first would understate the mean of fast seams.
+    let total_ms: u128 = sorted.iter().map(|d| d.as_nanos()).sum::<u128>() / 1_000_000;
+    Some(DurationPercentiles {
+        count: sorted.len(),
+        p50_ms: nearest_rank(50),
+        p90_ms: nearest_rank(90),
+        p99_ms: nearest_rank(99),
+        max_ms: sorted[sorted.len() - 1].as_millis() as u64,
+        mean_ms: (total_ms / sorted.len() as u128) as u64,
+    })
+}
+
 /// Why a resource number is not a measurement.
 ///
 /// Each variant names what actually went wrong, so a reader can tell an absent
@@ -728,6 +768,63 @@ mod tests {
     }
 
     #[test]
+    fn duration_percentiles_mean_keeps_sub_millisecond_precision() {
+        use super::duration_percentiles;
+        // 1.9ms and 0.9ms average to 1.4ms, reported as 1ms; truncating
+        // each sample to whole ms first would report 0ms.
+        let summary =
+            duration_percentiles(&[Duration::from_micros(1_900), Duration::from_micros(900)]);
+        assert_eq!(summary.map(|s| s.mean_ms), Some(1));
+    }
+
+    #[test]
+    fn duration_percentiles_use_nearest_rank_and_report_no_empty_summary() {
+        use super::duration_percentiles;
+        assert_eq!(duration_percentiles(&[]), None);
+        let ms = |values: &[u64]| {
+            values
+                .iter()
+                .map(|value| Duration::from_millis(*value))
+                .collect::<Vec<_>>()
+        };
+        use super::DurationPercentiles;
+        assert_eq!(
+            duration_percentiles(&ms(&[7])),
+            Some(DurationPercentiles {
+                count: 1,
+                p50_ms: 7,
+                p90_ms: 7,
+                p99_ms: 7,
+                max_ms: 7,
+                mean_ms: 7,
+            })
+        );
+        // Deliberately unsorted: the summary sorts before ranking.
+        assert_eq!(
+            duration_percentiles(&ms(&[100, 10, 90, 20, 80, 30, 70, 40, 60, 50])),
+            Some(DurationPercentiles {
+                count: 10,
+                p50_ms: 50,
+                p90_ms: 90,
+                p99_ms: 100,
+                max_ms: 100,
+                mean_ms: 55,
+            })
+        );
+        assert_eq!(
+            duration_percentiles(&ms(&[4, 1, 3, 2])),
+            Some(DurationPercentiles {
+                count: 4,
+                p50_ms: 2,
+                p90_ms: 4,
+                p99_ms: 4,
+                max_ms: 4,
+                mean_ms: 2,
+            })
+        );
+    }
+
+    #[test]
     fn observed_and_unavailable_receipts_round_trip_and_stay_distinct() -> Result<(), String> {
         // The raw source values must survive the wire so the millisecond
         // fields stay auditable instead of being trusted.
@@ -1036,10 +1133,17 @@ mod tests {
             _ => None,
         };
         let Some(expected_unit) = expected_unit else {
-            return Err(format!(
+            // Every other host (macOS included, #16104) is documented as
+            // unsupported and must say so, not report a number.
+            assert_eq!(
+                observe_cpu_cost(),
+                CpuCost::Unavailable {
+                    reason: ResourceUnavailableReason::PlatformNotSupported
+                },
                 "{} has no wired per-process source",
                 std::env::consts::OS
-            ));
+            );
+            return Ok(());
         };
         let CpuCost::Observed { source_unit, .. } = observe_cpu_cost() else {
             return Err(format!(
@@ -1072,7 +1176,8 @@ mod tests {
     }
 
     /// The live observation must agree with the platform it ran on. A wired
-    /// host must really produce numbers here.
+    /// host must really produce numbers here; an unwired host must name
+    /// `PlatformNotSupported` for both.
     #[test]
     fn live_observation_matches_this_host() -> Result<(), String> {
         burn_cpu_briefly();
@@ -1082,6 +1187,24 @@ mod tests {
         assert_eq!(observation.observer_pid, std::process::id());
         assert_eq!(observation.host_os, std::env::consts::OS);
 
+        if !matches!(std::env::consts::OS, "linux" | "windows") {
+            // An unwired host (macOS included, #16104) names the documented
+            // reason for both numbers rather than reporting a value.
+            let unsupported = ResourceUnavailableReason::PlatformNotSupported;
+            assert_eq!(
+                observation.cpu,
+                CpuCost::Unavailable {
+                    reason: unsupported
+                }
+            );
+            assert_eq!(
+                observation.peak_resident_bytes,
+                ResourceMeasurement::Unavailable {
+                    reason: unsupported
+                }
+            );
+            return Ok(());
+        }
         let CpuCost::Observed {
             user_source,
             system_source,

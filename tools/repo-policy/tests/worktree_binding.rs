@@ -74,6 +74,7 @@ impl Fixture {
             ("tools/repo-policy/src/main.rs", PROBE),
             ("tools/repo-policy/tests/frontdoor.rs", FRONTDOOR),
             ("tools/repo-policy/identity.txt", name),
+            ("xtask/src/policy/user_text.rs", "shared matcher source"),
         ] {
             let path = root.join(path);
             if let Some(parent) = path.parent() {
@@ -154,6 +155,77 @@ fn artifact<'a>(messages: &'a [Value], kind: &str) -> Result<&'a Value, String> 
         .ok_or_else(|| format!("missing probe {kind} compiler artifact"))
 }
 
+/// Cargo's package-matched `out_dir` identifies this one build-script unit.
+/// The stdout moved in 1.100; do not search unrelated units or silently choose
+/// between two receipts. Unreadable output is not an absent legacy layout.
+fn build_script_stdout(out_dir: &Path) -> Result<String, String> {
+    let unit = out_dir.parent().ok_or("missing build-script output parent")?;
+    let mut observed: Option<(PathBuf, String)> = None;
+    for path in [unit.join("output"), unit.join("run/stdout")] {
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                if let Some((previous, _)) = &observed {
+                    return Err(format!(
+                        "ambiguous build-script stdout: {} and {}",
+                        previous.display(),
+                        path.display()
+                    ));
+                }
+                observed = Some((path, text));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("read {}: {error}", path.display())),
+        }
+    }
+    observed.map(|(_, text)| text).ok_or_else(|| {
+        format!(
+            "missing build-script stdout: neither {} nor {} is readable",
+            unit.join("output").display(),
+            unit.join("run/stdout").display()
+        )
+    })
+}
+
+#[test]
+fn build_script_stdout_selects_one_readable_receipt_in_the_reported_unit() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let unit = fixture.0.join("reported-unit");
+    fs::create_dir_all(unit.join("run")).map_err(|error| error.to_string())?;
+    let out_dir = unit.join("out");
+    // A neighboring unit's stdout is never a fallback for this unit.
+    fs::write(fixture.0.join("output"), "unrelated unit")
+        .map_err(|error| error.to_string())?;
+    assert!(
+        build_script_stdout(&out_dir)
+            .is_err_and(|error| error.contains("missing build-script stdout"))
+    );
+    fs::write(unit.join("output"), "cargo:rerun-if-changed=legacy\n")
+        .map_err(|error| error.to_string())?;
+    assert_eq!(
+        build_script_stdout(&out_dir)?,
+        "cargo:rerun-if-changed=legacy\n"
+    );
+    fs::write(unit.join("run/stdout"), "cargo:rerun-if-changed=current\n")
+        .map_err(|error| error.to_string())?;
+    assert!(
+        build_script_stdout(&out_dir)
+            .is_err_and(|error| error.contains("ambiguous build-script stdout"))
+    );
+    fs::remove_file(unit.join("output")).map_err(|error| error.to_string())?;
+    assert_eq!(
+        build_script_stdout(&out_dir)?,
+        "cargo:rerun-if-changed=current\n"
+    );
+    // Invalid text in the legacy location cannot be hidden by valid modern
+    // output. Only NotFound authorizes trying the other layout.
+    fs::write(unit.join("output"), [0xff]).map_err(|error| error.to_string())?;
+    assert!(
+        build_script_stdout(&out_dir)
+            .is_err_and(|error| error.contains(&format!("read {}:", unit.join("output").display())))
+    );
+    Ok(())
+}
+
 fn verify_run(root: &Path, output: &Output, cached: bool) -> Result<PathBuf, String> {
     let messages = messages(output);
     // A compiler/setup failure must never count as the intended stale-identity
@@ -206,20 +278,17 @@ fn verify_run(root: &Path, output: &Output, cached: bool) -> Result<PathBuf, Str
                 && message["package_id"] == binary["package_id"]
         })
         .ok_or("missing production build-script output")?;
-    let out = Path::new(
+    let out_dir = Path::new(
         script["out_dir"]
             .as_str()
             .ok_or("missing build-script out_dir")?,
-    )
-    .parent()
-    .ok_or("missing build-script output parent")?
-    .join("output");
-    let text = fs::read_to_string(out).map_err(|e| e.to_string())?;
+    );
+    let text = build_script_stdout(out_dir)?;
     let watched: Vec<_> = text
         .lines()
         .filter_map(|line| line.strip_prefix("cargo:rerun-if-changed="))
         .collect();
-    assert_eq!(watched.len(), 4);
+    assert_eq!(watched.len(), 5);
     // Check B watches after its behavioral oracle. This lets an independent
     // relative-watch mutant reach B's stale executable instead of failing A
     // merely because of its watch spelling.
@@ -229,6 +298,7 @@ fn verify_run(root: &Path, output: &Output, cached: bool) -> Result<PathBuf, Str
             "Cargo.lock",
             "rust-toolchain.toml",
             "tools/repo-policy",
+            "xtask/src/policy/user_text.rs",
         ]) {
             assert!(
                 Path::new(path).is_absolute(),
@@ -294,6 +364,14 @@ fn cached_production_build_script_binds_the_current_backdated_worktree() -> Resu
     // conceal the preserved-mtime regression this fixture must discriminate.
     assert!(harness.starts_with(fixture.0.join("serialized-target")));
     fs::remove_file(harness).map_err(|e| e.to_string())?;
+    verify_run(&b, &fixture.cargo(&b, &args)?, true)?;
+    // The shared matcher is outside the package directory. Changing only it
+    // must invalidate Cargo's cached stamp, not merely fail at runtime.
+    fs::write(
+        b.join("xtask/src/policy/user_text.rs"),
+        "changed shared matcher source",
+    )
+    .map_err(|e| e.to_string())?;
     verify_run(&b, &fixture.cargo(&b, &args)?, true)?;
     Ok(())
 }

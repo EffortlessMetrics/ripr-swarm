@@ -23,5 +23,6 @@ Then publish:
 cargo publish -p ripr
 ```
 
-Verify `repository` points at the canonical GitHub repository and that the
-packaged manifest does not reintroduce a duplicate `homepage` before publishing.
+Verify `repository` points at the canonical GitHub repository before publishing.
+Do not add a `homepage` that repeats it: cargo 1.100 warns with
+`redundant_homepage`.

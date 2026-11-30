@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- The mechanical test-relocation verifier (#15217) refuses to move a proptest module whose owner's tracked seed file has no copy at the post-move path. Before, the seeds would silently stop replaying. A new `include-readers` command, also run by `apply`, lists files that read an owner's source with `include_str!`/`include_bytes!`, so a reviewer can check whether one depends on the moved tests (#16630, #15193).

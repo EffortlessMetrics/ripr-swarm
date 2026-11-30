@@ -2,7 +2,9 @@ use super::super::rust_index::{ProbeShapeFact, ProbeShapeKind, RustIndex};
 use super::family::family_for_probe_shape;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FileData;
-use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter, parse_clean_source_file};
+use crate::analysis::syntax::{
+    RaRustSyntaxAdapter, RustSyntaxAdapter, parse_clean_source_file, rust_nesting_refusal,
+};
 use crate::domain::ProbeFamily;
 use ra_ap_syntax::{AstNode, ast};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -146,6 +148,24 @@ pub(super) fn removed_type_bounds(
     }
 }
 
+/// What an unsafe boundary is for a changed line. It decides the precedence
+/// between the boundary's `static_unknown` finding and a classified probe on
+/// the same line and owner (#15348), a rule stated here and applied once, in
+/// `probes/diff.rs`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum UnsafeBoundary {
+    /// The edit lies in the body, past an opening brace the removed line
+    /// carries unchanged. The boundary is context for the edit: a classified
+    /// probe that carries the edit replaces its finding, and the finding
+    /// stays when no probe does.
+    Enclosing,
+    /// The line carries the opening brace, and the tokens up to it differ from
+    /// the removed line's or there is no removed line: the qualifier, the
+    /// signature or the brace changed. The boundary is that edit, so its
+    /// finding stays beside any classified probe.
+    EditedOpener,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ParserProbeShape<'a> {
     pub(crate) family: ProbeFamily,
@@ -153,7 +173,17 @@ pub(crate) struct ParserProbeShape<'a> {
     pub(crate) start_byte: usize,
     pub(crate) text: &'a str,
     pub(crate) standalone_call: bool,
-    pub(crate) unsafe_boundary: bool,
+    pub(super) unsafe_boundary: Option<UnsafeBoundary>,
+    /// #14333: an unsafe boundary opened on a line before the changed line.
+    /// Its label (`unsafe fn inline_len`) names the enclosing obligation, not
+    /// the edit, so the probe built from it carries the changed line as its
+    /// `after` text while the label stays the expression and identity.
+    pub(crate) unsafe_interior: bool,
+    /// #15274: the old text of a tail `if` arm whose value alone changed
+    /// (`Some(x)` before `None`), when the arm shares its line with the
+    /// unchanged condition. A text cut cannot place it when the new arm's
+    /// text repeats on the line (`{ None } else { None }`).
+    pub(crate) removed_arm: Option<String>,
 }
 
 pub(crate) fn parser_probe_shapes_for_changed_line<'a>(
@@ -189,7 +219,7 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
     let ranker = ChangedLineRank::build(
         changed_text,
         facts.probe_shapes.iter().filter_map(|shape| {
-            (shape.start_line <= line && line <= shape.end_line).then_some(shape.text.as_str())
+            (shape.start_line() <= line && line <= shape.end_line()).then_some(shape.text.as_str())
         }),
     );
     // The unchanged test counts token runs of every overlapping shape in the
@@ -200,7 +230,7 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
         let needles = facts
             .probe_shapes
             .iter()
-            .filter(|shape| shape.start_line <= line && line <= shape.end_line)
+            .filter(|shape| shape.start_line() <= line && line <= shape.end_line())
             .map(|shape| {
                 (
                     shape.text.trim(),
@@ -233,17 +263,34 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
             })
     };
     let mut selected = Vec::<(ParserProbeShape<'a>, Option<(u8, bool, usize)>)>::new();
+    // #14192: parsed at most once per changed line, and only when a
+    // multi-line returned-value shape spans it.
+    let mut parsed: Option<Option<ra_ap_syntax::Parse<ast::SourceFile>>> = None;
     for shape in &facts.probe_shapes {
-        if shape.start_line > line || line > shape.end_line {
+        if shape.start_line() > line || line > shape.end_line() {
             continue;
         }
         let family = family_for_probe_shape(shape.kind);
-        let unsafe_boundary = shape.kind == ProbeShapeKind::UnsafeBoundary;
-        if unsafe_boundary && !unsafe_boundary_owns_changed_line(facts, shape, line) {
+        if matches!(family, ProbeFamily::ReturnValue | ProbeFamily::ErrorPath)
+            && shape.start_line() < line
+            && line < shape.end_line()
+            && parsed
+                .get_or_insert_with(|| last_file_parse(&facts.source))
+                .as_ref()
+                .is_some_and(|parse| line_is_nested_statement(&facts.source, parse, shape, line))
+        {
             continue;
         }
+        let unsafe_boundary = if shape.kind == ProbeShapeKind::UnsafeBoundary {
+            let Some(boundary) = unsafe_boundary_for_line(facts, shape, line, removed_text) else {
+                continue;
+            };
+            Some(boundary)
+        } else {
+            None
+        };
         let candidate_key = selection_key(&family, shape.text.as_str());
-        if !unsafe_boundary && candidate_key.is_none() {
+        if unsafe_boundary.is_none() && candidate_key.is_none() {
             continue;
         }
         let candidate = ParserProbeShape {
@@ -252,23 +299,26 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
             // source text. Project them at the changed line so diff synthesis
             // emits one explicit canonical probe while `start_byte` keeps the
             // stable boundary identity used for deduplication.
-            start_line: if unsafe_boundary {
+            start_line: if unsafe_boundary.is_some() {
                 line
             } else {
-                shape.start_line
+                shape.start_line()
             },
-            start_byte: shape.start_byte,
+            start_byte: shape.start_byte(),
             text: shape.text.as_str(),
             // Resolved for the winners only: it scans the line prefix, which
             // is linear in the line per shape (#9895).
             standalone_call: true,
             unsafe_boundary,
+            unsafe_interior: unsafe_boundary.is_some() && shape.start_line() < line,
+            removed_arm: None,
         };
         if let Some(position) = selected
             .iter()
             .position(|(current, _)| current.family == candidate.family)
         {
-            if candidate.unsafe_boundary && selected[position].0.unsafe_boundary {
+            if candidate.unsafe_boundary.is_some() && selected[position].0.unsafe_boundary.is_some()
+            {
                 if candidate.start_byte > selected[position].0.start_byte {
                     selected[position] = (candidate, candidate_key);
                 }
@@ -287,12 +337,52 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
     for (shape, _) in &mut selected {
         shape.standalone_call = parser_call_shape_is_standalone(facts, shape);
     }
-    if selected.iter().all(|(shape, _)| shape.unsafe_boundary)
+    if selected
+        .iter()
+        .all(|(shape, _)| shape.unsafe_boundary.is_some())
         && let Some(declaration) = declarations::declaration_shape(facts, line, changed_text)
     {
         // Keep the enclosing unsafe obligation as well as the exact declaration.
         // They share a family, but their source identities are not interchangeable.
         selected.push((declaration, None));
+    }
+    // #15274: a one-line tail `if` whose condition is unchanged and whose arm
+    // value changed (`{ Some(x) } else { None }` to `{ None } else { None }`)
+    // changed the returned value, not the predicate. Probe the changed arms as
+    // the rustfmt layout with each arm on its own line already does, and drop
+    // the condition's predicate, which would ask for a boundary the edit
+    // never moved.
+    if let Some(removed) = removed_text
+        && inline_tail_if_line_candidate(changed_text)
+        && inline_tail_if_line_candidate(removed)
+        && let Some(edit) = inline_tail_if_arm_edit(&facts.source, line, removed)
+    {
+        selected.retain(|(shape, _)| {
+            let inside = edit.if_range.contains(&shape.start_byte);
+            !(inside
+                && matches!(
+                    shape.family,
+                    ProbeFamily::Predicate | ProbeFamily::ReturnValue
+                ))
+        });
+        for arm in edit.changed_arms {
+            let Some(text) = facts.source.get(arm.range.clone()) else {
+                continue;
+            };
+            selected.push((
+                ParserProbeShape {
+                    family: ProbeFamily::ReturnValue,
+                    start_line: line,
+                    start_byte: arm.range.start,
+                    text,
+                    standalone_call: true,
+                    unsafe_boundary: None,
+                    unsafe_interior: false,
+                    removed_arm: Some(arm.removed),
+                },
+                None,
+            ));
+        }
     }
     selected.sort_by(|(left, _), (right, _)| {
         left.family
@@ -304,68 +394,458 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
     selected.into_iter().map(|(shape, _)| shape).collect()
 }
 
+/// #15274: the cheap line-local gate checked on the diff's own line text
+/// before any file lookup: the line must start with `if ` and hold `else`.
+/// An ordinary replacement never pays for the line-offset scan or tree walk.
+fn inline_tail_if_line_candidate(line_text: &str) -> bool {
+    line_text.trim_start().starts_with("if ") && line_text.contains("else")
+}
+
+/// #15274: one arm of a one-line tail `if` whose value the edit changed.
+struct ChangedInlineArm {
+    /// The new arm value's byte range in the file.
+    range: Range<usize>,
+    /// The old arm value's text.
+    removed: String,
+}
+
+struct InlineTailIfArmEdit {
+    /// The whole `if` expression's byte range in the file.
+    if_range: Range<usize>,
+    changed_arms: Vec<ChangedInlineArm>,
+}
+
+/// #15274: when `line` holds the whole `if`/`else` that is the tail of a
+/// function returning a value, the line around the `if` is unchanged, the
+/// condition text is unchanged, and exactly one arm value differs from the
+/// paired `removed` line, that arm.
+///
+/// Fails closed: both versions must parse as one `if` with a plain `else`
+/// block (no `else if`), every arm block must hold only its value, and every
+/// changed arm value must be a plain value the tail-if return reader probes on
+/// its own line (not control flow, not a comparison or boolean connective,
+/// which is a predicate of its own).
+fn inline_tail_if_arm_edit(
+    source: &str,
+    line: usize,
+    removed: &str,
+) -> Option<InlineTailIfArmEdit> {
+    let line_range = source_line_byte_range(source, line)?;
+    let changed_line = source.get(line_range.clone())?;
+    if !inline_tail_if_line_candidate(changed_line) {
+        return None;
+    }
+    let parse = last_file_parse(source)?;
+    let root = parse.tree();
+    // Start from the line's own covering node and climb to the innermost
+    // enclosing function, so each edit reads only its own ancestors instead of
+    // walking every function before it in the file.
+    let line_text_range = ra_ap_syntax::TextRange::new(
+        ra_ap_syntax::TextSize::try_from(line_range.start).ok()?,
+        ra_ap_syntax::TextSize::try_from(line_range.end).ok()?,
+    );
+    let covering = match root.syntax().covering_element(line_text_range) {
+        ra_ap_syntax::NodeOrToken::Node(node) => node,
+        ra_ap_syntax::NodeOrToken::Token(token) => token.parent()?,
+    };
+    let function = covering.ancestors().find_map(ast::Fn::cast)?;
+    let returns_value = function
+        .ret_type()
+        .and_then(|ret| ret.ty())
+        .is_some_and(|ty| ty.syntax().text().to_string().trim() != "()");
+    if !returns_value {
+        return None;
+    }
+    let ast::Expr::IfExpr(tail_if) = function.body()?.tail_expr()? else {
+        return None;
+    };
+    {
+        let range = tail_if.syntax().text_range();
+        let start = usize::from(range.start());
+        let end = usize::from(range.end());
+        if !(line_range.start <= start && end <= line_range.end) {
+            return None;
+        }
+    }
+    let if_range = {
+        let range = tail_if.syntax().text_range();
+        usize::from(range.start())..usize::from(range.end())
+    };
+    let prefix = source.get(line_range.start..if_range.start)?;
+    let suffix = source.get(if_range.end..line_range.end)?;
+    // The `if` is alone on its line: indentation before it, at most a `//`
+    // comment after it. A statement before it (`let _ = b; if ..`) or the
+    // signature and closing brace around it are other readers' lines, and the
+    // canonical-text and owner-pin readers would not see the arm on its own.
+    let suffix_rest = suffix.trim();
+    if !prefix.trim().is_empty() || !(suffix_rest.is_empty() || suffix_rest.starts_with("//")) {
+        return None;
+    }
+    // A macro anywhere in the `if` can read the edit's position (`column!()`
+    // in the unchanged arm moves when the changed arm's width does), so the
+    // unchanged arm may change value too.
+    if tail_if
+        .syntax()
+        .descendants()
+        .any(|node| ast::MacroCall::can_cast(node.kind()))
+    {
+        return None;
+    }
+    // The paired removed line may arrive with or without its indentation.
+    let removed_trimmed = removed.trim();
+    let old_if_text = removed_trimmed
+        .strip_prefix(prefix.trim_start())?
+        .strip_suffix(suffix.trim_end())?
+        .trim();
+    if old_if_text.is_empty() || changed_line.trim() == removed_trimmed {
+        return None;
+    }
+    // The closing brace sits on its own line so a trailing `//` comment
+    // cannot swallow it.
+    let old_parse =
+        parse_clean_source_file(&format!("fn __ripr_removed_arm() {{ {old_if_text}\n}}"))?;
+    let old_body = old_parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .next()?
+        .body()?;
+    // The removed line must be the `if` alone. A statement before it (an
+    // early `return` the edit removed) is old behavior that the arm text on
+    // the probe cannot carry, so the old function could not be rebuilt.
+    let old_list = old_body.stmt_list()?;
+    if old_list.statements().next().is_some() {
+        return None;
+    }
+    let old_if = old_list.tail_expr()?;
+    let ast::Expr::IfExpr(old_if) = old_if else {
+        return None;
+    };
+    let condition_text = |if_expr: &ast::IfExpr| {
+        if_expr
+            .condition()
+            .map(|condition| condition.syntax().text().to_string())
+    };
+    if condition_text(&tail_if)? != condition_text(&old_if)? {
+        return None;
+    }
+    let new_arms = inline_arm_values(&tail_if)?;
+    let old_arms = inline_arm_values(&old_if)?;
+    let mut changed_arms = Vec::new();
+    for (new, old) in new_arms.iter().zip(&old_arms) {
+        let new_text = new.syntax().text().to_string();
+        let old_text = old.syntax().text().to_string();
+        if new_text == old_text {
+            continue;
+        }
+        // Both sides: a comparison or control flow replaced by a value (or
+        // the reverse) is not a plain value edit.
+        if !plain_arm_value(new) || !plain_arm_value(old) {
+            return None;
+        }
+        let range = new.syntax().text_range();
+        changed_arms.push(ChangedInlineArm {
+            range: usize::from(range.start())..usize::from(range.end()),
+            removed: old_text,
+        });
+    }
+    // Two changed arms (`{ a } else { b }` to `{ b } else { a }`) can be one
+    // inverted decision, which the condition's predicate judges.
+    (changed_arms.len() == 1).then_some(InlineTailIfArmEdit {
+        if_range,
+        changed_arms,
+    })
+}
+
+/// The then-arm and else-arm values of an `if` with a plain `else` block,
+/// each block holding only its value.
+fn inline_arm_values(if_expr: &ast::IfExpr) -> Option<[ast::Expr; 2]> {
+    let Some(ast::ElseBranch::Block(else_block)) = if_expr.else_branch() else {
+        return None;
+    };
+    let value = |block: ast::BlockExpr| {
+        let list = block.stmt_list()?;
+        if list.statements().next().is_some() {
+            return None;
+        }
+        list.tail_expr()
+    };
+    Some([value(if_expr.then_branch()?)?, value(else_block)?])
+}
+
+/// A value the own-line tail-if reader would probe as `return_value`: not
+/// control flow, and holding no comparison or boolean connective anywhere
+/// inside it (`x > 10`, `Some(x >= 10)`), which is a predicate whose boundary
+/// the predicate probe on that arm keeps judging.
+fn plain_arm_value(value: &ast::Expr) -> bool {
+    let predicate = value
+        .syntax()
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .any(|binary| {
+            binary
+                .op_kind()
+                .is_some_and(|op| matches!(op, ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_)))
+        });
+    // Control flow nested in the value (`Some(x?)`, `Some(return 1)`) can
+    // leave the function instead of producing the arm's value, and a nested
+    // loop (`Some(loop {})`) may never produce it.
+    let nested_control_flow = value.syntax().descendants().any(|node| {
+        ast::TryExpr::can_cast(node.kind())
+            || ast::LoopExpr::can_cast(node.kind())
+            || ast::WhileExpr::can_cast(node.kind())
+            || ast::ForExpr::can_cast(node.kind())
+            || ast::ReturnExpr::can_cast(node.kind())
+            || ast::BreakExpr::can_cast(node.kind())
+            || ast::ContinueExpr::can_cast(node.kind())
+            || ast::AwaitExpr::can_cast(node.kind())
+            || ast::YieldExpr::can_cast(node.kind())
+            || ast::MacroCall::can_cast(node.kind())
+    });
+    !predicate
+        && !nested_control_flow
+        && !matches!(
+            value,
+            ast::Expr::IfExpr(_)
+                | ast::Expr::MatchExpr(_)
+                | ast::Expr::WhileExpr(_)
+                | ast::Expr::ForExpr(_)
+                | ast::Expr::LoopExpr(_)
+                | ast::Expr::BlockExpr(_)
+                | ast::Expr::ReturnExpr(_)
+                | ast::Expr::MacroExpr(_)
+        )
+}
+
+thread_local! {
+    /// #14192: the last whole-file parse [`line_is_nested_statement`] read.
+    /// A diff visits one file's changed lines in a row, and a large file is
+    /// past the shared memo's size cap, so one entry keyed by the full text
+    /// saves a parse per changed line.
+    static LAST_FILE_PARSE: std::cell::RefCell<Option<(String, Option<ra_ap_syntax::Parse<ast::SourceFile>>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn last_file_parse(source: &str) -> Option<ra_ap_syntax::Parse<ast::SourceFile>> {
+    LAST_FILE_PARSE.with(|last| {
+        let mut last = last.borrow_mut();
+        if let Some((text, parse)) = last.as_ref()
+            && text == source
+        {
+            return parse.clone();
+        }
+        let parse = parse_clean_source_file(source);
+        *last = Some((source.to_string(), parse.clone()));
+        parse
+    })
+}
+
+/// #14192: whether the changed `line` lies wholly inside a statement (`let`,
+/// expression statement or item) of a block nested in the returned
+/// expression `shape` spans: `let doubled = item * 2;` inside
+/// `with(|| { .. })`, `Box::pin(async move { .. })` or an `async { .. }` tail.
+/// Such a line is a statement of its own block, not part of the returned
+/// value, so the outer `return_value` / `error_path` shape does not apply to
+/// it; a `return` on it keeps its own narrower shape. A nested block's tail
+/// expression, a method-chain link and an argument line are not statements
+/// and keep the outer shape. Any shape or line the parse cannot place keeps
+/// today's selection.
+fn line_is_nested_statement(
+    source: &str,
+    parse: &ra_ap_syntax::Parse<ast::SourceFile>,
+    shape: &ProbeShapeFact,
+    line: usize,
+) -> bool {
+    let Some(line_range) = source_line_byte_range(source, line) else {
+        return false;
+    };
+    let Some(text) = source.get(line_range.clone()) else {
+        return false;
+    };
+    let leading = text.len() - text.trim_start().len();
+    let trailing = text.len() - text.trim_end().len();
+    if text.trim().is_empty() {
+        return false;
+    }
+    let (Ok(content_start), Ok(content_end)) = (
+        u32::try_from(line_range.start + leading),
+        u32::try_from(line_range.end - trailing),
+    ) else {
+        return false;
+    };
+    let shape_range = ra_ap_syntax::TextRange::new(shape.start_byte.into(), shape.end_byte.into());
+    let content = ra_ap_syntax::TextRange::new(content_start.into(), content_end.into());
+    if shape_range.is_empty() || !shape_range.contains_range(content) {
+        return false;
+    }
+    let root = parse.tree();
+    if shape_range.end() > root.syntax().text_range().end() {
+        return false;
+    }
+    let ra_ap_syntax::NodeOrToken::Node(outer) = root.syntax().covering_element(shape_range) else {
+        return false;
+    };
+    if outer.text_range() != shape_range {
+        return false;
+    }
+    // A trailing `// comment` sits outside the statement's range, so the line
+    // content ends at its last non-trivia token (#14917 review).
+    let mut content_end = content.end();
+    while content_end > content.start() {
+        let Some(token) = root
+            .syntax()
+            .token_at_offset(content_end)
+            .left_biased()
+            .filter(|token| token.kind().is_trivia())
+        else {
+            break;
+        };
+        content_end = token.text_range().start().max(content.start());
+    }
+    let content = ra_ap_syntax::TextRange::new(content.start(), content_end);
+    if content.is_empty() {
+        return false;
+    }
+    let start = match root.syntax().covering_element(content) {
+        ra_ap_syntax::NodeOrToken::Node(node) => node,
+        ra_ap_syntax::NodeOrToken::Token(token) => match token.parent() {
+            Some(parent) => parent,
+            None => return false,
+        },
+    };
+    // The innermost statement of a block that holds the whole line, walking up
+    // from the line rather than down the whole shape (#14917 review).
+    let Some(statement) = start.ancestors().find(|node| {
+        ast::Stmt::can_cast(node.kind())
+            && node
+                .parent()
+                .is_some_and(|parent| ast::StmtList::can_cast(parent.kind()))
+            && node.text_range().contains_range(content)
+    }) else {
+        return false;
+    };
+    if !shape_range.contains_range(statement.text_range()) || statement == outer {
+        return false;
+    }
+    // Only a closure or `async` body between the statement and the shape runs
+    // as its own unit; a statement of a plain, `if`, `match` or `loop` block
+    // still runs in the owner's own body and feeds its value (#14917 review).
+    statement
+        .ancestors()
+        .skip(1)
+        .take_while(|node| outer.text_range().contains_range(node.text_range()))
+        .any(|node| {
+            ast::ClosureExpr::can_cast(node.kind())
+                || ast::BlockExpr::cast(node).is_some_and(|block| block.async_token().is_some())
+        })
+}
+
 /// A line-only diff cannot identify which bytes changed when code outside an
 /// unsafe boundary shares its opening or closing line. Re-resolve the exact
 /// AST range and fail closed on those ambiguous edge lines; interior lines and
 /// edge lines wholly owned by the boundary remain eligible.
-fn unsafe_boundary_owns_changed_line(
+///
+/// For an eligible line, also say which of the two jobs the boundary does:
+/// `Enclosing` when the edit lies past the body's opening brace, which the
+/// removed line must carry unchanged when the brace shares the line, and
+/// `EditedOpener` otherwise. The precedence that follows is on
+/// [`UnsafeBoundary`].
+fn unsafe_boundary_for_line(
     facts: &FileData,
     shape: &ProbeShapeFact,
     line: usize,
-) -> bool {
-    let Some(boundary) = unsafe_boundary_syntax_range(facts, shape) else {
-        return false;
-    };
-    let Some(line_range) = source_line_byte_range(&facts.source, line) else {
-        return false;
-    };
+    removed: Option<&str>,
+) -> Option<UnsafeBoundary> {
+    let (boundary, body) = unsafe_boundary_syntax(facts, shape)?;
+    let line_range = source_line_byte_range(&facts.source, line)?;
     let boundary_start = u32::from(boundary.start()) as usize;
     let boundary_end = u32::from(boundary.end()) as usize;
     if boundary_start >= line_range.end || boundary_end <= line_range.start {
-        return false;
+        return None;
     }
 
-    if line == shape.start_line {
+    if line == shape.start_line() {
         let prefix_end = boundary_start.max(line_range.start).min(line_range.end);
-        let Some(prefix) = facts.source.get(line_range.start..prefix_end) else {
-            return false;
-        };
+        let prefix = facts.source.get(line_range.start..prefix_end)?;
         if !boundary_edge_is_empty(prefix) {
-            return false;
+            return None;
         }
     }
-    if line == shape.end_line {
+    if line == shape.end_line() {
         let suffix_start = boundary_end.max(line_range.start).min(line_range.end);
-        let Some(suffix) = facts.source.get(suffix_start..line_range.end) else {
-            return false;
-        };
+        let suffix = facts.source.get(suffix_start..line_range.end)?;
         if !boundary_edge_is_empty(suffix) {
-            return false;
+            return None;
         }
     }
-    true
+    // A body edit can share its line with the opening brace. Only call the
+    // opener unchanged if the removed line preserves the prefix through it.
+    let opening_brace = body
+        .and_then(|block| block.stmt_list())
+        .and_then(|statements| statements.syntax().first_token())
+        .filter(|token| token.text() == "{");
+    let in_body = opening_brace.is_some_and(|brace| {
+        let start = usize::from(brace.text_range().end());
+        line_range.start >= start
+            || (start <= line_range.end
+                && facts
+                    .source
+                    .get(line_range.start..start)
+                    .zip(removed)
+                    .is_some_and(|(prefix, old)| unchanged_unsafe_opener(prefix, old)))
+    });
+    Some(if in_body {
+        UnsafeBoundary::Enclosing
+    } else {
+        UnsafeBoundary::EditedOpener
+    })
 }
 
-fn unsafe_boundary_syntax_range(
+/// Compare through the body's opening brace, preserving token boundaries and
+/// literal contents while allowing whitespace and comments to change.
+fn unchanged_unsafe_opener(prefix: &str, old: &str) -> bool {
+    if old.trim_start().starts_with(prefix.trim_start()) {
+        return true;
+    }
+    if rust_nesting_refusal(old).is_some() || rust_nesting_refusal(prefix).is_some() {
+        return false;
+    }
+    fn tokens(text: &str) -> impl Iterator<Item = ra_ap_syntax::SyntaxToken> {
+        ast::SourceFile::parse(text, ra_ap_syntax::Edition::CURRENT)
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+    }
+    let mut previous = tokens(old);
+    tokens(prefix).all(|expected| {
+        previous.next().is_some_and(|actual| {
+            expected.kind() == actual.kind() && expected.text() == actual.text()
+        })
+    })
+}
+
+fn unsafe_boundary_syntax(
     facts: &FileData,
     shape: &ProbeShapeFact,
-) -> Option<ra_ap_syntax::TextRange> {
+) -> Option<(ra_ap_syntax::TextRange, Option<ast::BlockExpr>)> {
     let parse = parse_clean_source_file(&facts.source)?;
     let root = parse.tree();
     for function in root.syntax().descendants().filter_map(ast::Fn::cast) {
         let Some(token) = function.unsafe_token() else {
             continue;
         };
-        if u32::from(token.text_range().start()) as usize == shape.start_byte {
-            return Some(function.syntax().text_range());
+        if u32::from(token.text_range().start()) == shape.start_byte {
+            return Some((function.syntax().text_range(), function.body()));
         }
     }
     for block in root.syntax().descendants().filter_map(ast::BlockExpr::cast) {
         let Some(token) = block.unsafe_token() else {
             continue;
         };
-        if u32::from(token.text_range().start()) as usize == shape.start_byte {
-            return Some(block.syntax().text_range());
+        if u32::from(token.text_range().start()) == shape.start_byte {
+            return Some((block.syntax().text_range(), Some(block)));
         }
     }
     None
@@ -461,6 +941,99 @@ fn is_token_run(haystack: &str, masked: &[u8], start: usize, needle: &str) -> bo
     let open_end = needle.chars().next_back().is_none_or(|ch| !is_word(ch))
         || after.is_none_or(|ch| !is_word(ch));
     open_start && open_end
+}
+
+/// How often `needle` occurs in `haystack` as a code token run that no
+/// neighbouring operand syntax extends (#14722): `total > limit` is not
+/// found in `subtotal > limit`, `total > limit.max`, `total > limit[0]`,
+/// `total > limit + 1` or `x.total > limit`, but is found in
+/// `let over = total > limit;`. A shape the diff producer cannot cut is
+/// unchanged only when the old line holds it at least this often.
+pub(super) fn operand_bounded_token_run_count(haystack: &str, needle: &str) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    let masked = mask_comments_and_strings(haystack);
+    haystack
+        .match_indices(needle)
+        .filter(|(start, _)| {
+            // Neighbours are read on the masked line, so a comment beside
+            // the comparison (`a > b // note`) is not read as an operator.
+            let next = masked
+                .get(start + needle.len()..)
+                .unwrap_or_default()
+                .trim_start();
+            let previous = masked.get(..*start).unwrap_or_default().trim_end();
+            is_token_run(haystack, masked.as_bytes(), *start, needle)
+                && !extends_rightward(next)
+                && !extends_leftward(previous)
+        })
+        .count()
+}
+
+/// Whether `next` (the text after a match, leading space trimmed) continues
+/// the right operand: a member, call, index, `?`, an arithmetic or bit
+/// operator (`|` and `&` but not `||`/`&&`, which end the operand), a shift,
+/// a macro `!`, a path, or an `as` cast.
+fn extends_rightward(next: &str) -> bool {
+    let doubled = |op: &str| next.starts_with(op);
+    if next.starts_with([
+        '.', '(', '[', '?', '+', '-', '*', '/', '%', ':', '^', '<', '>', '!',
+    ]) {
+        return true;
+    }
+    if (next.starts_with('|') && !doubled("||")) || (next.starts_with('&') && !doubled("&&")) {
+        return true;
+    }
+    next.strip_prefix("as")
+        .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+}
+
+/// Whether `previous` (the text before a match, trailing space trimmed)
+/// continues the left operand: a member or path, an arithmetic or bit
+/// operator (`|` and `&` but not `||`/`&&`), a unary `!`, or a shift.
+/// A struct field `:`, a match arrow `=>`, a return arrow `->`, a range
+/// `..` and closure parameters `|x|` end the operand instead.
+fn extends_leftward(previous: &str) -> bool {
+    if previous.ends_with("..") {
+        return false;
+    }
+    if previous.ends_with(['.', '+', '-', '*', '/', '%', '!', '^']) {
+        return true;
+    }
+    let single = |op: char, doubled: &str| previous.ends_with(op) && !previous.ends_with(doubled);
+    (single('|', "||") && !closes_closure_parameters(previous))
+        || single('&', "&&")
+        || previous.ends_with("::")
+        || previous.ends_with(">>")
+        || previous.ends_with("<<")
+}
+
+/// Whether `previous` ends with a closure parameter list (`|x|`,
+/// `move |a, b: u8|`, `|x: &Vec<u8>|`) rather than a bit-or operand: the
+/// opening `|` follows an expression start (`(`, `,`, `=`, `=>`, `{`, `;`,
+/// `[`, the line start, `move`, `return` or another closure's parameters),
+/// not a left operand as in `m | n | a > b`. A binary `|` always has a left
+/// operand, so the parameter text itself needs no check.
+fn closes_closure_parameters(previous: &str) -> bool {
+    let Some(head) = previous.strip_suffix('|') else {
+        return false;
+    };
+    let Some(open) = head.rfind('|') else {
+        return false;
+    };
+    let before = head.get(..open).unwrap_or_default().trim_end();
+    let ends_with_word = |word: &str| {
+        before
+            .strip_suffix(word)
+            .is_some_and(|rest| !rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+    };
+    before.is_empty()
+        || before.ends_with(['(', ',', '=', '{', ';', '['])
+        || before.ends_with("=>")
+        || ends_with_word("move")
+        || ends_with_word("return")
+        || closes_closure_parameters(before)
 }
 
 /// A record field must be a whole syntactic unit, not the head or tail of a
@@ -885,6 +1458,65 @@ pub(crate) fn is_item_header(text: &str) -> bool {
     })
 }
 
+/// A one-line `type` item, whether a trait's associated type (`type Eq: CmpEq;`,
+/// `type Item;`), an impl's binding (`type Eq = __m128i;`) or a type alias
+/// (`pub type Map<K> = BTreeMap<K, u8>;`), declares a type and runs nothing
+/// (#14429). Its `name: Bound` only looks like a constructed field `name:
+/// value`, so it reads as one `static_unknown`, like an item header, and a
+/// changed type stays visible. The line must hold the whole item, ending in
+/// `;`. A type that holds an expression (a block, a macro, or any array
+/// length) keeps its ordinary families.
+pub(crate) fn is_type_item_declaration(text: &str) -> bool {
+    let masked = mask_comments_and_strings(text);
+    let text = masked.trim();
+    let declared = super::diff::strip_visibility(text);
+    let declared = declared
+        .strip_prefix("default")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(declared, str::trim_start);
+    let Some(rest) = declared
+        .strip_prefix("type")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(str::trim_start)
+    else {
+        return false;
+    };
+    let name_len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let name = rest.get(..name_len).unwrap_or_default();
+    let starts_like_identifier = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let Some(body) = rest.strip_suffix(';') else {
+        return false;
+    };
+    // A `;` outside brackets joins a second statement (`type A = u8; f();`);
+    // one inside an array type (`[u8; 4]`) is part of the type.
+    let mut depth = 0usize;
+    let second_statement = body.chars().any(|c| match c {
+        '[' | '(' | '<' => {
+            depth += 1;
+            false
+        }
+        ']' | ')' | '>' => {
+            depth = depth.saturating_sub(1);
+            false
+        }
+        ';' => depth == 0,
+        _ => false,
+    });
+    // An array length is a const expression evaluated in the type
+    // (`[T; 4]`), so the item keeps its ordinary families, as the inline
+    // bound owner rule requires.
+    let has_array_length = array_length_texts(body).next().is_some();
+    starts_like_identifier
+        && !second_statement
+        && !has_array_length
+        && !generics_hold_expression(body)
+}
+
 /// A const-generic default (`<const N: usize = { capacity() }>`) or an array
 /// length in a generic default is an expression that runs at compile time and
 /// can call code, so a header carrying one keeps its call probe instead of
@@ -955,6 +1587,135 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+
+    /// #15274: one changed arm of an inline tail `if` is found with its old
+    /// text; a condition edit, two changed arms, swapped arms, an `else if`
+    /// and a unit function are not arm edits.
+    #[test]
+    fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<(), String> {
+        let source = |line: &str| format!("pub fn f(x: i32) -> Option<i32> {{\n    {line}\n}}\n");
+        let new = "if x % 2 == 0 { None } else { Some(0) }";
+        let found = inline_tail_if_arm_edit(
+            &source(new),
+            2,
+            "if x % 2 == 0 { Some(x) } else { Some(0) }",
+        );
+        let edit = found.ok_or("the one-arm edit was not found")?;
+        let [arm] = edit.changed_arms.as_slice() else {
+            return Err(format!(
+                "expected one changed arm, got {}",
+                edit.changed_arms.len()
+            ));
+        };
+        assert_eq!(arm.removed, "Some(x)");
+        assert_eq!(source(new).get(arm.range.clone()), Some("None"));
+        // Indented removed text pairs too.
+        assert!(
+            inline_tail_if_arm_edit(
+                &source(new),
+                2,
+                "    if x % 2 == 0 { Some(x) } else { Some(0) }"
+            )
+            .is_some()
+        );
+        for removed in [
+            "if x % 2 != 0 { None } else { Some(0) }",
+            "if x % 2 == 0 { Some(x) } else { Some(1) }",
+            "if x % 2 == 0 { Some(0) } else { None }",
+            // An early return the edit removed is old behavior the arm
+            // text cannot carry.
+            "if x == 4 { return None; } if x % 2 == 0 { Some(x) } else { Some(0) }",
+            new,
+        ] {
+            assert!(
+                inline_tail_if_arm_edit(&source(new), 2, removed).is_none(),
+                "{removed}"
+            );
+        }
+        let chained = "if x == 0 { None } else if x == 1 { Some(1) } else { Some(0) }";
+        assert!(
+            inline_tail_if_arm_edit(
+                &source(chained),
+                2,
+                "if x == 0 { Some(x) } else if x == 1 { Some(1) } else { Some(0) }"
+            )
+            .is_none()
+        );
+        // A comparison anywhere in either side's arm stays a predicate.
+        let wrapped = |line: &str| format!("pub fn h(x: i32) -> Option<bool> {{\n    {line}\n}}\n");
+        assert!(
+            inline_tail_if_arm_edit(
+                &wrapped("if x % 2 == 0 { Some(x >= 10) } else { None }"),
+                2,
+                "if x % 2 == 0 { Some(x > 10) } else { None }"
+            )
+            .is_none()
+        );
+        assert!(
+            inline_tail_if_arm_edit(
+                &wrapped("if x % 2 == 0 { Some(true) } else { None }"),
+                2,
+                "if x % 2 == 0 { Some(x > 10) } else { None }"
+            )
+            .is_none()
+        );
+        // A loop nested in the old arm may never produce its value.
+        assert!(
+            inline_tail_if_arm_edit(
+                &source("if x % 2 == 0 { Some(2) } else { Some(0) }"),
+                2,
+                "if x % 2 == 0 { Some(loop {}) } else { Some(0) }"
+            )
+            .is_none()
+        );
+        // The innermost function owns the line: a nested function's tail
+        // `if` is found without reading the outer function's tail.
+        let nested = "pub fn outer(x: i32) -> i32 {\n    fn inner(x: i32) -> i32 {\n        if x > 0 { 3 } else { 2 }\n    }\n    inner(x)\n}\n";
+        assert!(inline_tail_if_arm_edit(nested, 3, "if x > 0 { 1 } else { 2 }").is_some());
+        // A trailing comment on both lines still pairs.
+        assert!(
+            inline_tail_if_arm_edit(
+                &source("if x % 2 == 0 { None } else { Some(0) } // even"),
+                2,
+                "if x % 2 == 0 { Some(x) } else { Some(0) } // even"
+            )
+            .is_some()
+        );
+        // The `if` must be alone on its line, nested control flow and any
+        // macro in the `if` refuse.
+        for (new_line, old_line) in [
+            (
+                "let _ = x; if x % 2 == 0 { None } else { Some(0) }",
+                "let _ = x; if x % 2 == 0 { Some(x) } else { Some(0) }",
+            ),
+            (
+                "if x % 2 == 0 { Some(2) } else { Some(0) }",
+                "if x % 2 == 0 { Some(x.checked_add(1)?) } else { Some(0) }",
+            ),
+            (
+                "if x % 2 == 0 { Some(2) } else { Some(column!() as i32) }",
+                "if x % 2 == 0 { Some(1000) } else { Some(column!() as i32) }",
+            ),
+        ] {
+            assert!(
+                inline_tail_if_arm_edit(&source(new_line), 2, old_line).is_none(),
+                "{old_line}"
+            );
+        }
+        let signature_line =
+            "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { None } else { Some(0) } }\n";
+        assert!(
+            inline_tail_if_arm_edit(
+                signature_line,
+                1,
+                "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x) } else { Some(0) } }"
+            )
+            .is_none()
+        );
+        let unit = "pub fn g(x: i32) {\n    if x == 0 { a() } else { b() }\n}\n";
+        assert!(inline_tail_if_arm_edit(unit, 2, "if x == 0 { c() } else { b() }").is_none());
+        Ok(())
+    }
 
     fn numbered_lines(count: usize) -> Vec<crate::analysis::diff::ChangedLine> {
         (1..=count)
@@ -1155,6 +1916,90 @@ mod tests {
         // `pub use` keeps its pre-existing ignore; the new helper must not
         // be what claims it.
         assert!(!is_visible_module_declaration("pub use a::b;"));
+    }
+
+    /// #14429: a one-line `type` item declares a type; its bound only looks
+    /// like a constructed field. Expressions in the type and trailing code
+    /// keep their ordinary families.
+    #[test]
+    fn type_items_read_as_declarations_not_fields() {
+        use crate::analysis::probes::lexical::classify_changed_line;
+        for declaration in [
+            "type Eq: CmpEq;",
+            "type Mask: MoveMask;",
+            "type Item;",
+            "type Eq = __m128i;",
+            "pub type Map<K> = BTreeMap<K, u8>;",
+            "default type Output = Self;",
+            "type Error: std::error::Error + Send + Sync + 'static;",
+            "type F = fn(u8) -> u8;",
+        ] {
+            assert!(is_type_item_declaration(declaration), "`{declaration}`");
+            assert_eq!(
+                classify_changed_line(declaration),
+                vec![ProbeFamily::StaticUnknown],
+                "`{declaration}`"
+            );
+        }
+        for kept in [
+            "type Buf = [u8; cap()];",
+            "pub(crate) type Buf = [u8; 4];",
+            "type Packet<T: Clone> = [T; 4];",
+            "type A = u8; f();",
+            "type Out = { 1 };",
+            "type M = mac!(u8);",
+            "type Eq: CmpEq",
+            "type = u8;",
+            "type 1x = u8;",
+            "typed: u8,",
+            "type_: Kind,",
+            "let ty = Type::new();",
+        ] {
+            assert!(!is_type_item_declaration(kept), "`{kept}`");
+        }
+    }
+
+    /// #14429 producer level: a changed trait associated type yields no
+    /// field-construction probe, while a changed struct-literal field still
+    /// does (negative control).
+    #[test]
+    fn diff_producer_reads_associated_type_as_declaration() -> Result<(), String> {
+        use crate::analysis::diff::{ChangedFile, ChangedLine};
+        use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+        let source = "pub trait Vector {\n    type Eq: CmpEq;\n}\npub struct S {\n    pub a: u8,\n}\npub fn make() -> S {\n    S {\n        a: 1,\n    }\n}\n";
+        let path = PathBuf::from("src/lib.rs");
+        let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            files: BTreeMap::from([(path.clone(), facts)]),
+            ..Default::default()
+        });
+        let families_for = |line: usize| {
+            let text = source.lines().nth(line - 1).unwrap_or_default().to_string();
+            let changed = ChangedFile {
+                path: path.clone(),
+                added_lines: vec![ChangedLine {
+                    line,
+                    new_side_line: line,
+                    text,
+                }],
+                removed_lines: Vec::new(),
+            };
+            super::super::diff::probes_for_file(std::path::Path::new("."), &changed, &index)
+                .into_iter()
+                .map(|probe| probe.family)
+                .collect::<Vec<_>>()
+        };
+        let associated = families_for(2);
+        assert!(
+            !associated.contains(&ProbeFamily::FieldConstruction),
+            "`type Eq: CmpEq;` must not read as a constructed field: {associated:?}"
+        );
+        let field = families_for(9);
+        assert!(
+            field.contains(&ProbeFamily::FieldConstruction),
+            "the struct-literal field `a: 1,` must stay field_construction: {field:?}"
+        );
+        Ok(())
     }
 
     /// #14403: a private plain `extern crate name;` links a crate and has no
@@ -1395,8 +2240,12 @@ mod tests {
                         ProbeShapeFact {
                             start_line: 1,
                             end_line: 5,
-                            start_byte: function_start,
-                            end_byte: function_start + 18,
+                            start_byte: crate::analysis::facts::probe_shape_position(
+                                function_start,
+                            ),
+                            end_byte: crate::analysis::facts::probe_shape_position(
+                                function_start + 18,
+                            ),
                             kind: ProbeShapeKind::UnsafeBoundary,
                             text: "unsafe fn read_raw".into(),
                             value_consumed: false,
@@ -1405,8 +2254,10 @@ mod tests {
                         ProbeShapeFact {
                             start_line: 2,
                             end_line: 4,
-                            start_byte: block_start,
-                            end_byte: block_start + 12,
+                            start_byte: crate::analysis::facts::probe_shape_position(block_start),
+                            end_byte: crate::analysis::facts::probe_shape_position(
+                                block_start + 12,
+                            ),
                             kind: ProbeShapeKind::UnsafeBoundary,
                             text: "unsafe block".into(),
                             value_consumed: false,
@@ -1415,8 +2266,12 @@ mod tests {
                         ProbeShapeFact {
                             start_line: 3,
                             end_line: 3,
-                            start_byte: predicate_start,
-                            end_byte: predicate_start + 13,
+                            start_byte: crate::analysis::facts::probe_shape_position(
+                                predicate_start,
+                            ),
+                            end_byte: crate::analysis::facts::probe_shape_position(
+                                predicate_start + 13,
+                            ),
                             kind: ProbeShapeKind::Predicate,
                             text: "value < limit".into(),
                             value_consumed: false,
@@ -1443,7 +2298,7 @@ mod tests {
         assert_eq!(unsafe_shape.start_line, 3);
         assert_eq!(unsafe_shape.start_byte, block_start);
         assert_eq!(unsafe_shape.text, "unsafe block");
-        assert!(unsafe_shape.unsafe_boundary);
+        assert!(unsafe_shape.unsafe_boundary.is_some());
         Ok(())
     }
 
@@ -1463,8 +2318,8 @@ mod tests {
                     probe_shapes: vec![ProbeShapeFact {
                         start_line: 1,
                         end_line: 1,
-                        start_byte: block_start,
-                        end_byte: block_start + 12,
+                        start_byte: crate::analysis::facts::probe_shape_position(block_start),
+                        end_byte: crate::analysis::facts::probe_shape_position(block_start + 12),
                         kind: ProbeShapeKind::UnsafeBoundary,
                         text: "unsafe block".into(),
                         value_consumed: false,
@@ -1502,8 +2357,8 @@ mod tests {
                     probe_shapes: vec![ProbeShapeFact {
                         start_line: 2,
                         end_line: 2,
-                        start_byte: block_start,
-                        end_byte: block_start + 12,
+                        start_byte: crate::analysis::facts::probe_shape_position(block_start),
+                        end_byte: crate::analysis::facts::probe_shape_position(block_start + 12),
                         kind: ProbeShapeKind::UnsafeBoundary,
                         text: "unsafe block".into(),
                         value_consumed: false,
@@ -1542,8 +2397,8 @@ mod tests {
                         ProbeShapeFact {
                             start_line: 2,
                             end_line: 2,
-                            start_byte: first,
-                            end_byte: first + 6,
+                            start_byte: crate::analysis::facts::probe_shape_position(first),
+                            end_byte: crate::analysis::facts::probe_shape_position(first + 6),
                             kind: ProbeShapeKind::CallDeletion,
                             text: "read()".into(),
                             value_consumed: false,
@@ -1552,8 +2407,8 @@ mod tests {
                         ProbeShapeFact {
                             start_line: 3,
                             end_line: 3,
-                            start_byte: second,
-                            end_byte: second + 6,
+                            start_byte: crate::analysis::facts::probe_shape_position(second),
+                            end_byte: crate::analysis::facts::probe_shape_position(second + 6),
                             kind: ProbeShapeKind::CallDeletion,
                             text: "read()".into(),
                             value_consumed: false,
@@ -1649,8 +2504,8 @@ mod tests {
         ProbeShapeFact {
             start_line: 1,
             end_line: 1,
-            start_byte,
-            end_byte,
+            start_byte: crate::analysis::facts::probe_shape_position(start_byte),
+            end_byte: crate::analysis::facts::probe_shape_position(end_byte),
             kind,
             text,
             value_consumed: false,
@@ -1672,7 +2527,7 @@ mod tests {
         inner.push_str("_=>0}");
         shapes.push(shape_fact(ProbeShapeKind::MatchArm, tail_start, "_=>0"));
         let prefix = "Id { a: 1, b: 2, x: ";
-        let shift = prefix.len();
+        let shift = crate::analysis::facts::probe_shape_position(prefix.len());
         for shape in &mut shapes {
             shape.start_byte = shape.start_byte.saturating_add(shift);
             shape.end_byte = shape.end_byte.saturating_add(shift);
@@ -1991,11 +2846,13 @@ mod tests {
                 let key = Some((category, unchanged, distance));
                 let candidate = ParserProbeShape {
                     family,
-                    start_line: shape.start_line,
-                    start_byte: shape.start_byte,
+                    start_line: shape.start_line(),
+                    start_byte: shape.start_byte(),
                     text: shape.text.as_str(),
                     standalone_call: true,
-                    unsafe_boundary: false,
+                    unsafe_boundary: None,
+                    unsafe_interior: false,
+                    removed_arm: None,
                 };
                 if let Some(position) = expected
                     .iter()
@@ -2121,5 +2978,83 @@ mod tests {
             ));
         }
         Ok(())
+    }
+
+    /// #14722 review: an operator that continues an operand hides the
+    /// comparison, and one that ends it (`&&`, `||`, a field `:`, `=>`,
+    /// `->`, a range, closure parameters, a comment) does not.
+    #[test]
+    fn operand_bounded_count_reads_operand_boundaries() {
+        let count = |haystack: &str| operand_bounded_token_run_count(haystack, "a > b");
+        for extended in [
+            "(a > b as u8, c)",
+            "(a > b | m, c)",
+            "(a > b & m, c)",
+            "(a > b ^ m, c)",
+            "(a > b << 1, c)",
+            "(a > b >> 1, c)",
+            "(a > b!(x), c)",
+            "(a > b::C, c)",
+            "(m | a > b, c)",
+            "(m & a > b, c)",
+            "(m >> a > b, c)",
+            "(m::a > b, c)",
+            "(!a > b, c)",
+            "(a > b.c, c)",
+            "(a > b(c), c)",
+            "(a > b[0], c)",
+            "(a > b?, c)",
+            "(a > b + 1, c)",
+            "(a > b - 1, c)",
+            "(a > b * 2, c)",
+            "(a > b / 2, c)",
+            "(a > b % 2, c)",
+            "(a > b < c, c)",
+            "(m.a > b, c)",
+            "(m + a > b, c)",
+            "(m - a > b, c)",
+            "(m * a > b, c)",
+            "(m / a > b, c)",
+            "(m % a > b, c)",
+            "(m ^ a > b, c)",
+            "(m << a > b, c)",
+            "(m | n | a > b, c)",
+            "(f(x) | a > b, c)",
+            "(m, n | k | a > b)",
+            "x = m | n | a > b;",
+            "{ m | n | a > b }",
+            "(remove |x| a > b, c)",
+            "(x || y | a > b, c)",
+        ] {
+            assert_eq!(count(extended), 0, "{extended}");
+        }
+        for bounded in [
+            "(x && a > b, c)",
+            "(x || a > b, c)",
+            "(a > b && x, c)",
+            "(a > b || x, c)",
+            "(S { ok: a > b }, c)",
+            "x => a > b,",
+            "fn f() -> bool { a > b }",
+            "(a > b assert, c)",
+            "(v.any(|x| a > b), c)",
+            "(move |x, y: u8| a > b, c)",
+            "let f = |x| a > b;",
+            "|x| a > b",
+            "(c, |x| a > b)",
+            "{ |x| a > b }",
+            "(v.any(|x: &Vec<u8>| a > b), c)",
+            "(v.any(|[x, _]: [u8; 2]| a > b), c)",
+            "(v.any(|x: &'a T| a > b), c)",
+            "x => |x| a > b,",
+            "return |x| a > b;",
+            "(|x| |y| a > b, c)",
+            "(x && a > b, c) // note",
+            "x && a > b // a / b",
+            "(/* why */ a > b, c)",
+            "(..a > b, c)",
+        ] {
+            assert_eq!(count(bounded), 1, "{bounded}");
+        }
     }
 }

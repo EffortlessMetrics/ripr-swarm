@@ -107,6 +107,22 @@ usable; intermediate directories are explicitly unstable. Prefer Cargo JSON
 build command. Existing native libtest and server-archive producers already
 consume emitted paths.
 
+The packaged-pilot gate test also takes its executable from the owned Cargo
+build's package, target and successful-completion records. It keeps the real
+packet-bound positive and seam-limit negative instead of guessing a sibling
+of the test image. The cached-worktree control keeps its package-matched
+`build-script-executed.out_dir` and accepts exactly one stdout receipt at the
+unit's legacy `output` or current `run/stdout` location. Missing, ambiguous or
+unreadable receipts fail before the original watch and identity checks can
+claim success.
+
+The native fixture-cache contention controls select the artifact-lock name
+from the Cargo version actually invoked by the child. Cargo 1.100's legacy
+`.cargo-lock` is a shared compatibility lock; `.cargo-artifact-lock` supplies
+the exclusive artifact-directory wait. Older Cargo keeps its legacy exclusive
+lock. The WRITE-mode, device/inode, exact argv and process-group ownership
+checks remain unchanged, including wrong-owner, abort/reap and recovery cases.
+
 The coverage-failure observer does not own or capture the coverage command's
 streams. It retains a bounded, no-follow filesystem adapter for known layouts.
 The 1.100 adapter must inspect native Cargo-produced test artifacts without
@@ -203,7 +219,7 @@ from changed numbers or silently relabel a historical receipt.
 3. Keep the MSRV lane explicit: `RUSTUP_TOOLCHAIN=1.95.0` and
    `cargo +1.95.0 check --locked --workspace --all-targets`. Installing an older
    compiler without overriding the repository pin does not test the minimum.
-4. Use [the checked provisioner](../../CONTRIBUTING.md#cloud-install-and-restored-task-recipes)
+4. Use [the checked provisioner](../../CONTRIBUTING.md#codex-cloud-install-script)
    to refresh an environment from repository requirements. Installing the new
    pin locally does not update a separately published cloud image.
 5. Run matching rustfmt and strict workspace/all-feature Clippy, affected
@@ -216,13 +232,18 @@ from changed numbers or silently relabel a historical receipt.
    including its platform and editor selections. Candidate package/install and
    release-source integration still follow their separate existing authorities.
 
+Qualify the committed workflow tree through that route. Temporary migration
+applicators and steps that hide tracked workflows from policy do not belong in
+the candidate; earlier receipts remain bound to their original source and
+compiler identities.
+
 Current runner routing uses capability labels (`em-ci`, model and capacity),
 not a compiler-version label. The toolchain action prepares the exact compiler
 inside the job. A missing self-hosted capability falls back through the current
 router; the upgrade does not change live runner registrations or settings.
 
-All 57 repository-owned compiler setup steps select 1.100.0 explicitly through
-the reviewed generic action revision. The source-MSRV job selects 1.95.0.
+All 62 repository-owned compiler setup steps select 1.100.0 explicitly through
+the reviewed generic action revisions. The source-MSRV job selects 1.95.0.
 Two `stable` setups remain intentional: `security.yml` installs a prebuilt
 `cargo-deny` dependency verifier without building RIPR or `xtask`, and
 `future-clippy.yml` compares the documented 1.95 coverage baseline with current

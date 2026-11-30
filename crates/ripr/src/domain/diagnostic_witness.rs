@@ -12,6 +12,13 @@ pub struct DiagnosticWitness {
     pub changed_expression: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// #15420: the old line's `if`/`while` condition, when `before` is a
+    /// whole old line and `after` is only the new condition. Display only:
+    /// it puts the old side at the granularity of `after`. Absent when
+    /// `before` is already at that granularity or the old condition is not
+    /// established from the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_condition: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +160,7 @@ impl DiagnosticWitness {
             probe_family: finding.probe.family.as_str().to_string(),
             changed_expression: finding.probe.expression.clone(),
             before: finding.probe.before.clone(),
+            before_condition: crate::analysis::old_condition_of_whole_line(finding),
             after: finding.probe.after.clone(),
             expected_sink: finding
                 .flow_sinks
@@ -301,8 +309,8 @@ fn suggested_related_test(finding: &Finding) -> Option<&RelatedTest> {
 /// (`same_test_file`, `same_module`, `weak_token_substring`) never run the
 /// change, so naming one as the fix site would send the reader to an
 /// unrelated test (#5354). Rows with no recorded relation (legacy producers)
-/// stay eligible. The row's `miss` annotation is explanatory and decides
-/// nothing here (`output/related_test_role_tests.rs`).
+/// stay eligible. The row's `miss` annotation never makes a row ineligible
+/// here; it only orders eligible rows through `observation_tier` (`output/related_test_role_tests.rs`).
 fn is_call_bearing(test: &RelatedTest) -> bool {
     test.relation_reason
         .is_none_or(|reason| !reason.is_proximity_only())
@@ -321,8 +329,9 @@ fn reaches_owner(test: &RelatedTest) -> bool {
         .is_none_or(|reason| reason.establishes_reach(true))
 }
 
-/// Rows that reach the owner first, then oracle strength, then relation
-/// confidence, over call-bearing rows only; when none exists there is no fix
+/// Rows that reach the owner first, then rows whose assertion can observe the
+/// change (#14454), then oracle strength, then relation confidence, over
+/// call-bearing rows only; when none exists there is no fix
 /// site rather than a nearby test.
 fn best_related_test<'a>(
     related_tests: impl Iterator<Item = &'a RelatedTest>,
@@ -331,11 +340,19 @@ fn best_related_test<'a>(
     // ranked rows: the producer lists related tests by relation priority, so
     // a tie resolves to the row `check` shows first, and the lens and the
     // hover open the same test.
+    //
+    // #14454: among rows of equal reach, a row whose assertion cannot observe
+    // the change is never the fix site while another row can, however strong
+    // its oracle. A row with no call path to the changed code reaches it
+    // least of all, so it ranks below a direct caller whose assertion pins
+    // only the success arm. The tier is the shared
+    // `RelatedTest::observation_tier` rule (#14483).
     related_tests
         .filter(|test| is_call_bearing(test))
         .min_by(|left, right| {
             reaches_owner(right)
                 .cmp(&reaches_owner(left))
+                .then_with(|| right.observation_tier().cmp(&left.observation_tier()))
                 .then_with(|| {
                     right
                         .oracle_strength
@@ -371,8 +388,8 @@ mod tests {
     use crate::domain::{
         ActivationEvidence, Confidence, DeltaKind, DiscriminatorShape, FindingCanonicalGap,
         FlowSinkFact, FlowSinkKind, OracleKind, OracleStrength, Probe, ProbeFamily, ProbeId,
-        RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState, SymbolId,
-        ValueContext, ValueFact,
+        RelatedTestMiss, RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState,
+        SymbolId, ValueContext, ValueFact,
     };
     use std::path::PathBuf;
 
@@ -471,6 +488,66 @@ mod tests {
                 .any(|item| item.kind == "suggested_assertion_unavailable")
         );
         Ok(())
+    }
+
+    /// #14454: a strong row that cannot observe the change (an `Ok`-only pin
+    /// on a changed error variant) is never the fix site over a weaker row
+    /// that does; without that miss, oracle strength still leads.
+    #[test]
+    fn fix_site_skips_a_strong_row_that_cannot_observe_the_change() {
+        let related = |name: &str, strength: OracleStrength, miss: RelatedTestMiss| RelatedTest {
+            name: name.to_string(),
+            file: PathBuf::from("tests/existing.rs"),
+            line: 4,
+            oracle: Some(format!("{name}_assertion")),
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: strength,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: Some(miss),
+            miss_support: None,
+            role: crate::domain::RelatedTestRole::Contributing,
+        };
+        let mut finding = sample_finding();
+        finding.class = ExposureClass::WeaklyExposed;
+        finding.related_tests = vec![
+            related(
+                "accepts_short_names",
+                OracleStrength::Strong,
+                RelatedTestMiss::AssertionNotObserving,
+            ),
+            related(
+                "rejects_long_names",
+                OracleStrength::Weak,
+                RelatedTestMiss::WeakAssertion,
+            ),
+        ];
+        let fix_test = |finding: &Finding| {
+            DiagnosticWitness::from_finding(finding)
+                .and_then(|witness| witness.fix_site)
+                .map(|site| site.test_name)
+        };
+        assert_eq!(fix_test(&finding).as_deref(), Some("rejects_long_names"));
+        // A strong row with no call path to the change ranks below the
+        // Ok-only direct caller, never above it.
+        let mut no_call = finding.clone();
+        no_call.related_tests[1] = related(
+            "checks_other",
+            OracleStrength::Strong,
+            RelatedTestMiss::NoCallPath,
+        );
+        assert_eq!(fix_test(&no_call).as_deref(), Some("accepts_short_names"));
+        // Reach leads (#5335): a direct caller whose assertion pins only the
+        // success arm still outranks an observing row that is linked only by
+        // the owner's name, because that row may never run the change.
+        let mut reach = finding.clone();
+        reach.related_tests[0].relation_reason =
+            Some(crate::domain::RelationReason::DirectOwnerCall);
+        reach.related_tests[1].relation_reason =
+            Some(crate::domain::RelationReason::OwnerNamedTest);
+        assert_eq!(fix_test(&reach).as_deref(), Some("accepts_short_names"));
+        finding.related_tests[0].miss = Some(RelatedTestMiss::MissingExactAssertion);
+        assert_eq!(fix_test(&finding).as_deref(), Some("accepts_short_names"));
     }
 
     /// RC walk (py-pricing): `check` and the repair card named
@@ -932,6 +1009,68 @@ mod tests {
         Ok(())
     }
 
+    /// #15420: a predicate whose `before` is the whole old line carries the
+    /// old condition beside it, so the witness pairs both sides at one
+    /// granularity. `before` itself is unchanged.
+    #[test]
+    fn witness_names_the_old_condition_of_a_whole_old_line() -> Result<(), String> {
+        let mut finding = sample_finding();
+        finding.class = ExposureClass::WeaklyExposed;
+        finding.probe.before = Some("if total >= 100 { total - 10 } else { total }".to_string());
+        finding.probe.after = Some("total > 200".to_string());
+        finding.probe.before_condition = Some("total >= 100".to_string());
+        let witness = DiagnosticWitness::from_finding(&finding)
+            .ok_or_else(|| "a weak finding should produce a witness".to_string())?;
+        assert_eq!(
+            witness.before.as_deref(),
+            Some("if total >= 100 { total - 10 } else { total }")
+        );
+        assert_eq!(witness.before_condition.as_deref(), Some("total >= 100"));
+        assert_eq!(witness.after.as_deref(), Some("total > 200"));
+        Ok(())
+    }
+
+    /// The field is absent when the producer carried no old condition (the
+    /// witness derives none from `before`), and a carried one is not shown
+    /// beside a cut `before`, a whole-line `after`, a preview language, or a
+    /// family whose `before` is not a condition.
+    #[test]
+    fn witness_omits_the_old_condition_when_it_is_not_established() -> Result<(), String> {
+        let witness = |before: &str, after: &str, edit: fn(&mut Finding)| {
+            let mut finding = sample_finding();
+            finding.class = ExposureClass::WeaklyExposed;
+            finding.probe.before = Some(before.to_string());
+            finding.probe.after = Some(after.to_string());
+            finding.probe.before_condition = Some("total >= 100".to_string());
+            edit(&mut finding);
+            DiagnosticWitness::from_finding(&finding)
+                .ok_or_else(|| "a weak finding should produce a witness".to_string())
+        };
+        let whole = "if total >= 100 { total - 10 } else { total }";
+        for (before, after, edit) in [
+            ("total >= 100", "total > 200", (|_| {}) as fn(&mut Finding)),
+            (whole, "total > 200", |finding| {
+                finding.probe.before_condition = None;
+            }),
+            (
+                whole,
+                "if total > 200 { total - 25 } else { total }",
+                |_| {},
+            ),
+            (whole, "total > 200", |finding| {
+                finding.language = Some(LanguageId::TypeScript);
+            }),
+            (whole, "total > 200", |finding| {
+                finding.probe.family = ProbeFamily::ReturnValue;
+            }),
+        ] {
+            let witness = witness(before, after, edit)?;
+            assert_eq!(witness.before_condition, None, "{before} -> {after}");
+            assert_eq!(witness.before.as_deref(), Some(before));
+        }
+        Ok(())
+    }
+
     #[test]
     fn explain_command_leaves_a_plain_finding_id_bare() -> Result<(), String> {
         let mut finding = sample_finding();
@@ -952,6 +1091,7 @@ mod tests {
             id: "probe:pricing:88:error_path".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:pricing:88:error_path".to_string()),
                 location: SourceLocation::new("src/pricing.rs", 88, 1),
                 owner: Some(SymbolId("pricing::discount".to_string())),
@@ -995,6 +1135,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 }

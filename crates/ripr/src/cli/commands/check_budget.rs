@@ -105,6 +105,9 @@ where
     });
     let worker_token = token.clone();
     let worker_slot = input_facts.map(std::sync::Arc::clone);
+    // #14700: the worker shares the caller's disclosure run, so a limitation
+    // family it prints is not printed again by the caller, or vice versa.
+    let disclosure_run = crate::analysis::IndexDisclosureRun::current();
     let (tx, rx) = mpsc::channel();
     #[cfg(test)]
     let rx = ObservedReceiver(rx);
@@ -121,13 +124,17 @@ where
             // out of the closure and the thread-local dies with the thread —
             // and the inline `None`-budget path above exits before any
             // sibling run can reuse this thread.
-            let result = match worker_slot {
+            let run_work = move || match worker_slot {
                 Some(slot) => {
                     crate::analysis::with_input_facts_capture(slot, Some(deadline), move || {
                         with_token(&worker_token, work)
                     })
                 }
                 None => with_token(&worker_token, work),
+            };
+            let result = match disclosure_run {
+                Some(run) => run.scope(run_work),
+                None => run_work(),
             };
             let _ignored = tx.send(result);
         });
@@ -153,6 +160,48 @@ where
             worker_stopped_detail("ripr check", "narrow the diff or base range"),
         )),
     }
+}
+
+/// Run the post-analysis route lookups (`repair` and `agent stub` starts)
+/// under `remaining`, what the analysis left of the check budget. `None`
+/// (budget disabled) runs `work` with no deadline.
+///
+/// The lookups classify every spot in the selected finding's file, so a file
+/// with thousands of spots in one function could keep `ripr check` running
+/// for minutes after an analysis that had finished inside `--timeout`. When
+/// the deadline passes, the token `work` runs under is cancelled, the
+/// lookup's next checkpoint stops it, and the route is reported as not
+/// offered; the findings already produced are unaffected. Cancellation is
+/// cooperative, like the analysis budget's.
+pub(super) fn run_routes_within<T>(remaining: Option<Duration>, work: impl FnOnce() -> T) -> T {
+    let Some(remaining) = remaining else {
+        return work();
+    };
+    // A separate token with the caller's interrupt flags: the deadline must
+    // stop only the lookup, never the render that follows it.
+    let token = current_token().map_or_else(AnalysisCancellationToken::new, |caller| {
+        caller.for_check_budget_worker()
+    });
+    // Nothing left: stopped before the first checkpoint, not whenever the
+    // watchdog thread gets to run.
+    if remaining.is_zero() {
+        token.cancel(AnalysisAbortKind::DeadlineExceeded);
+    }
+    let watchdog_token = token.clone();
+    let (finished, wait) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        // If the watchdog cannot start, the lookup runs unbounded as before.
+        let _watchdog = std::thread::Builder::new()
+            .name("ripr-check-route-budget".to_string())
+            .spawn_scoped(scope, move || {
+                if wait.recv_timeout(remaining) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    watchdog_token.cancel(AnalysisAbortKind::DeadlineExceeded);
+                }
+            });
+        let result = with_token(&token, work);
+        drop(finished);
+        result
+    })
 }
 
 /// The refusal diagnostic for an analysis worker that stopped without a
@@ -206,6 +255,60 @@ thread_local! {
 mod tests {
     use super::*;
     use crate::core_error::CheckFailureKind;
+
+    /// A lookup that outlives what is left of the budget is stopped at its
+    /// next checkpoint with the deadline abort, and only the lookup: the
+    /// caller's own token is not cancelled, so the render that follows runs.
+    #[test]
+    fn route_lookup_is_stopped_when_the_remaining_budget_runs_out() {
+        let caller = AnalysisCancellationToken::new();
+        let started = std::time::Instant::now();
+        let observed = with_token(&caller, || {
+            run_routes_within(Some(Duration::from_millis(50)), || {
+                while crate::analysis::cancellation::checkpoint().is_ok() {
+                    if started.elapsed() > Duration::from_secs(30) {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                crate::analysis::cancellation::current_abort_kind()
+            })
+        });
+        assert_eq!(observed, Some(AnalysisAbortKind::DeadlineExceeded));
+        assert_eq!(caller.abort_kind(), None);
+        assert!(matches!(caller.checkpoint(), Ok(())));
+    }
+
+    /// A lookup that finishes inside the budget returns its result with no
+    /// abort recorded, and a disabled budget runs it with no deadline token.
+    #[test]
+    fn route_lookup_inside_the_budget_is_not_cancelled() {
+        let inside = run_routes_within(Some(Duration::from_secs(30)), || {
+            (
+                7_u32,
+                crate::analysis::cancellation::checkpoint().is_ok(),
+                crate::analysis::cancellation::current_abort_kind(),
+            )
+        });
+        assert_eq!(inside, (7, true, None));
+        let disabled = run_routes_within(None, || {
+            crate::analysis::cancellation::current_token().is_none()
+        });
+        assert!(disabled);
+    }
+
+    /// No budget left (the analysis used all of it): the lookup's first
+    /// checkpoint already refuses, with the deadline abort recorded.
+    #[test]
+    fn route_lookup_with_no_budget_left_stops_at_the_first_checkpoint() {
+        let first = run_routes_within(Some(Duration::ZERO), || {
+            (
+                crate::analysis::cancellation::checkpoint().is_ok(),
+                crate::analysis::cancellation::current_abort_kind(),
+            )
+        });
+        assert_eq!(first, (false, Some(AnalysisAbortKind::DeadlineExceeded)));
+    }
 
     #[cfg(unix)]
     #[test]
@@ -280,6 +383,39 @@ mod tests {
         assert_eq!(error.check_failure_kind(), None);
         assert_eq!(error.to_string(), "boom");
         Ok(())
+    }
+
+    #[test]
+    fn budget_worker_shares_the_callers_disclosure_run() {
+        // #14700: the analysis runs on the budget worker thread, so the
+        // caller's disclosure run must be installed there too, or a family
+        // printed by the worker would be printed again by the caller.
+        let run = crate::analysis::IndexDisclosureRun::default();
+        let caller = std::thread::current().id();
+        let worker_run = run.clone();
+        let result = run.scope(|| {
+            run_with_budget(
+                Some(Duration::from_secs(30)),
+                None,
+                || {},
+                move || {
+                    let on_worker = std::thread::current().id() != caller;
+                    let shared = crate::analysis::IndexDisclosureRun::current()
+                        .is_some_and(|current| current.is_same_run(&worker_run));
+                    Ok((on_worker, shared))
+                },
+            )
+        });
+        assert_eq!(result, Ok((true, true)));
+
+        // Without a caller run, the worker has none either.
+        let result = run_with_budget(
+            Some(Duration::from_secs(30)),
+            None,
+            || {},
+            || Ok(crate::analysis::IndexDisclosureRun::current().is_none()),
+        );
+        assert_eq!(result, Ok(true));
     }
 
     #[test]

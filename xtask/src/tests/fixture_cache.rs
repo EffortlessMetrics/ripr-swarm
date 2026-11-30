@@ -188,7 +188,7 @@ fn snapshot(path: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, String> {
     Ok(files)
 }
 
-// These tests hold the shared `target/debug/.cargo-lock` and need the child's
+// These tests hold the shared profile's exclusive artifact lock and need the child's
 // plain `cargo build -p ripr` to block on it, so a Test Analytics-wide
 // RIPR_FIXTURE_BINARY_ISOLATE=1 (#11602) must not reach them: "0" turns it off.
 fn child(case: &Case, timeout: Duration) -> Result<crate::run::TimedOutput, String> {
@@ -442,6 +442,69 @@ fn owned_cargo_waiter(key: &str, marker: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Cargo 1.100 retains the legacy lock as a shared compatibility lock. The
+/// existing WRITE waiter predicate must stay exclusive, so bind the stimulus to
+/// the Cargo the child will invoke, not whichever old lock file still exists.
+#[cfg(target_os = "linux")]
+fn artifact_lock_name(version: &str) -> Result<&'static str, String> {
+    let invalid = || format!("unrecognized Cargo version for artifact lock: {version:?}");
+    let release = version
+        .strip_prefix("cargo 1.")
+        .and_then(|tail| tail.split_whitespace().next())
+        .ok_or_else(invalid)?;
+    let (minor, patch) = release.split_once('.').ok_or_else(invalid)?;
+    let minor = minor.parse::<u32>().map_err(|_| invalid())?;
+    patch
+        .split('-')
+        .next()
+        .ok_or_else(invalid)?
+        .parse::<u32>()
+        .map_err(|_| invalid())?;
+    Ok(if minor >= 100 {
+        ".cargo-artifact-lock"
+    } else {
+        ".cargo-lock"
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn cargo_artifact_lock(binary: &Path) -> Result<PathBuf, String> {
+    let measured = crate::run::capture_output_measured(
+        "cargo",
+        &["--version".to_string()],
+        Some(&repo_root()?),
+        &[],
+        Duration::from_secs(10),
+        "fixture artifact-lock Cargo identity",
+    )?;
+    let output = measured.output;
+    if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+        return Err(format!(
+            "read fixture Cargo version: status {:?}, timed_out={}, stderr={}",
+            output.status, output.timed_out, output.stderr
+        ));
+    }
+    Ok(binary
+        .parent()
+        .ok_or("binary needs parent")?
+        .join(artifact_lock_name(output.stdout.trim())?))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fixture_artifact_lock_tracks_the_active_cargo_version() -> Result<(), String> {
+    for version in ["cargo 1.95.0 (fixture)", "cargo 1.99.1 (fixture)"] {
+        assert_eq!(artifact_lock_name(version)?, ".cargo-lock");
+    }
+    for version in ["cargo 1.100.0 (fixture)", "cargo 1.100.1 (fixture)"] {
+        assert_eq!(artifact_lock_name(version)?, ".cargo-artifact-lock");
+    }
+    for invalid in ["", "rustc 1.100.0", "cargo 1.100", "cargo 2.0.0", "cargo nightly"] {
+        assert!(artifact_lock_name(invalid).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
 // Linux Cargo's artifact lock uses flock, as does File::lock. The ownership
 // repair and the two binding tests are platform independent; this specific
 // native contention discriminator is Linux evidence.
@@ -462,10 +525,7 @@ fn fixture_cache_processes_keep_owned_facts_and_outputs_during_cargo_contention(
         // Define after entering the scope: unwind releases the lock before
         // scope autojoin, and owners outside the scope clean only after reap.
         let binary = repo_root()?.join(crate::ripr_debug_binary());
-        let lock_path = binary
-            .parent()
-            .ok_or("binary needs parent")?
-            .join(".cargo-lock");
+        let lock_path = cargo_artifact_lock(&binary)?;
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -644,10 +704,7 @@ fn fixture_cache_aborted_process_is_reaped_before_owned_cleanup_and_recovers() -
         let stale = aborted.seed_stale()?;
         let paths = aborted.owned.clone();
         let binary = repo_root()?.join(crate::ripr_debug_binary());
-        let lock_path = binary
-            .parent()
-            .ok_or("binary needs parent")?
-            .join(".cargo-lock");
+        let lock_path = cargo_artifact_lock(&binary)?;
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -812,12 +869,7 @@ fn fixture_cache_wrong_waiter_owner_fails_closed_then_recovers() -> Result<(), S
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(
-                binary
-                    .parent()
-                    .ok_or("binary needs parent")?
-                    .join(".cargo-lock"),
-            )
+            .open(cargo_artifact_lock(&binary)?)
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let key = held_lock_key(&lock)?;
@@ -909,12 +961,7 @@ fn fixture_cache_late_readiness_cannot_grant_a_fresh_abort_phase() -> Result<(),
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(
-                binary
-                    .parent()
-                    .ok_or("binary needs parent")?
-                    .join(".cargo-lock"),
-            )
+            .open(cargo_artifact_lock(&binary)?)
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let key = held_lock_key(&lock)?;

@@ -3,12 +3,19 @@
 //! Unknown parses and ambiguous declarations are cached as unknown, never sync.
 
 use super::{
-    NameScopes, name_scope::name_scopes_for_test_caller, parse_clean_source_file, ra::LineIndex,
+    NameScopes,
+    name_scope::{
+        TreeScopeIndex, every_mention_bound_locally_in_fragment,
+        every_mention_bound_locally_in_tree, name_scopes_for_test_caller,
+        nested_block_renames_in_tree,
+    },
+    parse_clean_source_file,
+    ra::LineIndex,
 };
 use crate::analysis::facts::MacroGeneratedOrigin;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
-    AstNode, AstPtr, Parse, SourceFile, TextRange,
+    AstNode, AstPtr, Parse, SourceFile, SyntaxKind, TextRange,
     ast::{self, HasAttrs, HasGenericParams, HasName},
 };
 use std::collections::BTreeMap;
@@ -202,17 +209,61 @@ impl SourceSyntaxMemos {
     }
 }
 
+/// Where one file can bind a name as a local value through a pattern
+/// (#15801): a closure or function parameter, a `for`, `match`, `if let` or
+/// `while let` binding, or any `let` pattern.
+pub(crate) struct PatternBinders {
+    /// The unraw name of every identifier pattern in the parsed tree. An
+    /// identifier pattern is the only syntax that binds a local value, so
+    /// this set is exact for parsed code.
+    pub(crate) names: std::collections::BTreeSet<String>,
+    /// Byte ranges of the outermost macro argument groups, in source order.
+    /// The parser keeps macro arguments as tokens, so a binder written
+    /// inside one is not in `names` and needs a textual reading.
+    pub(crate) macro_ranges: Vec<std::ops::Range<usize>>,
+}
+
+impl PatternBinders {
+    fn read(tree: &SourceFile) -> Self {
+        let mut names = std::collections::BTreeSet::new();
+        let mut macro_ranges = Vec::new();
+        for node in tree.syntax().descendants() {
+            if let Some(pattern) = ast::IdentPat::cast(node.clone()) {
+                if let Some(name) = pattern.name() {
+                    names.insert(name.text().trim_start_matches("r#").to_string());
+                }
+            } else if node.kind() == SyntaxKind::TOKEN_TREE
+                && node
+                    .parent()
+                    .is_some_and(|parent| parent.kind() != SyntaxKind::TOKEN_TREE)
+                && !node
+                    .ancestors()
+                    .any(|ancestor| ancestor.kind() == SyntaxKind::ATTR)
+            {
+                let range = node.text_range();
+                macro_ranges.push(usize::from(range.start())..usize::from(range.end()));
+            }
+        }
+        Self {
+            names,
+            macro_ranges,
+        }
+    }
+}
+
 pub(crate) struct SourceSnapshot {
     parse: Option<Parse<SourceFile>>,
     lines: LineIndex,
     declarations: Mutex<BTreeMap<FunctionKey, Option<bool>>>,
     scopes: Mutex<BTreeMap<CallerKey, Option<Arc<NameScopes>>>>,
+    scope_index: OnceLock<TreeScopeIndex>,
     nesting: Mutex<BTreeMap<(String, usize, bool), Option<ItemNesting>>>,
     lexical_items: OnceLock<Option<SourceScopes>>,
     shadows: Mutex<BTreeMap<ShadowKey, bool>>,
     root_shadows: Mutex<BTreeMap<(String, bool), RootShadow>>,
     masked: OnceLock<String>,
     root_impl_lines: OnceLock<Vec<(usize, usize)>>,
+    pattern_binders: OnceLock<Option<PatternBinders>>,
     #[cfg(test)]
     shadow_computations: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -235,12 +286,14 @@ impl SourceSnapshot {
             lines: LineIndex::new(source),
             declarations: Mutex::default(),
             scopes: Mutex::default(),
+            scope_index: OnceLock::new(),
             nesting: Mutex::default(),
             lexical_items: OnceLock::new(),
             shadows: Mutex::default(),
             root_shadows: Mutex::default(),
             masked: OnceLock::new(),
             root_impl_lines: OnceLock::new(),
+            pattern_binders: OnceLock::new(),
             #[cfg(test)]
             shadow_computations: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -338,6 +391,14 @@ impl SourceSnapshot {
         }
     }
 
+    /// The file's pattern binders, read once per snapshot, or `None` when the
+    /// file has no clean parse.
+    pub(crate) fn pattern_binders(&self) -> Option<&PatternBinders> {
+        self.pattern_binders
+            .get_or_init(|| self.tree().map(|tree| PatternBinders::read(&tree)))
+            .as_ref()
+    }
+
     /// The file's comment-and-string-masked source, built once per snapshot.
     pub(crate) fn masked_source(&self, mask: impl FnOnce() -> String) -> &str {
         self.masked.get_or_init(mask)
@@ -394,6 +455,62 @@ impl SourceSnapshot {
             Ok(mut memo) => *memo.entry(key).or_insert_with(compute),
             Err(_) => compute(),
         }
+    }
+
+    /// The paths nested blocks of the authored test `caller` rename to
+    /// `name` when every bare mention of `name` in its body sits in such a
+    /// block (#14069); see `nested_block_renames_in_tree`. `None` for a
+    /// macro-generated test, whose body the file does not spell.
+    /// `ancestors` are the enclosing module files, nearest first, up to the
+    /// crate root; `None` when that chain is not known.
+    pub(crate) fn nested_block_renames(
+        &self,
+        caller: &TestSummary,
+        ancestors: Option<&[SourceFile]>,
+        name: &str,
+    ) -> Option<Vec<Vec<String>>> {
+        if caller.generated.is_some() {
+            return None;
+        }
+        let tree = self.parse.as_ref()?.tree();
+        nested_block_renames_in_tree(
+            &tree,
+            ancestors,
+            &self.lines,
+            caller.start_line,
+            &caller.name,
+            name,
+        )
+    }
+
+    /// Whether every mention of `name` in the test `caller` is bound by a
+    /// local of its body (#14552); see `every_mention_bound_locally_in_tree`.
+    /// A macro-generated test, whose body the file does not spell, is read
+    /// from `generated_body`, its parsed expansion; without one it answers
+    /// `false`, as does an unparsed file.
+    pub(crate) fn every_mention_bound_locally(
+        &self,
+        caller: &TestSummary,
+        ancestors: Option<&[SourceFile]>,
+        generated_body: Option<&SourceFile>,
+        name: &str,
+    ) -> bool {
+        let Some(parse) = self.parse.as_ref() else {
+            return false;
+        };
+        if caller.generated.is_some() {
+            return generated_body.is_some_and(|fragment| {
+                every_mention_bound_locally_in_fragment(&parse.tree(), ancestors, fragment, name)
+            });
+        }
+        every_mention_bound_locally_in_tree(
+            &parse.tree(),
+            ancestors,
+            &self.lines,
+            caller.start_line,
+            &caller.name,
+            name,
+        )
     }
 
     /// Recover the unique full-source declaration, including qualifiers,
@@ -500,9 +617,16 @@ impl SourceSnapshot {
             caller.generated,
         );
         let compute = || {
+            let tree = self.parse.as_ref()?.tree();
+            // One index per file: every test of the file reads the file's
+            // functions and module scopes from it (#15185).
+            let index = self
+                .scope_index
+                .get_or_init(|| TreeScopeIndex::new(&tree, &self.lines));
             name_scopes_for_test_caller(
-                &self.parse.as_ref()?.tree(),
+                &tree,
                 &self.lines,
+                Some(index),
                 caller.start_line,
                 &caller.name,
                 caller.generated,
@@ -902,6 +1026,79 @@ mod tests {
             }
             Ok(())
         })?;
+        Ok(())
+    }
+
+    /// #15185 production path: two distinct authored tests of one module ask
+    /// the snapshot for their scopes, and both answers share the module and
+    /// file scopes the snapshot's one index built. The per-call path, used as
+    /// the negative control, builds fresh module and file scopes for each
+    /// caller, so a snapshot that rebuilt its index per caller would fail the
+    /// pointer checks even though every scope compares equal.
+    #[test]
+    fn distinct_tests_of_one_module_share_the_snapshot_index_scopes() -> Result<(), String> {
+        let index = index(
+            "mod helpers { pub fn f() {} }\nuse helpers::f;\nmod t {\n    use super::*;\n    #[test]\n    fn a() { f(); }\n    #[test]\n    fn b() { f(); }\n}\n",
+        );
+        let snapshot = snapshot(&index)?;
+        let test = |name: &str| {
+            index
+                .tests()
+                .iter()
+                .find(|test| test.name == name)
+                .ok_or(format!("test `{name}` indexed"))
+        };
+        let (a, b) = (test("a")?, test("b")?);
+        if a.start_line == b.start_line {
+            return Err("the two tests must be distinct callers".to_string());
+        }
+        let a_scopes = snapshot.name_scopes(a).ok_or("scopes of `a`")?;
+        let b_scopes = snapshot.name_scopes(b).ok_or("scopes of `b`")?;
+        if Arc::ptr_eq(&a_scopes, &b_scopes) {
+            return Err("distinct callers must keep distinct cached answers".to_string());
+        }
+        for scopes in [&a_scopes, &b_scopes] {
+            if scopes.scopes.len() != 3 {
+                return Err(format!(
+                    "expected body, module and file scopes, got {}",
+                    scopes.scopes.len()
+                ));
+            }
+            if scopes.scopes[1].globs != vec![Some(vec!["super".to_string()])] {
+                return Err("the module scope must hold `use super::*`".to_string());
+            }
+            if scopes.scopes[2].imports_of("f").next().is_none() {
+                return Err("the file scope must hold `use helpers::f`".to_string());
+            }
+        }
+        if !Arc::ptr_eq(&a_scopes.scopes[1], &b_scopes.scopes[1])
+            || !Arc::ptr_eq(&a_scopes.scopes[2], &b_scopes.scopes[2])
+        {
+            return Err("both tests must read the module and file scopes of one index".to_string());
+        }
+
+        // Negative control: the per-call path builds equal but fresh scopes.
+        let tree = snapshot.parse.as_ref().ok_or("parsed source")?.tree();
+        let direct = |test: &TestSummary| {
+            name_scopes_for_test_caller(
+                &tree,
+                &snapshot.lines,
+                None,
+                test.start_line,
+                &test.name,
+                test.generated,
+            )
+            .ok_or(format!("direct scopes of `{}`", test.name))
+        };
+        let (a_direct, b_direct) = (direct(a)?, direct(b)?);
+        if a_direct.scopes[1] != a_scopes.scopes[1] || a_direct.scopes[2] != a_scopes.scopes[2] {
+            return Err("the per-call scopes must equal the indexed scopes".to_string());
+        }
+        if Arc::ptr_eq(&a_direct.scopes[1], &b_direct.scopes[1])
+            || Arc::ptr_eq(&a_direct.scopes[2], &b_direct.scopes[2])
+        {
+            return Err("the control must build fresh scopes per caller".to_string());
+        }
         Ok(())
     }
 
