@@ -97,6 +97,62 @@ fn a_symlink_refuses_the_scan_even_to_a_harmless_file() -> Result<(), String> {
     Ok(())
 }
 
+/// #16646: a symlink that cannot carry a Rust module (a non-`.rs` name that
+/// points at a file or dangles) is skipped, so one tracked `link -> a.txt`
+/// no longer refuses the whole scan. A link to a directory, a dangling
+/// `*.rs` link, a `*.rs` or `*.RS` link to a file, and a self link still
+/// refuse.
+#[cfg(unix)]
+#[test]
+fn only_a_symlink_that_cannot_carry_rust_is_skipped() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("ripr-const-scan-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src/dir")).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n")
+        .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("a.txt"), "text\n").map_err(|error| error.to_string())?;
+    let scan = |root: &std::path::Path| super::read_workspace_rust(root).map(|files| files.len());
+    let link = |target: &str, name: &str| {
+        std::os::unix::fs::symlink(target, root.join(name)).map_err(|error| error.to_string())
+    };
+    let unlink = |name: &str| std::fs::remove_file(root.join(name)).map_err(|e| e.to_string());
+    let mut seen = Vec::new();
+    link("a.txt", "to_file")?;
+    seen.push(("non-.rs link to a file", scan(&root)));
+    link("missing.txt", "dangling")?;
+    seen.push(("dangling non-.rs link", scan(&root)));
+    unlink("to_file")?;
+    unlink("dangling")?;
+    link("src/dir", "to_dir")?;
+    seen.push(("link to a directory", scan(&root)));
+    unlink("to_dir")?;
+    link("missing.rs", "src/gone.rs")?;
+    seen.push(("dangling .rs link", scan(&root)));
+    unlink("src/gone.rs")?;
+    link("../a.txt", "src/other.rs")?;
+    seen.push((".rs link to a file", scan(&root)));
+    unlink("src/other.rs")?;
+    link("../a.txt", "src/upper.RS")?;
+    seen.push((".RS link to a file", scan(&root)));
+    unlink("src/upper.RS")?;
+    link("loop", "loop")?;
+    seen.push(("self link", scan(&root)));
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    assert_eq!(
+        seen,
+        vec![
+            ("non-.rs link to a file", Some(1)),
+            ("dangling non-.rs link", Some(1)),
+            ("link to a directory", None),
+            ("dangling .rs link", None),
+            (".rs link to a file", None),
+            (".RS link to a file", None),
+            ("self link", None),
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn only_the_root_target_and_git_are_skipped() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("ripr-const-scan-target-{}", std::process::id()));
