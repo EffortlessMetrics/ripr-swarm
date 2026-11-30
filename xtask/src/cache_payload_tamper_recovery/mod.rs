@@ -348,7 +348,15 @@ fn declares_fn(source: &str, name: &str) -> bool {
 /// `a/lib.rs` or `a/main.rs` keeps it in `a/tests.rs`. The
 /// anchor keeps the owner path so its module identity survives the move.
 fn owner_test_file(owner: &str, symbol_path: &str) -> Option<String> {
-    if !symbol_path.starts_with("tests::") {
+    // Only a direct `tests::<identifier>` path: a nested or empty segment
+    // (`tests::typo::name`, `tests::::name`) names no test in that file.
+    let name = symbol_path.strip_prefix("tests::")?;
+    let direct = name
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+        && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    if !direct {
         return None;
     }
     let dir = ["/mod.rs", "/lib.rs", "/main.rs"]

@@ -121,6 +121,15 @@ fn owner_anchor_resolves_out_of_line_tests_module() -> Result<(), String> {
     if !error.contains("must name a test function declared in") {
         return Err(format!("unexpected error: {error}"));
     }
+    // A nested or empty module segment does not name the direct test.
+    for malformed in [
+        "tests::typo::missing_family_is_rejected",
+        "tests::::missing_family_is_rejected",
+    ] {
+        if validate_test_anchor(&format!("{owner}::{malformed}")).is_ok() {
+            return Err(format!("{malformed} must not resolve through tests.rs"));
+        }
+    }
     // A stale name that is a prefix of a real test is not that test.
     let prefix = validate_test_anchor(&format!("{owner}::tests::missing_family_is_"));
     if prefix.is_ok() {
@@ -152,4 +161,9 @@ fn owner_test_file_follows_the_owner_local_convention() {
         );
     }
     assert_eq!(owner_test_file("crates/ripr/src/a.rs", "other::case"), None);
+    assert_eq!(
+        owner_test_file("crates/ripr/src/a.rs", "tests::nested::case"),
+        None
+    );
+    assert_eq!(owner_test_file("crates/ripr/src/a.rs", "tests::"), None);
 }
