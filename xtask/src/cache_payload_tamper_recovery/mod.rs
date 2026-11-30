@@ -318,13 +318,52 @@ fn validate_test_anchor(anchor: &str) -> Result<(), String> {
     }
     let source = std::fs::read_to_string(&source_path)
         .map_err(|error| format!("test anchor `{anchor}` source read failed: {error}"))?;
-    let fn_needle = format!("fn {test_name}");
-    if !source.contains(&fn_needle) {
+    let declared_in_owner_test_file = || {
+        owner_test_file(path, symbol_path)
+            .and_then(|test_path| std::fs::read_to_string(workspace_root().join(test_path)).ok())
+            .is_some_and(|tests| declares_fn(&tests, test_name))
+    };
+    if !declares_fn(&source, test_name) && !declared_in_owner_test_file() {
         return Err(format!(
             "test anchor `{anchor}` must name a test function declared in `{path}`"
         ));
     }
     Ok(())
+}
+
+/// Whether `source` has `fn <name>` with `name` as the whole identifier, so a
+/// stale anchor that is a prefix of another function's name does not match.
+fn declares_fn(source: &str, name: &str) -> bool {
+    let needle = format!("fn {name}");
+    source.match_indices(&needle).any(|(start, _)| {
+        !source[start + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+    })
+}
+
+/// The owner-local file that holds an owner's out-of-line `mod tests;` body
+/// (#15193): `a/b.rs` and `a/b/mod.rs` keep `tests` in `a/b/tests.rs`, and a crate root
+/// `a/lib.rs` or `a/main.rs` keeps it in `a/tests.rs`. The
+/// anchor keeps the owner path so its module identity survives the move.
+fn owner_test_file(owner: &str, symbol_path: &str) -> Option<String> {
+    // Only a direct `tests::<identifier>` path: a nested or empty segment
+    // (`tests::typo::name`, `tests::::name`) names no test in that file.
+    let name = symbol_path.strip_prefix("tests::")?;
+    let direct = name
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+        && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    if !direct {
+        return None;
+    }
+    let dir = ["/mod.rs", "/lib.rs", "/main.rs"]
+        .iter()
+        .find_map(|root| owner.strip_suffix(root))
+        .or_else(|| owner.strip_suffix(".rs"))?;
+    Some(format!("{dir}/tests.rs"))
 }
 
 #[cfg(test)]
