@@ -356,9 +356,9 @@ Subcommands:
                --current-head <SHA>  Optional asserted HEAD; must match the actual repository HEAD.
   check    Structurally validate a receipt JSON file.
 
-The `ripr receipt write` command is the canonical receipt command.
-New emitters must use `ripr receipt write`; `ripr agent receipt` remains
-a legacy alias during the transition.
+Use `ripr receipt check` on a canonical gap receipt from `ripr receipt write`.
+For the workflow receipt at target/ripr/reports/agent-receipt.json from
+`ripr continue` or `ripr agent receipt`, use `ripr agent review-summary`.
 
 Run `ripr receipt write --help` or `ripr receipt check --help` for details.
 "#;
@@ -398,11 +398,11 @@ Fail-closed:
   Missing --gap or --verify-command or --status -> error, no receipt written.
   Invalid --status value -> error listing valid values, no receipt written.
 
-This command is the canonical receipt writer.
-The legacy alias `ripr agent receipt` continues to work during the transition.
+Check the saved gap receipt with `ripr receipt check --gap <canonical_gap_id>`
+or, for a custom --out path, `ripr receipt check --path <path>`.
 "#;
 
-pub(in crate::cli) const RECEIPT_CHECK_HELP: &str = r#"Validate a receipt JSON file against structure and optionally the live gap set.
+pub(in crate::cli) const RECEIPT_CHECK_HELP: &str = r#"Validate a canonical gap receipt from `ripr receipt write` against its structure and optionally the live gap set.
 
 Usage: ripr receipt check [--path <receipt_path>] [--gap <canonical_gap_id>]
                           [--ledger <gap-decision-ledger.json>] [--json]

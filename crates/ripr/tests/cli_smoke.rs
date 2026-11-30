@@ -14001,6 +14001,11 @@ fn agent_receipt_writes_one_seam_handoff_json() -> Result<(), Box<dyn std::error
     assert!(text.contains(r#""kind": "improved""#));
     assert!(text.contains(r#""test_changed": "pricing_boundary""#));
     assert!(text.contains(r#""cargo test pricing_boundary""#));
+
+    let check = run_ripr(&["receipt", "check", "--path", &receipt.display().to_string()]);
+    assert_eq!(check.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(stderr.contains("missing required field `kind`"), "{stderr}");
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -27986,6 +27991,15 @@ fn receipt_help_exits_zero_smoke() {
         stdout.contains("canonical repair receipts"),
         "help should describe the receipt command"
     );
+    assert!(stdout.contains("target/ripr/reports/agent-receipt.json"));
+    assert!(stdout.contains("ripr agent review-summary"));
+    assert!(!stdout.contains("legacy alias"), "{stdout}");
+
+    let write = run_ripr(&["receipt", "write", "--help"]);
+    assert_success(&write);
+    let help = String::from_utf8_lossy(&write.stdout);
+    assert!(help.contains("ripr receipt check --path"), "{help}");
+    assert!(!help.contains("legacy alias"), "{help}");
 }
 
 /// Smoke (RIPR-SPEC-0110 control 4): `ripr receipt check --ledger` where the
@@ -28119,22 +28133,15 @@ fn receipt_check_rejects_present_invalid_canonical_gap_id() -> Result<(), Box<dy
     Ok(())
 }
 
-/// Smoke: `ripr agent receipt` (legacy alias) still exits non-zero with a
-/// parse error rather than panicking or silently succeeding with no args —
-/// which confirms the alias is still wired.
+/// The workflow writer requires agent inputs when invoked without arguments.
 #[test]
-fn agent_receipt_legacy_alias_still_dispatches_smoke() {
-    // ripr agent receipt without any args should return a parse error, not panic.
+fn agent_receipt_requires_workflow_inputs_smoke() {
     let output = run_ripr(&["agent", "receipt"]);
-    assert_failure(&output);
+    assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let combined = format!("{stderr}{stdout}");
-    // Should say "requires --json" or "requires --verify-json" or similar — any
-    // parse error from the agent receipt handler means the alias is dispatching.
     assert!(
-        combined.contains("requires") || combined.contains("missing"),
-        "agent receipt should still dispatch and return a parse error; got: {combined}"
+        stderr.contains("agent receipt requires --verify-json"),
+        "{stderr}"
     );
 }
 
