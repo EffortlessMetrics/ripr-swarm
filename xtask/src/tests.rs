@@ -9967,7 +9967,15 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "older run or a newer attempt of the same head",
-            ".id != $id and .run_number >= $number)] | length) == 0",
+            ".id != $id and .run_number >= $number) |",
+        ),
+        (
+            "PR succession to the native branch and workflow path",
+            ".head_branch == $branch and .path == \".github/workflows/routed-rust.yml\" and",
+        ),
+        (
+            "every installed PR request class in succession",
+            "((.event == \"pull_request\" and .display_title == $legacy) or (.event == \"workflow_dispatch\" and (.display_title == $dispatch or .display_title == $history))) end)] | length) == 0",
         ),
         (
             "succession read to this run's own attempt",
@@ -9984,9 +9992,23 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             routed_rust_ready_event_contract_violations(&mutated)
         );
     }
+    for class in ["$legacy", "$dispatch", "$history"] {
+        let without_class = workflow.replace(&format!(".display_title == {class}"), "false");
+        assert_ne!(without_class, workflow, "fixture must remove {class}");
+        assert!(
+            routed_rust_ready_event_contract_violations(&without_class)
+                .iter()
+                .any(|violation| violation.contains("every installed PR request class")),
+            "dropping {class} from succession must fail"
+        );
+    }
     let cancellation_disabled = workflow.replace(
-        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        ROUTED_RUST_READY_CANCEL_SNIPPET,
         "  cancel-in-progress: false",
+    );
+    assert_ne!(
+        cancellation_disabled, workflow,
+        "fixture must disable cancellation"
     );
     assert!(
         routed_rust_ready_event_contract_violations(&cancellation_disabled)
@@ -10154,7 +10176,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [admission, vscode-select]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),

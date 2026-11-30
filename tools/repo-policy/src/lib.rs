@@ -1182,10 +1182,9 @@ pub const ROUTED_RUST_RESULT_NAME_EXPRESSION: &str = "name: ${{ (github.event_na
 pub const ROUTED_RUST_REQUEST_GUARD_SNIPPET: &str =
     "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'";
 
-pub const ROUTED_RUST_CONCURRENCY_GROUP_SNIPPET: &str = "group: ${{ github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}";
+pub const ROUTED_RUST_CONCURRENCY_GROUP_SNIPPET: &str = "group: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'pr-admission' || inputs.mode == 'history-sync') && format('{0}-{1}-pr-dispatch', github.workflow, github.ref) || github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}";
 
-pub const ROUTED_RUST_READY_CANCEL_SNIPPET: &str =
-    "cancel-in-progress: ${{ github.event_name == 'pull_request' }}";
+pub const ROUTED_RUST_READY_CANCEL_SNIPPET: &str = "cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'pr-admission' || inputs.mode == 'history-sync')) }}";
 
 pub const ROUTED_RUST_IGNORED_LABEL_RESULT_NAME: &str = "Ripr Rust Small Ignored Label Event";
 
@@ -1396,7 +1395,15 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "refuse an older run or a newer attempt of the same head and request",
-            ".id != $id and .run_number >= $number)] | length) == 0",
+            ".id != $id and .run_number >= $number) |",
+        ),
+        (
+            "bind PR succession to the native branch and workflow path",
+            ".head_branch == $branch and .path == \".github/workflows/routed-rust.yml\" and",
+        ),
+        (
+            "include every installed PR request class in succession",
+            "((.event == \"pull_request\" and .display_title == $legacy) or (.event == \"workflow_dispatch\" and (.display_title == $dispatch or .display_title == $history))) end)] | length) == 0",
         ),
         (
             "bind the succession read to this run's own attempt",
@@ -1404,7 +1411,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e as a job of this run through the reusable workflow, so no other request's result can be read (#12252)",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [admission, vscode-select]\n",
         ),
         (
             "select the extension e2e from the admitted diff and the full-ci and vscode labels (#12252)",
@@ -1462,12 +1469,12 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
     }
     if !workflow.contains(ROUTED_RUST_CONCURRENCY_GROUP_SNIPPET) {
         violations.push(
-            ".github/workflows/routed-rust.yml must keep the event-qualified concurrency group with a unique per-run nonrequest group so push and manual work cannot replace each other and an ordinary label cannot cancel a merge-ready qualification (#4986)".to_string(),
+            ".github/workflows/routed-rust.yml must keep the event-qualified concurrency group: explicit PR requests use the native branch, nonrequest labels use unique per-run groups, and queue/main work stays independent (#4986)".to_string(),
         );
     }
     if !workflow.contains(ROUTED_RUST_READY_CANCEL_SNIPPET) {
         violations.push(
-            ".github/workflows/routed-rust.yml must keep `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` so a repeated merge-ready request replaces the prior admission attempt without cancelling push or manual runs (#4986)".to_string(),
+            ".github/workflows/routed-rust.yml must keep scoped `cancel-in-progress` for legacy and explicit PR requests while preserving independent queue/main work (#4986)".to_string(),
         );
     }
     for job in ROUTED_RUST_IMPLEMENTATION_JOBS {
