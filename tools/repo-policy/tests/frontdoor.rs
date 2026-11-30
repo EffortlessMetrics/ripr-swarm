@@ -1001,14 +1001,21 @@ fn user_text_frontdoor_uses_the_judge_not_the_foreign_matcher() -> Result<(), St
             .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        judge
-            .command("check-user-text")?
+        let mut command = judge.command("check-user-text")?;
+        // A parent history job may carry another checkout's subject. Inject
+        // that state so losing either clear breaks this legacy-event control.
+        command
+            .env("RIPR_QUALIFICATION_SUBJECT_JSON", "foreign history subject")
+            .env("RIPR_QUALIFICATION_SUBJECT_IDENTITY", "foreign identity");
+        command
             .arg("--tree")
             .arg(&subject.0)
             .env("GITHUB_ACTIONS", "true")
             .env("GITHUB_EVENT_NAME", "merge_group")
             .env("GITHUB_SHA", head.trim())
             .env("GITHUB_EVENT_PATH", &event)
+            .env_remove("RIPR_QUALIFICATION_SUBJECT_JSON")
+            .env_remove("RIPR_QUALIFICATION_SUBJECT_IDENTITY")
             .output()
             .map_err(|e| e.to_string())
     };
