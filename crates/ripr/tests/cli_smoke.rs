@@ -723,26 +723,74 @@ fn ignore_remove_dir_all(path: &Path) {
     if let Ok(()) = std::fs::remove_dir_all(path) {}
 }
 
+fn io_at_path<T>(
+    operation: &str,
+    path: &Path,
+    result: Result<T, std::io::Error>,
+) -> Result<T, std::io::Error> {
+    result.map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("{operation} {}: {error}", path.display()),
+        )
+    })
+}
+
+fn read_path(path: &Path) -> Result<Vec<u8>, std::io::Error> {
+    io_at_path("read", path, std::fs::read(path))
+}
+
+fn read_to_string_path(path: &Path) -> Result<String, std::io::Error> {
+    io_at_path("read", path, std::fs::read_to_string(path))
+}
+
+fn write_path(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), std::io::Error> {
+    io_at_path("write", path, std::fs::write(path, contents))
+}
+
+fn copy_fixture_path(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
+    std::fs::copy(source, destination)
+        .map(|_| ())
+        .map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!(
+                    "copy fixture {} to {}: {error}",
+                    source.display(),
+                    destination.display()
+                ),
+            )
+        })
+}
+
+fn create_dir_path(path: &Path) -> Result<(), std::io::Error> {
+    io_at_path("create directory", path, std::fs::create_dir(path))
+}
+
+fn create_dir_all_path(path: &Path) -> Result<(), std::io::Error> {
+    io_at_path("create directory", path, std::fs::create_dir_all(path))
+}
+
 fn inherited_coverage_is_enabled() -> bool {
     std::env::var_os("LLVM_PROFILE_FILE").is_some() || std::env::var_os("CARGO_LLVM_COV").is_some()
 }
 
 fn snapshot_tree(root: &Path) -> Result<Vec<String>, std::io::Error> {
     fn visit(root: &Path, path: &Path, entries: &mut Vec<String>) -> Result<(), std::io::Error> {
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
+        for entry in io_at_path("read directory", path, std::fs::read_dir(path))? {
+            let entry = io_at_path("read directory entry", path, entry)?;
             let child = entry.path();
             let relative = child
                 .strip_prefix(root)
                 .map_err(std::io::Error::other)?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let metadata = entry.metadata()?;
+            let metadata = io_at_path("inspect", &child, entry.metadata())?;
             if metadata.is_dir() {
                 entries.push(format!("dir:{relative}"));
                 visit(root, &child, entries)?;
             } else if metadata.is_file() {
-                let content = std::fs::read(&child)?;
+                let content = read_path(&child)?;
                 entries.push(format!("file:{relative}:{}", sha256_hex_bytes(&content)));
             } else {
                 entries.push(format!("other:{relative}"));
@@ -1191,15 +1239,16 @@ fn init_git_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 fn init_producer_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(root.join("src"))?;
-    std::fs::create_dir_all(root.join("tests"))?;
+    create_dir_all_path(&root.join("src"))?;
+    create_dir_all_path(&root.join("tests"))?;
     let fixture_root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/boundary_gap/input");
     for relative in ["Cargo.toml", "src/lib.rs", "tests/pricing.rs"] {
-        std::fs::copy(fixture_root.join(relative), root.join(relative))?;
+        let destination = root.join(relative);
+        copy_fixture_path(&fixture_root.join(relative), &destination)?;
     }
     run_git(root, &["init"])?;
-    std::fs::write(root.join(".git/info/exclude"), "/target/\n")?;
+    write_path(&root.join(".git/info/exclude"), "/target/\n")?;
     // Keep checkouts byte-identical to what was committed. Windows Git
     // defaults to autocrlf=true, so a `git checkout HEAD -- <file>` restore
     // would rewrite LF bytes as CRLF and the edit cage (which digests raw
