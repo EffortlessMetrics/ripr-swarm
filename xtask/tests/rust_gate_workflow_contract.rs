@@ -991,6 +991,13 @@ const OPTIONAL_DEPENDENCY_SEED_STEPS: &[&str] = &[
           if-no-files-found: error"#,
 ];
 
+fn count(text: &str, needle: &str) -> usize {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.contains(needle))
+        .count()
+}
+
 fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
     let mut seen = vec![0usize; OPTIONAL_DEPENDENCY_SEED_STEPS.len()];
     for block in shards.split("\n      - ").skip(1) {
@@ -1014,21 +1021,11 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
         }
     }
     seen.iter().all(|count| *count == 1)
-        && shards
-            .lines()
-            .filter(|line| line.contains("continue-on-error"))
-            .count()
-            == OPTIONAL_DEPENDENCY_SEED_STEPS.len()
+        && count(shards, "continue-on-error") == OPTIONAL_DEPENDENCY_SEED_STEPS.len()
 }
 
 fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     let mut findings = Vec::new();
-    let count = |text: &str, needle: &str| {
-        text.lines()
-            .map(str::trim)
-            .filter(|line| line.contains(needle))
-            .count()
-    };
     for (label, command) in [
         ("test", SHARDED_TEST_COMMAND),
         ("list", SHARDED_LIST_COMMAND),
