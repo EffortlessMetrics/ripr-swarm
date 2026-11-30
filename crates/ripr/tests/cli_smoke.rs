@@ -35,6 +35,8 @@ mod baseline_path_values;
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
 mod build_commit_record;
+#[path = "cli_smoke/build_source_identity.rs"]
+mod build_source_identity;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/candidate_config_recovery.rs"]
 mod candidate_config_recovery;
@@ -1920,7 +1922,7 @@ fn expected_version_line() -> String {
     let Some(head) = git_stdout(&["rev-parse", "--verify", "HEAD"]) else {
         return format!("ripr {version}\n");
     };
-    let Some(status) = git_stdout(&[
+    let mut inputs = vec![
         "--no-optional-locks",
         "status",
         "--porcelain",
@@ -1929,10 +1931,15 @@ fn expected_version_line() -> String {
         "src",
         "Cargo.toml",
         "build.rs",
+        "vendor",
         ":(top)Cargo.toml",
         ":(top)Cargo.lock",
         ":(top).cargo",
-    ]) else {
+    ];
+    if crate_dir.join("../ripr-contract/Cargo.toml").is_file() {
+        inputs.extend(["../ripr-contract/src", "../ripr-contract/Cargo.toml"]);
+    }
+    let Some(status) = git_stdout(&inputs) else {
         return format!("ripr {version}\n");
     };
     let suffix = if status.is_empty() { "" } else { "-dirty" };
