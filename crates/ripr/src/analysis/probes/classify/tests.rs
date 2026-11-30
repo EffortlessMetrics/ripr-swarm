@@ -118,15 +118,16 @@ fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<()
         );
     }
     let signature_line =
-        "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { None } else { Some(0) } }\n";
-    assert!(
-        inline_tail_if_arm_edit(
-            signature_line,
-            1,
-            "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x) } else { Some(0) } }"
-        )
-        .is_none()
-    );
+        "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { None } else { Some(0) } }";
+    let old_line = signature_line.replace("{ None }", "{ Some(x) }");
+    assert!(inline_tail_if_arm_edit(signature_line, 1, &old_line).is_some());
+    for mixed_edit in [
+        old_line.replace("fn s(", "fn t("),
+        old_line.replace("x % 2 == 0", "x % 3 == 0"),
+        old_line.replace("{ if", "{ return None; if"),
+    ] {
+        assert!(inline_tail_if_arm_edit(signature_line, 1, &mixed_edit).is_none());
+    }
     let unit = "pub fn g(x: i32) {\n    if x == 0 { a() } else { b() }\n}\n";
     assert!(inline_tail_if_arm_edit(unit, 2, "if x == 0 { c() } else { b() }").is_none());
     Ok(())

@@ -9965,13 +9965,17 @@ fn closed_guard_return(
     // #15274: a value arm of a one-line tail `if` (`if c { None } else
     // { Some(0) }`) is read like the same arm on a line of its own, when the
     // line spells the value exactly once, so the old line is unambiguous.
-    let inline_arm = !returned(expression)
-        && super::flow::inline_tail_if_has_arm(after, &statement)
-        && after.matches(statement.as_str()).count() == 1;
-    if after.trim() != statement && !inline_arm {
-        return None;
-    }
-    let old_line = after.replacen(&statement, &old_statement, 1);
+    let old_line = if after.trim() == statement {
+        after.replacen(&statement, &old_statement, 1)
+    } else {
+        let arm = super::flow::inline_tail_if_arm(after, &statement)?;
+        if returned(expression) || !arm.unique {
+            return None;
+        }
+        let mut old_line = after.to_owned();
+        old_line.replace_range(arm.range, &old_statement);
+        old_line
+    };
     let change = super::owner_value::ClosedChange::read(body, name, changed_line, &old_line)?;
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }

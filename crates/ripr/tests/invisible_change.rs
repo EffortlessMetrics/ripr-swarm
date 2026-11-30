@@ -1096,3 +1096,43 @@ fn a_qualified_pin_under_a_rebound_integer_name_keeps_the_credit() -> Result<(),
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+/// #15529: only an assertion on the edited arm distinguishes these versions.
+/// The threshold itself is unchanged even when it shares the signature line.
+#[test]
+fn a_whole_function_arm_edit_credits_only_calls_taking_that_arm() -> Result<(), String> {
+    let before = "pub fn f(n: u32) -> u32 { if n > 5 { 1 } else { 2 } }";
+    for (old, new, reached, other) in [("1", "3", 9, 5), ("2", "4", 5, 9)] {
+        let after = before.replace(&format!("{{ {old} }}"), &format!("{{ {new} }}"));
+        for (input, expected, class) in [
+            (reached, old, ExposureClass::Exposed),
+            (
+                other,
+                if other == 5 { "2" } else { "1" },
+                ExposureClass::WeaklyExposed,
+            ),
+        ] {
+            let test = format!(
+                "use invisible::f;\n#[test]\nfn pins_value() {{\n    assert_eq!(f({input}), {expected});\n}}\n"
+            );
+            let found = findings_at(&after, 1, before, &test)?;
+            let rows: Vec<_> = found
+                .iter()
+                .map(|f| {
+                    (
+                        f.probe.family.as_str(),
+                        f.probe.before.as_deref(),
+                        f.probe.expression.as_str(),
+                        &f.class,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                [("return_value", Some(old), new, &class)],
+                "{after}, f({input})"
+            );
+        }
+    }
+    Ok(())
+}
