@@ -740,8 +740,11 @@ pub(crate) fn render_human_triage(
                         // #13636: `ripr repair` refuses while tracked
                         // production files differ from HEAD; name the
                         // commit first, in the gap-bound route's words.
+                        // #16519: a test file it refuses over is no
+                        // production change.
+                        let subject = route.commit_subject();
                         out.push_str(&format!(
-                            "  Commit your production change first (the repair start refuses to begin while it is uncommitted):\n  {commit}\n  Then start the repair:\n"
+                            "  Commit your {subject} first (the repair start refuses to begin while it is uncommitted):\n  {commit}\n  Then start the repair:\n"
                         ));
                         super::push_labeled_commands(
                             out,
@@ -1437,7 +1440,7 @@ fn repair_already_noticed(navigation: &crate::app::FindingNavigation) -> bool {
 /// start for this finding. Refusals that name a route or a recovery
 /// (`SeveralBindingSeams`, `SeveralSpotsOnChangedLine`, `Ineligible`, `SeamLimit`, `ClassificationFailed`,
 /// `LookupBudgetSpent`,
-/// `GapRouteUnavailable`, `SeamRouteUnavailable`, `ConfigUnreadable`, and `NoBindingSeam` with seams
+/// `GapRouteUnavailable`, `SeamRouteUnavailable`, `PathCommitUnsafe`, `ConfigUnreadable`, and `NoBindingSeam` with seams
 /// in the file, which points at `ripr pilot`) must not sit beside "ripr has no
 /// repair route".
 fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
@@ -1452,6 +1455,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::LookupBudgetSpent
                 | RepairRouteRefusal::GapRouteUnavailable { .. }
                 | RepairRouteRefusal::SeamRouteUnavailable { .. }
+                | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
         )
     ) && !matches!(

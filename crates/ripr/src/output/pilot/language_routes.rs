@@ -272,9 +272,10 @@ impl PilotLanguageRoutes {
         (!self.routes.is_empty()).then_some(self.routes.as_slice())
     }
 
-    /// The routes that replace an empty Rust ranking's next step. When Rust
-    /// seams exist, language routes are supplementary disclosure rather than
-    /// the primary route.
+    /// The routes required when the Rust inventory has no seams. A nonempty
+    /// inventory can still have no actionable ranking; the human next-step
+    /// consumer then uses supplementary disclosure after existing repair and
+    /// Rust recovery actions, without changing this inventory state.
     pub(crate) fn required(&self) -> Option<&[PilotLanguageRoute]> {
         (self.state == PilotLanguageRoutesState::Required).then_some(self.routes.as_slice())
     }

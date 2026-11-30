@@ -21219,6 +21219,13 @@ fn pilot_excludes_rust_when_disabled_in_language_config() -> Result<(), String> 
         md.contains("## Excluded From Pilot's Rust Seam Scan"),
         "missing md exclusion section"
     );
+    assert!(
+        md.contains("Rust scan: not run (Rust is not enabled)"),
+        "disabled Rust must not become a measured zero: {md}"
+    );
+    assert!(!md.contains("Actionable seams: 0 total"), "{md}");
+    assert!(!md.contains("Actionable seams in the Rust files: 0"), "{md}");
+    assert!(md.contains("no repository-wide ranking"), "{md}");
     // Packet: empty ranking, exclusion object, nulled follow-up commands.
     let summary: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(out_dir.join("pilot-summary.json"))
@@ -22506,6 +22513,23 @@ fn pilot_projects_python_repair_card_for_git_diff() -> Result<(), String> {
     assert!(
         !stdout.contains("none ranked by the default pilot policy"),
         "Python repair-card pilot should not render the no-recommendation top line"
+    );
+
+    let summary_md = std::fs::read_to_string(out_dir.join("pilot-summary.md"))
+        .map_err(|err| format!("read pilot summary markdown: {err}"))?;
+    assert!(
+        summary_md.contains("Rust scan: not run (no Rust code found)"),
+        "Python-only input must not invent a measured Rust zero: {summary_md}"
+    );
+    assert!(!summary_md.contains("Actionable seams: 0 total"), "{summary_md}");
+    assert!(
+        !summary_md.contains("Actionable seams in the Rust files: 0"),
+        "{summary_md}"
+    );
+    assert!(summary_md.contains("calculate_discount"), "{summary_md}");
+    assert!(
+        summary_md.contains("python -m pytest tests/test_pricing.py::test_calculate_discount_smoke"),
+        "the real Python repair route must still lead: {summary_md}"
     );
 
     let summary_json = std::fs::read_to_string(out_dir.join("pilot-summary.json"))

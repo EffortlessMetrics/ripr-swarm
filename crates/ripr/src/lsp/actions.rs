@@ -557,18 +557,32 @@ pub(super) enum SeamStartStep {
     /// The start refuses until a dirty file whose name breaks a line is
     /// committed, and no printed commit can name it: offer no start.
     Withheld,
+    /// The start refuses until its dirty files are committed, but no path
+    /// commit ripr can print records them as the user has them (#16518):
+    /// offer neither the commit nor the start, and name the reasons and the
+    /// read-only inspect command `ripr check` prints for the same files.
+    UnsafeCommit(crate::app::PathCommitUnsafe),
 }
 
-/// The [`SeamStartStep`] at `snapshot_root`: the shared before-phase
-/// preflight (`app::repair_attempt::seam_start_dirty_premise`) names dirty
-/// production files under `snapshot_root`, and the commit is spelled with the
-/// `root_display` the start command binds. An unreadable premise is
+/// The [`SeamStartStep`] for a start of `entry` at `snapshot_root`: the
+/// shared before-phase checks (`app::repair_attempt::seam_start_refused_files`)
+/// name the dirty production premise plus the files the start's exact surface
+/// check refuses over (the selected external test file, test files outside the
+/// packet's surface, oversized or unreadable files; #16645), and the commit is
+/// spelled with the `root_display` the start command binds. An unreadable premise is
 /// `Runnable`: the start keeps its legacy form and its own before phase stays
 /// the final authority that refuses. The line-break refusal is matched by
 /// containment, so context a caller adds to the error keeps it `Withheld`.
-pub(super) fn seam_start_step(snapshot_root: &Path, root_display: &str) -> SeamStartStep {
-    match seam_start_dirty_files(snapshot_root) {
-        Ok(files) => crate::app::commit_prerequisite_command(root_display, &files)
+pub(super) fn seam_start_step(
+    snapshot_root: &Path,
+    root_display: &str,
+    entry: &ClassifiedSeam,
+) -> SeamStartStep {
+    match seam_start_dirty_files(snapshot_root, entry) {
+        Ok((_, hazards)) if !hazards.is_empty() => {
+            SeamStartStep::UnsafeCommit(crate::app::path_commit_unsafe(root_display, &hazards))
+        }
+        Ok((files, _)) => crate::app::commit_prerequisite_command(root_display, &files)
             .map_or(SeamStartStep::Runnable, SeamStartStep::Commit),
         Err(error) if error.contains(crate::app::repair_attempt::LINE_BREAK_PREMISE) => {
             SeamStartStep::Withheld
@@ -577,19 +591,30 @@ pub(super) fn seam_start_step(snapshot_root: &Path, root_display: &str) -> SeamS
     }
 }
 
-fn seam_start_dirty_files(snapshot_root: &Path) -> Result<Vec<String>, String> {
+/// The dirty premise files and, for those, why a path commit would not
+/// record them (#16518, `edit_cage::path_commit_hazards`).
+type PremiseObservation = (
+    Vec<String>,
+    Vec<(String, crate::edit_cage::PathCommitHazard)>,
+);
+
+fn seam_start_dirty_files(
+    snapshot_root: &Path,
+    entry: &ClassifiedSeam,
+) -> Result<PremiseObservation, String> {
     #[cfg(test)]
     if let Some(files) = test_premise::overridden() {
-        return Ok(files);
+        return Ok((files, Vec::new()));
     }
-    recent_premise::get_or_probe(snapshot_root)
+    recent_premise::get_or_probe(snapshot_root, entry)
 }
 
-/// A one-second, one-root memo of the dirty-premise preflight (#13636).
-/// Editors send a code-action and a hover request together on each cursor
-/// move; without it each spawns the preflight's git calls. One second keeps
-/// the check effectively live: a commit or a new edit shows on the next
-/// request after that. An error is never memoized.
+/// A one-second memo of the seam start's refusal checks (#13636), keyed by
+/// root and seam (#16645). Editors send a code-action and a hover request
+/// together on each cursor move. Only an observation that offers neither a
+/// start nor a commit is reused (see [`reusable`]), so a reused answer can
+/// only keep a start withheld for up to one second; it never offers one. An
+/// error is never memoized.
 mod recent_premise {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -597,25 +622,61 @@ mod recent_premise {
 
     const TTL: Duration = Duration::from_secs(1);
 
-    type Entry = (PathBuf, Instant, Vec<String>);
+    type Entry = (PathBuf, String, Instant, super::PremiseObservation);
 
     static RECENT: Mutex<Option<Entry>> = Mutex::new(None);
 
-    pub(super) fn get_or_probe(root: &Path) -> Result<Vec<String>, String> {
+    pub(super) fn get_or_probe(
+        root: &Path,
+        entry: &crate::analysis::ClassifiedSeam,
+    ) -> Result<super::PremiseObservation, String> {
+        let seam_id = entry.seam.id().as_str();
         if let Ok(guard) = RECENT.lock()
-            && let Some((cached_root, at, files)) = guard.as_ref()
+            && let Some((cached_root, cached_seam, at, observed)) = guard.as_ref()
             && cached_root == root
+            && cached_seam == seam_id
             && at.elapsed() < TTL
+            && reusable(observed)
         {
-            return Ok(files.clone());
+            return Ok(observed.clone());
         }
         // No held target is excluded: the editor reports none separately,
-        // and a dirty inline target refuses the start too (#16408).
-        let files = crate::app::repair_attempt::seam_start_dirty_premise(root, None)?;
+        // and a dirty inline target refuses the start too (#16408). The
+        // start's own surface check is asked too (#16645), so a dirty
+        // selected test file names its commit instead of a start that
+        // refuses.
+        let files = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)?;
+        // #16518: the hazards are read only when a commit would be printed.
+        let hazards = if files.is_empty() {
+            Vec::new()
+        } else {
+            crate::edit_cage::path_commit_hazards(root, &files)
+        };
+        let observed = (files, hazards);
         if let Ok(mut guard) = RECENT.lock() {
-            *guard = Some((root.to_path_buf(), Instant::now(), files.clone()));
+            *guard = Some((
+                root.to_path_buf(),
+                seam_id.to_string(),
+                Instant::now(),
+                observed.clone(),
+            ));
         }
-        Ok(files)
+        Ok(observed)
+    }
+
+    /// Whether a memoized observation may be shown again without a fresh
+    /// probe. Only an observation that offers neither a commit nor a start
+    /// (dirty files that no path commit records as they are) is reused:
+    ///
+    /// - one that prints a path commit is never reused (#16518 review),
+    ///   because the same file can be staged apart inside the window and the
+    ///   cached commit would then replace that staged work;
+    /// - a clean one is never reused (#16645 review), because a tracked
+    ///   test file can change inside the window and the cached start would
+    ///   then be refused by the start's own surface check.
+    pub(super) fn reusable(observed: &super::PremiseObservation) -> bool {
+        let (files, hazards) = observed;
+        !files.is_empty() && !hazards.is_empty()
     }
 
     /// Drops the memo so the next request probes git again (tests that
@@ -722,7 +783,7 @@ fn finding_start_blocked_action(
 /// preflight refuses (#13636): same title, kind and command identity as the
 /// enabled start, no command, and a human reason naming the commit step.
 fn uncommitted_start_disabled_action(
-    commit: &str,
+    reason: &str,
     diagnostic: &Diagnostic,
     snapshot: &AnalysisSnapshot,
 ) -> Option<CodeActionOrCommand> {
@@ -738,9 +799,21 @@ fn uncommitted_start_disabled_action(
     if let CodeActionOrCommand::CodeAction(code_action) = &mut action
         && let Some(disabled) = code_action.disabled.as_mut()
     {
-        disabled.reason = uncommitted_start_reason(commit);
+        disabled.reason = reason.to_string();
     }
     Some(action)
+}
+
+/// Human text for the inert start when no path commit can be printed
+/// (#16518): the start still refuses its uncommitted files, and the shared
+/// reasons and read-only inspect command replace the commit.
+pub(super) fn unsafe_commit_start_reason(unsafe_commit: &crate::app::PathCommitUnsafe) -> String {
+    format!(
+        "{} ripr prints no commit: {}. Inspect them with: {}",
+        ActionDisabledReason::UncommittedProductionChange.human_reason(),
+        unsafe_commit.reasons,
+        unsafe_commit.inspect
+    )
 }
 
 /// Human text for the inert start (#13636), in the `ripr check` route's words.
@@ -1023,11 +1096,26 @@ fn push_seam_actions(
         // the snapshot, so committing re-enables the start without a
         // refresh. A client without disabled support keeps the legacy
         // omission.
-        let step = seam_start_step(&context.snapshot.root, &root);
+        let step = seam_start_step(&context.snapshot.root, &root, context.seam);
         if let SeamStartStep::Commit(commit) = &step {
             if client_features.code_action_disabled
-                && let Some(action) =
-                    uncommitted_start_disabled_action(commit, context.diagnostic, context.snapshot)
+                && let Some(action) = uncommitted_start_disabled_action(
+                    &uncommitted_start_reason(commit),
+                    context.diagnostic,
+                    context.snapshot,
+                )
+            {
+                actions.push(action);
+            }
+        } else if let SeamStartStep::UnsafeCommit(unsafe_commit) = &step {
+            // #16518: no commit records these files as they are, so the
+            // inert start names the reasons and the inspect command instead.
+            if client_features.code_action_disabled
+                && let Some(action) = uncommitted_start_disabled_action(
+                    &unsafe_commit_start_reason(unsafe_commit),
+                    context.diagnostic,
+                    context.snapshot,
+                )
             {
                 actions.push(action);
             }
@@ -2960,6 +3048,24 @@ fn absolute_related_test_path(snapshot: &AnalysisSnapshot, related: &RelatedTest
 mod tests {
     use super::*;
     use crate::agent::command_specs::{agent_receipt_command_spec, agent_verify_command_spec};
+
+    #[test]
+    fn only_a_memoized_observation_that_offers_neither_commit_nor_start_is_reused() {
+        // #16518 review: a cached commit can turn unsafe when the same file
+        // is staged apart inside the memo window. #16645 review: a cached
+        // clean start can be refused once a tracked test file changes inside
+        // the window. Only the withheld observation is reused.
+        let file = || vec!["src/lib.rs".to_string()];
+        let hazard = || {
+            vec![(
+                "src/lib.rs".to_string(),
+                crate::edit_cage::PathCommitHazard::StagedDiffers,
+            )]
+        };
+        assert!(!recent_premise::reusable(&(Vec::new(), Vec::new())));
+        assert!(recent_premise::reusable(&(file(), hazard())));
+        assert!(!recent_premise::reusable(&(file(), Vec::new())));
+    }
     use crate::app::Mode;
     use crate::domain::{LanguageId, LanguageStatus};
     use crate::lsp::gap_artifacts::GapArtifactIdentity;

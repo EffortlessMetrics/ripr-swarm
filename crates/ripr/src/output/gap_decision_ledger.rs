@@ -5930,6 +5930,9 @@ mod tests {
         // old and the new `!=` comparison treat alike; its weak card names the
         // pair of comparisons, one more direct-aligned card. The `"musx"`
         // control is `exposed` and carries none.
+        // #15646: `python_class_attr_text_unrelated_operand` compares the old
+        // message on a local bound to a literal; its weak card names the
+        // class attribute text, one more direct-aligned card.
         // #16010: `python_self_container_record_unread_no_exposed_credit`
         // downgrades a recorded value no test reads back; its weak card
         // names the values `tick` records in `self._seen`; its strong oracle
@@ -5938,7 +5941,11 @@ mod tests {
         // downgrades an assignment in an arm no test enters; its weak card
         // names the `months >= 1 and diff < 1000` guard, one more
         // direct-aligned card.
-        if (direct, no_strong, orthogonal, family_selection) != (37, 37, 51, 2) {
+        // `python_public_container_record_unread_no_exposed_credit` (bound
+        // receiver) and `python_module_container_record_unread_no_exposed_credit`
+        // (owner name) are the same gap for `self.seen` and the module `LOG`,
+        // two more direct-aligned cards.
+        if (direct, no_strong, orthogonal, family_selection) != (40, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));

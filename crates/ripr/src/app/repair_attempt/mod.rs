@@ -5901,7 +5901,7 @@ fn dirty_premise_paths(
 /// defer. Paths are relative to `root` (outside it as `../...`, #13962). A
 /// non-empty answer means the start refuses; an empty one does not promise
 /// it starts (a dirty test file outside the packet's surface can still
-/// refuse).
+/// refuse; [`seam_start_refused_files`] adds those files, #16519).
 pub(crate) fn seam_start_dirty_premise(
     root: &Path,
     held_target: Option<&str>,
@@ -5914,6 +5914,80 @@ pub(crate) fn seam_start_dirty_premise(
             DirtyPathSniff::MayBeTestSurface | DirtyPathSniff::Deferred => false,
         }
     })?)
+}
+
+/// Every file a seam start of `entry` refuses over until it is committed,
+/// for a surface that prints a commit step before the start (`ripr check`,
+/// `ripr pilot`): the dirty production premise
+/// ([`seam_start_dirty_premise`]), then the exact surface check's own files
+/// ([`seam_start_surface_refusals`]) that the premise does not already name
+/// (#16519). Empty means neither check names a file. An error from either
+/// check is returned, so no start is offered on a premise that was only half
+/// read.
+pub(crate) fn seam_start_refused_files(
+    root: &Path,
+    held_target: Option<&str>,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> Result<Vec<String>, String> {
+    let mut files = seam_start_dirty_premise(root, held_target)?;
+    for file in seam_start_surface_refusals(root, entry)? {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    Ok(files)
+}
+
+/// The files the before phase's exact surface check refuses a start of
+/// `entry` over (#16519), which [`seam_start_dirty_premise`] defers so it
+/// never pre-empts that check. These are the same calls, in the same order,
+/// that `ripr agent repair --phase before` makes after it renders the packet:
+///
+/// - the selected external test file when it differs from HEAD
+///   (`held_external_test_start_file`, "The test file ... has uncommitted
+///   changes");
+/// - every tracked path that differs from HEAD and that the packet's own
+///   edit-cage policy does not allow (`trusted_head_surface_violations` over
+///   `edit_cage_policy_from_packet_in` with the default store). These are
+///   dirty test files outside the packet's surface, symlinks, and oversized
+///   or unreadable files ("Uncommitted: ...").
+///
+/// A commit of the named files clears both refusals, so a surface that
+/// prints a start folds them into its commit step. An error means the check
+/// could not run (no head, a packet with no edit target, a git failure, a
+/// line-breaking name), and callers then offer no start.
+pub(crate) fn seam_start_surface_refusals(
+    root: &Path,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> Result<Vec<String>, String> {
+    let seam_id = entry.seam.id().as_str();
+    let mut files = Vec::new();
+    if let Some(file) = crate::app::task_first::held_external_test_start_file(
+        root,
+        seam_id,
+        std::slice::from_ref(entry),
+    ) {
+        files.push(file);
+    }
+    let packet = crate::output::agent_seam_packets::render_agent_seam_packet_json_with_context(
+        entry,
+        crate::output::agent_seam_packets::PacketCommandContext::Portable,
+    );
+    let mut policy = edit_cage_policy_from_packet_in(root, &packet, seam_id)?;
+    include_resolved_explicit_store_operational_write(
+        &mut policy,
+        root,
+        None,
+        None,
+        RepairAttemptStoreAccess::Open,
+    )?;
+    let head = crate::agent::artifact::current_git_head(root)?;
+    for path in trusted_head_surface_violations(root, &policy, &[], &head)? {
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    refuse_line_break_paths(files)
 }
 
 /// A dirty-premise answer a screen can print a commit step from: an error

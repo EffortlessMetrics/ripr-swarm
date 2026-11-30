@@ -1466,13 +1466,18 @@ fn push_editor_commands(
     if let Some(repair) = super::actions::seam_repair_start_command(entry, snapshot, &root) {
         // #13636: the start refuses a dirty production premise; name the
         // commit step first, as the inert "Start repair" action does.
-        match super::actions::seam_start_step(&snapshot.root, &root) {
+        match super::actions::seam_start_step(&snapshot.root, &root, entry) {
             super::actions::SeamStartStep::Commit(commit) => {
                 lines.push(format!(
                     "- commit first (the repair start refuses to begin while source files are uncommitted): `{commit}`"
                 ));
                 lines.push(format!("- then repair: `{repair}`"));
             }
+            // #16518: no path commit records the dirty files as they are.
+            super::actions::SeamStartStep::UnsafeCommit(unsafe_commit) => lines.push(format!(
+                "- repair: no start offered while no commit ripr can print records your files as they are: {}; inspect them with `{}`",
+                unsafe_commit.reasons, unsafe_commit.inspect
+            )),
             // #16381: a dirty file whose name breaks a line can be named in
             // no printed commit, and the start refuses until it is committed.
             super::actions::SeamStartStep::Withheld => lines.push(

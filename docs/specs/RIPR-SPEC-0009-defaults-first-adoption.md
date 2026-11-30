@@ -281,6 +281,19 @@ nearest Cargo package or JavaScript/Python workspace declaration, then a
 verified Git work-tree root. `ripr cache` shares this resolver. Explicit
 `--root` remains authoritative.
 
+`ripr pilot` preserves an explicit narrow root too (#16556). When its current
+Rust change has limited or unavailable package attribution, the shared scope
+producer's typed limitation makes the ranking incomplete across terminal,
+Markdown and JSON output. Any count remains a lower bound, and no snapshot
+comparison is offered as the missing-scope remedy. A verified, lossless Cargo
+ancestor may be offered as a quoted recovery command with its output directory
+bound to that root. Agent Status reconstructs this command from the structured
+root fact only while it remains a strict Cargo ancestor within the selected
+root's current Git work tree; saved command text is not command authority.
+Without a verified ancestor, it preserves the incomplete warning and offers
+no next command. A correct-root gap or genuinely clean result keeps its
+existing behavior.
+
 Structural-marker hardening (#8126) narrows the former field-presence rule:
 `package.json` marks a workspace only when its top-level `workspaces` value is
 an array or object, including Yarn object forms. String, number, Boolean, and
@@ -342,6 +355,20 @@ When a zero-finding Python route is listed as unscanned, the Markdown summary om
 When Rust seams exist, other languages remain supplementary to the Rust repair
 route, but terminal, Markdown and `pilot-summary.json` all disclose them; the
 ranked-gap scope is the Rust seam scan rather than whole-repository coverage.
+Source languages with no adapter, such as Go, also bound that scope; their
+existing `unanalyzed_languages` counts remain visible without inventing an
+analysis route. The terminal points to `pilot-summary.json` for scope and
+counts, and to `agent-seam-packets.json` for the ranked seam handoff.
+When all Rust seams are strongly gripped, supplementary routes still provide
+the next step for unscanned languages. An actual Rust or Python repair keeps
+priority, and Rust read/parse/seam limitations keep their recovery guidance.
+Incomplete package attribution also keeps its existing recovery: mixed-language
+counts remain lower bounds within the Rust scope, and language routes do not
+replace the incomplete-scope close or restore a snapshot comparison. An empty
+Rust seam inventory does not clear that package-attribution limit.
+An empty actionable ranking does not justify adding an unnamed focused test
+or a whole-repository clean claim. Markdown says the Rust scan did not run
+when Rust is absent or disabled; a numeric zero requires an actual Rust scan.
 
 Pilot's Rust ranking is repository-wide within its disclosed language scope,
 but a developer who just ran `ripr check` on a branch reads its top
@@ -741,12 +768,37 @@ when a user runs ripr pilot,
 then the Top recommendation stays "none" while the languages section still
 names the check route.
 
-Given a workspace with Rust seams and other-language files,
+Given a workspace with Rust seams and routed preview-language files,
 when a user runs ripr pilot,
 then the terminal and Markdown name the other-language files pilot did not
 scan, limit the ranked-gap scope to the Rust seam scan rather than claiming
 whole-repository coverage, and pilot-summary.json lists the other languages
 under language_routes with state supplementary.
+```
+
+### Pilot preserves the scope of an empty mixed-language ranking
+
+```text
+Given a nonempty Rust seam inventory whose seams are all strongly gripped,
+and a discovered TypeScript file,
+when a user runs ripr pilot,
+then language_routes remains supplementary, the actionable ranking is empty,
+and both human next steps use the existing typed language route rather than
+claiming the whole repository is clean or requesting an unnamed test.
+If a Rust limitation prevented a complete scan, its recovery stays visible;
+if a Python repair card exists, its actual repair remains the next step.
+```
+
+### Pilot distinguishes unscanned source from a measured zero
+
+```text
+Given a Python-only root or a root where Rust is disabled,
+when a user runs ripr pilot,
+then Markdown says the Rust scan did not run instead of reporting a measured
+zero.
+Given ranked Rust seams and unsupported Go files,
+then human counts are bounded to Rust and name the existing Go file count,
+while JSON retains that count in unanalyzed_languages without a Go route.
 ```
 
 ### Pilot discloses absent changed-file coverage and recovery
@@ -1046,9 +1098,14 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/output/pilot/tests.rs::pilot_summary_json_projects_python_first_use_repair_card`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_markdown_and_terminal_use_python_repair_card_when_no_seam_ranked`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_language_routes_state_follows_rust_seams_and_discovered_languages`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_strongly_gripped_rust_keeps_supplementary_language_follow_up`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_mixed_scope_keeps_incomplete_counts_and_follow_up`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_supplementary_routes_preserve_rust_and_python_repair_priority`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_names_unanalyzed_languages_instead_of_an_empty_complete_ranking`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_renderers_disclose_language_routes_with_or_without_rust_seams`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_headline_names_supported_language_check_route_when_no_rust_seams`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_markdown_python_preview_matches_terminal_unscanned_gate`
+- `crates/ripr/tests/cli_smoke.rs::pilot_excludes_rust_when_disabled_in_language_config`
 - `crates/ripr/tests/cli_smoke.rs::pilot_writes_default_packet_outputs_for_boundary_gap_fixture`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::timed_out_pilot_removes_prior_run_packet_siblings`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::remove_unwritten_timeout_packet_siblings_is_a_no_op_when_absent`

@@ -321,8 +321,26 @@ one changed raise only (#12952); the general class-only table row stays weak.
    rejects nothing (an empty new text rejects every non-empty literal). A literal shorter than four characters pins only through
    whole-text equality. Call arguments,
    assert messages, `!=`, `not in` and two-constant comparisons pin
-   nothing. Otherwise the change is `weakly_exposed`
-   with missing discriminator `class attribute <name> text "<new text>"`.
+   nothing. A compared literal pins only when its other operand is tied to
+   the changed text (#15646): it reads an attribute of the changed name, names
+   the owner class, or reads a test-body name bound to the error a
+   `pytest.raises` / `assertRaises` block or an `except` clause catches, or
+   bound from an expression that does one of these. A name with any other
+   binding in the test body is not tied, so `label = "old text"` followed by
+   `assert label == "old text"` pins nothing, and neither does a fixture
+   parameter or another function's result. A name may read itself
+   (`message = message.strip()`) once another binding ties it. A tuple or
+   list target takes a tuple or list value element by element; any other
+   unpacking, a loop target, an import alias, a `:=` target and a nested
+   definition's name and parameters bind opaquely and tie nothing. An
+   augmented assignment is not read as a binding. The tie is by spelling:
+   any operand that mentions the owner class or an attribute of the changed
+   name counts, whatever value it finally yields. The `match=` /
+   `assertRaisesRegex` pattern is tied to the caught error by its form.
+   Otherwise the change is `weakly_exposed`
+   with missing discriminator `class attribute <name> text "<new text>"`;
+   when a literal told the texts apart on an operand that is not tied, the
+   reason names that operand.
    A decorated or multi-line constant keeps the existing verdict.
    Class-attribute value (#16009): when the changed line is a one-line
    `name = value` or `name: T = value` directly in a class body with a
@@ -342,38 +360,62 @@ one changed raise only (#12952); the general class-only table row stays weak.
    reader; no method reads the name; or code of the same file outside the
    class mentions the name or a reader. A test that reaches a reader only
    through a helper in another source file is not seen.
-   Recorded private container (#16010): when the changed line rewrites a
-   `self._name.<mutator>(..)` statement (`append`, `appendleft`, `extend`,
-   `extendleft`, `insert`, `add`, `update`) of an ordinary method, the edit
-   changes what the object holds, not what the method returns. It is
-   `weakly_exposed` with missing discriminator `the values <method> records
-   in self.<name>` when no oracle-eligible related test names the container
-   or a function that reads it. The advice asks for an assertion on the
-   recorded values, not only the size. A test that calls any reader keeps
-   the existing verdict, even a reader that projects only the size; the
-   rule does not judge whether that read distinguishes the edit. Readers
-   are the functions and methods of the same file whose body names the
-   container as a whole word, closed over same-file functions that name a
-   reader. The existing verdict is kept when the readers cannot be listed
-   from the file: the name is public or a dunder; the line is added without
-   an old side; the recorded argument on either side calls, assigns (`:=`),
-   awaits or yields, or, for the iterating `extend`, `extendleft` and
-   `update`, names something another line of the method uses; the method is
-   decorated or a dunder; the class has bases other than `object`, keywords
-   or decorators; the container is not seeded in `__init__` by a fresh
-   empty collection (`[]`, `{}`, `set()`, `list()`, `dict()`, `deque()`),
-   or is named outside a function body; the method names the container on
-   another line, names `self` other than as an attribute receiver, or is
-   itself reached from a reader; a dunder method is a reader; the file uses
-   `getattr`, `setattr`, `vars` or `__dict__`; or a related test uses a
-   fixture, a setup receiver or a value helper, uses one of those dynamic
-   spellings, imports a reader under another name, lets a name it binds
-   escape other than through an attribute access (`dump(c)`, `[c]`, `other
-   = c`; a reader in another file), or calls a method of its own test class
-   other than an assertion. A reader in another file is otherwise not seen,
-   which is why only single-underscore names are read. Module-level
-   containers (`LOG.append`) and public attributes keep the call-based
-   reading of #9421.
+   Recorded container (#16010): when the changed line rewrites a
+   `self.name.<mutator>(..)` statement (`append`, `appendleft`, `extend`,
+   `extendleft`, `insert`, `add`, `update`) of an ordinary method, or a
+   `NAME.<mutator>(..)` statement on a module-level name in a top-level
+   function, the edit changes what the container holds, not what the owner
+   returns. It is `weakly_exposed` with missing discriminator `the values
+   <owner> records in self.<name>` (or `in <NAME>`) when no oracle-eligible
+   related test names the container or a function that reads it. The
+   advice asks for an assertion on the recorded values, not only the size.
+   A test that calls any reader keeps the existing verdict, even a reader
+   that projects only the size; the rule does not judge whether that read
+   distinguishes the edit. Readers are the functions and methods of the
+   same file whose body names the container as a whole word, closed over
+   same-file functions that name a reader. The existing verdict is kept
+   when the readers cannot be listed: the name is a dunder; the line is
+   added without an old side; the recorded argument on either side calls,
+   assigns (`:=`), awaits, yields, divides (`/`, `//`, `%`) or subscripts
+   (`table[key]`), any of which can raise where a result pin sees it, or,
+   when either side is the iterating `extend`, `extendleft` or `update`,
+   names something another line of the owner uses; the owner is decorated or a dunder; for `self.name`, the class has
+   bases other than `object`, keywords or decorators, or the container is
+   not seeded in `__init__` by a fresh empty collection (`[]`, `{}`,
+   `set()`, `list()`, `dict()`, `deque()`) or is named outside a function
+   body; for `NAME`, the owner is nested in another function or the name
+   is named outside a function body other than by one unindented fresh
+   seed (`LOG = []`); the owner names the container on another line, names
+   `self` other than as an attribute receiver, or is itself reached from a
+   reader; a dunder method is a reader; the file uses `getattr`, `setattr`,
+   `vars`, `globals` or `__dict__`; or a related test uses a fixture, a
+   setup receiver or a value helper, uses one of those dynamic spellings,
+   imports a reader under another name, lets a name it binds escape other
+   than through an attribute access (`dump(c)`, `[c]`, `other = c`; a
+   reader in another file), or calls a method of its own test class other
+   than an assertion. A single-underscore `self._name` is taken to be read
+   only in its file. A public `self.name` and every module-level name, even
+   a single-underscore one, can be read by any importer, so they also keep
+   the existing verdict when: a method of the class names `self` other than
+   as an attribute receiver; the owner's file is a package `__init__`;
+   module-level code of the file, or a default value in any `def` header,
+   names the owner, the owner's class or a reader (a decorator
+   registration, an import-time call or a module-level instance); the
+   owner, or a same-file function it calls, names an import of the file or
+   contains an import statement, since a function of another module may
+   import the container inside its body, or calls, indexes or reads an
+   attribute of one of its parameters other than `self` or `cls` (a
+   callable the caller passes in, as in `return sink()`); another production file imports
+   the module, a name from it, `*`, or a parent package with a plain
+   `import src`; a conftest that declares a fixture or hook sits above any
+   test; a related test uses a name it imports from any module other than
+   the owner's, `pytest` or `unittest` (a helper module may read the
+   container, as may code that reaches it through `sys.modules`); or any
+   test, related or not, names the container or a reader, or imports the
+   module itself, the container, a reader, `*`, a module with a `tests` or
+   `test` segment, or a module under a directory that holds a test. A reader in a file RIPR did not read is not
+   seen, nor an unrelated test reaching the container through a production
+   function that looks the module up by string.
 3. **A fluent helper chain is a custom helper.** A call statement whose
    callee chain contains a call whose last segment starts with `assert_`
    or equals `assert_that` (`assert_that(x).is_equal_to(y)`) assigns
