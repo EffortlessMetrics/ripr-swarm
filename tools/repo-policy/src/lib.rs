@@ -18,6 +18,7 @@ pub mod python_wheel;
 // Its bytes are included in source_identity.rs and the build-script watch set.
 #[path = "../../../xtask/src/policy/user_text.rs"]
 pub mod user_text;
+mod workflow_comments;
 pub mod workflow_lifecycle;
 pub use identity::{enter_workspace_root, preflight, verify_executable_identity, verify_preflight};
 pub const ROUTED_RUST_REQUIRED_RESULT_NAME: &str = "Ripr Rust Small Result";
@@ -1579,6 +1580,7 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
 
     // #14200: the required route has no dependency on runner inventory or a
     // private host. Keep this separate from rust-gates' manual scratch support.
+    let retirement_source = workflow_comments::without_comments(workflow);
     for retired in [
         "  route:",
         "EM_RUNNER_READ_TOKEN",
@@ -1589,10 +1591,7 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
         "rust-cx53",
         "self-hosted",
     ] {
-        if workflow
-            .lines()
-            .any(|line| !line.trim_start().starts_with('#') && line.contains(retired))
-        {
+        if retirement_source.contains(retired) {
             violations.push(format!(
                 ".github/workflows/routed-rust.yml must retire runner inventory and private-host routing: `{retired}`"
             ));
