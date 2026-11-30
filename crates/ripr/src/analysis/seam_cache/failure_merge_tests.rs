@@ -103,6 +103,12 @@ fn capped_snapshots_keep_the_first_rows_across_equivalent_replays() -> Result<()
     regrouped.merge_from(&tail);
     assert_eq!(regrouped, direct);
 
+    // Once the prefix fills the cap, the remaining snapshots can trade places.
+    let mut swapped_tail = middle.clone();
+    swapped_tail.merge_from(&oldest);
+    swapped_tail.merge_from(&newest);
+    assert_eq!(swapped_tail, direct);
+
     // Replay a different prefix: now even the older capture wins every slot.
     let mut reordered = oldest.clone();
     reordered.merge_from(&middle);
