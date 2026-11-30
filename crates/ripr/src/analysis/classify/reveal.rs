@@ -20,7 +20,10 @@ use super::builder_override::{
     literals_equal, overridden_fields_read, setter_names, struct_literal_field_texts,
     struct_literal_fields,
 };
-use super::owner_value_sink::{OwnerValueFlow, bool_field_assertion, owner_field_value_flow};
+use super::owner_value_sink::{
+    OwnerValueFlow, bool_field_assertion, owner_field_value_flow,
+    owner_record_read_masked_anywhere,
+};
 use super::propagation_witness::{
     assertion_field_collection_reads, assertion_keyed_getter_reads,
     assertion_observes_direct_collection_in_test_for_probe, direct_collection_mutation_receiver,
@@ -3787,6 +3790,47 @@ fn analyze_related_assertions(
                         }) || crate::analysis::extract::assertion_observed_operand(&assertion.text)
                             .is_some_and(|operand| operand_reads_owner_call(&operand, owner))
                     });
+                // #14562 / #14726: a field probe's sink is the one field the
+                // change sets, so an oracle that reads the owner's record
+                // through another field does not observe that sink, and no
+                // identity route may grant it a sink identity for it. The
+                // authority for that reading is the same-test boundary
+                // pairing's own refusal (`owner_record_read_masked_anywhere`):
+                // a masked reading anywhere masks the whole operand. The lax
+                // kept-field reader is not enough: it reports a reach for an
+                // oracle that reads the kept field beside a read of another
+                // field, which is the shape the fixture forbids.
+                //
+                // The refusal binds to the two routes that read the owner's
+                // record: the direct-owner-call route below and the
+                // record-field route further down. Every other route reaches
+                // the owner by another shape and keeps its own evidence.
+                let constructed_field_sink_identity = match probe.family {
+                    ProbeFamily::FieldConstruction => constructed_field.as_deref().is_none_or(|field| {
+                        !match_context.owner_callee.is_some_and(|owner| {
+                            owner_record_read_masked_anywhere(
+                                test,
+                                &assertion.text,
+                                owner,
+                                field,
+                            )
+                        })
+                    }),
+                    _ => true,
+                };
+                let record_field_sink_identity = match probe.family {
+                    ProbeFamily::FieldConstruction => record_field.as_deref().is_none_or(|field| {
+                        !match_context.owner_callee.is_some_and(|owner| {
+                            owner_record_read_masked_anywhere(
+                                test,
+                                &assertion.text,
+                                owner,
+                                field,
+                            )
+                        })
+                    }),
+                    _ => true,
+                };
                 let identity = (direct_owner_oracle
                     && matches!(
                         reason,
@@ -3794,7 +3838,8 @@ fn analyze_related_assertions(
                             | RelationReason::HelperOwnerCall
                             | RelationReason::AssertionTargetAffinity
                             | RelationReason::OwnerNamedTest
-                    ))
+                    )
+                    && constructed_field_sink_identity)
                     || (!import_defeats_owner
                         && !cross_package_defeats_owner
                         && !match_context.owner_shadowed
@@ -3837,7 +3882,8 @@ fn analyze_related_assertions(
                                     Some(field),
                                 ) == OwnerValueFlow::Reaches
                             })
-                        }))
+                        })
+                        && record_field_sink_identity)
                     || owner_return_pin_holds(
                         &assertion_context,
                         assertion,
