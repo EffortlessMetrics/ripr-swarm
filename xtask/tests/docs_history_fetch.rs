@@ -48,6 +48,7 @@ fn command(dir: &Path, program: &str) -> Command {
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ALLOW_PROTOCOL", "file")
         .env("GIT_AUTHOR_NAME", "fixture")
         .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
         .env("GIT_COMMITTER_NAME", "fixture")
@@ -265,7 +266,19 @@ fn fallback_and_event_scope_are_wired_in_the_actual_job() -> Result<(), String> 
         "if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !steps.docs_history.outputs.git_dir"
     ));
     assert!(job.contains("fetch-depth: 0"));
-    assert!(job.contains("timeout --kill-after=5s 120s git "));
+    let fetch = actual_step("Fetch exact docs comparison history without blobs")?;
+    let deadline = "timeout --kill-after=5s 120s git ";
+    let has_deadline = |script: &str| {
+        script
+            .lines()
+            .any(|line| line.trim_start().starts_with(deadline))
+    };
+    assert!(has_deadline(&fetch));
+    // A matching comment must not hide removal of the actual fetch deadline.
+    let unbounded = fetch.replace(deadline, "git ");
+    assert_ne!(unbounded, fetch);
+    assert!(!has_deadline(&unbounded));
+    assert!(!has_deadline(&format!("# {deadline}\n{unbounded}")));
     assert!(job.contains("DOCS_GIT_DIR: ${{ steps.docs_history.outputs.git_dir }}"));
     assert!(!job.contains("GITHUB_TOKEN:"));
     assert!(!job.contains("GH_TOKEN:"));
