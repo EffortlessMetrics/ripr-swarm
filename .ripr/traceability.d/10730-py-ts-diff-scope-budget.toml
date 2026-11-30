@@ -48,10 +48,10 @@ tests = [
   "crates/ripr/src/analysis/language/rust/tests.rs::javascript_only_enablement_selects_javascript_files",
   "crates/ripr/src/analysis/language/rust/tests.rs::widen_advice_raises_the_language_limit_that_clamps_the_line_budget",
   "crates/ripr/tests/cli_smoke.rs::check_json_over_the_changed_rust_line_limit_degrades_into_partial_scope",
-  "crates/ripr/src/output/limited_check.rs::tests::python_budget_refusal_names_python_diff_scope_budget",
-  "crates/ripr/src/output/limited_check.rs::tests::typescript_budget_refusal_names_typescript_diff_scope_budget",
-  "crates/ripr/src/output/limited_check.rs::tests::rust_budget_refusals_keep_the_rust_basis",
-  "crates/ripr/src/output/limited_check.rs::tests::multi_limit_refusal_basis_follows_the_limit_named_first",
+  "crates/ripr/src/output/limited_check/tests.rs::python_budget_refusal_names_python_diff_scope_budget",
+  "crates/ripr/src/output/limited_check/tests.rs::typescript_budget_refusal_names_typescript_diff_scope_budget",
+  "crates/ripr/src/output/limited_check/tests.rs::rust_budget_refusals_keep_the_rust_basis",
+  "crates/ripr/src/output/limited_check/tests.rs::multi_limit_refusal_basis_follows_the_limit_named_first",
 ]
 code = [
   "crates/ripr/src/analysis/pipeline.rs",

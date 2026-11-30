@@ -344,7 +344,6 @@ crates/ripr/src/output/json/report.rs|3
 crates/ripr/src/output/json/terse.rs|1
 crates/ripr/src/output/kani_report.rs|1
 crates/ripr/src/output/language_capabilities.rs|1
-crates/ripr/src/output/limited_check.rs|1
 crates/ripr/src/output/markdown.rs|1
 crates/ripr/src/output/missed_txt.rs|1
 crates/ripr/src/output/mod.rs|1
