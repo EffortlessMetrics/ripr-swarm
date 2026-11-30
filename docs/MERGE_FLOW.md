@@ -483,7 +483,8 @@ only a head that matches it:
 Any other file, construct, rename or unreadable fact rejects, and the PR is
 judged on the ordinary route with the reason in the admission detail. Refused
 constructs: `file!`, `line!`, `column!` and `stringify!` (also as raw
-identifiers), `Location`, `#[track_caller]`, any `path` attribute in the body
+identifiers), the location API (`::caller`, `.location(`, `panic::Location`),
+`#[track_caller]`, any `path` attribute in the body
 or on the module, a `use` that imports a location, include or comma-neutral
 macro name, a `macro_rules!` of a comma-neutral name, a non-test cfg, and in
 the owner a location construct after the first relocated module (every later
