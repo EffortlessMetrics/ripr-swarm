@@ -1,7 +1,7 @@
 //! #6837: ambient diff ordering cannot abort or bypass repair admission.
 use super::{
     REPAIR_ROUTE_BOUNDARY_TEST, REPAIR_ROUTE_SEAM, REPAIR_ROUTE_WEAK_TEST, assert_success,
-    ignore_remove_dir_all, repair_route_after, repair_route_attempt_id, repair_route_before,
+    git_stdout, ignore_remove_dir_all, repair_route_after, repair_route_attempt_id, repair_route_before,
     repair_route_manifest, repair_route_workspace, run_command_with_env, run_git, run_ripr,
 };
 use std::path::PathBuf;
@@ -199,6 +199,113 @@ fn dirty_production_requires_recovery_despite_user_orderfile() -> TestResult {
             }
         }
         assert!(!root.join("target/ripr/workflow").exists());
+    }
+    Ok(())
+}
+
+/// #16518: an old command or a direct CLI invocation can reach the before
+/// phase without reading Check/Pilot/editor's safe guidance first. Both
+/// subject routes must preserve the index and refuse the same unsafe advice.
+#[test]
+fn direct_before_phase_refusals_preserve_staged_work() -> TestResult {
+    for state in ["unstaged", "staged", "staged-apart", "index-only"] {
+        let fixture = fixture("default")?;
+        let root = &fixture.0;
+        let production = std::fs::read_to_string(root.join("src/lib.rs"))?;
+        let staged = format!("{production}\n// staged production premise\n");
+        std::fs::write(root.join("src/lib.rs"), &staged)?;
+        if state != "unstaged" {
+            run_git(root, &["add", "src/lib.rs"])?;
+        }
+        match state {
+            "staged-apart" => std::fs::write(
+                root.join("src/lib.rs"),
+                format!("{staged}\n// different working copy\n"),
+            )?,
+            "index-only" => std::fs::write(root.join("src/lib.rs"), &production)?,
+            _ => {}
+        }
+        let hazardous = matches!(state, "staged-apart" | "index-only");
+        let index_blob = git_stdout(root, &["rev-parse", ":src/lib.rs"])?;
+        let head_blob = git_stdout(root, &["rev-parse", "HEAD:src/lib.rs"])?;
+        let worktree_blob = git_stdout(root, &["hash-object", "src/lib.rs"])?;
+        assert_eq!(
+            index_blob != head_blob && index_blob != worktree_blob,
+            hazardous,
+            "{state}: the negative must have distinct staged work"
+        );
+        let index_before = git_stdout(root, &["ls-files", "--stage"])?;
+        let worktree_before = std::fs::read(root.join("src/lib.rs"))?;
+        let root_arg = root.to_str().ok_or("non-UTF-8 fixture root")?;
+        for (selector, subject) in [
+            ("--seam-id", REPAIR_ROUTE_SEAM),
+            (
+                "--gap-id",
+                "gap:typescript:typescript_preview:direct_refusal_control",
+            ),
+        ] {
+            let mut args = vec![
+                "agent",
+                "repair",
+                "--json",
+                "--root",
+                root_arg,
+                selector,
+                subject,
+                "--phase",
+                "before",
+            ];
+            if selector == "--gap-id" {
+                args.extend(["--base", "HEAD"]);
+            }
+            let refused = run_ripr(&args);
+            assert_eq!(
+                refused.status.code(),
+                Some(2),
+                "{state} {selector}: {refused:?}"
+            );
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            assert!(
+                stderr.contains("Uncommitted: src/lib.rs"),
+                "{state} {selector}: {stderr}"
+            );
+            assert!(
+                stderr.contains("Nothing was started."),
+                "{state} {selector}: {stderr}"
+            );
+            if hazardous {
+                assert!(
+                    stderr.contains("No commit ripr can print records your files as they are")
+                        && stderr.contains("staged changes that differ from its working copy")
+                        && stderr.contains("--literal-pathspecs diff --cached -- src/lib.rs"),
+                    "{state} {selector}: {stderr}"
+                );
+                assert!(
+                    !stderr.contains("git commit --"),
+                    "{state} {selector}: {stderr}"
+                );
+                assert!(
+                    !stderr.contains("then rerun `ripr"),
+                    "{state} {selector}: {stderr}"
+                );
+            } else {
+                assert!(
+                    stderr.contains("Commit them (for example `git commit -- src/lib.rs`)"),
+                    "{state} {selector}: safe dirty work keeps its commit-first recovery: {stderr}"
+                );
+            }
+            assert_eq!(
+                git_stdout(root, &["ls-files", "--stage"])?,
+                index_before,
+                "{state} {selector}: every staged blob and mode must remain unchanged"
+            );
+            assert_eq!(
+                std::fs::read(root.join("src/lib.rs"))?,
+                worktree_before,
+                "{state} {selector}: the working copy must remain unchanged"
+            );
+            assert!(!root.join("target/ripr/workflow").exists());
+        }
     }
     Ok(())
 }

@@ -293,6 +293,15 @@ reads `path_commit_unsafe`. Pilot never writes the index. `ripr check`
 start, both name the same reasons and inspect command, and check's advisory
 ends "rerun `ripr check`".
 
+The direct before-phase refusal for both seam and gap starts uses that same
+hazard observation (#16518). An old start command cannot bypass the safety
+decision: if any dirty premise file is unsafe or unverified, the refusal
+names the shared reason and read-only inspect command, prints no example
+path commit or runnable retry start, and leaves the index and working copy
+unchanged. Ordinary unstaged edits and staged-equals-worktree edits retain
+their commit-first recovery. This applies both before inventory/snapshot
+loading and at the later exact edit-surface check.
+
 A merge, cherry-pick or revert in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD`
 or `REVERT_HEAD`, read with `rev-parse --git-path`, with no rebase state)
 blocks every path commit at once (#16440). Git 2.43 refuses a path commit

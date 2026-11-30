@@ -264,19 +264,22 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
 }
 
 #[test]
-fn before_phase_dirty_premise_refusal_names_paths_and_commit_first_recovery() {
-    let violations = vec!["src/a.rs".to_string(), "src/b.rs".to_string()];
+fn before_phase_dirty_premise_refusal_names_paths_and_commit_first_recovery() -> Result<(), String>
+{
+    let root = dirty_production_fixture("before-refusal-safe-commit")?;
+    let violations = vec!["src/lib.rs".to_string()];
     let message = crate::app::repair_attempt::seam_dirty_premise_refusal(
         "seam:sample",
-        Path::new("some-checkout"),
+        &root,
         None,
         false,
         &violations,
     );
+    let _ = std::fs::remove_dir_all(&root);
     for fragment in [
         "ripr repair needs your source changes committed first",
-        "Uncommitted: src/a.rs, src/b.rs",
-        "`git commit -- src/a.rs`",
+        "Uncommitted: src/lib.rs",
+        "`git commit -- src/lib.rs`",
         "--seam-id seam:sample --phase before",
         "Nothing was started.",
     ] {
@@ -285,17 +288,20 @@ fn before_phase_dirty_premise_refusal_names_paths_and_commit_first_recovery() {
             "missing `{fragment}`: {message}"
         );
     }
+    Ok(())
 }
 
 /// #14394: a start through `ripr repair <item>` is told to rerun that same
 /// command; a store-located start keeps the advanced spelling, which is the
 /// only one that carries `--store`.
 #[test]
-fn before_phase_dirty_premise_refusal_names_the_facade_rerun_for_a_facade_start() {
+fn before_phase_dirty_premise_refusal_names_the_facade_rerun_for_a_facade_start()
+-> Result<(), String> {
+    let root = dirty_production_fixture("before-refusal-safe-facade")?;
     let violations = vec!["src/lib.rs".to_string()];
     let message = crate::app::repair_attempt::seam_dirty_premise_refusal(
         "6c0f2a8a6134d929",
-        Path::new("some-checkout"),
+        &root,
         None,
         true,
         &violations,
@@ -303,7 +309,7 @@ fn before_phase_dirty_premise_refusal_names_the_facade_rerun_for_a_facade_start(
     // The root is bound to an absolute path, so only its tail is stable.
     assert!(
         message.contains("then rerun `ripr repair 6c0f2a8a6134d929 --root ")
-            && message.contains("some-checkout`. A test file"),
+            && message.contains("`. A test file"),
         "{message}"
     );
     assert!(!message.contains("ripr agent repair"), "{message}");
@@ -311,11 +317,12 @@ fn before_phase_dirty_premise_refusal_names_the_facade_rerun_for_a_facade_start(
 
     let stored = crate::app::repair_attempt::seam_dirty_premise_refusal(
         "6c0f2a8a6134d929",
-        Path::new("some-checkout"),
+        &root,
         Some(Path::new("attempts")),
         true,
         &violations,
     );
+    let _ = std::fs::remove_dir_all(&root);
     assert!(
         stored.contains("then rerun `ripr agent repair --root "),
         "{stored}"
@@ -324,6 +331,34 @@ fn before_phase_dirty_premise_refusal_names_the_facade_rerun_for_a_facade_start(
         stored.contains("--seam-id 6c0f2a8a6134d929 --phase before`"),
         "{stored}"
     );
+    Ok(())
+}
+
+/// A direct start must not substitute the old path-commit example when Git
+/// cannot verify the premise copies. No retry start is offered as a fallback.
+#[test]
+fn before_phase_dirty_premise_refusal_withholds_commands_when_git_is_unverified() {
+    let root = unique_command_test_dir("before-refusal-unverified-commit");
+    assert!(!root.exists(), "the root must not be readable Git state");
+    let message = crate::app::repair_attempt::seam_dirty_premise_refusal(
+        "6c0f2a8a6134d929",
+        &root,
+        None,
+        true,
+        &["src/lib.rs".to_string()],
+    );
+    assert!(
+        message.contains("staged and working copies could not be read"),
+        "{message}"
+    );
+    assert!(
+        message.contains("--literal-pathspecs diff --cached -- src/lib.rs"),
+        "{message}"
+    );
+    assert!(message.contains("Nothing was started."), "{message}");
+    assert!(!message.contains("git commit --"), "{message}");
+    assert!(!message.contains("ripr repair 6c0f2a8a6134d929"), "{message}");
+    assert!(!message.contains("--phase before"), "{message}");
 }
 
 /// A committed git fixture with one dirty tracked production file:

@@ -1,0 +1,14 @@
+# The direct seam/gap before-phase refusal shares the existing path-commit
+# hazard owner instead of bypassing Check/Pilot/editor's staged-work safety.
+[[extend]]
+id = "RIPR-SPEC-0318"
+tests = [
+  "crates/ripr/tests/cli_smoke/repair_orderfile.rs::direct_before_phase_refusals_preserve_staged_work",
+  "crates/ripr/src/cli/commands/agent_refusal_tests.rs::before_phase_dirty_premise_refusal_withholds_commands_when_git_is_unverified",
+  "crates/ripr/src/cli/commands/agent_refusal_tests.rs::before_phase_dirty_premise_refusal_names_paths_and_commit_first_recovery",
+  "crates/ripr/src/cli/commands/agent_refusal_tests.rs::before_phase_dirty_premise_refusal_names_the_facade_rerun_for_a_facade_start",
+]
+code = [
+  "crates/ripr/src/app/repair_attempt/mod.rs",
+  "crates/ripr/src/cli/commands/agent.rs",
+]
