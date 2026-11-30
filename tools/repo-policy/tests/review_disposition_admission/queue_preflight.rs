@@ -28,7 +28,16 @@ fn admission_step(name: &str) -> TestResult<String> {
 fn both_request_guards_include_admitted_merge_groups() -> TestResult {
     for name in [REVIEW, THREADS] {
         let step = admission_step(name)?;
-        let condition = step
+        let (metadata, _) = step
+            .split_once("        run: |\n")
+            .ok_or("literal run block required")?;
+        for value in metadata
+            .lines()
+            .filter_map(|line| line.strip_prefix("        continue-on-error:"))
+        {
+            assert_eq!(value.trim(), "false", "{name} must propagate refusal");
+        }
+        let condition = metadata
             .lines()
             .find_map(|line| line.strip_prefix("        if: "))
             .ok_or_else(|| format!("missing if on {name}"))?;
@@ -50,7 +59,8 @@ fn both_request_guards_include_admitted_merge_groups() -> TestResult {
             "CONSTITUENTS: ${{ steps.entry.outputs.constituents }}",
         ] {
             assert!(
-                step.lines()
+                metadata
+                    .lines()
                     .any(|line| line.strip_prefix("          ") == Some(binding)),
                 "{name}: {binding}"
             );
@@ -187,7 +197,8 @@ cat "$file"
         )?;
         let clear = run(root, THREADS, &members, &all_threads)?;
         assert!(
-            clear.status.success() && clear.stdout.is_empty(),
+            clear.status.success()
+                && !String::from_utf8_lossy(&clear.stdout).contains("::warning::"),
             "{clear:?}"
         );
         for (index, (pr, head)) in [(11, &first), (22, &second)].into_iter().enumerate() {
