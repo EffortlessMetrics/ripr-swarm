@@ -3578,8 +3578,8 @@ fn resolve_default_base_commit_returns_the_ref_and_its_commit() -> std::io::Resu
     let err = resolve_default_base_commit(&bare, None)
         .expect_err("expected a named error when no default base resolves");
     assert!(
-        err.contains("git_invocation_timeout") && err.contains("symbolic-ref"),
-        "expected the unanswered default-branch probe, got: {err}"
+        err.contains("could not resolve a default base") && !err.contains("git_invocation_timeout"),
+        "genuine absent candidates must report the completed search, got: {err}"
     );
 
     ignore_remove_dir_all(&dir);
