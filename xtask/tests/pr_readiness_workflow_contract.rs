@@ -17,10 +17,25 @@ const EXPECTED_EVENT_DECLARATIONS: &[&str] = &[
     "  merge_group:",
     "    types: [checks_requested]",
     "  workflow_dispatch:",
+    "    inputs:",
+    "      mode:",
+    "        description: Explicit ordinary PR admission or full main qualification",
+    "        required: true",
+    "        type: choice",
+    "        options:",
+    "          - pr-admission",
+    "          - main-qualification",
+    "      pr_number:",
+    "        description: Same-repository PR number for pr-admission; empty for main",
+    "        required: false",
+    "        type: string",
+    "      expected_head:",
+    "        description: Full reviewed PR head for pr-admission; empty for main",
+    "        required: false",
+    "        type: string",
 ];
-const EXPECTED_CONCURRENCY_GROUP: &str = "  group: ${{ github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}";
-const EXPECTED_CANCEL_IN_PROGRESS: &str =
-    "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}";
+const EXPECTED_CONCURRENCY_GROUP: &str = "  group: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'pr-admission' && format('{0}-{1}-pr-dispatch', github.workflow, github.ref) || github.event_name == 'pull_request' && github.event.label.name != 'merge-ready' && format('{0}-{1}-nonrequest-{2}', github.workflow, github.event.pull_request.number, github.run_id) || format('{0}-{1}-{2}', github.workflow, github.event.pull_request.number || github.ref, github.event_name) }}";
+const EXPECTED_CANCEL_IN_PROGRESS: &str = "  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'pr-admission') }}";
 const REQUIRED_CONTEXT: &str = "Ripr Rust Small Result";
 /// The only name expression that can post the required context: queue/manual
 /// runs and an explicit merge-ready request. Every other label event posts a
@@ -167,15 +182,27 @@ fn contract_rejects_draft_or_mutation_triggers() -> Result<(), String> {
 #[test]
 fn contract_rejects_disabled_ready_cancellation() -> Result<(), String> {
     let source = workflow_source()?;
-    let changed = source.replace(
-        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
-        "  cancel-in-progress: false",
-    );
+    let changed = source.replace(EXPECTED_CANCEL_IN_PROGRESS, "  cancel-in-progress: false");
     assert_ne!(changed, source, "cancellation mutation must engage");
     assert!(
         !changed.contains(EXPECTED_CANCEL_IN_PROGRESS),
         "mutation must remove the pinned Ready-run cancellation expression"
     );
+    Ok(())
+}
+
+#[test]
+fn explicit_dispatch_concurrency_cannot_target_an_unvalidated_pr_number() -> Result<(), String> {
+    let source = workflow_source()?;
+    assert!(source.contains(EXPECTED_CONCURRENCY_GROUP));
+    assert!(!EXPECTED_CONCURRENCY_GROUP.contains("inputs.pr_number"));
+    assert!(!EXPECTED_CONCURRENCY_GROUP.contains("inputs.expected_head"));
+    let widened = source.replace(
+        "format('{0}-{1}-pr-dispatch', github.workflow, github.ref)",
+        "format('{0}-{1}-pr-dispatch', github.workflow, inputs.pr_number)",
+    );
+    assert_ne!(widened, source, "wrong-PR cancellation mutant must engage");
+    assert!(!widened.contains(EXPECTED_CONCURRENCY_GROUP));
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! The trusted admission bundle must be pinned to the base of the judged tree:
 //! the first parent of the pull_request merge ref. The anchor is local and
-//! immutable for the run, so a moving base branch cannot change it. There is
-//! no `gh` call in this step, so there is no empty-`gh` case to exercise.
+//! immutable for the run, so a moving base branch cannot change it. Explicit
+//! PR dispatch instead resolves protected main, never the dispatched candidate.
 #![cfg(target_os = "linux")]
 
 use std::fs;
@@ -41,7 +41,7 @@ fn run(shell: &str, parents: &str, overrides: &[(&str, &str)]) -> Result<(i32, S
     let output = scratch.join("output");
     fs::write(&output, "").map_err(|e| e.to_string())?;
     // The anchor is local: fetch succeeds and rev-list returns the scripted
-    // parent line. No gh call exists in this step.
+    // parent line. The PR-event arm does not read gh.
     let script = format!(
         "git() {{ case \"$1\" in fetch) return 0 ;; rev-list) printf '%s\\n' \"$PARENTS\" ;; *) return 90 ;; esac; }}\n{shell}"
     );

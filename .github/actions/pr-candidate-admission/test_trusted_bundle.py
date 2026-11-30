@@ -340,7 +340,9 @@ class Bundle(unittest.TestCase):
                     with self.subTest(event=event, missing=missing):
                         env = dict(os.environ, GITHUB_WORKSPACE=temporary, GITHUB_OUTPUT=str(output),
                                    EVENT_NAME=event, PARENTS=f'{"a"*40} {"b"*40} {"d"*40}',
-                                   GROUP_BASE_SHA="c"*40, EVENT_SHA="a"*40)
+                                   GROUP_BASE_SHA="c"*40, EVENT_SHA="a"*40,
+                                   DISPATCH_MODE="main-qualification", EVENT_REF="refs/heads/main",
+                                   DISPATCH_PR="", DISPATCH_HEAD="")
                         if missing:
                             env[field] = ""
                         output.write_text("", encoding="utf-8")

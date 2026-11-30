@@ -129,6 +129,72 @@ Retain ALLGREEN until any separately authorized replacement has its own
 qualified scope/protection design; restoring full H alone does not establish
 compatibility with HEADGREEN.
 
+### Explicit ordinary PR dispatch support
+
+The same routed workflow also supports an explicitly selected ordinary PR
+through `workflow_dispatch`. This is support for the label retirement, not the
+retirement itself: `pull_request:labeled` remains installed, including its
+existing full history-sync proof. Do not request both interfaces for one
+candidate. The new ordinary mode refuses a `history-sync` subject. Removing the
+label subscription still requires a correct explicit full-history proof path
+or an accepted disposition of that historical authority; it does not grant a
+history-preserving landing permission under queue-only enforcement.
+
+Use this interface only after the protected main admission bundle advertises
+`native-pr-dispatch-v1` as well as `native-h-admission-v1`, and the exact selected
+H contains this dispatch schema and the dual-interface succession guard. An
+older H does not acquire new workflow code merely because main has it. Preserve
+the legacy route during this transition or reconcile that specific prerequisite;
+unrelated main movement is not a reason to restack or repeat proof.
+
+After source review of the selected exact head, dispatch on its same-repository
+PR branch, supplying the current PR number and full reviewed H:
+
+```bash
+gh workflow run routed-rust.yml --repo EffortlessMetrics/ripr-swarm --ref BRANCH \
+  -f mode=pr-admission -f pr_number=NUMBER -f expected_head=FULL_REVIEWED_HEAD
+```
+
+The PR must remain open, non-Draft, labeled `merge-ready`, on that branch/head,
+and target this repository's main. The label is eligibility metadata for this
+interface; the dispatch is the request. The native workflow SHA and ref must
+match H and the selected branch. Admission obtains its executable bundle and
+capabilities from an independently resolved immutable protected-main B, never
+from candidate H. Missing/unknown capabilities, a changed head/ref, missing
+review, unresolved threads, cut refusal or withdrawn readiness refuse the
+request. An admitted ordinary H allocates no product jobs; actual native G
+still needs its complete selected qualification before protected landing.
+
+Record the returned native run identity and verify `event=workflow_dispatch`,
+this workflow path, H, branch, `PR admission NUMBER FULL_REVIEWED_HEAD`, attempt
+and the native Result check. If a client does not return the run ID or the
+write response is uncertain, reconcile the native same-workflow/H dispatch
+inventory before any retry. A green from another invocation or an older attempt
+does not replace that readback. Observe both the exact run's final conclusion
+and its Result; cancellation is not qualification.
+
+Same-head succession reads both PR interfaces. A newer matching request revokes
+an older invocation even if the successor fails or is cancelled. Native branch,
+workflow and request-class bindings exclude another PR branch, ordinary label
+metadata and main maintenance. Explicit dispatch concurrency uses the native
+ref, not the unvalidated PR-number input. Its group does not immediately cancel
+legacy jobs in another group; retain any overlap in the cost denominator. The
+existing candidate-controlled workflow and final-read race limitations above
+remain; this support adds no independent publisher or atomic revocation fence.
+
+Full manual main qualification now names its mode and supplies no PR inputs:
+
+```bash
+gh workflow run routed-rust.yml --repo EffortlessMetrics/ripr-swarm --ref main \
+  -f mode=main-qualification
+```
+
+Missing/unknown mode, tags and unbound branch dispatches refuse. Full main and
+G proof keep their current children and permissions. Before retiring labels,
+observe a valid native H dispatch, the expected native check attachment, stale
+and superseded-request refusal, full G proof and protected M. Source controls
+establish none of those hosted observations or a timing/cost saving by themselves.
+
 The PR's owning lead carries review, repair, qualification and landing through
 the applicable protected route without asking for routine repo permission again.
 One writer owns each candidate through its authorized issue-to-merge outcome,

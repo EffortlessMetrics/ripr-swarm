@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const LIVE_PR: &str = r#"{"number":10,"state":"open","draft":false,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"full_name":"EffortlessMetrics/ripr-swarm"}},"base":{"ref":"main","repo":{"full_name":"EffortlessMetrics/ripr-swarm"}},"labels":[{"name":"merge-ready"}]}"#;
+const LIVE_PR: &str = r#"{"number":10,"state":"open","draft":false,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"fixture","repo":{"full_name":"EffortlessMetrics/ripr-swarm"}},"base":{"ref":"main","repo":{"full_name":"EffortlessMetrics/ripr-swarm"}},"labels":[{"name":"merge-ready"}]}"#;
 
 const LIVE_GRAPHQL: &str = r#"{"data":{"repository":{"pullRequest":{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewDecision":"APPROVED","mergeQueueEntry":{"id":"entry-10"},"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}"#;
 
@@ -106,6 +106,8 @@ fn result_shell(step: &str) -> Result<String, String> {
 fn request_identity(event: &str) -> (&'static str, String) {
     if event == "merge_group" {
         (GROUP_HEAD, format!("Merge queue {GROUP_HEAD}"))
+    } else if event == "workflow_dispatch" {
+        (PR_HEAD, format!("PR admission 10 {PR_HEAD}"))
     } else {
         (PR_HEAD, format!("Merge-ready request {PR_HEAD}"))
     }
@@ -119,6 +121,8 @@ fn run_entry(event: &str, id: u64, number: u64, attempt: u64) -> serde_json::Val
         "run_attempt": attempt,
         "workflow_id": 7,
         "head_sha": head,
+        "head_branch": "fixture",
+        "path": ".github/workflows/routed-rust.yml",
         "event": event,
         "display_title": title,
         "repository": {"full_name": REPOSITORY},
@@ -170,14 +174,24 @@ fn run_result(
         ("ADMISSION_REASON", "fixture"),
         ("PROOF_PHASE", "qualification"),
         ("TRUSTED_ADMISSION_GENERATION", ""),
+        ("TRUSTED_DISPATCH_GENERATION", ""),
+        ("DISPATCH_MODE", "main-qualification"),
+        ("DISPATCH_PR", ""),
+        ("DISPATCH_HEAD", ""),
+        ("REQUEST_KIND", "main-qualification"),
+        ("RUN_CANCELLED", "false"),
+        ("ADMISSION_PR", "10"),
+        ("EVENT_SHA", PR_HEAD),
         ("REQUEST_BASE_REF", "main"),
         ("ADMISSION_HEAD", PR_HEAD),
+        ("ADMISSION_HISTORY_SYNC", "not_requested"),
         ("TARGET", "github"),
         ("DOCS_ONLY", "false"),
         ("LABEL_NAME", "merge-ready"),
         ("REPOSITORY", "EffortlessMetrics/ripr-swarm"),
         ("PR_NUMBER", "10"),
         ("EXPECTED_HEAD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        ("EXPECTED_HEAD_REF", "fixture"),
         ("EXPECTED_REQUEST", "100-1"),
         ("GITHUB_RUN_ID", "100"),
         ("GITHUB_RUN_ATTEMPT", "1"),
@@ -188,6 +202,10 @@ fn run_result(
         ("GROUP_HEAD_SHA", GROUP_HEAD),
         ("MOCK_RUN", own_run.as_str()),
         ("MOCK_RUNS_1", first_page.as_str()),
+        (
+            "MOCK_RUNS_OTHER_1",
+            "{\"total_count\":0,\"workflow_runs\":[]}",
+        ),
     ]
     .into_iter()
     .chain(overrides.iter().copied())
@@ -239,10 +257,19 @@ case "$2" in
     [ "$MOCK_RUN" != fail ] || exit 99
     printf '%s\n' "$MOCK_RUN" ;;
   repos/*/actions/workflows/*/runs?*)
-    case "${2##*page=}" in
-      1) page="${MOCK_RUNS_1-fail}" ;;
-      2) page="${MOCK_RUNS_2-fail}" ;;
-      *) page=fail ;;
+    case "$2" in
+      *"&event=$EVENT_NAME&"*)
+        case "${2##*page=}" in
+          1) page="${MOCK_RUNS_1-fail}" ;;
+          2) page="${MOCK_RUNS_2-fail}" ;;
+          *) page=fail ;;
+        esac ;;
+      *)
+        case "${2##*page=}" in
+          1) page="${MOCK_RUNS_OTHER_1-fail}" ;;
+          2) page="${MOCK_RUNS_OTHER_2-fail}" ;;
+          *) page=fail ;;
+        esac ;;
     esac
     [ "$page" != fail ] || exit 99
     printf '%s\n' "$page" ;;
@@ -333,6 +360,9 @@ esac
     if admission == "success"
         && status == "admitted"
         && (event == "merge_group"
+            || env
+                .get("REQUEST_KIND")
+                .is_some_and(|kind| kind == "pr-admission")
             || (event == "pull_request"
                 && env
                     .get("LABEL_NAME")
@@ -392,7 +422,13 @@ esac
 
 #[test]
 fn branch_dispatch_cannot_qualify_even_when_every_child_succeeds() -> Result<(), String> {
-    for reference in ["refs/heads/fix/5394", "refs/tags/v0.11.0", "", "main"] {
+    for reference in [
+        "refs/heads/fix/5394",
+        "refs/heads/master",
+        "refs/tags/v0.11.0",
+        "",
+        "main",
+    ] {
         let (success, report) = run_result(
             &workflow()?,
             "workflow_dispatch",
@@ -423,7 +459,6 @@ fn ready_and_main_authorities_keep_real_child_result_checks() -> Result<(), Stri
             "admitted",
         ),
         ("workflow_dispatch", "refs/heads/main", "not_applicable"),
-        ("workflow_dispatch", "refs/heads/master", "not_applicable"),
         ("push", "refs/heads/main", "not_applicable"),
     ] {
         assert!(run_result(&workflow()?, event, reference, "success", status, &[])?.0);
@@ -953,7 +988,7 @@ fn refused_eligibility_names_the_stage_that_refused() -> Result<(), String> {
     assert!(!success, "a re-run must still refuse");
     assert!(
         report.contains("this is attempt 2 but the admitted request was minted by attempt 1")
-            && report.contains("re-add merge-ready"),
+            && report.contains("Submit a fresh request through its installed interface"),
         "{report}"
     );
     // A queued commit cannot be re-qualified by a label, so the merge-group
@@ -1504,7 +1539,7 @@ fn succession_reads_follow_every_page_and_fail_closed() -> Result<(), String> {
             with_runs(
                 event,
                 &own_text,
-                &[runs_page(104, &page_one), runs_page(104, &page_two)]
+                &[runs_page(105, &page_one), runs_page(105, &page_two)]
             )?,
             "{event}: complete clean pagination"
         );
@@ -1515,7 +1550,7 @@ fn succession_reads_follow_every_page_and_fail_closed() -> Result<(), String> {
             !with_runs(
                 event,
                 &own_text,
-                &[runs_page(105, &page_one), runs_page(105, &late)]
+                &[runs_page(106, &page_one), runs_page(106, &late)]
             )?,
             "{event}: a newer run on page two revokes"
         );
@@ -1602,6 +1637,11 @@ fn succession_reads_follow_every_page_and_fail_closed() -> Result<(), String> {
                 vec![runs_page(2, std::slice::from_ref(&own))],
             ),
             (
+                "listing has more rows than its declared total",
+                own_text.clone(),
+                vec![runs_page(0, std::slice::from_ref(&own))],
+            ),
+            (
                 "later page read fails",
                 own_text.clone(),
                 vec![runs_page(104, &page_one), "fail".into()],
@@ -1656,9 +1696,8 @@ fn succession_reads_follow_every_page_and_fail_closed() -> Result<(), String> {
 #[test]
 fn succession_reads_are_pinned_read_only_gets_of_the_same_workflow_head_and_event()
 -> Result<(), String> {
-    // The step must only GET its own run and the same-workflow listing for the
-    // same head and event; a mutation or a broader listing would be a new
-    // authority.
+    // The step only GETs its own run and same-workflow/head inventories for
+    // the two PR request interfaces, or the independent merge-group event.
     let source = workflow()?;
     let (_, job) = source
         .split_once("      - name: Recheck initially admitted eligibility\n")
@@ -1668,7 +1707,7 @@ fn succession_reads_are_pinned_read_only_gets_of_the_same_workflow_head_and_even
         .ok_or("missing summary")?;
     for needle in [
         "gh api \"repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID\"",
-        "gh api \"repos/$REPOSITORY/actions/workflows/$wf/runs?head_sha=$run_head&event=$EVENT_NAME&per_page=100&page=$spage\"",
+        "gh api \"repos/$REPOSITORY/actions/workflows/$wf/runs?head_sha=$run_head&event=$request_event&per_page=100&page=$spage\"",
     ] {
         assert!(step.contains(needle), "missing read-only call: {needle}");
     }
@@ -1743,7 +1782,7 @@ fn removed_succession_guard_exposes_the_superseded_false_green() -> Result<(), S
 
 /// #12437: the live PR as the eligibility recheck reads it for a history-sync
 /// admission: both the request label and the route label are still present.
-const SYNC_LIVE_PR: &str = r#"{"number":10,"state":"open","draft":false,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"full_name":"EffortlessMetrics/ripr-swarm"}},"base":{"ref":"main","repo":{"full_name":"EffortlessMetrics/ripr-swarm"}},"labels":[{"name":"merge-ready"},{"name":"history-sync"}]}"#;
+const SYNC_LIVE_PR: &str = r#"{"number":10,"state":"open","draft":false,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"fixture","repo":{"full_name":"EffortlessMetrics/ripr-swarm"}},"base":{"ref":"main","repo":{"full_name":"EffortlessMetrics/ripr-swarm"}},"labels":[{"name":"merge-ready"},{"name":"history-sync"}]}"#;
 
 fn sync_record(head: &str) -> String {
     format!("not_applicable:history_sync:{head}")

@@ -898,6 +898,8 @@ fn routed_result_with_vscode(
         // merge groups on the existing full-qualification verdict matrix.
         ("PROOF_PHASE", "qualification"),
         ("TRUSTED_ADMISSION_GENERATION", ""),
+        ("DISPATCH_MODE", "main-qualification"),
+        ("REQUEST_KIND", "main-qualification"),
         ("SOURCE_REVIEW_RESULT", "success"),
         // A pull_request result is a qualification only for an explicit
         // merge-ready request; other labels are exercised separately.
@@ -959,15 +961,17 @@ fn routed_result_with_vscode(
 #[test]
 fn actual_result_block_treats_other_labels_as_a_nonrequest_that_never_qualifies() -> TestResult {
     let source = job("result")?;
-    // The step keeps the label-aware nonrequest branch ahead of every
-    // qualification decision; the job name (policy-pinned) then differs from
-    // the required context, so this pass can never satisfy branch protection.
+    // After refusing cancellation, the label-aware nonrequest branch precedes
+    // qualification decisions. Its job name differs from the required context.
     let (_, run) = result_step()?
         .split_once("        run: |\n")
         .ok_or("result step")?;
-    let first_decision = run
+    let (_, decisions) = run
+        .split_once("if [ \"$RUN_CANCELLED\" = true ]; then")
+        .ok_or("terminal cancellation refusal")?;
+    let first_decision = decisions
         .lines()
-        .find(|line| line.trim_start().starts_with("if ["))
+        .find(|line| line.trim_start().starts_with("elif ["))
         .ok_or("first decision")?;
     assert!(
         first_decision.contains("\"${LABEL_NAME,,}\" != \"merge-ready\""),

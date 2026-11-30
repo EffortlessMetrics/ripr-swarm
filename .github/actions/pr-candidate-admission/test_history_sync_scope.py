@@ -78,7 +78,8 @@ class WorkflowFixture(unittest.TestCase):
         values = dict.fromkeys(names, '')
         values.update(ADMISSION_RESULT='success', ADMISSION_STATUS='admitted',
                       PROOF_PHASE='qualification', TRUSTED_ADMISSION_GENERATION='',
-                      REQUEST_BASE_REF='main',
+                      REQUEST_BASE_REF='main', REQUEST_KIND='pull_request',
+                      TRUSTED_DISPATCH_GENERATION='', RUN_CANCELLED='false',
                       SOURCE_REVIEW_RESULT='success',
                       ADMISSION_REASON='admitted', ADMISSION_CUT_STATUS='inactive',
                       EVENT_NAME='pull_request', LABEL_NAME='merge-ready',
@@ -259,10 +260,11 @@ class NativeAdmissionTests(WorkflowFixture):
 
     def phase(self, **overrides: str) -> tuple[int, str, str]:
         values = dict(EVENT_NAME='pull_request', LABEL_NAME='merge-ready',
-                      REQUEST_BASE_REF='main',
+                      REQUEST_BASE_REF='main', REQUEST_KIND='pull_request',
                       ADMISSION_STATUS='admitted', ADMISSION_REASON='admitted',
                       HISTORY_SYNC_STATUS='not_requested',
-                      TRUSTED_ADMISSION_GENERATION='native-h-admission-v1')
+                      TRUSTED_ADMISSION_GENERATION='native-h-admission-v1',
+                      TRUSTED_DISPATCH_GENERATION='')
         values.update(overrides)
         return execute(step_block(self.source, 'Select native proof phase'), values)
 
@@ -342,8 +344,9 @@ class NativeAdmissionTests(WorkflowFixture):
         self.assertIn('TRUSTED_ADMISSION_GENERATION: ${{ steps.candidate.outputs.native_admission_generation }}',
                       self.source)
         self.assertIn('proof_phase: ${{ steps.phase.outputs.proof_phase }}', self.source)
-        self.assertEqual(self.source.count(
-            'REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}'), 2)
+        self.assertIn('PR_BASE_REF: ${{ github.event.pull_request.base.ref || \'\' }}', self.source)
+        self.assertIn('REQUEST_BASE_REF: ${{ steps.entry.outputs.base_ref }}', self.source)
+        self.assertIn('REQUEST_BASE_REF: ${{ needs.admission.outputs.base_ref }}', self.source)
         action = (ROOT / '.github/actions/pr-candidate-admission/action.yml').read_text()
         self.assertIn('value: ${{ steps.admit.outputs.native_admission_generation }}', action)
         self.assertIn('echo "native_admission_generation=native-h-admission-v1"', action)
@@ -371,7 +374,8 @@ class NativeAdmissionTests(WorkflowFixture):
 
     def test_group_manual_and_history_sync_stay_qualification(self) -> None:
         for event in ('merge_group', 'workflow_dispatch', 'push'):
-            self.assertEqual(self.phase(EVENT_NAME=event)[:2],
+            kind = 'main-qualification' if event == 'workflow_dispatch' else event
+            self.assertEqual(self.phase(EVENT_NAME=event, REQUEST_KIND=kind)[:2],
                              (0, 'proof_phase=qualification\n'))
         self.assertEqual(self.phase(ADMISSION_REASON='history_sync_admitted',
                                     HISTORY_SYNC_STATUS='validated')[:2],
@@ -431,7 +435,9 @@ class NativeAdmissionTests(WorkflowFixture):
 
     def test_h_evidence_cannot_satisfy_g_or_manual_result(self) -> None:
         for event in ('merge_group', 'workflow_dispatch', 'push'):
-            self.assert_result(self.admitted(EVENT_NAME=event, WORKFLOW_REF='refs/heads/main'),
+            self.assert_result(self.admitted(EVENT_NAME=event, WORKFLOW_REF='refs/heads/main',
+                                            DISPATCH_MODE='main-qualification',
+                                            REQUEST_KIND='main-qualification'),
                                False, 'current ordinary H')
         for obligation in ('GITHUB_RESULT', 'GITHUB_TESTS_RESULT', 'VSCODE_CHECK_RESULT'):
             for missing in ('failure', 'skipped', 'cancelled', ''):
