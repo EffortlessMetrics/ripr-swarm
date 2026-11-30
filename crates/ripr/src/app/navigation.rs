@@ -194,7 +194,7 @@ pub(crate) fn path_commit_unsafe(
         .map(|(file, _)| file.as_str())
         .collect();
     let all: Vec<&str> = hazards.iter().map(|(file, _)| file.as_str()).collect();
-    // #16440: an in-progress merge, cherry-pick or revert blocks every path
+    // #16440: an in-progress merge, cherry-pick, revert or rebase pick blocks every path
     // commit at once, so it is named once, with Git's own next steps, and the
     // inspect command is `git status`, which names the operation.
     if let Some(operation) = hazards.iter().find_map(|(_, hazard)| match hazard {
