@@ -43,6 +43,12 @@ pub struct SourceOnlyWorkflow {
     pub swarm_disable_observation: String,
     #[serde(default)]
     pub source_events: BTreeMap<String, Vec<String>>,
+    /// Step id -> environment variables that step must bind. Pins a
+    /// load-bearing binding the source copy carries (for example the
+    /// promotion verifier's `GH_TOKEN`, which the native revalidation reader
+    /// needs for `gh api`) so a later edit cannot drop it silently.
+    #[serde(default)]
+    pub step_env: BTreeMap<String, Vec<String>>,
 }
 
 pub fn parse_ledger(text: &str) -> Result<Ledger, String> {
@@ -275,7 +281,65 @@ fn entry_violations(ledger: &Ledger, entry: &SourceOnlyWorkflow, text: &str) -> 
             "{path}: workflow_dispatch must declare the `rehearse_in_swarm` input the guard reads"
         ));
     }
+    for (step, required) in &entry.step_env {
+        match step_env_names(text, step) {
+            None => violations.push(format!("{path}: ledgered step `id: {step}` not found")),
+            Some(bound) => {
+                for name in required {
+                    if !bound.contains(name) {
+                        violations.push(format!(
+                            "{path}: step `{step}` must bind `{name}` in its `env:` ({LEDGER} step_env)"
+                        ));
+                    }
+                }
+            }
+        }
+    }
     violations
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Names bound in the `env:` map of the step whose `id:` is `step`, or
+/// `None` when no such step exists.
+pub fn step_env_names(text: &str, step: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let id_line = lines.iter().position(|line| {
+        line.trim_start()
+            .trim_start_matches("- ")
+            .strip_prefix("id:")
+            .is_some_and(|value| value.trim().trim_matches(['\'', '"']) == step)
+    })?;
+    let start = (0..=id_line)
+        .rev()
+        .find(|&index| lines[index].trim_start().starts_with("- "))?;
+    let step_indent = indent_of(lines[start]);
+    let end = (start + 1..lines.len())
+        .find(|&index| {
+            let line = lines[index];
+            !line.trim().is_empty() && indent_of(line) <= step_indent
+        })
+        .unwrap_or(lines.len());
+    let mut names = Vec::new();
+    let mut env_indent = None;
+    for line in &lines[start..end] {
+        let trimmed = line.trim_start().trim_start_matches("- ");
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = indent_of(line);
+        match env_indent {
+            Some(base) if indent > base => {
+                if let Some((key, _)) = trimmed.split_once(':') {
+                    names.push(key.trim().to_string());
+                }
+            }
+            _ => env_indent = (trimmed == "env:").then_some(indent),
+        }
+    }
+    Some(names)
 }
 
 #[derive(Debug)]
@@ -617,6 +681,42 @@ mod tests {
             found
                 .iter()
                 .any(|v| v.contains("job `deny`") && v.contains("exact repository guard")),
+            "{found:#?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ledgered_step_env_binding_cannot_be_dropped() -> Result<(), String> {
+        let mut pinned = ledger("dispatch_only", "")?;
+        pinned.workflow[0]
+            .step_env
+            .insert("verify".to_string(), vec!["GH_TOKEN".to_string()]);
+        let with_step = |env: &str| {
+            good().replace(
+                "      - if: always()\n        run: ':'\n",
+                &format!(
+                    "      - name: Verify\n        id: verify\n        env:\n{env}        run: ':'\n      - id: after\n        env:\n          GH_TOKEN: x\n        run: ':'\n"
+                ),
+            )
+        };
+        let bound = with_step("          HEAD_SHA: x\n          GH_TOKEN: ${{ github.token }}\n");
+        assert!(bound.contains("id: verify"), "fixture must carry the step");
+        let found = check(&pinned, &bound, SETTINGS);
+        assert!(found.is_empty(), "{found:#?}");
+        // The next step's binding must not satisfy the pinned step.
+        let dropped = with_step("          HEAD_SHA: x\n");
+        let found = check(&pinned, &dropped, SETTINGS);
+        assert!(
+            found
+                .iter()
+                .any(|v| v.contains("step `verify` must bind `GH_TOKEN`")),
+            "{found:#?}"
+        );
+        let missing = good();
+        let found = check(&pinned, &missing, SETTINGS);
+        assert!(
+            found.iter().any(|v| v.contains("`id: verify` not found")),
             "{found:#?}"
         );
         Ok(())

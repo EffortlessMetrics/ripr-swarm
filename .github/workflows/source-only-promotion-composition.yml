@@ -125,6 +125,10 @@ jobs:
         id: verify
         if: github.event_name != 'workflow_dispatch'
         env:
+          # The staged verifier's native revalidation reads the #1609/#2766/#2769
+          # decision comments through `gh api` and refuses a failed read
+          # (public ripr P 17006048317, #1910).
+          GH_TOKEN: ${{ github.token }}
           PR_BODY_FILE: ${{ steps.live.outputs.body_file }}
           PREV_PR_BODY: ${{ github.event.changes.body.from }}
           HEAD_REF: ${{ steps.live.outputs.head_ref }}

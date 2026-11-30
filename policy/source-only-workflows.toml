@@ -78,3 +78,7 @@ swarm_disable_observation = ""
 
 [workflow.source_events]
 pull_request_target = ["types: [opened, synchronize, reopened, edited]", "branches: [main]"]
+
+# The verifier step must keep its token: native revalidation calls `gh api`.
+[workflow.step_env]
+verify = ["GH_TOKEN"]
