@@ -1,5 +1,28 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.231 for bare-name return tails (#13037)
+
+A bare owner parameter or `let`-bound local returned as the changed tail now
+reaches the return-value sink, and the matching owner-scoped name alone no
+longer confirms observation, which bumps the analyzer cache schema to 1.231.
+Move the portable unchanged-attempt snapshots to 1.231, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed first-action
+routing remain the same. No other fixture output is regenerated.
+
+## Pending — corpus cache generation 1.230 for qualified pins and peeled bool payloads (#16400)
+
+A path-qualified pin such as `mycrate::fee(4)` is now read as unpinned, and a
+bool payload peeled from `Some`, `Ok` or `Err` is now compared, which changes
+classified output for those shapes and bumps the analyzer cache schema to
+1.230. Move the portable unchanged-attempt snapshots to 1.230, recompute the
+`raw_json_placeholder_v1` artifact content commitment, then the dependent
+verify commitments and receipt byte hashes. Weak grip, unchanged movement,
+historical currentness, incomplete receipt status and fail-closed
+first-action routing remain the same. No other fixture output is
+regenerated.
+
 ## Pending — corpus cache generation 1.229 for manifest-named crate roots in macro visibility (#10298)
 
 Macro visibility now reads a target a manifest names with `path`

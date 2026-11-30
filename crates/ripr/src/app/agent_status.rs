@@ -1633,6 +1633,9 @@ pub(crate) fn pilot_select_command(root: &str) -> String {
 /// verbatim. Pilot fills `next.repair_command` only past the repair-packet
 /// flip, so status repeats that decision instead of re-deriving it. A missing,
 /// unreadable, `null`, or non-repair value leaves status on `select_seam`.
+/// A start pilot withheld over its dirty premise (#16409) is never read here:
+/// pilot's own gate refused it, so status does not offer it as runnable
+/// ([`pilot_withheld_repair_start`] names why instead).
 fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
     let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
@@ -1648,6 +1651,96 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
         .and_then(Value::as_str)
         .map(str::to_string);
     Some(PilotRepairStart { command, seam_id })
+}
+
+/// The warning for a repair start the last `ripr pilot` run withheld over its
+/// dirty premise (#16409): `next.repair_command` is `null` and
+/// `next.repair_start_premise.state` withholds the start. Status repeats
+/// pilot's decision and never the withheld start. For `commit_required` it
+/// names the commit prerequisite pilot printed, then a pilot rerun, which
+/// records the start once the premise is clean. The files may have changed
+/// since pilot ran, so status rechecks them with one read per file
+/// (`edit_cage::safe_paths_differing_from_head`): the commit is echoed only
+/// while the path-commit law pilot ran finds no hazard, and only over the
+/// listed files that still differ from HEAD. A hazard, a check that cannot
+/// run, or every file committed or reverted since names a pilot rerun and no
+/// commit; a later unstaged edit keeps the commit. Both forms name the pilot
+/// rerun for the selected root ([`pilot_select_command`]). The
+/// echoed commit is rebuilt from the current root and exactly those files, with pilot's own builder
+/// ([`crate::app::commit_prerequisite_command`]), never copied from the
+/// artifact, so the command and the check cannot name different files or
+/// roots. `None` for any other summary, including
+/// `no_known_block` and `not_observed`, whose start stays in
+/// `next.repair_command`.
+fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentStatusWarning> {
+    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let summary = serde_json::from_str::<Value>(&text).ok()?;
+    if !summary
+        .pointer("/next/repair_command")
+        .is_some_and(Value::is_null)
+    {
+        return None;
+    }
+    let premise = summary.pointer("/next/repair_start_premise")?;
+    let text_field = |name: &str| premise.get(name).and_then(Value::as_str);
+    let state = text_field("state")?;
+    let message = match state {
+        "commit_required" => {
+            let files = premise
+                .get("files")
+                .and_then(Value::as_array)
+                .and_then(|files| {
+                    files
+                        .iter()
+                        .map(|file| file.as_str().map(str::to_string))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .filter(|files| {
+                    // Pilot prints a commit only for files inside the exact
+                    // root, each on one line.
+                    !files.is_empty()
+                        && files.iter().all(|file| {
+                            !file.is_empty()
+                                && file != ".."
+                                && !file.starts_with("../")
+                                && !Path::new(file).is_absolute()
+                                && !file.contains(['\n', '\r'])
+                        })
+                });
+            let commit = files.as_ref().and_then(|files| {
+                let root = std::fs::canonicalize(root).ok()?;
+                // One read per file answers both questions: no hazard, and
+                // something left to record. Files already committed or
+                // reverted (equal to HEAD) are left out; none left, or any
+                // hazard, means a rerun.
+                let pending = crate::edit_cage::safe_paths_differing_from_head(&root, files)?;
+                crate::app::commit_prerequisite_command(
+                    &bound_root(&crate::agent::loop_commands::root_path_display(&root)),
+                    &pending,
+                )
+            });
+            match commit {
+                Some(commit) => format!(
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes are committed: run `{commit}`, then rerun `{}` to record the start",
+                    pilot_select_command(root_display)
+                ),
+                _ => format!(
+                    "the last `ripr pilot` run withheld its repair start until your uncommitted changes were committed, but the commit it printed no longer applies to those files as they are (a recheck found a file a path commit would not record as you have it, could not read them, or found every file committed or reverted since): rerun `{}` before committing anything",
+                    pilot_select_command(root_display)
+                ),
+            }
+        }
+        "path_commit_unsafe" | "start_withheld" | "premise_unknown" => {
+            let advisory = text_field("advisory")?;
+            format!("the last `ripr pilot` run withheld its repair start: {advisory}")
+        }
+        _ => return None,
+    };
+    Some(AgentStatusWarning {
+        kind: "pilot_repair_start_premise_withheld".to_string(),
+        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+        message,
+    })
 }
 
 /// The repair start `ripr pilot` recorded and the seam it was recorded for.
@@ -1681,23 +1774,52 @@ fn pilot_found_no_repair_target(root: &Path) -> bool {
 
 /// Pilot's recorded corrected-root recovery when its selected scope was
 /// incomplete. `Some(None)` means the summary is honestly incomplete but has
-/// no verified ancestor-root command; status must still not loop the same
-/// narrow pilot command.
+/// no currently verified ancestor-root fact; status must still not loop the
+/// same narrow pilot command. Mutable command text is never replayed: the
+/// root must still be an absolute Cargo ancestor within this Git work tree,
+/// then the shared quoting owner reconstructs the command.
 fn pilot_incomplete_scope_recovery(root: &Path) -> Option<Option<String>> {
     let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     if summary.pointer("/analysis_status").and_then(Value::as_str) != Some("incomplete") {
         return None;
     }
-    let limitations = summary
-        .pointer("/analysis_scope/limitations")
-        .and_then(Value::as_array);
-    Some(limitations.and_then(|limitations| {
-        limitations
-            .iter()
-            .find_map(|limitation| limitation.get("recovery_command").and_then(Value::as_str))
-            .map(str::to_string)
-    }))
+    let recovery = || {
+        if summary
+            .pointer("/analysis_scope/limited_scope")
+            .and_then(Value::as_str)
+            != Some("current_change_package_attribution")
+        {
+            return None;
+        }
+        let limitations = summary
+            .pointer("/analysis_scope/limitations")
+            .and_then(Value::as_array)?;
+        let selected = std::fs::canonicalize(root).ok()?;
+        let repository = crate::git::discovered_work_tree_toplevel(
+            &selected,
+            std::time::Duration::from_secs(5),
+        )?;
+        limitations.iter().find_map(|limitation| {
+            let recorded = Path::new(limitation.get("recovery_root")?.as_str()?);
+            if !recorded.is_absolute() {
+                return None;
+            }
+            let corrected = std::fs::canonicalize(recorded).ok()?;
+            corrected.to_str()?;
+            if corrected == selected
+                || !selected.starts_with(&corrected)
+                || !corrected.starts_with(&repository)
+                || !corrected.join("Cargo.toml").is_file()
+            {
+                return None;
+            }
+            Some(pilot_select_command(
+                &crate::agent::loop_commands::root_path_display(&corrected),
+            ))
+        })
+    };
+    Some(recovery())
 }
 
 /// The Python preview repair card a complete `ripr pilot` run recorded when
@@ -2370,13 +2492,17 @@ fn legacy_next_command(
                 command,
             });
         }
+        if let Some(withheld) = pilot_withheld_repair_start(root, root_display) {
+            warnings.push(withheld);
+            return None;
+        }
         if let Some(recovery) = pilot_incomplete_scope_recovery(root) {
             match recovery {
                 Some(command) => {
                     return Some(AgentStatusCommand {
                         step: "correct_pilot_scope".to_string(),
                         artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
-                        reason: "the last `ripr pilot` run was incomplete at its selected root; run the verified root-correct pilot command it recorded".to_string(),
+                        reason: "the last `ripr pilot` run was incomplete at its selected root; rerun at the verified Cargo ancestor with the reconstructed command".to_string(),
                         command,
                     });
                 }
@@ -2384,7 +2510,7 @@ fn legacy_next_command(
                     warnings.push(AgentStatusWarning {
                         kind: "pilot_scope_incomplete_no_repair_target".to_string(),
                         artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
-                        message: "the last `ripr pilot` run was incomplete at its selected root, and pilot could not verify an ancestor-root recovery command; inspect the producer failure in `target/ripr/pilot/pilot-summary.json` before treating its empty ranking as a result. Running the same narrow pilot command again does not add the missing scope".to_string(),
+                        message: "the last `ripr pilot` run was incomplete at its selected root, and pilot could not verify an ancestor-root recovery command; inspect the producer failure in `target/ripr/pilot/pilot-summary.json` before treating its ranking as complete. Running the same narrow pilot command again does not add the missing scope".to_string(),
                     });
                     return None;
                 }
@@ -7258,6 +7384,101 @@ mod tests {
         assert_eq!(next.step, "repair_attempt_before");
         assert_eq!(next.command, command);
         assert_eq!(next.artifact, PILOT_SUMMARY_ARTIFACT);
+
+        // #16409: a start pilot withheld over its dirty premise is never
+        // offered as runnable; status names pilot's reason instead (and, for
+        // `commit_required`, the commit prerequisite), not "no repair target".
+        let commit = "git -C . --literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
+        let advisory = "no repair start offered: no commit ripr can print records your files as they are: `src/lib.rs` has staged changes that differ from its working copy";
+        // This root is not a Git repository, so status cannot re-check that
+        // the recorded commit still records the files: it names a pilot
+        // rerun, never the commit (an integration test covers the echo).
+        let rerun = format!("rerun `{}`", pilot_select_command(&bound_root(".")));
+        for (state, prerequisite, expected) in [
+            ("commit_required", Some(commit), rerun.as_str()),
+            ("path_commit_unsafe", None, advisory),
+            ("start_withheld", None, advisory),
+            ("premise_unknown", None, advisory),
+        ] {
+            write_file(
+                &root.join(PILOT_SUMMARY_ARTIFACT),
+                &serde_json::json!({
+                    "status": "complete",
+                    "top_actionable_seams": [{"seam_id": "8f7fa8644fd12280"}],
+                    "next": {
+                        "repair_start_premise": {
+                            "state": state,
+                            "commit_prerequisite_command": prerequisite,
+                            "advisory": (state != "commit_required").then_some(advisory),
+                            "withheld_repair_command": command,
+                        },
+                        "repair_command": null,
+                    }
+                })
+                .to_string(),
+            )?;
+            let report = build_agent_status_report(&root, Path::new("."));
+            assert_eq!(
+                report.next_command, None,
+                "{state}: {:?}",
+                report.next_command
+            );
+            let warning = report
+                .warnings
+                .iter()
+                .find(|warning| warning.kind == "pilot_repair_start_premise_withheld")
+                .ok_or_else(|| {
+                    format!(
+                        "{state}: expected a withheld warning: {:?}",
+                        report.warnings
+                    )
+                })?;
+            assert!(
+                warning.message.contains(expected),
+                "{state}: {}",
+                warning.message
+            );
+            assert!(
+                !warning.message.contains("ripr agent repair"),
+                "{state}: the withheld start is not offered: {}",
+                warning.message
+            );
+            assert!(
+                !report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.kind == "pilot_found_no_repair_target"),
+                "{state}: {:?}",
+                report.warnings
+            );
+            let rendered = render_agent_status_markdown(&report);
+            assert!(!rendered.contains(command), "{state}: {rendered}");
+        }
+        // Negative: `no_known_block` keeps the start in `repair_command`, and
+        // status repeats it unchanged.
+        write_file(
+            &root.join(PILOT_SUMMARY_ARTIFACT),
+            &serde_json::json!({"next": {
+                "repair_start_premise": {"state": "no_known_block"},
+                "repair_command": command,
+            }})
+            .to_string(),
+        )?;
+        let report = build_agent_status_report(&root, Path::new("."));
+        let next = report
+            .next_command
+            .as_ref()
+            .ok_or_else(|| "expected a next command".to_string())?;
+        assert_eq!(next.step, "repair_attempt_before");
+        assert_eq!(next.command, command);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.kind == "pilot_repair_start_premise_withheld"),
+            "{:?}",
+            report.warnings
+        );
 
         write_file(
             &root.join(PILOT_SUMMARY_ARTIFACT),

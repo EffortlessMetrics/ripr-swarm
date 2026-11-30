@@ -598,14 +598,17 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         ),
     )?;
 
-    let summary_json = output::pilot::render_pilot_summary_json(&classified, context);
-    // #16381: observe the before phase's own dirty-premise preflight (in
-    // `ripr check`'s order) for both human surfaces, so a printed repair
+    // #16381/#16409: observe the before phase's own dirty-premise preflight
+    // (in `ripr check`'s order) once, for every surface, so a printed repair
     // start is preceded by the commit it needs, or withheld with check's
-    // advisory where no commit can clear it. The renderer asks it once, and
-    // only when a start will be printed.
-    let (summary_md, terminal) =
-        output::pilot::render_pilot_human_summaries_with_premise(&classified, context, true);
+    // advisory where no commit can clear it, and the JSON (stdout and the
+    // saved summary alike) withholds `next.repair_command` from the same
+    // answer. The renderer asks it only when a start will be printed.
+    let output::pilot::PilotSummaries {
+        json: summary_json,
+        markdown: summary_md,
+        terminal,
+    } = output::pilot::render_pilot_summaries(&classified, context, true);
     write_pilot_file(&artifacts.pilot_summary_json, &summary_json)?;
     write_pilot_file(&artifacts.pilot_summary_md, summary_md)?;
     timings.record("write_artifacts", write_started, Some(classified.len()));
@@ -1042,28 +1045,29 @@ fn pilot_scope_limitations(
         .scope_limitation()?
         .map(|limitation| output::pilot::PilotScopeLimitation {
             limitation,
-            recovery_command: verified_corrected_pilot_command(&input.root),
+            recovery_root: verified_corrected_pilot_root(&input.root),
         })
         .into_iter()
         .collect())
 }
 
-/// A corrected pilot invocation only when the established implicit-root
+/// A corrected pilot root only when the established implicit-root
 /// policy verifies a different ancestor root. The analyzed root is never
-/// rewritten: this command is guidance the user can choose, not a widening of
-/// the current run. Without such an ancestor there is no verified command.
-fn verified_corrected_pilot_command(root: &Path) -> Option<String> {
+/// rewritten: a command built from this fact is guidance the user can choose,
+/// not a widening of the current run. Without a lossless ancestor path there
+/// is no verified command.
+fn verified_corrected_pilot_root(root: &Path) -> Option<PathBuf> {
     let selected = std::fs::canonicalize(root).ok()?;
     let (corrected, _) = super::check::resolve_project_root(root).ok()??;
     let corrected = std::fs::canonicalize(corrected).ok()?;
+    corrected.to_str()?;
     if corrected == selected
         || !selected.starts_with(&corrected)
         || !corrected.join("Cargo.toml").is_file()
     {
         return None;
     }
-    let corrected = crate::agent::loop_commands::root_path_display(&corrected);
-    Some(crate::app::agent_status::pilot_select_command(&corrected))
+    Some(corrected)
 }
 
 /// `ripr check` refuses a root that is not a Git work tree (and a bare

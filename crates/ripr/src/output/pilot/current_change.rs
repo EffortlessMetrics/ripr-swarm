@@ -18,12 +18,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// One producer limitation on the current change's package scope. The typed
-/// limitation stays the producer-owned fact; `recovery_command` is pilot's
-/// verified corrected-root invocation when one can be established.
+/// limitation stays the producer-owned fact; `recovery_root` is the verified
+/// corrected root when one can be established. Consumers build commands from
+/// that path through the shared quoting owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PilotScopeLimitation {
     pub(crate) limitation: AnalysisLimitation,
-    pub(crate) recovery_command: Option<String>,
+    pub(crate) recovery_root: Option<PathBuf>,
+}
+
+impl PilotScopeLimitation {
+    pub(crate) fn recovery_command(&self) -> Option<String> {
+        self.recovery_root.as_ref().map(|root| {
+            crate::app::agent_status::pilot_select_command(
+                &crate::agent::loop_commands::root_path_display(root),
+            )
+        })
+    }
 }
 
 /// What pilot knows about the current change.

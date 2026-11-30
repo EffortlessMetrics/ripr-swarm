@@ -461,8 +461,19 @@ only a head that matches it:
   a function defined only in the moved body, name the test file, a
   `.ripr/test_intent.toml` block's `path` follows its `test` only when that
   function moved, an allowlist row moves only when its pattern left the
-  owner, and an exact-count row (process and network allowlists) whose pattern
-  stays in both files splits into one row per file with that file's count;
+  owner, and an exact-count row (process and network allowlists,
+  allow-attributes) whose pattern ends up in more than one file splits into
+  one row per file with that file's count;
+- an architecture exception keyed on the owner (`!OWNER` or
+  `!cfg(test):OWNER`) gains a plain `!TARGET` row with the same reason for each
+  moved module holding its pattern, since a moved body is wholly `#[cfg(test)]`
+  content, and the owner row stays only while the owner still holds the
+  pattern (a `cfg(test)`-scoped one that would both stay and move is refused,
+  and so is a deny rule keyed on the owner itself);
+  an `[[allow]]` block keyed by `path` follows its subject when that subject
+  moved to exactly one module: the containing function of a no-panic entry,
+  or every `process::exit(literal)` site of a CLI-exit pin; a path-keyed
+  metadata file the diff leaves alone must need no re-keying;
 - a module relocated under its own name (loaded through the transform's
   `#[path]`) adds exactly its target to `policy/relocation-indirect-owners.txt`,
   and no other relocation changes that list;
@@ -476,9 +487,16 @@ identifiers), `Location`, `#[track_caller]`, any `path` attribute in the body
 or on the module, a `use` that imports a location, include or comma-neutral
 macro name, a `macro_rules!` of a comma-neutral name, a non-test cfg, and in
 the owner a location construct after the first relocated module (every later
-line moves up). Residual the verifier cannot see: a macro defined in another
-file (or a glob-imported dependency macro) that expands to `line!()` or shadows
-a comma-neutral name (a `#[path]` inside inline modules resolves under every
+line moves up), and a moved module that runs proptest while its owner has a
+tracked `proptest-regressions/<rel>.txt` seed file whose records are not all
+at the target's seed path yet (the copy lands first, in its own PR). Residual the verifier
+cannot see: another file that reads an owner's source with `include_str!` and
+asserts on its test text (`include-readers <owners>` lists them, and `apply`
+prints each one for review); a moved test that skips its own owner by path
+(`apply` prints each moved string literal naming the owner's file); a macro defined in another
+file (or a glob-imported dependency macro) that expands to `line!()` or
+`proptest!` (whose seeds then key on the moved file) or shadows a comma-neutral
+name (a `#[path]` inside inline modules resolves under every
 prefix of their names, and one on an inline module itself fails
 `indirect-owners`); the required run still
 builds and runs every test. A

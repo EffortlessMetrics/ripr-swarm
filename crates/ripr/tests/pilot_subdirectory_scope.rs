@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "common/printed_words.rs"]
+mod printed_words;
+
 const CARGO_TOML: &str =
     "[package]\nname = \"subscope\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
 const OLD_SRC: &str = "pub fn dbl(x: i32) -> i32 {\n    x * 2\n}\n";
@@ -26,7 +29,7 @@ impl Repo {
     fn create(test: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "ripr-pilot-subdirectory-scope-{}-{}",
+            "ripr-pilot-scope space's-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
@@ -37,7 +40,13 @@ impl Repo {
         repo.write("Cargo.toml", CARGO_TOML)?;
         repo.write("src/lib.rs", OLD_SRC)?;
         repo.write("tests/t.rs", test)?;
-        repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
+        repo.git(&[
+            "-c",
+            "init.templateDir=",
+            "init",
+            "-q",
+            "--initial-branch=main",
+        ])?;
         repo.git(&["config", "user.email", "ripr@example.invalid"])?;
         repo.git(&["config", "user.name", "RIPR Test"])?;
         repo.git(&["config", "commit.gpgSign", "false"])?;
@@ -170,6 +179,7 @@ fn assert_complete_gap(run: &PilotRun, case: &str) {
         "{case}: correct-root control must not inherit the narrow-root limitation: {:#}",
         run.summary
     );
+    assert_eq!(run.summary["actionable_seams_total_is_lower_bound"], false);
     for text in [&run.stdout, &run.md] {
         assert!(
             !text.contains("path-dependency graph status is unavailable"),
@@ -178,9 +188,44 @@ fn assert_complete_gap(run: &PilotRun, case: &str) {
     }
 }
 
+fn recovery_words(command: &str, root: &Path) -> Result<Vec<String>, String> {
+    let words = printed_words::printed_words(command)?;
+    assert_eq!(words.len(), 6, "unexpected recovery arguments: {words:?}");
+    assert_eq!(&words[..3], ["ripr", "pilot", "--root"]);
+    assert_eq!(words[4], "--out");
+    assert!(Path::new(&words[3]).is_absolute());
+    assert_eq!(
+        std::fs::canonicalize(&words[3]).map_err(|error| error.to_string())?,
+        std::fs::canonicalize(root).map_err(|error| error.to_string())?,
+        "recovery must bind the verified root, including host path spelling"
+    );
+    assert_eq!(
+        Path::new(&words[5]),
+        Path::new(&words[3]).join("target/ripr/pilot"),
+        "recovery output must bind the same root"
+    );
+    Ok(words)
+}
+
+fn agent_status(root: &Path, cwd: &Path) -> Result<Value, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(cwd)
+        .args(["agent", "status", "--json", "--root"])
+        .arg(root)
+        .output()
+        .map_err(|error| error.to_string())?;
+    assert!(
+        output.status.success(),
+        "agent status failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+}
+
 #[test]
 fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Result<(), String> {
     let repo = Repo::create(NO_TEST)?;
+    let foreign = Repo::create(NO_TEST)?;
     let src = repo.root.join("src");
 
     // Correct-root positive control: the same changed predicate is a real gap.
@@ -211,7 +256,7 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     let narrow_out = src.join("target/ripr/pilot");
     let narrow = pilot(
         &repo,
-        Path::new("/"),
+        &foreign.root,
         &["--root".to_string(), repo.path(&src)],
         None,
         &narrow_out,
@@ -243,6 +288,18 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
         "the narrow explicit root must not report completed analysis: {:#}",
         narrow.summary
     );
+    assert!(narrow.summary["next"]["after_snapshot_command"].is_null());
+    assert!(narrow.summary["next"]["outcome_command"].is_null());
+    assert!(narrow.summary["next"].get("before_snapshot_command").is_none());
+    assert_eq!(
+        narrow.summary["actionable_seams_total_is_lower_bound"], true,
+        "incomplete package attribution must not claim an exact total"
+    );
+    assert!(
+        narrow.md.contains("Actionable seams: at least 0"),
+        "Markdown must retain the same count limitation: {}",
+        narrow.md
+    );
     assert!(
         narrow.summary["top_actionable_seams"]
             .as_array()
@@ -265,14 +322,13 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     let recovery = limitation["recovery_command"].as_str().ok_or_else(|| {
         format!("missing verified corrected-root recovery command: {limitation:#}")
     })?;
-    let repo_root = repo.path(&repo.root);
-    assert!(
-        recovery.contains(&format!("ripr pilot --root {repo_root}")),
-        "recovery must use the verified ancestor root, not the narrow root: {recovery}"
-    );
-    assert!(
-        recovery.contains(&format!("--out {repo_root}/target/ripr/pilot")),
-        "recovery artifacts must bind to the corrected root: {recovery}"
+    let words = recovery_words(recovery, &repo.root)?;
+    let recovery_root = limitation["recovery_root"]
+        .as_str()
+        .ok_or_else(|| format!("missing structured recovery root: {limitation:#}"))?;
+    assert_eq!(
+        std::fs::canonicalize(recovery_root).map_err(|error| error.to_string())?,
+        std::fs::canonicalize(&repo.root).map_err(|error| error.to_string())?
     );
     for text in [&narrow.stdout, &narrow.md] {
         assert!(
@@ -281,7 +337,7 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
             "terminal and Markdown must agree that analysis is incomplete: {text}"
         );
         assert!(
-            text.contains(&repo_root) && text.contains("ripr pilot --root"),
+            text.contains(recovery),
             "both human surfaces must carry the corrected-root command: {text}"
         );
         assert!(
@@ -378,6 +434,80 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     assert!(
         !status_text.contains(&format!("ripr pilot --root {src_arg} --out")),
         "agent status must not recommend rerunning the known-vacuous narrow command: {status_text}"
+    );
+
+    let original = std::fs::read_to_string(narrow_out.join("pilot-summary.json"))
+        .map_err(|error| error.to_string())?;
+    let mut changed: Value =
+        serde_json::from_str(&original).map_err(|error| error.to_string())?;
+    changed["analysis_scope"]["limitations"][0]["recovery_command"] =
+        Value::String("echo forged-recovery-command".to_string());
+    std::fs::write(
+        narrow_out.join("pilot-summary.json"),
+        serde_json::to_string_pretty(&changed).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let reconstructed = agent_status(&src, &foreign.root)?;
+    assert_eq!(reconstructed["next_command"]["command"], recovery);
+    assert!(
+        !reconstructed.to_string().contains("forged-recovery-command"),
+        "status must reconstruct recovery from the validated root fact: {reconstructed:#}"
+    );
+    for invalid_root in [
+        Value::String(repo.path(&foreign.root)),
+        Value::String(src_arg.clone()),
+        Value::String(".".to_string()),
+        Value::Null,
+    ] {
+        changed["analysis_scope"]["limitations"][0]["recovery_root"] = invalid_root;
+        std::fs::write(
+            narrow_out.join("pilot-summary.json"),
+            serde_json::to_string_pretty(&changed).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let refused = agent_status(&src, &foreign.root)?;
+        assert!(refused["next_command"].is_null(), "{refused:#}");
+        assert!(
+            refused["warnings"].as_array().is_some_and(|warnings| warnings
+                .iter()
+                .any(|warning| warning["kind"] == "pilot_scope_incomplete_no_repair_target")),
+            "invalid recovery facts must keep the incomplete-scope stop: {refused:#}"
+        );
+    }
+    std::fs::write(narrow_out.join("pilot-summary.json"), original)
+        .map_err(|error| error.to_string())?;
+    let restored = agent_status(&src, &foreign.root)?;
+    assert_eq!(restored["next_command"]["command"], recovery);
+    let recovered = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&foreign.root)
+        .args(&words[1..])
+        .env("RIPR_PILOT_SEAM_BUDGET", "0")
+        .output()
+        .map_err(|error| error.to_string())?;
+    assert!(
+        recovered.status.success(),
+        "printed recovery failed: {}\n{}",
+        String::from_utf8_lossy(&recovered.stdout),
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    let recovered_summary: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo.root.join("target/ripr/pilot/pilot-summary.json"))
+            .map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(
+        recovered_summary["top_actionable_seams"]
+            .as_array()
+            .is_some_and(|seams| !seams.is_empty()),
+        "executed recovery must rank the original nonempty gap: {recovered_summary:#}"
+    );
+    assert!(recovered_summary.get("analysis_status").is_none());
+    assert!(
+        !foreign
+            .root
+            .join("target/ripr/pilot/pilot-summary.json")
+            .exists(),
+        "the copied recovery must not write into the foreign working directory"
     );
 
     let check_output = Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -590,5 +720,80 @@ fn pilot_correct_root_genuinely_clean_control_reports_clean() -> Result<(), Stri
         "the genuine clean control must keep its existing successful Markdown result:\n{}",
         run.md
     );
+    Ok(())
+}
+
+#[test]
+fn pilot_incomplete_nonempty_ranking_keeps_count_and_loop_limits() -> Result<(), String> {
+    let repo = Repo::create(NO_TEST)?;
+    std::fs::create_dir(repo.root.join("broken")).map_err(|error| error.to_string())?;
+    repo.write("broken/Cargo.toml", "[package\n")?;
+    repo.write(
+        "Cargo.toml",
+        &format!("{CARGO_TOML}\n[dependencies]\nbroken = {{ path = \"broken\" }}\n"),
+    )?;
+    let out = repo.root.join("limited-out");
+    let run = pilot(
+        &repo,
+        &repo.root,
+        &["--root".to_string(), repo.path(&repo.root)],
+        Some(&out),
+        &out,
+    )?;
+    assert_eq!(run.summary["analysis_status"], "incomplete");
+    let total = run.summary["actionable_seams_total"]
+        .as_u64()
+        .ok_or_else(|| format!("missing actionable total: {:#}", run.summary))?;
+    assert!(total > 0, "the limited fixture must retain a real gap");
+    assert_eq!(run.summary["actionable_seams_total_is_lower_bound"], true);
+    assert!(run.summary["next"]["after_snapshot_command"].is_null());
+    assert!(run.summary["next"]["outcome_command"].is_null());
+    assert!(run.summary["next"].get("before_snapshot_command").is_none());
+    assert!(
+        run.summary["next"]["repair_command"].is_null(),
+        "the nonempty control must exercise the manual follow-up: {:#}",
+        run.summary
+    );
+    assert!(run.stdout.contains(&format!("at least {total}")));
+    assert!(
+        run.md
+            .contains(&format!("Actionable seams: at least {total}"))
+    );
+    for text in [&run.stdout, &run.md] {
+        assert!(text.contains("no snapshot comparison applies yet"), "{text}");
+        assert!(!text.contains("the empty ranking"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn pilot_changed_build_script_keeps_complete_package_attribution() -> Result<(), String> {
+    let repo = Repo::create(NO_TEST)?;
+    repo.write("src/lib.rs", OLD_SRC)?;
+    repo.write(
+        "build.rs",
+        "fn main() { println!(\"cargo:rerun-if-changed=old\"); }\n",
+    )?;
+    repo.git(&["add", "build.rs"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "add-build-script"])?;
+    repo.write(
+        "build.rs",
+        "fn main() { println!(\"cargo:rerun-if-changed=new\"); }\n",
+    )?;
+    assert_eq!(repo.git_output(&["status", "--porcelain"])?, " M build.rs\n");
+    let out = repo.root.join("build-script-out");
+    let run = pilot(
+        &repo,
+        &repo.root,
+        &["--root".to_string(), repo.path(&repo.root)],
+        Some(&out),
+        &out,
+    )?;
+    assert!(
+        run.summary.get("analysis_status").is_none(),
+        "a build script belongs to its Cargo package even outside the seam inventory: {:#}",
+        run.summary
+    );
+    assert_eq!(run.summary["actionable_seams_total_is_lower_bound"], false);
     Ok(())
 }
