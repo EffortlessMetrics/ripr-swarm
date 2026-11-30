@@ -120,7 +120,7 @@ fn retained_artifact_refuses_surplus_central_records_omitted_from_the_count() ->
     surplus.extend_from_slice(&original[footer_at..]);
     let new_footer = surplus.len() - 22;
     let central_length = u32_at(&original, footer_at + 12)?
-        .checked_add(u32::try_from(extra.len()).map_err(|_| "fixture central length")?)
+        .checked_add(u32::try_from(extra.len()).map_err(|_error| "fixture central length")?)
         .ok_or("fixture central length overflow")?;
     surplus[new_footer + 12..new_footer + 16].copy_from_slice(&central_length.to_le_bytes());
     assert_eq!(&surplus[..central], &original[..central]);
