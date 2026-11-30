@@ -5,7 +5,7 @@
 id = "RIPR-SPEC-0129"
 tests = [
   "crates/ripr/src/lsp/tests.rs::snapshot_without_spot_inventory_lists_an_inert_start_naming_the_blocker",
-  "crates/ripr/src/lsp/diagnostics.rs::seam_inventory_on_full_refresh_follows_the_inventory_gate",
+  "crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs::seam_inventory_on_full_refresh_follows_the_inventory_gate",
 ]
 
 [[extend]]
@@ -13,5 +13,5 @@ id = "RIPR-SPEC-0069"
 tests = [
   "crates/ripr/src/lsp/tests.rs::analysis_status_names_a_gap_that_became_exposed_since_the_previous_commit",
   "crates/ripr/src/lsp/tests.rs::resolved_findings_require_the_same_root_and_a_current_gap_before",
-  "crates/ripr/src/lsp/backend.rs::exposed_preview_findings_are_not_disclosed_as_withheld",
+  "crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::exposed_preview_findings_are_not_disclosed_as_withheld",
 ]
