@@ -347,7 +347,9 @@ fn run_case_in(root: &Path, inherited: bool) -> Result<(), String> {
                 fingerprint_store = Some(canonical);
             }
             if fingerprint_store.is_none() {
-                return Err(format!("missing private fingerprints for {subject}/{owner}"));
+                return Err(format!(
+                    "missing private fingerprints for {subject}/{owner}"
+                ));
             }
             // Receipts and observations are independent retained evidence, not
             // descendants of the disposable final/intermediate output owner.
