@@ -3,7 +3,7 @@ run-name: ${{ github.event_name == 'merge_group' && format('Merge queue {0}', gi
 
 on:
   pull_request:
-    # The protected PR qualification is requested only by an explicit
+    # The protected PR Result is requested only by an explicit
     # `merge-ready` label (#4986, #8082). Ready, push, synchronize and other
     # labels start no implementation work. Every other label event still runs
     # this workflow but the result job is then named `Merge-ready Nonrequest`,
@@ -11,12 +11,12 @@ on:
     # so the required context must be earned by a merge-ready run or absent.
     types: [labeled]
   merge_group:
-    # The merge queue requests the same qualification once per queue entry, on
-    # the exact queued merge commit. Both requests coexist while the repository
-    # cuts over to the queue; the label request is then retired.
+    # The merge queue requests full qualification on the exact queued merge
+    # commit. The label remains the H admission request until its own retirement.
     types: [checks_requested]
   # Ordinary landed commits consume their native G qualification; no replay.
-  # Existing H qualification and actual G remain required during App bootstrap.
+  # A pre-cutover trusted base retains full H; the known generation admits H
+  # cheaply while actual G still qualifies. Manual main qualification stays full.
   workflow_dispatch:
 
 permissions:
@@ -111,6 +111,8 @@ jobs:
       pull-requests: read
     outputs:
       status: ${{ steps.candidate.outputs.status }}
+      proof_phase: ${{ steps.phase.outputs.proof_phase }}
+      native_admission_generation: ${{ steps.candidate.outputs.native_admission_generation }}
       reason: ${{ steps.candidate.outputs.reason }}
       detail: ${{ steps.candidate.outputs.detail }}
       cut_status: ${{ steps.candidate.outputs.cut_status }}
@@ -541,14 +543,49 @@ jobs:
             check_pr_threads "$PR_NUMBER"
           fi
 
+      # #14500: the capability comes from the existing hash-verified protected
+      # base action, not the candidate caller. Missing on an older base means
+      # full qualification, so this change cannot cheap-admit its own rollout.
+      - name: Select native proof phase
+        id: phase
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LABEL_NAME: ${{ github.event.label.name }}
+          ADMISSION_STATUS: ${{ steps.candidate.outputs.status }}
+          ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
+          HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
+          TRUSTED_ADMISSION_GENERATION: ${{ steps.candidate.outputs.native_admission_generation }}
+        run: |
+          set -euo pipefail
+          case "$TRUSTED_ADMISSION_GENERATION" in
+            ''|native-h-admission-v1) ;;
+            *) echo "::error::unknown trusted native admission generation"; exit 1 ;;
+          esac
+          proof_phase=qualification
+          case "$EVENT_NAME" in
+            pull_request)
+              [ "$LABEL_NAME:$ADMISSION_STATUS" = merge-ready:admitted ] || { echo "::error::native admission requires an admitted merge-ready request"; exit 1; }
+              if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$HISTORY_SYNC_STATUS" = validated ]; then
+                [ "$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
+              elif [ "$TRUSTED_ADMISSION_GENERATION" = native-h-admission-v1 ]; then
+                proof_phase=admission
+              fi
+              ;;
+            merge_group|workflow_dispatch|push) ;;
+            *) echo "::error::unknown native proof event: $EVENT_NAME"; exit 1 ;;
+          esac
+          echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
+
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
     needs: [admission, detect-docs-only]
-    # Hosted execution is the normal route. Cancellation still revokes an
-    # obsolete request before its full product gate starts (#6729, #14200).
+    # Hosted execution is the qualification route. H admission allocates no
+    # product jobs; cancellation still revokes obsolete work (#6729, #14200).
     if: >-
       !cancelled() &&
       needs.admission.result == 'success' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-gates.yml
@@ -586,6 +623,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.admission.result == 'success' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-test-shards.yml
@@ -600,7 +638,7 @@ jobs:
   vscode-select:
     name: vscode surface
     needs: [admission]
-    if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -693,7 +731,7 @@ jobs:
   docs-gate:
     name: Ripr Docs Gate
     needs: [admission, detect-docs-only]
-    if: needs.admission.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
+    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
@@ -843,6 +881,7 @@ jobs:
           sparse-checkout: .github/actions/pr-candidate-admission
           persist-credentials: false
       - name: Recheck source review disposition for the admitted head
+        id: source-review
         if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
         shell: bash
         env:
@@ -1015,7 +1054,7 @@ jobs:
           done
       - name: Require the extension e2e result for the admitted head
         id: vscode
-        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+        if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
         env:
           SELECT_RESULT: ${{ needs.vscode-select.result }}
           SELECTED: ${{ needs.vscode-select.outputs.selected }}
@@ -1073,6 +1112,8 @@ jobs:
         if: always()
         env:
           ADMISSION_RESULT: ${{ needs.admission.result }}
+          PROOF_PHASE: ${{ needs.admission.outputs.proof_phase }}
+          TRUSTED_ADMISSION_GENERATION: ${{ needs.admission.outputs.native_admission_generation }}
           ADMISSION_STATUS: ${{ needs.admission.outputs.status }}
           ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
           ADMISSION_DETAIL: ${{ needs.admission.outputs.detail }}
@@ -1101,6 +1142,9 @@ jobs:
           DOCS_GATE_RESULT: ${{ needs.docs-gate.result }}
           WORKFLOW_REF: ${{ github.ref }}
           ELIGIBILITY_RESULT: ${{ steps.eligibility.outcome }}
+          SOURCE_REVIEW_RESULT: ${{ steps.source-review.outcome }}
+          VSCODE_SELECT_RESULT: ${{ needs.vscode-select.result }}
+          VSCODE_E2E_RESULT: ${{ needs.vscode-e2e.result }}
           VSCODE_CHECK_RESULT: ${{ steps.vscode.outcome }}
         run: |
           status=pass message="selected implementation job succeeded"
@@ -1111,11 +1155,23 @@ jobs:
           elif [ "$ADMISSION_CUT_STATUS" = "refused" ] && [ "$ADMISSION_STATUS" != "refused" ] && { [ "$ADMISSION_STATUS" = "admitted" ] || [ "$ADMISSION_RESULT" = "success" ]; }; then status=fail; message="hard-cut admission refused: ${ADMISSION_CUT_REASON:-unknown} — ${ADMISSION_CUT_DETAIL:-the active cut is frozen; only a packet-only #5114/#2766 control update may qualify before #1609}"
           elif [ "$ADMISSION_RESULT" != "success" ]; then status=fail; message="candidate admission result was $ADMISSION_RESULT: ${ADMISSION_REASON:-unknown} — ${ADMISSION_DETAIL:-refresh the exact PR/head evidence and retry}"
           elif [ "$ADMISSION_STATUS" != "admitted" ] && [ "$ADMISSION_STATUS" != "not_applicable" ]; then status=fail; message="candidate admission status was ${ADMISSION_STATUS:-missing}: ${ADMISSION_REASON:-unknown} — ${ADMISSION_DETAIL:-refresh the exact PR/head evidence and retry}"
+          elif [ -n "$TRUSTED_ADMISSION_GENERATION" ] && [ "$TRUSTED_ADMISSION_GENERATION" != native-h-admission-v1 ]; then status=fail; message="unknown trusted native admission generation"
+          elif [ "$PROOF_PHASE" != admission ] && [ "$PROOF_PHASE" != qualification ]; then status=fail; message="unknown or missing native proof phase"
+          elif [ "$PROOF_PHASE" = admission ] && { [ "$EVENT_NAME:$LABEL_NAME:$ADMISSION_STATUS:$TRUSTED_ADMISSION_GENERATION" != pull_request:merge-ready:admitted:native-h-admission-v1 ] || [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]]; }; then status=fail; message="admission-only Result requires a current ordinary H and the protected-base generation"
+          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$ADMISSION_STATUS" != admitted ]; then status=fail; message="PR and merge-group Results require an admitted candidate"
+          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$SOURCE_REVIEW_RESULT" != success ]; then status=fail; message="current source review disposition is not established for the admitted head"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$ELIGIBILITY_RESULT" != success ]; then status=fail; message="live eligibility no longer established for the initially admitted head/request"
-          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"
           elif [ "$DOCS_DETECT_RESULT" != "success" ]; then
             status=fail
             message="docs-surface detection result was $DOCS_DETECT_RESULT"
+          elif [ "$DOCS_ONLY" != true ] && [ "$DOCS_ONLY" != false ]; then status=fail; message="admitted docs scope is missing or unknown"
+          elif [ "$PROOF_PHASE" = admission ]; then
+            if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
+              status=fail; message="H admission must allocate no product jobs and carry no product evidence"
+            else
+              message="current H admitted; product qualification remains required on the native merge group"
+            fi
+          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"
           elif [ "$DOCS_ONLY" = "true" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; }; then
             if [ "$DOCS_GATE_RESULT" = "success" ]; then
               message="docs-only surface; heavy lanes skipped; docs-gate passed"
@@ -1131,7 +1187,7 @@ jobs:
           # job must then carry exactly that record, and no other run may carry any.
           sync_record=""
           if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ]; then
-            if [ "$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != pull_request:admitted:history_sync_admitted:validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
+            if [ "$PROOF_PHASE:$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != qualification:pull_request:admitted:history_sync_admitted:validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
               status=fail; message="history-sync requires consistent exact-head admission and full product scope"
             elif [ "$HISTORY_SYNC_LIVE_RESULT" != success ]; then
               status=fail; message="history-sync authorization or composition continuity is not established"
@@ -1147,9 +1203,9 @@ jobs:
           if [ "$ADMISSION_REASON" = mechanical_relocation_admitted ]; then
             if [ "$ADMISSION_STATUS" != admitted ] || [ -n "$sync_record" ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
               status=fail; message="mechanical relocation requires consistent exact-head admission and full product scope"
-            elif [ "$GITHUB_RESULT" != success ]; then
+            elif [ "$PROOF_PHASE" = qualification ] && [ "$GITHUB_RESULT" != success ]; then
               status=fail; message="mechanical relocation requires a succeeded implementation lane; docs-only or missing execution is not qualification"
-            else
+            elif [ "$PROOF_PHASE" = qualification ]; then
               sync_record="not_applicable:mechanical_relocation:$ADMISSION_HEAD"
             fi
           fi
@@ -1162,6 +1218,8 @@ jobs:
           done
           echo "### Ripr Rust Small Result" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- proof phase: \`$PROOF_PHASE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- protected-base generation: \`$TRUSTED_ADMISSION_GENERATION\`" >> "$GITHUB_STEP_SUMMARY"
           for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "execution:github-hosted" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"
           done

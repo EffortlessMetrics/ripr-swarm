@@ -1598,7 +1598,7 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             ));
         }
     }
-    let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
+    let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
     for job in ["rust-github", "rust-github-tests"] {
         let mut condition = String::new();
         let mut in_condition = false;

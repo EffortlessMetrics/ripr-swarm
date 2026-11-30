@@ -105,7 +105,7 @@ jobs = ["Ripr Rust Small Result"]
 commands = ["cargo fmt --check", "cargo clippy -p ripr --all-targets --all-features -- -D warnings", "cargo clippy --workspace --all-targets -- -D warnings", "cargo nextest run --workspace --profile ci", "cargo test --workspace --doc", "cargo xtask precommit", "cargo xtask ci-policy", "cargo xtask check-evidence-promotion-honesty", "cargo xtask check-agent-skills", "cargo xtask check-dependencies", "cargo xtask check-process-policy", "cargo xtask check-network-policy", "cargo xtask goldens check-with-fixtures"]
 estimated_lem = 12
 artifact_families = ["ripr-evidence"]
-description = "Swarm Rust Small result gate requiring hosted Rust gates and test shards after candidate admission."
+description = "Swarm native Result: protected-base H admission; the qualification phase requires hosted Rust gates and test shards after candidate admission."
 
 [[lane]]
 id = "msrv"

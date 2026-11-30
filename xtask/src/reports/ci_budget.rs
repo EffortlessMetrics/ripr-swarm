@@ -303,22 +303,27 @@ fn job_ran(job: &RawJob) -> bool {
 }
 
 /// The impl lane a whole run routed to: the impl-lane job that actually ran.
-/// The routed workflow gates every non-selected impl lane behind an `if:`, so
-/// we prefer a job that ran and fall back to the first impl job otherwise.
+/// Never credit a skipped implementation job as an executed lane. Native H
+/// admission, docs-only proof and an early refusal can all skip every impl job;
+/// job presence alone cannot distinguish them or establish product success.
 /// `unknown` when no impl job is present (for example a run whose jobs were
 /// not fetched).
 fn run_routed_lane(run: &RawRun) -> &'static str {
-    let mut fallback = None;
+    let mut implementation_present = false;
     for job in &run.jobs {
         let lane = lane_of(&job.name);
         if IMPL_LANES.contains(&lane) {
             if job_ran(job) {
                 return lane;
             }
-            fallback.get_or_insert(lane);
+            implementation_present = true;
         }
     }
-    fallback.unwrap_or("unknown")
+    if implementation_present {
+        "not_executed"
+    } else {
+        "unknown"
+    }
 }
 
 /// Classify a failed run's failure from its log text. The disk-guard signal
@@ -753,6 +758,12 @@ fn report_markdown(report: &CiBudgetReport) -> String {
     );
 
     body.push_str("## Runs by conclusion\n\n");
+    body.push_str(
+        "These are workflow conclusions across events and phases, not counts of product \
+         qualifications or landed changes. An admission-only H success still needs full G \
+         proof. Runs whose implementation jobs are all skipped stay in the denominator \
+         under `not_executed`; missing job inventory is `unknown`.\n\n",
+    );
     if report.by_conclusion.is_empty() {
         body.push_str("(no runs)\n\n");
     } else {
@@ -1017,6 +1028,41 @@ mod tests {
         assert_eq!(lane_of("Route Ripr Rust Small"), "route");
         assert_eq!(lane_of("Ripr Rust Small Result"), "result");
         assert_eq!(lane_of("something else"), "other");
+    }
+
+    #[test]
+    fn admission_success_does_not_credit_skipped_product_jobs() -> Result<(), String> {
+        let mut runs = sample_runs()?;
+        let admission = runs.first_mut().ok_or("missing admission fixture")?;
+        admission.conclusion = "success".to_string();
+        let mut skipped = jobs_cx43(false);
+        skipped.name = "Ripr Rust Small on GitHub Hosted / Rust gates".to_string();
+        skipped.conclusion = "skipped".to_string();
+        let mut result = skipped.clone();
+        result.name = "Ripr Rust Small Result".to_string();
+        result.conclusion = "success".to_string();
+        admission.jobs = vec![skipped, result];
+        assert_eq!(run_routed_lane(admission), "not_executed");
+
+        let report = build_report("Routed Rust Small", 40, &runs);
+        assert_eq!(report.total_runs, 3, "admission stays in the denominator");
+        assert_eq!(report.total_attempts, 4, "old attempts stay in the denominator");
+        let not_executed = report
+            .by_lane
+            .iter()
+            .find(|lane| lane.lane == "not_executed")
+            .ok_or("missing not-executed lane")?;
+        assert_eq!(not_executed.total, 1);
+        assert_eq!(not_executed.success, 1);
+        assert!(!report.by_lane.iter().any(|lane| lane.lane == "github"));
+        assert!(!report.durations.iter().any(|lane| lane.lane == "github"));
+
+        let admission = runs.first_mut().ok_or("missing admission fixture")?;
+        admission.jobs.clear();
+        assert_eq!(run_routed_lane(admission), "unknown");
+        admission.jobs = vec![jobs_cx43(true)];
+        assert_eq!(run_routed_lane(admission), "cx43");
+        Ok(())
     }
 
     #[test]

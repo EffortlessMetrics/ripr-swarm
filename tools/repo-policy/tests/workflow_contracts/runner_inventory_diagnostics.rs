@@ -85,6 +85,10 @@ fn hosted_jobs_require_admission_docs_and_cancellation_guards() {
             "needs.admission.result != 'failure' &&",
         ),
         (
+            "needs.admission.outputs.proof_phase == 'qualification' &&",
+            "needs.admission.outputs.proof_phase != 'admission' &&",
+        ),
+        (
             "needs.detect-docs-only.result == 'success' &&",
             "needs.detect-docs-only.result != 'failure' &&",
         ),

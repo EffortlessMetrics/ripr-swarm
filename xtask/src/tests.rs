@@ -9327,6 +9327,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.admission.result == 'success' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-gates.yml
@@ -9340,6 +9341,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.admission.result == 'success' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-test-shards.yml

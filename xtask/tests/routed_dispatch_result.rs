@@ -168,6 +168,9 @@ fn run_result(
         ("ADMISSION_RESULT", admission),
         ("ADMISSION_STATUS", status),
         ("ADMISSION_REASON", "fixture"),
+        ("PROOF_PHASE", "qualification"),
+        ("TRUSTED_ADMISSION_GENERATION", ""),
+        ("ADMISSION_HEAD", PR_HEAD),
         ("TARGET", "github"),
         ("DOCS_ONLY", "false"),
         ("LABEL_NAME", "merge-ready"),
@@ -358,9 +361,15 @@ esac
     // The extension e2e step (#12122, #12252) judges this run's own `needs`
     // results for admitted pull_request and merge_group requests; its verdict
     // matrix is exercised by repo-policy's docs_only_routing.
+    let env_phase_is_qualification = env
+        .get("PROOF_PHASE")
+        .is_some_and(|phase| phase == "qualification");
     env.insert(
         "VSCODE_CHECK_RESULT".to_string(),
-        if matches!(event, "pull_request" | "merge_group") && eligibility_outcome != "skipped" {
+        if matches!(event, "pull_request" | "merge_group")
+            && eligibility_outcome != "skipped"
+            && env_phase_is_qualification
+        {
             "success"
         } else {
             "skipped"
@@ -794,6 +803,78 @@ fn terminal_result_rejects_late_eligibility_changes_and_old_attempts() -> Result
         )?
         .0
     );
+    Ok(())
+}
+
+#[test]
+fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), String> {
+    let source = workflow()?;
+    let mut bindings = vec![
+        ("PROOF_PHASE", "admission"),
+        ("TRUSTED_ADMISSION_GENERATION", "native-h-admission-v1"),
+        ("GITHUB_RESULT", "skipped"),
+        ("GITHUB_TESTS_RESULT", "skipped"),
+        ("DOCS_GATE_RESULT", "skipped"),
+        ("VSCODE_SELECT_RESULT", "skipped"),
+        ("VSCODE_E2E_RESULT", "skipped"),
+        ("GITHUB_PR_EVIDENCE", ""),
+    ];
+    let result = |source: &str, bindings: &[(&str, &str)]| {
+        run_result(source, "pull_request", "pr", "success", "admitted", bindings)
+    };
+    let (success, report) = result(&source, &bindings)?;
+    assert!(success, "current H admission should pass: {report}");
+    assert!(report.contains("current H admitted"));
+    let closed = LIVE_PR.replace("\"open\"", "\"closed\"");
+    let draft = LIVE_PR.replace("\"draft\":false", "\"draft\":true");
+    let moved = LIVE_PR.replace(PR_HEAD, &"b".repeat(40));
+    let withdrawn = LIVE_PR.replace(r#"[{"name":"merge-ready"}]"#, "[]");
+    let blocking_review = LIVE_GRAPHQL.replace("APPROVED", "CHANGES_REQUESTED");
+    let unresolved = LIVE_GRAPHQL.replace("\"nodes\":[]", "\"nodes\":[{\"isResolved\":false}]");
+    let page = LIVE_GRAPHQL.replace(
+        r#""hasNextPage":false,"endCursor":null"#,
+        r#""hasNextPage":true,"endCursor":"next""#,
+    );
+    for (name, value) in [
+        ("MOCK_PR", closed.as_str()),
+        ("MOCK_PR", draft.as_str()),
+        ("MOCK_PR", moved.as_str()),
+        ("MOCK_PR", withdrawn.as_str()),
+        ("MOCK_PR_AFTER", moved.as_str()),
+        ("MOCK_GRAPHQL", blocking_review.as_str()),
+        ("MOCK_GRAPHQL", unresolved.as_str()),
+        ("EXPECTED_HEAD", ""),
+        ("EXPECTED_REQUEST", "100-0"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+        ("SOURCE_REVIEW_RESULT", "failure"),
+        ("SOURCE_REVIEW_RESULT", "skipped"),
+        ("SOURCE_REVIEW_RESULT", ""),
+    ] {
+        bindings.push((name, value));
+        let (success, report) = result(&source, &bindings)?;
+        assert!(!success, "H admission accepted {name}={value}: {report}");
+        bindings.pop();
+    }
+    bindings.extend([
+        ("MOCK_GRAPHQL", page.as_str()),
+        ("MOCK_GRAPHQL_NEXT", unresolved.as_str()),
+    ]);
+    assert!(!result(&source, &bindings)?.0, "later unresolved page must refuse H");
+    bindings.truncate(bindings.len() - 2);
+    let own = run_entry("pull_request", 100, 7, 1);
+    let newer = run_entry("pull_request", 101, 8, 1);
+    let runs = runs_page(2, &[own, newer]);
+    bindings.push(("MOCK_RUNS_1", &runs));
+    assert!(!result(&source, &bindings)?.0, "superseded H admission must refuse");
+    bindings.pop();
+
+    // Same negative, deliberately removed production guard: the behavioral
+    // check must expose the false green instead of merely counting an error.
+    let guard = "            if current_eligibility; then break; else rc=$?; fi\n";
+    assert_eq!(source.matches(guard).count(), 1);
+    let removed = source.replace(guard, "            break\n");
+    bindings.push(("MOCK_PR", &closed));
+    assert!(result(&removed, &bindings)?.0, "control must expose stale H success");
     Ok(())
 }
 
