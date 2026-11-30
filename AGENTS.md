@@ -140,6 +140,11 @@ actual overlapping writers and consequential changes within existing authority.
 The [paired scenarios](docs/agent-context/delivery-continuation-scenarios.md) challenge
 both useful continuation and genuine stop boundaries.
 
+A user-authorized untouched interval permits takeover investigation, not an
+inference of abandonment or ownership transfer. Read current issue, branch and
+PR activity, coordinate a real handoff and preserve unique work; see
+`prepare-issue` for the shared candidate-custody rule.
+
 Use optional implementation agents for independent ready claims when useful, each
 with a candidate-owned worktree and one writer. Delegate the claim, input
 identity, question, non-goals, write boundary, proof and handback. The root

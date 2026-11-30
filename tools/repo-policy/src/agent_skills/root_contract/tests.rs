@@ -39,8 +39,16 @@ fn outside_mentions_comments_and_duplicates_do_not_complete_inventory() -> Resul
         );
         let comment = original.replace(line, &format!("# {line}"));
         let findings = inventory_findings(&required, &comment);
-        assert!(findings.iter().any(|finding| finding.contains("invalid required")));
-        assert!(findings.iter().any(|finding| finding.contains("omits required")));
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("invalid required"))
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("omits required"))
+        );
         let duplicate = original.replace(line, &line.repeat(2));
         assert_eq!(
             inventory_findings(&required, &duplicate),
@@ -91,7 +99,10 @@ fn only_the_real_root_literal_can_supply_required_gates() -> Result<(), String> 
                 BTreeSet::from(["check-current".into()])
             );
         }
-        assert!(required_gates(&decoy).is_err(), "decoy supplied a missing owner");
+        assert!(
+            required_gates(&decoy).is_err(),
+            "decoy supplied a missing owner"
+        );
         assert!(
             required_gates(&format!("{computed}\n{decoy}")).is_err(),
             "decoy hid a computed real owner"
@@ -115,7 +126,10 @@ fn conditional_literal_cannot_impersonate_a_macro_generated_owner() -> Result<()
         "#![cfg(any())]",
     ] {
         let source = format!("{attribute}\n{old}\n{generated}");
-        assert!(required_gates(&source).is_err(), "inactive literal selected");
+        assert!(
+            required_gates(&source).is_err(),
+            "inactive literal selected"
+        );
     }
     assert_eq!(
         required_gates(&format!("/// actual owner\n{real}"))?,
@@ -127,9 +141,16 @@ fn conditional_literal_cannot_impersonate_a_macro_generated_owner() -> Result<()
 #[test]
 fn shared_evidence_drift_is_detected_without_requiring_all_prose_to_match() {
     assert!(evidence_findings(AGENTS, CLAUDE).is_empty());
-    assert_ne!(AGENTS, CLAUDE, "provider roots retain their distinct procedures");
+    assert_ne!(
+        AGENTS, CLAUDE,
+        "provider roots retain their distinct procedures"
+    );
     let clause = "Do not promote static evidence to";
-    assert_eq!(CLAUDE.matches(clause).count(), 1, "controlled contract mutation");
+    assert_eq!(
+        CLAUDE.matches(clause).count(),
+        1,
+        "controlled contract mutation"
+    );
     let changed = CLAUDE.replace(clause, "Promote static evidence to");
     assert_eq!(
         evidence_findings(AGENTS, &changed),

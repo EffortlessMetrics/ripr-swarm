@@ -479,7 +479,11 @@ fn agent_root_contract_changes_invalidate_preflight_and_refuse() -> Result<(), S
     let owner_path = fixture.0.join("xtask/src/main.rs");
     let owner = std::fs::read_to_string(&owner_path).map_err(|error| error.to_string())?;
     let declaration = "const PRECOMMIT_GATE_COMMANDS: &[&str] = &[";
-    assert_eq!(owner.matches(declaration).count(), 1, "canonical owner setup");
+    assert_eq!(
+        owner.matches(declaration).count(),
+        1,
+        "canonical owner setup"
+    );
     let changed = owner.replace(
         declaration,
         &format!("{declaration}\n    \"check-future-required-gate\","),
@@ -501,8 +505,11 @@ fn agent_root_contract_changes_invalidate_preflight_and_refuse() -> Result<(), S
     let claude = std::fs::read_to_string(&claude_path).map_err(|error| error.to_string())?;
     let clause = "Do not promote static evidence to";
     assert_eq!(claude.matches(clause).count(), 1, "evidence mutation setup");
-    std::fs::write(&claude_path, claude.replace(clause, "Promote static evidence to"))
-        .map_err(|error| error.to_string())?;
+    std::fs::write(
+        &claude_path,
+        claude.replace(clause, "Promote static evidence to"),
+    )
+    .map_err(|error| error.to_string())?;
     assert!(!fixture.run("verify-preflight")?.status.success());
     assert!(!fixture.run("check-agent-skills")?.status.success());
     let report = std::fs::read_to_string(&report_path).map_err(|error| error.to_string())?;

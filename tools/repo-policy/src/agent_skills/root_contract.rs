@@ -31,7 +31,10 @@ pub(super) fn validate(findings: &mut Vec<String>) {
             return;
         }
     };
-    for (path, text) in [("AGENTS.md", agents.as_str()), ("CLAUDE.md", claude.as_str())] {
+    for (path, text) in [
+        ("AGENTS.md", agents.as_str()),
+        ("CLAUDE.md", claude.as_str()),
+    ] {
         findings.extend(
             inventory_findings(&required, text)
                 .into_iter()
@@ -198,23 +201,33 @@ fn inventory_findings(required: &BTreeSet<String>, text: &str) -> Vec<String> {
     };
     let mut findings = Vec::new();
     let mut named = BTreeSet::new();
-    for line in commands.lines().map(str::trim).filter(|line| !line.is_empty()) {
+    for line in commands
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
         let Some(gate) = line
             .strip_prefix("cargo xtask ")
             .filter(|gate| command_name(gate))
         else {
-            findings.push(format!("invalid required precommit inventory entry: {line}"));
+            findings.push(format!(
+                "invalid required precommit inventory entry: {line}"
+            ));
             continue;
         };
         if !named.insert(gate.to_string()) {
-            findings.push(format!("duplicates required precommit inventory entry {gate}"));
+            findings.push(format!(
+                "duplicates required precommit inventory entry {gate}"
+            ));
         }
     }
     for gate in required.difference(&named) {
         findings.push(format!("omits required precommit gate {gate}"));
     }
     for gate in named.difference(required) {
-        findings.push(format!("lists non-precommit gate {gate} in the required inventory"));
+        findings.push(format!(
+            "lists non-precommit gate {gate} in the required inventory"
+        ));
     }
     findings
 }

@@ -281,6 +281,23 @@ loaded-rule equivalence or runtime obedience; those remain separate #3785/#3926
 acceptance. The policy preflight input identity already covers both roots and
 `xtask/src`, so changing the gate owner invalidates an earlier preflight receipt.
 
+### Shared directives and provider boundaries
+
+The [instruction disposition inventory](../AGENT_WORKFLOWS.md#instruction-authority-and-provider-dispositions)
+classifies the applicable root, skill, review-context and provider-configuration
+clauses. Shared candidate custody, changed-surface proof, source/final review,
+request-attempt recovery, package architecture and native queue duties remain
+common in the two complete provider routes. Provider bootstrap and review
+presentation differences retain their explicit scope; they do not add ownership
+reservations or alternate landing authority. Historical helpers and product
+plugin instructions are distinguished from the active repository route.
+
+This source reconciliation adds no mechanical full-prose equivalence check,
+executed gate or runtime qualification. The existing required-gate and shared
+evidence-block checks retain their bounded contracts. Actual loaded files and
+provider behavior, the separate runner-role acceptance, and the current release
+operating-control ruling still require their own evidence and disposition.
+
 ## Non-Goals
 
 - No runtime analyzer behavior.
