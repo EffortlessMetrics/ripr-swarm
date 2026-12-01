@@ -3738,20 +3738,20 @@ id = "RIPR-SPEC-0025"
 name = "PR inline comment publisher"
 spec = "docs/specs/RIPR-SPEC-0025-pr-inline-comment-publisher.md"
 tests = [
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::context_transition_regression::given_html_then_indented_code_when_neutralized_then_code_does_not_become_live_prose",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::context_transition_regression::given_blank_before_indented_code_when_neutralized_then_literal_code_is_preserved",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::given_block_boundaries_when_comment_prose_is_rendered_then_html_stays_literal",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::given_intentional_markdown_when_comment_prose_is_rendered_then_formatting_is_preserved",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::given_link_destinations_when_comment_prose_is_rendered_then_link_values_are_preserved",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/context_transition_regression_tests.rs::given_html_then_indented_code_when_neutralized_then_code_does_not_become_live_prose",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/context_transition_regression_tests.rs::given_blank_before_indented_code_when_neutralized_then_literal_code_is_preserved",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::given_block_boundaries_when_comment_prose_is_rendered_then_html_stays_literal",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::given_intentional_markdown_when_comment_prose_is_rendered_then_formatting_is_preserved",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::given_link_destinations_when_comment_prose_is_rendered_then_link_values_are_preserved",
   "crates/ripr/src/output/markdown.rs::given_link_destinations_when_prose_is_neutralized_then_values_are_preserved",
   "crates/ripr/src/output/markdown.rs::given_link_labels_when_prose_is_neutralized_then_only_visible_text_is_escaped",
   "crates/ripr/src/output/markdown.rs::given_reference_code_labels_when_neutralized_then_links_still_resolve",
   "crates/ripr/src/output/markdown.rs::given_reference_label_prose_when_neutralized_then_matching_and_safety_hold",
   "crates/ripr/src/output/markdown.rs::given_reference_images_when_code_labels_are_preserved_then_existing_images_still_resolve",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::inline_comment_publish_plan_matches_fixture_corpus",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::inline_comment_body_prefers_gap_repair_card",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::inline_comment_publish_plan_blocks_missing_dedupe_and_placement",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::inline_comment_publish_plan_allows_same_repo_inline_when_context_is_safe",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_matches_fixture_corpus",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_body_prefers_gap_repair_card",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_blocks_missing_dedupe_and_placement",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_allows_same_repo_inline_when_context_is_safe",
   "crates/ripr/src/cli/commands/tests.rs::pr_comments_plan_parses_option_surface",
   "crates/ripr/src/cli/commands/tests.rs::pr_comments_plan_rejects_bad_subcommands_and_options",
   "crates/ripr/src/cli/commands/tests.rs::pr_comments_plan_writes_json_and_markdown_reports",
@@ -6213,7 +6213,7 @@ tests = [
   "crates/ripr/src/output/gate.rs::tests::gate_gap_ledger_static_unknown_only_stays_report_only",
   "crates/ripr/src/output/review_comments/mod.rs::review_comments_gap_ledger_renders_only_eligible_repair_cards",
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_gap_ledger_writes_repair_cards_without_loading_diff",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::inline_comment_body_prefers_gap_repair_card",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_body_prefers_gap_repair_card",
   "crates/ripr/src/output/agent_seam_packets.rs::tests::gap_record_packet_carries_shared_repair_route_and_stop_conditions",
   "crates/ripr/src/output/agent_seam_packets.rs::tests::gap_record_queue_marks_receipt_closed_python_packets_stale",
   "crates/ripr/src/output/agent_seam_packets.rs::tests::gap_record_packet_rejects_ineligible_no_action_records",
@@ -7945,7 +7945,7 @@ tests = [
   "crates/ripr/src/output/review_comments/mod.rs::tests::working_set_card_projects_first_related_test_oracle_when_no_strong",
   "crates/ripr/src/output/review_comments/mod.rs::tests::review_comments_gap_ledger_renders_only_eligible_repair_cards",
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_gap_ledger_writes_repair_cards_without_loading_diff",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::tests::inline_comment_publish_plan_uses_spec0068_inline_cap_token"
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token"
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
