@@ -288,8 +288,6 @@ suite('Genuine fixture producer adapter', () => {
   let oldTimeout: string | undefined;
   let oldCase: string | undefined;
   let oldElectron: string | undefined;
-  const nativeKeys = ['RIPR_TEST_XTASK_HARNESS_RECEIPT', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'];
-  let oldNative: Array<string | undefined>;
 
   setup(function () {
     if (process.platform === 'win32') { this.skip(); return; }
@@ -298,8 +296,6 @@ suite('Genuine fixture producer adapter', () => {
     oldTimeout = process.env.RIPR_TEST_PRODUCER_TIMEOUT_MS;
     oldCase = process.env.RIPR_FIXTURE_CASE;
     oldElectron = process.env.ELECTRON_RUN_AS_NODE;
-    oldNative = nativeKeys.map(key => process.env[key]);
-    delete process.env.RIPR_TEST_XTASK_HARNESS_RECEIPT;
     const cargo = path.join(root, 'cargo');
     const interpreter = path.join(root, 'node runtime');
     const script = path.join(root, 'cargo fixture.js');
@@ -308,15 +304,9 @@ suite('Genuine fixture producer adapter', () => {
     // the same quoted exec boundary for both the mock Cargo and its interpreter.
     fs.writeFileSync(interpreter, `#!/bin/sh\nexec ${quote(process.execPath)} "$@"\n`, { mode: 0o700 });
     fs.writeFileSync(cargo, `#!/bin/sh\nexec ${quote(interpreter)} ${quote(script)} "$@"\n`, { mode: 0o700 });
-    fs.writeFileSync(path.join(root, 'python3'), `#!/bin/sh\nexec ${quote(interpreter)} ${quote(script)} "$@"\n`, { mode: 0o700 });
     fs.writeFileSync(script, `
 const fs = require('fs'), path = require('path');
 const output = process.env.RIPR_CORPUS_PROOF_EXPORT_DIR;
-const native = process.argv.includes('--receipt');
-fs.writeFileSync(path.join(__dirname, native ? 'native-call' : 'cargo-call'), JSON.stringify(process.argv));
-if (native && process.env.RIPR_FIXTURE_CASE === 'native-refused') {
-  process.stderr.write('configured native handoff refused\\n'); process.exit(27);
-}
 if (process.env.RIPR_FIXTURE_CASE === 'timeout') {
   process.stderr.write('native producer waiting\\n');
   setInterval(() => {}, 1000);
@@ -332,21 +322,7 @@ if (process.env.RIPR_FIXTURE_CASE === 'timeout') {
   }]}));
   const executable = path.join(output, 'xtask-test');
   fs.writeFileSync(executable, 'controlled executable bytes');
-  const compiler = {reason:'compiler-artifact',target:{name:'xtask',src_path:path.join(process.cwd(),'xtask/src/main.rs')},
-    profile:{test:true},executable:native ? path.join(output,'original-compiler-path') : executable};
-  if (native) {
-    const observation = {reason:'ripr-editor-native-handoff',schema:'ripr-editor-test-harness/v1',
-      test_name:'tests::rust_corpus_projection::genuine_workspace_producer_preserves_current_corpus_and_native_bounded_projection',
-      compiler_message:compiler,executable,executable_sha256:'430786dda544af57cee67ff74709ace9dd922e08e0a6f36d56921b7b82088672',
-      event_sha:process.env.GITHUB_SHA,checkout_sha:process.env.GITHUB_SHA,
-      run_id:Number(process.env.GITHUB_RUN_ID),run_attempt:Number(process.env.GITHUB_RUN_ATTEMPT)};
-    if (process.env.RIPR_FIXTURE_CASE === 'native-wrong-attempt') observation.run_attempt++;
-    if (process.env.RIPR_FIXTURE_CASE === 'native-wrong-bytes') observation.executable_sha256 = '0'.repeat(64);
-    console.log(JSON.stringify(observation));
-    if (process.env.RIPR_FIXTURE_CASE === 'native-duplicate') console.log(JSON.stringify(observation));
-  } else {
-    console.log(JSON.stringify(compiler));
-  }
+  console.log(JSON.stringify({reason:'compiler-artifact',target:{name:'xtask',src_path:path.join(process.cwd(),'xtask/src/main.rs')},profile:{test:true},executable}));
   if (process.env.RIPR_FIXTURE_CASE !== 'zero-tests') {
     console.log('test tests::rust_corpus_projection::genuine_workspace_producer_preserves_current_corpus_and_native_bounded_projection ... ok');
     console.log('1 passed; 0 failed; 0 ignored');
@@ -367,10 +343,6 @@ if (process.env.RIPR_FIXTURE_CASE === 'timeout') {
       if (value === undefined) { delete process.env[key!]; }
       else { process.env[key!] = value; }
     }
-    nativeKeys.forEach((key, index) => {
-      if (oldNative[index] === undefined) { delete process.env[key]; }
-      else { process.env[key] = oldNative[index]; }
-    });
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -408,54 +380,5 @@ if (process.env.RIPR_FIXTURE_CASE === 'timeout') {
     assert.strictEqual(fs.existsSync(path.join(root, exported, 'producer-receipt.json')), false);
     assert.deepStrictEqual(process.listeners('SIGINT'), beforeInt);
     assert.deepStrictEqual(process.listeners('SIGTERM'), beforeTerm);
-  });
-
-  // These adapter controls use an inert command boundary. The Python suite
-  // separately compiles and transports a real native test harness.
-  async function selectNative(): Promise<void> {
-    const fixture = await stage();
-    const receipt = JSON.parse(fs.readFileSync(path.join(path.dirname(fixture), 'producer-receipt.json'), 'utf8'));
-    process.env.RIPR_TEST_XTASK_HARNESS_RECEIPT = path.join(root, 'configured-receipt.json');
-    process.env.GITHUB_SHA = receipt.producer_head;
-    process.env.GITHUB_RUN_ID = '312';
-    process.env.GITHUB_RUN_ATTEMPT = '1';
-    fs.unlinkSync(path.join(root, 'cargo-call'));
-  }
-
-  test('native transport preserves original compiler identity and the fresh fixture checks', async () => {
-    await selectNative();
-    const fixture = await stage();
-    const receipt = JSON.parse(fs.readFileSync(path.join(path.dirname(fixture), 'producer-receipt.json'), 'utf8'));
-    assert.strictEqual(receipt.cases, 1);
-    assert.strictEqual(receipt.native_handoff.run_id, 312);
-    assert.notStrictEqual(receipt.execution_path, receipt.compiler_message.executable);
-    assert.strictEqual(receipt.executable_sha256, receipt.native_handoff.executable_sha256);
-    const args = JSON.parse(fs.readFileSync(path.join(root, 'native-call'), 'utf8')) as string[];
-    assert.ok(args.includes('--receipt') && args.includes('run'));
-    assert.strictEqual(fs.existsSync(path.join(root, 'cargo-call')), false);
-  });
-
-  test('configured native refusal does not silently start Cargo', async () => {
-    await selectNative();
-    process.env.RIPR_FIXTURE_CASE = 'native-refused';
-    await assert.rejects(stage(), error => {
-      assert.ok(error instanceof Error && error.cause instanceof FixtureProducerError);
-      assert.strictEqual(error.cause.status, 27);
-      assert.ok(error.cause.stderr.includes('configured native handoff refused'));
-      return true;
-    });
-    assert.strictEqual(fs.existsSync(path.join(root, 'cargo-call')), false);
-    process.env.RIPR_TEST_XTASK_HARNESS_RECEIPT = '';
-    await assert.rejects(stage(), /configured editor test harness receipt is empty/);
-    assert.strictEqual(fs.existsSync(path.join(root, 'cargo-call')), false);
-  });
-
-  test('native attempt ambiguity changed bytes and zero executed cases cannot pass', async () => {
-    await selectNative();
-    for (const scenario of ['native-wrong-attempt', 'native-duplicate', 'native-wrong-bytes', 'zero-tests']) {
-      process.env.RIPR_FIXTURE_CASE = scenario;
-      await assert.rejects(stage(), /handoff|harness|did not execute/);
-    }
-    assert.strictEqual(fs.existsSync(path.join(root, 'cargo-call')), false);
   });
 });

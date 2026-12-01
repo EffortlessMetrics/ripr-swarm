@@ -11,14 +11,9 @@ on:
         type: string
         required: false
         default: ''
-      editor-harness-artifact:
-        description: Optional same-run native TEST xtask artifact prefix; empty retains Cargo.
-        type: string
-        required: false
-        default: ''
 
-# Inherit the explicit read-only caller permissions. Only the routed handoff
-# caller adds actions: read; ci.yml retains its contents-only Cargo route.
+permissions:
+  contents: read
 
 jobs:
   vscode:
@@ -47,14 +42,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y xvfb
       # Source observations and one native host smoke precede RIPR/xtask builds.
       - run: xvfb-run -a npm run setup:verify-editor
-      - name: Receive the current native editor test harness
-        if: inputs.editor-harness-artifact != ''
-        timeout-minutes: 3
-        working-directory: ${{ github.workspace }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EDITOR_ARTIFACT_PREFIX: ${{ inputs.editor-harness-artifact }}
-        run: python3 -I tools/ci/editor-test-harness.py receive --prefix "$EDITOR_ARTIFACT_PREFIX"
       - run: npm run compile
       - run: npm run package
       - run: xvfb-run -a npm run test:e2e

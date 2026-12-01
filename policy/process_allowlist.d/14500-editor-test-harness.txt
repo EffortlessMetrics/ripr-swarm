@@ -1,2 +1,0 @@
-xtask/tests/ripr_help_process_contract/editor_test_harness.rs|Command::new|1|editor-native-test-harness-controls|#14500/#13180: Linux-only wrapper executes the actual isolated Git/offline Cargo/ZIP transport controls through the existing ripr_help owned-process timeout/cancellation/output boundary; no network or shared Cargo home.
-xtask/tests/ripr_help_process_contract/editor_test_harness.rs|use std::process::Command|1|editor-native-test-harness-controls|#14500/#13180: import for the same bounded native transport controls.

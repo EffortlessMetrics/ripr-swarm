@@ -720,7 +720,7 @@ jobs:
   # traded for latency). Neither hosted job depends on runner inventory.
   rust-github-tests:
     name: Ripr Rust Small tests on GitHub Hosted
-    needs: [admission, detect-docs-only, vscode-select]
+    needs: [admission, detect-docs-only]
     if: >-
       !cancelled() &&
       needs.admission.result == 'success' &&
@@ -734,7 +734,6 @@ jobs:
       checks: read
     with:
       artifact-name: ripr-rust-small-github
-      retain-editor-test-harness: ${{ github.event_name == 'merge_group' && needs.vscode-select.outputs.selected == 'true' }}
 
   # #12252: the extension e2e is a job of this run, so the Result reads it as a
   # `needs` result bound to this run id and request, with no cross-workflow
@@ -824,18 +823,12 @@ jobs:
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
           { echo "### VS Code Surface Detection"; echo ""; echo "- selected: \`$selected\`"; echo "- reason: \`$reason\`"; } >> "$GITHUB_STEP_SUMMARY"
 
-  # This waits for the complete shard workflow, including tests and verifier.
-  # The earlier upload is not a step-level dependency or a polling interface.
   vscode-e2e:
     name: vscode extension e2e
-    needs: [vscode-select, rust-github-tests]
-    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' && needs.rust-github-tests.result == 'success' }}
+    needs: [vscode-select]
+    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
     uses: ./.github/workflows/vscode-e2e.yml
-    permissions:
-      contents: read
-      actions: read
     with:
-      editor-harness-artifact: ${{ github.event_name == 'merge_group' && 'ripr-rust-small-github-editor-harness' || '' }}
       # On merge_group this is G, the composition already bound by admission.
       # Preserve the existing synthetic merge checkout for PR qualification.
       ref: ${{ github.sha }}

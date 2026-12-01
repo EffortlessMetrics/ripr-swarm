@@ -26,7 +26,6 @@ export async function stageGenuineActionableQueue(repoRoot: string, exportPrefix
   const testName = 'tests::rust_corpus_projection::genuine_workspace_producer_preserves_current_corpus_and_native_bounded_projection';
   const args = ['test', '--locked', '-p', 'xtask', '--bin', 'xtask', '--message-format=json',
     testName, '--', '--exact', '--nocapture'];
-  const configured = process.env.RIPR_TEST_XTASK_HARNESS_RECEIPT;
   let transcript: string;
   const cancellation = new AbortController();
   const onInterrupt = (): void => cancellation.abort(new Error('interrupted by SIGINT'));
@@ -35,15 +34,7 @@ export async function stageGenuineActionableQueue(repoRoot: string, exportPrefix
   process.once('SIGTERM', onTerminate);
   try {
     console.info(`Preparing genuine actionable-queue fixture with ${testName}; logs: ${exportDirectory}`);
-    if (configured !== undefined && !configured) {
-      throw new Error('configured editor test harness receipt is empty');
-    }
-    const command = configured === undefined ? 'cargo' : 'python3';
-    const producerArgs = configured === undefined ? args : [
-      '-I', path.join(repoRoot, 'tools/ci/editor-test-harness.py'),
-      'run', '--root', repoRoot, '--receipt', configured
-    ];
-    transcript = await runFixtureProducer(command, producerArgs, {
+    transcript = await runFixtureProducer('cargo', args, {
       cwd: repoRoot, timeoutMs, signal: cancellation.signal,
       env: { ...process.env, CARGO_BUILD_JOBS: '1', RIPR_CORPUS_PROOF_EXPORT_DIR: exportDirectory },
       onProgress: message => console.info(`${message}; logs: ${exportDirectory}`)
@@ -66,19 +57,7 @@ export async function stageGenuineActionableQueue(repoRoot: string, exportPrefix
     try { return [JSON.parse(line) as Record<string, any>]; }
     catch { return []; }
   });
-  const handoffs = messages.filter(message => message.reason === 'ripr-editor-native-handoff');
-  const native = configured === undefined ? undefined : handoffs[0];
-  if (configured !== undefined && (handoffs.length !== 1
-    || !native || native.schema !== 'ripr-editor-test-harness/v1' || native.test_name !== testName
-    || typeof native.executable !== 'string' || !path.isAbsolute(native.executable)
-    || typeof native.executable_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(native.executable_sha256)
-    || native.event_sha !== process.env.GITHUB_SHA
-    || native.run_id !== Number(process.env.GITHUB_RUN_ID)
-    || native.run_attempt !== Number(process.env.GITHUB_RUN_ATTEMPT))) {
-    throw new Error('genuine queue setup needs one current native test-harness handoff');
-  }
-  const compilerMessages = native ? [native.compiler_message] : messages;
-  const selected = compilerMessages.filter(message => message?.reason === 'compiler-artifact'
+  const selected = messages.filter(message => message.reason === 'compiler-artifact'
     && message.target?.name === 'xtask' && message.profile?.test === true
     && message.executable && path.resolve(message.target.src_path) === path.join(repoRoot, 'xtask/src/main.rs'));
   if (selected.length !== 1) {
@@ -101,17 +80,10 @@ export async function stageGenuineActionableQueue(repoRoot: string, exportPrefix
     throw new Error('actual producer queue did not retain the required genuine bounded subject');
   }
   const producerHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
-  const executable = native ? native.executable : selected[0].executable;
-  const executableDigest = createHash('sha256').update(fs.readFileSync(executable)).digest('hex');
-  if (native && (native.checkout_sha !== producerHead
-    || native.executable_sha256 !== executableDigest)) {
-    throw new Error('genuine queue setup refused changed native harness source or bytes');
-  }
   fs.writeFileSync(path.join(exportDirectory, 'producer-receipt.json'), `${JSON.stringify({
     producer_head: producerHead, test: testName, native_exit_code: 0, cases: 1,
     compiler_message: selected[0],
-    executable_sha256: executableDigest,
-    ...(native ? { native_handoff: native, execution_path: executable } : {}),
+    executable_sha256: createHash('sha256').update(fs.readFileSync(selected[0].executable)).digest('hex'),
     fixture_root: root, queue: queuePath,
     queue_sha256: createHash('sha256').update(queueBytes).digest('hex')
   }, null, 2)}\n`);

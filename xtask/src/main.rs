@@ -22993,14 +22993,6 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     }
     if matches!(
         path,
-        "tools/ci/editor-test-harness.py" | "tools/ci/test_editor_test_harness.py"
-    ) {
-        return Some(
-            "#14500/#13180: runner-provided stdlib Python authenticates the current native TEST xtask and transports it to the dependent editor job before normal Cargo preparation. The existing ripr_help_process_contract target executes real isolated Git/Cargo/ZIP controls; the editor still executes the genuine physical fixture, CLI, archive and package assertions.",
-        );
-    }
-    if matches!(
-        path,
         "tools/ci/guide-help.py" | "tools/ci/test_guide_help.py"
     ) {
         return Some(
