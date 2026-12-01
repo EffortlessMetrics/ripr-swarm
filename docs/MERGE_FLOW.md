@@ -129,6 +129,125 @@ Retain ALLGREEN until any separately authorized replacement has its own
 qualified scope/protection design; restoring full H alone does not establish
 compatibility with HEADGREEN.
 
+### Explicit ordinary PR dispatch support
+
+The same routed workflow also supports an explicitly selected ordinary PR
+through `workflow_dispatch`. This is support for the label retirement, not the
+retirement itself: `pull_request:labeled` remains installed, including its
+existing full history-sync proof. Do not request both interfaces for one
+candidate. The ordinary mode refuses a `history-sync` subject. The separate
+full-history interface below preserves that proof. Removing the label
+subscription still requires its native acceptance and reconciliation of older
+live consumers; qualification does not grant history-preserving landing
+permission under queue-only enforcement.
+
+Use this interface only after the protected main admission bundle advertises
+`native-pr-dispatch-v1` as well as `native-h-admission-v1`, and the exact selected
+H contains this dispatch schema and the cross-interface succession guard. An
+older H does not acquire new workflow code merely because main has it. Preserve
+the legacy route during this transition or reconcile that specific prerequisite;
+unrelated main movement is not a reason to restack or repeat proof.
+
+After source review of the selected exact head, dispatch on its same-repository
+PR branch, supplying the current PR number and full reviewed H:
+
+```bash
+gh workflow run routed-rust.yml --repo EffortlessMetrics/ripr-swarm --ref BRANCH \
+  -f mode=pr-admission -f pr_number=NUMBER -f expected_head=FULL_REVIEWED_HEAD
+```
+
+The PR must remain open, non-Draft, labeled `merge-ready`, on that branch/head,
+and target this repository's main. The label is eligibility metadata for this
+interface; the dispatch is the request. The native workflow SHA and ref must
+match H and the selected branch. Admission obtains its executable bundle and
+capabilities from an independently resolved immutable protected-main B, never
+from candidate H. Missing/unknown capabilities, a changed head/ref, missing
+review, unresolved threads, cut refusal or withdrawn readiness refuse the
+request. An admitted ordinary H allocates no product jobs; actual native G
+still needs its complete selected qualification before protected landing.
+
+Record the returned native run identity and verify `event=workflow_dispatch`,
+this workflow path, H, branch, `PR admission NUMBER FULL_REVIEWED_HEAD`, attempt
+and the native Result check. If a client does not return the run ID or the
+write response is uncertain, reconcile the native same-workflow/H dispatch
+inventory before any retry. A green from another invocation or an older attempt
+does not replace that readback. Observe both the exact run's final conclusion
+and its Result; cancellation is not qualification.
+
+Same-head succession reads every installed PR request interface. A newer matching request revokes
+an older invocation even if the successor fails or is cancelled. Native branch,
+workflow and request-class bindings exclude another PR branch, ordinary label
+metadata and main maintenance. Explicit dispatch concurrency uses the native
+ref, not the unvalidated PR-number input. Its group does not immediately cancel
+legacy jobs in another group; retain any overlap in the cost denominator. The
+existing candidate-controlled workflow and final-read race limitations above
+remain; this support adds no independent publisher or atomic revocation fence.
+
+### Explicit full history-sync dispatch support
+
+Use `mode=history-sync` only after protected main advertises
+`native-history-sync-dispatch-v1` alongside the ordinary dispatch/admission
+capabilities and the reviewed H contains this complete interface. A historical
+head does not acquire the workflow schema or product judges when main moves.
+Its owner must reconcile that specific prerequisite and review the resulting H.
+Keep the legacy label subscription until the replacement has native proof.
+
+```bash
+gh workflow run routed-rust.yml --repo EffortlessMetrics/ripr-swarm --ref BRANCH \
+  -f mode=history-sync -f pr_number=NUMBER -f expected_head=FULL_REVIEWED_HEAD
+```
+
+The open, non-Draft, same-repository PR must target main and retain both
+`merge-ready` and `history-sync`. The existing source declaration, privileged
+history-label actor and current admin/maintain role, claim, cut and review
+conditions still apply. The explicit dispatch requests proof; labels remain
+live eligibility and authorization metadata.
+
+Here S is the declared source, D is the declared historical destination base,
+B is the independently resolved current protected main, and H is the reviewed
+head. Admission reads GitHub's actual `refs/pull/NUMBER/merge` P and tree T,
+requires ordered parents `[B,H]`, and freezes one subject. The native dispatch
+workflow/run remains H. Gates, both Rust shards, their verifier and extension
+e2e check out P; their receipts name the actual checkout. Markdown-only net
+diffs still receive full history qualification. The original B matcher judges
+P, generation-pin claims use H against its fork with B, and no judge substitutes
+a moving `origin/main` or a newly constructed merge.
+
+The existing live witness binds S/D/B/H/P/T and the exact privileged label event.
+The final Result re-reads it, the native merge ref, source review and eligibility,
+and requires the same canonical subject plus all full-proof children. A changed
+head/base/composition or removed/reapplied authorization needs a fresh request;
+the witness is readback, not an atomic landing lease. Only the existing
+diff-scoped PR-evidence family records `not_applicable:history_sync:H`; all other
+proof remains required. An ordinary, main or queue request cannot use that record.
+
+Read back `event=workflow_dispatch`, this workflow path, exact H/branch,
+`History sync NUMBER FULL_REVIEWED_HEAD`, native run/attempt and its Result.
+Reconcile the native inventory before retrying an uncertain write. Newer
+matching legacy, ordinary or history requests revoke the older request even
+when the successor fails or is cancelled. Preserve the separately recorded P/T
+and witness with that native H receipt. This is full qualification of P, not
+a native merge-group G=M receipt or seed-producer authority.
+
+The history-preserving landing remains a separate owner-controlled decision.
+This interface neither enqueues the sync into the squash queue nor permits a
+direct merge, protection exception, settings change or release action.
+
+### Full manual main qualification
+
+Full manual main qualification now names its mode and supplies no PR inputs:
+
+```bash
+gh workflow run routed-rust.yml --repo EffortlessMetrics/ripr-swarm --ref main \
+  -f mode=main-qualification
+```
+
+Missing/unknown mode, tags and unbound branch dispatches refuse. Full main and
+G proof keep their current children and permissions. Before retiring labels,
+observe a valid native H dispatch, the expected native check attachment, stale
+and superseded-request refusal, full G proof and protected M. Source controls
+establish none of those hosted observations or a timing/cost saving by themselves.
+
 The PR's owning lead carries review, repair, qualification and landing through
 the applicable protected route without asking for routine repo permission again.
 One writer owns each candidate through its authorized issue-to-merge outcome,
@@ -181,7 +300,10 @@ required result.
 - A push after a request needs affected review/proof refreshed. Inspect current
   request and run state before any new request, using the shared handoff. Preserve
   a current-subject in-flight run; reapplying the label cancels it.
-- Do not dispatch `routed-rust.yml` on a PR branch (#5394).
+- Unbound branch/tag dispatch of `routed-rust.yml` remains refused (#5394).
+  The [explicit ordinary PR interface](#explicit-ordinary-pr-dispatch-support)
+  requires its installed protected-base capability and support at the selected
+  H; preserve the label route for older heads and history-sync.
 - Inspect the real check results and current findings, make the final integration
   judgment, then enqueue the exact reviewed head. GitHub performs the protected
   squash after successful queue qualification. Use the
@@ -640,8 +762,9 @@ honored:
 
 - the `history-sync` label is present and its latest label event is a labeling
   by an account whose role on this repository is `admin` or `maintain`;
-- the request is a `merge-ready` pull_request event (never a merge-queue entry),
-  and head and base are this repository (no fork);
+- the request is a `merge-ready` pull_request event or the installed explicit
+  full-history interface above (never a merge-queue entry), and head and base
+  are this repository (no fork);
 - the declared source repository is the other repository of the pair, and the
   source commit `S` exists there and is on (or is) its default-branch tip;
 - with `H` the exact admitted PR head and `B` the declared destination base,

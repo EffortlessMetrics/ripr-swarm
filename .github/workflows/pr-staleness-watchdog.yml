@@ -8,36 +8,33 @@ name: PR Staleness Watchdog
 # dispatched the workflow; PR #4923 waited ~35 minutes for its required check
 # to exist at all.
 #
-# This watchdog is alert-only (#4986; issue #4937 option ii). It used to
-# dispatch `routed-rust.yml` on a dark head's branch, but routed-rust.yml now
-# admits a pull request only on an explicit `merge-ready` label event
-# (`pull_request: types: [labeled]`). A merge-ready head with no required check
-# is therefore a label-triggered run GitHub dropped, a push made after the
-# request, or a conflicting head with no merge ref (#7079). PRs without the
-# label made no request and are skipped. Nothing visible to this sweep tells a
-# dropped delivery from a post-request push, but the mergeable_state column
-# separates the conflicted mode from both: a `dirty` PR has no merge ref, so no
-# pull_request run can exist for it.
-# A post-request push has revoked its own admission and must not be qualified
-# by a lighter branch-head dispatch (no `pull_request`-scoped PR evidence): the
-# author merges main first when conflicted, then removes and re-applies
-# `merge-ready`, which requests the current required PR Result and also recovers a
-# dropped delivery. After the current PR Result is green, the author enqueues the PR
-# through the native queue route; re-applying the label does not enqueue it.
+# This watchdog is alert-only (#4986; issue #4937 option ii). It observes the
+# retained merge-ready label request and the installed, PR-bound explicit
+# ordinary/history interfaces; it never chooses or submits a request. A push
+# revokes the old H request. The native run must bind the current PR number,
+# head and branch before its Result can suppress missing-request advice.
+# An explicit ordinary H admission can run on a conflicting branch; it does not
+# prove a merge composition. Legacy pull_request qualification still needs the
+# synthetic merge ref, and the native queue still refuses conflicts (#7079).
+# Retry through the interface installed on that head, retaining the label route
+# for older heads/history until its qualified replacement is installed. After
+# the current PR Result is green, the author enqueues through the native queue;
+# neither a label nor a dispatch enqueues it.
 #
-# - Every 30 minutes, match the exact merge-ready request to the PR and head.
+# - Every 30 minutes, match the newest exact request to the PR, head and branch.
+#   Validate the whole workflow/H inventory before filtering request classes.
+#   Select across both interfaces before checking the current history-label
+#   profile; an ineligible or failed successor cannot reveal an older Result.
 #   For a completed request, verify the current attempt's Result check and its
 #   suite. The commit check listing can omit older suites, and a suite can
 #   contain checks from older attempts (#15577).
 # - The required check run is created only when the `result` job starts, after
 #   every implementation job finishes (up to 120 minutes). A head with no
-#   required check but a queued or in-progress merge-ready
-#   (`event=pull_request`) routed-rust.yml run is reported as in flight, not
-#   dark: re-applying the label would cancel that run
-#   (`cancel-in-progress` for pull_request) and restart the PR Result request.
-# - Dark heads are reported in the step summary with the remedy (merge main
-#   first when `mergeable_state` is `dirty`, then re-apply merge-ready for
-#   the PR Result, and enqueue through the native queue route after it is green).
+#   required check but a queued or in-progress current request is in flight.
+#   Do not submit another request: the newer request supersedes the current one,
+#   even when separate native concurrency groups leave older work running.
+# - Dark heads are reported with the installed-interface retry remedy. Resolve
+#   conflicts before asking the native queue to qualify the merge composition.
 #   The watchdog never dispatches a workflow, so it needs no
 #   `actions: write` and cannot create a duplicate or lighter required gate.
 # - Drafts and PRs without the merge-ready label are skipped (they made no
@@ -74,9 +71,9 @@ name: PR Staleness Watchdog
 #   job holds `pull-requests: write` and `statuses: write` only; it still never
 #   dispatches or checks out anything.
 #
-# - The second write is the re-apply notice (#10136). A merge-ready head that is
+# - The second write is the missing-request notice (#10136). A merge-ready head that is
 #   not conflicting (mergeability computed), has no required check and no run in
-#   flight was pushed after the label or lost its label event; the sweep comments
+#   flight may have been pushed after its request or lost its delivery; the sweep comments
 #   once per head (marker merge-ready-dark) saying to request the current PR Result,
 #   then enqueue through the native queue route after the current PR Result is green.
 # - The third write retires a stale failure: a draft or unlabeled same-repo PR whose
@@ -136,11 +133,11 @@ jobs:
           {
             echo "### PR Staleness Watchdog (alert-only)"
             echo ""
-            echo "Dark = no \`$REQUIRED_CHECK\` check run and no queued or in-progress merge-ready"
-            echo "routed-rust.yml run on a merge-ready PR head SHA (#4937, #4986). In flight = the run exists"
-            echo "but has not reached its result job yet; leave it alone. This sweep never dispatches;"
-            echo "dark-head remedy: remove and re-apply merge-ready to request the current required PR Result,"
-            echo "then enqueue through the native queue route. For a conflict, merge main in first (#7079)."
+            echo "Dark = the latest exact PR/head/branch request has no \`$REQUIRED_CHECK\` and is not active."
+            echo "Legacy labels and installed explicit ordinary/history requests share one newest-request order."
+            echo "Covered means the current attempt's Result exists, not that it passed. In flight = leave the current request alone."
+            echo "This sweep never dispatches. Inspect the latest request, then retry through the interface installed on this head;"
+            echo "older heads retain the merge-ready label route. Enqueue only after the current Result is green; resolve conflicts first."
             echo "Mergeability is read once per head; a queued head reads \`unknown\` on every poll, so it is"
             echo "counted as unreadable and deferred to the next sweep; conflict notices are unavailable for it (#14636)."
             echo ""
@@ -155,13 +152,15 @@ jobs:
             gh api "repos/$REPOSITORY/commits/$1/statuses?per_page=100" --jq '[.[] | select(.context == "merge-ready conflict" and .creator.login == "github-actions[bot]")][0].state // "none"'
           }
           still_requested() {
-            local live_pr now_head now_base now_state now_draft now_requested now_repo
-            live_pr="$(gh api "repos/$REPOSITORY/pulls/$1" --jq '[.head.sha, .base.ref, .state, (.draft | tostring), ([.labels[].name | ascii_downcase] | index("merge-ready") != null | tostring), (.head.repo.full_name // "-")] | join(" ")')" || return 1
-            read -r now_head now_base now_state now_draft now_requested now_repo <<<"$live_pr" || return 1
+            local live_pr now_head now_base now_state now_draft now_requested now_repo now_ref now_history
+            live_pr="$(gh api "repos/$REPOSITORY/pulls/$1" --jq '[.head.sha, .base.ref, .state, (.draft | tostring), ([.labels[].name | ascii_downcase] | index("merge-ready") != null | tostring), (.head.repo.full_name // "-"), (.head.ref // "-"), ([.labels[].name | ascii_downcase] | index("history-sync") != null | tostring)] | join(" ")')" || return 1
+            read -r now_head now_base now_state now_draft now_requested now_repo now_ref now_history <<<"$live_pr" || return 1
             [[ "$now_head" =~ ^[0-9a-f]{40}$ && -n "$now_base" && "$now_state" =~ ^(open|closed)$ &&
-               "$now_draft" =~ ^(true|false)$ && "$now_requested" =~ ^(true|false)$ && -n "$now_repo" ]] || return 1
+               "$now_draft" =~ ^(true|false)$ && "$now_requested" =~ ^(true|false)$ && -n "$now_repo" &&
+               -n "$now_ref" && "$now_ref" != - && "$now_history" =~ ^(true|false)$ ]] || return 1
             [[ "$now_head" == "$2" && "$now_base" == "$3" && "$now_state" == open &&
-               "$now_draft" == false && "$now_requested" == true && "$now_repo" == "$REPOSITORY" ]] || return 4
+               "$now_draft" == false && "$now_requested" == true && "$now_repo" == "$REPOSITORY" &&
+               "$now_ref" == "$4" && "$now_history" == "$5" ]] || return 4
           }
           read_notice_comments() {
             local bodies
@@ -181,9 +180,9 @@ jobs:
             notice_eligible "$@" || return $?
             if [ "$known" = "0" ]; then
               gh api "repos/$REPOSITORY/issues/$1/comments" -f body="$marker
-          \`merge-ready\` is set, but this PR conflicts with \`$3\` (head \`${2:0:8}\`), so GitHub creates no test-merge ref and no PR Result run can start. 1. Merge \`$3\` into the branch and resolve the conflicts. 2. Remove and re-apply \`merge-ready\` to request the current required PR Result. 3. After the current PR Result is green, enqueue the PR through the native queue route; re-applying the label does not enqueue it." > /dev/null || return 1
+          \`merge-ready\` is set, but this PR conflicts with \`$3\` (head \`${2:0:8}\`). The native queue cannot qualify this composition; legacy PR qualification also lacks its synthetic merge ref. An explicit H Result does not prove G. 1. Merge \`$3\` into the branch and resolve the conflicts. 2. Request the new head through its installed PR interface (retain the merge-ready label route for older heads). 3. After the current PR Result is green, enqueue through the native queue; a request does not enqueue the PR." > /dev/null || return 1
             fi
-            gh api "repos/$REPOSITORY/statuses/$2" -f state=failure -f context="merge-ready conflict" -f description="Conflicts with $3: resolve, re-apply merge-ready for the PR Result, then enqueue through the native queue route" > /dev/null || return 1
+            gh api "repos/$REPOSITORY/statuses/$2" -f state=failure -f context="merge-ready conflict" -f description="Conflicts with $3: resolve, request the current PR Result through its installed interface, then enqueue" > /dev/null || return 1
           }
 
           # A draft or unlabeled PR made no qualification request, so a conflict status this
@@ -208,40 +207,46 @@ jobs:
 
           routed_result() {
             local runs request run attempt suite jobs check result
-            runs="$(gh api --paginate "repos/$REPOSITORY/actions/workflows/routed-rust.yml/runs?event=pull_request&head_sha=$2&per_page=100")" || return 1
-            request="$(jq -sre --argjson pr "$1" --arg head "$2" '
+            runs="$(gh api --paginate "repos/$REPOSITORY/actions/workflows/routed-rust.yml/runs?head_sha=$2&per_page=100")" || return 1
+            request="$(jq -sre --argjson pr "$1" --arg head "$2" --arg branch "$3" --argjson history "$4" --arg repo "$REPOSITORY" '
               def positive_int: type == "number" and . > 0 and floor == .;
+              def nonempty: type == "string" and length > 0;
               .[0].total_count as $total |
-              if length == 0 or ($total | type != "number" or . >= 1000) or
+              if length == 0 or ($total | type != "number" or . < 0 or floor != . or . >= 1000) or
                  any(.[]; .total_count != $total or (.workflow_runs | type != "array")) then
                 error("unreadable or capped routed run inventory")
               else
                 [.[].workflow_runs[]] |
                 if length != $total or ([.[].id] | unique | length) != length or
-                   any(.[]; .head_sha != $head or (.id | positive_int | not) or (.display_title | type != "string")) then
+                   ([.[].run_number] | unique | length) != length or
+                   any(.[]; .head_sha != $head or (.id | positive_int | not) or
+                     (.run_number | positive_int | not) or (.run_attempt | positive_int | not) or
+                     (.display_title | nonempty | not) or (.event | nonempty | not) or
+                     (.head_branch | nonempty | not) or (.path | nonempty | not) or
+                     (.repository.full_name | nonempty | not) or (.pull_requests | type != "array") or
+                     any(.pull_requests[]; .number | positive_int | not) or
+                     (.status | IN("completed", "queued", "in_progress", "requested", "waiting", "pending") | not)) then
                   error("incomplete or mismatched routed run inventory")
                 else
-                  map(select(.display_title == ("Merge-ready request " + $head))) |
-                  if any(.[]; (.pull_requests | type != "array" or length != 1) or
-                       (.pull_requests[0].number | positive_int | not)) then error("ambiguous PR association")
-                  else map(select(.pull_requests[0].number == $pr)) end |
-                  if any(.[]; (.run_number | positive_int | not) or
-                       (.run_attempt | positive_int | not) or
-                       (.status | IN("completed", "queued", "in_progress", "requested", "waiting", "pending") | not)) or
-                     ([.[].run_number] | unique | length) != length then error("ambiguous routed request")
-                  elif length == 0 then "missing"
+                  if any(.[]; .event == "pull_request" and .display_title == ("Merge-ready request " + $head) and
+                       (.pull_requests | length != 1)) then error("ambiguous PR association") else . end |
+                  map(select(.path == ".github/workflows/routed-rust.yml" and .repository.full_name == $repo and .head_branch == $branch) |
+                    if .event == "pull_request" and .display_title == ("Merge-ready request " + $head) and .pull_requests[0].number == $pr then . + {request_class: "legacy"}
+                    elif .event == "workflow_dispatch" and .display_title == ("PR admission \($pr) " + $head) then . + {request_class: "ordinary"}
+                    elif .event == "workflow_dispatch" and .display_title == ("History sync \($pr) " + $head) then . + {request_class: "history"}
+                    else empty end) |
+                  if length == 0 then "missing"
                   else
-                    map(select(.status != "completed")) as $active |
-                    if ($active | length) > 0 then "active \($active | length)"
-                    else max_by(.run_number) |
-                      if (.check_suite_id | positive_int) then [.id, .run_attempt, .check_suite_id] | @tsv
-                      else error("missing routed suite id") end
-                    end
+                    max_by(.run_number) |
+                    if (.request_class == "history" and ($history | not)) or (.request_class == "ordinary" and $history) then "ineligible \(.id) \(.request_class)"
+                    elif .status != "completed" then "active 1"
+                    elif (.check_suite_id | positive_int) then [.id, .run_attempt, .check_suite_id] | @tsv
+                    else error("missing routed suite id") end
                   end
                 end
               end' <<<"$runs")" || return 1
             case "$request" in
-              missing|active\ *) echo "$request"; return ;;
+              missing|active\ *|ineligible\ *) echo "$request"; return ;;
             esac
             read -r run attempt suite <<<"$request"
             # The attempt endpoint provides the check-run ID without admitting a check
@@ -265,31 +270,31 @@ jobs:
               else error("mismatched routed Result check-run") end' <<<"$result"
           }
 
-          # A head with no required check and no run in flight, and no conflict to blame,
-          # was pushed after the label or lost its label event (#10136): say so once per
-          # head, with the remedy, instead of only warning in the job log.
+          # Report an absent/current incomplete request once per head, after rechecking
+          # the native request inventory and live branch/label profile (#10136, #4986).
           prepare_dark_notice() {
             local request
             marker="<!-- merge-ready-dark:$2 -->"
             read_notice_comments "$1" || return $?
             # A new run can start or finish between the first read and the notice.
             notice_read="workflow-runs read or Result attempt verification"
-            request="$(routed_result "$1" "$2")" || return 5
+            request="$(routed_result "$1" "$2" "$4" "$5")" || return 5
             case "$request" in
               active\ *) return 3 ;;
               covered) return 6 ;;
+              ineligible\ *) return 7 ;;
             esac
             notice_eligible "$@" || return $?
             [ "$known" = "0" ] || return 2
             if [ "$request" = "missing" ]; then
-              cause="no PR Result run exists for head \`${2:0:8}\`: it was pushed after the label was applied, or the label event was dropped"
+              cause="no exact PR Result request exists for head \`${2:0:8}\`: the head may have changed after its request, or delivery was lost"
             else
               cause="the PR Result run for head \`${2:0:8}\` finished without the required check (for example admission was refused; see its run)"
             fi
           }
           post_dark_notice() {
             gh api "repos/$REPOSITORY/issues/$1/comments" -f body="$marker
-          \`merge-ready\` is set, but $cause. 1. Remove and re-apply \`merge-ready\` to request the current required PR Result. 2. After the current PR Result is green, enqueue the PR through the native queue route; re-applying the label does not enqueue it." > /dev/null
+          \`merge-ready\` is set, but $cause. 1. Inspect the latest request, then request this exact PR/head through its installed interface. Use the retained merge-ready label route for older heads or history-sync until its explicit replacement is installed. 2. After the current PR Result is green, enqueue through the native queue; neither a label nor a dispatch enqueues the PR." > /dev/null
           }
 
           # A failed read of one head defers it to the next sweep instead of aborting the sweep (#14721).
@@ -316,35 +321,38 @@ jobs:
               # mergeable_state is not resolved for queued heads and resets when the base moves, so a
               # head can read "unknown". Read once and defer: an in-sweep retry cost 10 s per
               # unreadable head, which alone exceeded the job cap once 63 heads stayed unknown (#14636).
-              live="$(gh api "repos/$REPOSITORY/pulls/$number" --jq '[(.mergeable_state // "unknown"), .head.sha, .base.ref, .state, (.draft | tostring), ([.labels[].name | ascii_downcase] | index("merge-ready") != null | tostring), (.head.repo.full_name // "-")] | join(" ")')" || { api_failed "$number" "$head_sha" "pull read"; continue; }
-              read -r mergeable_state live_head live_base live_state live_draft live_requested live_repo <<<"$live"
+              live="$(gh api "repos/$REPOSITORY/pulls/$number" --jq '[(.mergeable_state // "unknown"), .head.sha, .base.ref, .state, (.draft | tostring), ([.labels[].name | ascii_downcase] | index("merge-ready") != null | tostring), (.head.repo.full_name // "-"), (.head.ref // "-"), ([.labels[].name | ascii_downcase] | index("history-sync") != null | tostring)] | join(" ")')" || { api_failed "$number" "$head_sha" "pull read"; continue; }
+              read -r mergeable_state live_head live_base live_state live_draft live_requested live_repo live_ref live_history <<<"$live"
+              [[ -n "$live_ref" && "$live_ref" != - && "$live_history" =~ ^(true|false)$ ]] || { api_failed "$number" "$head_sha" "pull branch or history profile"; continue; }
               # Eligibility can be withdrawn after the list snapshot; use the same live read as mergeability.
               if [ "$live_state" != "open" ] || [ "$live_draft" != "false" ] || [ "$live_requested" != "true" ] || [ "$live_repo" != "$REPOSITORY" ]; then
                 echo "| #$number | \`$head_sha\` | \`$mergeable_state\` | skip: request withdrawn since listing |" >> "$GITHUB_STEP_SUMMARY"
                 continue
               fi
-              if [ "$live_head" != "$head_sha" ] || [ "$live_base" != "$base_ref" ]; then
-                echo "| #$number | \`${head_sha:0:8}\` | \`$mergeable_state\` | head or base moved, left for the next sweep |" >> "$GITHUB_STEP_SUMMARY"
+              if [ "$live_head" != "$head_sha" ] || [ "$live_base" != "$base_ref" ] || [ "$live_ref" != "$head_ref" ]; then
+                echo "| #$number | \`${head_sha:0:8}\` | \`$mergeable_state\` | head, branch or base moved, left for the next sweep |" >> "$GITHUB_STEP_SUMMARY"
                 continue
               fi
               # Counted only for heads this sweep defers, not an ineligible one that read unknown.
               [ "$mergeable_state" = "unknown" ] && { unreadable=$((unreadable + 1)); unreadable_note="; mergeability unreadable, conflict status unavailable"; }
-              request="$(routed_result "$number" "$head_sha")" || { api_failed "$number" "$head_sha" "workflow-runs read or Result attempt verification" "$mergeable_state"; continue; }
+              request="$(routed_result "$number" "$head_sha" "$head_ref" "$live_history")" || { api_failed "$number" "$head_sha" "workflow-runs read or Result attempt verification" "$mergeable_state"; continue; }
               if [ "$request" = "covered" ]; then
                 disposition="covered (required check in routed suite)$unreadable_note"
               elif [[ "$request" == active\ * ]]; then
                 in_progress=$((in_progress + 1)); in_flight_counted=1
-                disposition="in flight (${request#active } merge-ready run(s) not yet at result; do not re-apply the label)$unreadable_note"
+                disposition="in flight (${request#active } current request not yet at result; do not submit another request)$unreadable_note"
+              elif [[ "$request" == ineligible\ * ]]; then
+                disposition="current request ineligible (${request#ineligible }; history label profile differs); inspect that request before retrying$unreadable_note"
               elif [ "$mergeable_state" = "dirty" ]; then
                 dark=$((dark + 1)); dark_counted=1
-                disposition="DARK (conflicted); merge main into \`$head_ref\`, re-apply merge-ready for the PR Result, then enqueue through the native queue route"
+                disposition="DARK (conflicted); merge main into \`$head_ref\`, request the new head through its installed interface, then enqueue through the native queue route"
               elif [ "$mergeable_state" = "unknown" ]; then
-                disposition="deferred to the next sweep; check mergeability before re-applying merge-ready (\`$head_ref\`)$unreadable_note"
-                echo "::warning title=Unreadable merge-ready PR head::PR #$number head ${head_sha:0:8} has no $REQUIRED_CHECK check and no queued or in-progress merge-ready run, and its mergeability is unreadable; the next sweep re-reads it. Check mergeability before re-applying merge-ready."
+                disposition="deferred to the next sweep; check mergeability before another request (\`$head_ref\`)$unreadable_note"
+                echo "::warning title=Unreadable merge-ready PR head::PR #$number head ${head_sha:0:8} has no $REQUIRED_CHECK check or active current request, and its mergeability is unreadable; the next sweep re-reads it. Check mergeability before another request."
               else
                 dark=$((dark + 1)); dark_counted=1; [ $(($(date +%s) - $(date -d "$updated_at" +%s))) -lt 600 ] || dark_kind="push"
                 # Quiet for 10 minutes after any PR activity: a label just applied has not run yet.
-                disposition="DARK; re-apply merge-ready for the PR Result, then enqueue through the native queue route (\`$head_ref\`)$unreadable_note"
+                disposition="DARK; inspect the latest request and retry through the head's installed PR interface, then enqueue through the native queue route (\`$head_ref\`)$unreadable_note"
               fi
               ours="$(ours_state "$head_sha")" || {
                 dark=$((dark - dark_counted)); in_progress=$((in_progress - in_flight_counted))
@@ -352,16 +360,17 @@ jobs:
               }
               # Complete the dark diagnosis and eligibility reads before any write on this head.
               if [ "$dark_kind" = "push" ]; then
-                prepare_dark_notice "$number" "$head_sha" "$base_ref" && notice_status=0 || notice_status=$?
+                prepare_dark_notice "$number" "$head_sha" "$base_ref" "$head_ref" "$live_history" && notice_status=0 || notice_status=$?
                 case "$notice_status" in
-                  3) dark=$((dark - 1)); dark_counted=0; in_progress=$((in_progress + 1)); in_flight_counted=1; disposition="in flight (a merge-ready run became visible; do not re-apply the label)$unreadable_note" ;;
+                  3) dark=$((dark - 1)); dark_counted=0; in_progress=$((in_progress + 1)); in_flight_counted=1; disposition="in flight (a current PR request became visible; do not submit another request)$unreadable_note" ;;
                   4) dark=$((dark - 1)); echo "| #$number | \`${head_sha:0:8}\` | \`$mergeable_state\` | skip: request withdrawn or moved before write |" >> "$GITHUB_STEP_SUMMARY"; continue ;;
                   5) dark=$((dark - 1)); api_failed "$number" "$head_sha" "$notice_read" "$mergeable_state"; continue ;;
                   6) dark=$((dark - 1)); dark_counted=0; disposition="covered (required check in routed suite)$unreadable_note" ;;
+                  7) dark=$((dark - 1)); dark_counted=0; disposition="current request ineligible (history label profile differs); inspect that request before retrying$unreadable_note" ;;
                 esac
               fi
               if [ "$mergeable_state" = "dirty" ] && [ "$ours" != "failure" ]; then
-                report_conflict "$number" "$head_sha" "$base_ref" && status=0 || status=$?
+                report_conflict "$number" "$head_sha" "$base_ref" "$head_ref" "$live_history" && status=0 || status=$?
                 case "$status" in
                   0) reported=$((reported + 1)); disposition="$disposition; conflict reported" ;;
                   4) dark=$((dark - dark_counted)); in_progress=$((in_progress - in_flight_counted)); disposition="skip: request withdrawn or moved before write" ;;
@@ -371,7 +380,7 @@ jobs:
                 esac
               elif [ "$ours" = "failure" ] && [ "$mergeable_state" != "dirty" ] && [ "$mergeable_state" != "unknown" ]; then
                 status=0
-                if [[ "$notice_status" != 0 && "$notice_status" != 2 ]]; then still_requested "$number" "$head_sha" "$base_ref" || status=$?; fi
+                if [[ "$notice_status" != 0 && "$notice_status" != 2 ]]; then still_requested "$number" "$head_sha" "$base_ref" "$head_ref" "$live_history" || status=$?; fi
                 if [ "$status" = "0" ]; then
                   if gh api "repos/$REPOSITORY/statuses/$head_sha" -f state=success -f context="merge-ready conflict" -f description="No conflict with $base_ref" > /dev/null; then
                     cleared=$((cleared + 1))
@@ -389,21 +398,21 @@ jobs:
               fi
               case "$notice_status" in
                 0) if post_dark_notice "$number"; then
-                     told=$((told + 1)); disposition="$disposition; re-apply notice posted"
-                   else disposition="$disposition; re-apply notice failed"; fi ;;
-                2) disposition="$disposition; re-apply notice already posted" ;;
+                     told=$((told + 1)); disposition="$disposition; request notice posted"
+                   else disposition="$disposition; request notice failed"; fi ;;
+                2) disposition="$disposition; request notice already posted" ;;
               esac
               if [[ "$disposition" == "DARK;"* ]]; then
-                echo "::warning title=Dark merge-ready PR head::PR #$number head ${head_sha:0:8} has no $REQUIRED_CHECK check or active PR Result run; remove and re-apply merge-ready for the PR Result, then enqueue through the native queue route after the current PR Result is green."
+                echo "::warning title=Dark merge-ready PR head::PR #$number head ${head_sha:0:8} has no current $REQUIRED_CHECK or active PR request; inspect the latest request and retry through the head's installed interface, then enqueue after the current Result is green."
               elif [[ "$disposition" == "DARK (conflicted);"* ]]; then
-                echo "::warning title=Dark conflicted PR head::PR #$number head ${head_sha:0:8} is mergeable_state=dirty, so no pull_request run can exist (no merge ref); merge main into $head_ref and resolve conflicts first, then re-apply merge-ready for the PR Result and enqueue through the native queue route after the current PR Result is green."
+                echo "::warning title=Dark conflicted PR head::PR #$number head ${head_sha:0:8} is mergeable_state=dirty, so legacy qualification has no merge ref and the queue cannot qualify G; merge main into $head_ref, request the new head through its installed interface, then enqueue after its Result is green."
               fi
             fi
             echo "| #$number | \`${head_sha:0:8}\` | \`$mergeable_state\` | $disposition |" >> "$GITHUB_STEP_SUMMARY"
           done <<<"$prs"
 
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Open PRs scanned: $scanned; in-flight qualifications: $in_progress; dark merge-ready heads reported: $dark; conflicts reported on the PR: $reported; conflict statuses cleared: $cleared; re-apply notices: $told." >> "$GITHUB_STEP_SUMMARY"
+          echo "Open PRs scanned: $scanned; in-flight requests: $in_progress; dark merge-ready heads reported: $dark; conflicts reported on the PR: $reported; conflict statuses cleared: $cleared; request notices: $told." >> "$GITHUB_STEP_SUMMARY"
           echo "Unreadable mergeability: $unreadable head(s) deferred to the next sweep; conflict notices are unavailable for them (#14636)." >> "$GITHUB_STEP_SUMMARY"
           echo "API reads failed: $api_failures (each deferred to the next sweep, #14721)." >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=Watchdog sweep totals::scanned=$scanned in_flight=$in_progress dark=$dark unreadable=$unreadable api_failures=$api_failures conflicts_reported=$reported cleared=$cleared reapply_notices=$told"

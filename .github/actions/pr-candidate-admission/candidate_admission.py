@@ -620,12 +620,74 @@ def gh_api_json(path: str, paginate: bool = False) -> Any:
     return data
 
 
+def history_sync_native_request(environ: Any = None) -> dict[str, Any] | None:
+    """Read the real dispatch identity; an input mode alone grants no profile.
+
+    The wrapper's protected-base capability and the canonical live PR validator
+    remain independently required. Never replace GITHUB_EVENT_NAME or fabricate
+    a pull_request payload to make a branch dispatch look like a native PR run.
+    """
+    env = os.environ if environ is None else environ
+    if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        return None
+    try:
+        payload = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        inputs, repository = payload["inputs"], payload["repository"]
+        number, head = inputs["pr_number"], inputs["expected_head"]
+        repo, ref = env["GITHUB_REPOSITORY"], env["GITHUB_REF"]
+        if not (inputs.get("mode") == "history-sync"
+                and isinstance(number, str) and re.fullmatch(r"[1-9][0-9]{0,9}", number)
+                and isinstance(head, str) and SHA_RE.fullmatch(head)
+                and isinstance(repo, str) and repo.casefold() in HISTORY_SYNC_REPOSITORIES
+                and repository.get("full_name") == repo
+                and isinstance(repository.get("node_id"), str) and repository["node_id"]
+                and isinstance(ref, str) and ref.startswith("refs/heads/")
+                and ref != "refs/heads/main" and len(ref) > len("refs/heads/")
+                and env.get("GITHUB_SHA") == head and env.get("GITHUB_WORKFLOW_SHA") == head
+                and env.get("GITHUB_WORKFLOW_REF") == f"{repo}/.github/workflows/routed-rust.yml@{ref}"):
+            return None
+        return dict(request_kind="history-sync", request_ref=ref, repository=repo,
+                    repository_id=repository["node_id"], pr_number=int(number), head=head,
+                    workflow_generation=head)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def history_sync_dispatch_matches(current: dict[str, Any], repository: str,
+                                  request: dict[str, Any] | None) -> bool:
+    """Bind the verified native request to the live same-repository PR."""
+    if (not isinstance(request, dict)
+            or set(request) != {'request_kind', 'request_ref', 'repository', 'repository_id',
+                                'pr_number', 'head', 'workflow_generation'}
+            or not isinstance(request.get('repository_id'), str) or not request['repository_id']
+            or type(request.get('pr_number')) is not int or request['pr_number'] <= 0
+            or not isinstance(request.get('head'), str) or not SHA_RE.fullmatch(request['head'])
+            or request.get('workflow_generation') != request['head']):
+        return False
+    head, base = current.get("head") or {}, current.get("base") or {}
+    return (request.get("request_kind") == "history-sync"
+            and request.get("repository") == repository
+            and type(current.get("number")) is int
+            and current["number"] == request.get("pr_number")
+            and head.get("sha") == request.get("head")
+            and isinstance(head.get("ref"), str)
+            and "refs/heads/" + head["ref"] == request.get("request_ref")
+            and base.get("ref") == "main"
+            and (head.get("repo") or {}).get("full_name") == repository
+            and (base.get("repo") or {}).get("full_name") == repository
+            and (head.get("repo") or {}).get("node_id") == request.get("repository_id")
+            and (base.get("repo") or {}).get("node_id") == request.get("repository_id")
+            and isinstance(current.get("node_id"), str) and bool(current["node_id"]))
+
+
 def history_sync_check(
     current: dict[str, Any],
     repository: str,
     event_name: str,
     base_tip: str,
     api: Callable[..., Any],
+    *,
+    request: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Whether the PR is a validated history-sync subject (#12437).
 
@@ -641,8 +703,11 @@ def history_sync_check(
     def reject(detail: str) -> dict[str, str]:
         return history_sync_record("rejected", detail, declared)
 
-    if event_name != "pull_request":
-        return reject("history-sync is honored only on a merge-ready pull_request request, never a merge-queue or other event")
+    if event_name != "pull_request" and not (
+        event_name == "workflow_dispatch"
+        and history_sync_dispatch_matches(current, repository, request)
+    ):
+        return reject("history-sync requires a merge-ready pull_request or an exact native full-history dispatch, never a merge-queue or other event")
     base_repository = (((current.get("base") or {}).get("repo") or {}).get("full_name") or "")
     if (
         not repository
@@ -2078,7 +2143,8 @@ def main() -> int:
         generated_files = generated_lines = 0
     # The event name comes from the runner, not from a candidate-supplied input.
     sync = history_sync_check(
-        current, repository, os.environ.get("GITHUB_EVENT_NAME", ""), args.base_sha or "", gh_api_json
+        current, repository, os.environ.get("GITHUB_EVENT_NAME", ""), args.base_sha or "", gh_api_json,
+        request=history_sync_native_request(),
     )
     if sync["status"] == "validated" and not head_unmoved(
         repository, os.environ.get("ADMISSION_PR_NUMBER", ""), current

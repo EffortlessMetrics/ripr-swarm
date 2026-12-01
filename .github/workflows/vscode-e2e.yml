@@ -11,6 +11,14 @@ on:
         type: string
         required: false
         default: ''
+      subject-json:
+        type: string
+        required: false
+        default: ''
+      subject-identity:
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -23,6 +31,8 @@ jobs:
     # Match the existing test profile throughout editor Rust preparation.
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
+      RIPR_QUALIFICATION_SUBJECT_JSON: ${{ inputs.subject-json }}
+      RIPR_QUALIFICATION_SUBJECT_IDENTITY: ${{ inputs.subject-identity }}
     defaults:
       run:
         working-directory: editors/vscode
@@ -31,6 +41,11 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+          fetch-depth: 2
+      - name: Verify extension history subject
+        working-directory: ${{ github.workspace }}
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'history-sync' || inputs.subject-json != '' || inputs.subject-identity != ''
+        run: python3 .github/actions/pr-candidate-admission/history_sync_live.py --verify-subject
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
