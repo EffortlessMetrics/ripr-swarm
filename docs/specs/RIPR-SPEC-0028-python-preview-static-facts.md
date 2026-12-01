@@ -1464,7 +1464,7 @@ well (#16324). Python evaluates arguments before entering the owner. An
 unread name in a sibling argument leaves the call unresolved, even when
 another argument equals the boundary. A separate test with an established
 boundary call can still supply the witness. For other probes, an exact
-assertion that calls the function with a literal and an unread sibling cannot
+assertion that calls the function or method with unread sibling arguments cannot
 supply its oracle. Guarded-return and additive-term checks use the remaining
 eligible tests. In literal parametrization tables,
 an unresolved `pytest.param` ID can prevent import of the whole test module.

@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_boundary_unbound_argument/input
 config: <cwd>/fixtures/python_boundary_unbound_argument/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 1 found, 0 suppressed by your settings
 
 Changed file(s) by language: python = 1
 
@@ -12,26 +12,17 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names no concrete missing check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: static limitation `unsupported_syntax` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/shop.py:2
   Language: python
   Language status: preview
-  Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:python:src/shop.py:price:predicate_boundary:predicate:amount>=100
+  Static exposure: unknown (severity: note, confidence 0.20)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+  Why unknown: the analysis could not determine a static exposure state
   Changed behavior: if amount >= 100:
-  Missing check: A strong Python oracle reaches `price`, but static evidence does not place a
-    related test input at the changed predicate boundary. no strong related test call to `price`
-    binds a literal argument, and some pass inputs in a form static evidence cannot read (a `*args`
-    unpack, a test local, a parametrize row naming a value), so no call is established to reach the
-    changed boundary of `amount >= 100`
+  Analyzer limit: The test does not establish that its arguments can be evaluated before entering the owner. Bind the argument values in the test and rerun its exact assertion
   Related test: tests/test_shop.py:3 test_price
-  Suggested test file: tests/test_shop.py
-  Suggested test: test_price
-  Test node: tests/test_shop.py::test_price
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_boundary_unbound_argument/input && python -m pytest tests/test_shop.py::test_price) (high)
-  Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
+  Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -43,18 +34,24 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 1 related Python test(s) found for owner `price`
-    - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
-    - 5 more detail line(s) in --format human-full
+    - reach weak: 1 heuristic Python test link(s) found for owner `price`; relation is uncertain
+    - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
+    - 4 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_boundary_unbound_argument/input --diff <cwd>/fixtures/python_boundary_unbound_argument/diff.patch --mode fast probe:src_shop.py:python_preview:f465ccd3
   ripr context --root <cwd>/fixtures/python_boundary_unbound_argument/input --diff <cwd>/fixtures/python_boundary_unbound_argument/diff.patch --mode fast --at probe:src_shop.py:python_preview:f465ccd3
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/shop.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
 
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
+
+Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed expression(s) and 1 statically linked
+  related test(s). This is not a coverage assessment. A test may already exercise these changes
+  through macros, helper-call chains, or integration tests that ripr's static model does not yet
+  trace; if none does, add co-located tests that observe the changed behavior.
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

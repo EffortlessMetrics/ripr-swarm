@@ -538,10 +538,30 @@ pub(super) fn unresolved_case_id(decorators: &[Expr], scope: ParametrizeScope<'_
             Some(Expr::Tuple(tuple)) => &tuple.elts,
             _ => return false,
         };
-        rows.iter()
-            .filter_map(|row| param_row_call(row, scope))
-            .any(|row| unread_case_id(row, scope))
+        rows.iter().any(|row| nested_unread_case_id(row, scope))
     })
+}
+
+// Python evaluates nested tuple and list displays before passing them to
+// pytest. Only the outer row is a parameter set, but any nested ID can raise.
+fn nested_unread_case_id(expr: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    match expr {
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .any(|item| nested_unread_case_id(item, scope)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .any(|item| nested_unread_case_id(item, scope)),
+        _ => param_row_call(expr, scope).is_some_and(|row| {
+            unread_case_id(row, scope)
+                || row
+                    .args
+                    .iter()
+                    .any(|item| nested_unread_case_id(item, scope))
+        }),
+    }
 }
 
 fn param_row_call<'a>(row: &'a Expr, scope: ParametrizeScope<'_>) -> Option<&'a ast::ExprCall> {

@@ -1945,13 +1945,8 @@ struct StrongOwnerCallRows {
     unread_inputs: bool,
 }
 
-fn strong_owner_call_rows_detail(
-    owner: &PythonOwner,
-    constants: &[PythonModuleConstant],
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
-) -> StrongOwnerCallRows {
-    let (method_call, skip) = match owner.owner_kind {
+fn owner_call_shape(owner: &PythonOwner) -> Option<(bool, usize)> {
+    Some(match owner.owner_kind {
         Some(OwnerKind::Method) => (true, 1),
         Some(OwnerKind::ClassMethod) => (
             true,
@@ -1963,14 +1958,23 @@ fn strong_owner_call_rows_detail(
             ),
         ),
         Some(OwnerKind::Function) => (false, 0),
-        _ => {
-            return StrongOwnerCallRows {
-                rows: Vec::new(),
-                partial_rows: Vec::new(),
-                gaps: true,
-                unread_inputs: false,
-            };
-        }
+        _ => return None,
+    })
+}
+
+fn strong_owner_call_rows_detail(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> StrongOwnerCallRows {
+    let Some((method_call, skip)) = owner_call_shape(owner) else {
+        return StrongOwnerCallRows {
+            rows: Vec::new(),
+            partial_rows: Vec::new(),
+            gaps: true,
+            unread_inputs: false,
+        };
     };
     let mut rows = Vec::new();
     let mut partial_rows = Vec::new();
@@ -2014,15 +2018,28 @@ pub(super) fn unread_direct_sibling(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
     candidate: &PythonRelatedCandidate<'_>,
+    predicate: bool,
 ) -> bool {
     use super::related_tests::PythonRelationKind;
-    owner.owner_kind == Some(OwnerKind::Function)
-        && owner.parameters.len() > 1
-        && matches!(
+    let Some((method, skip)) = owner_call_shape(owner) else {
+        return false;
+    };
+    if owner.parameters.len() <= skip + 1
+        || !matches!(
             candidate.relation,
-            PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+            PythonRelationKind::SyntacticCall
+                | PythonRelationKind::ImportAliasCall
+                | PythonRelationKind::LocalBinding
         )
-        && candidate_call_rows(owner, constants, candidate, false, 0).unread_sibling
+    {
+        return false;
+    }
+    let calls = candidate_call_rows(owner, constants, candidate, method, skip);
+    if predicate {
+        calls.unresolved_lookup
+    } else {
+        calls.unread_sibling
+    }
 }
 
 /// The analyzable owner calls of one related test regardless of how strong
@@ -2046,24 +2063,37 @@ struct CandidateCallRows {
     rows: Vec<CallRow>,
     gaps: bool,
     unread_input: bool,
-    // A rejected call had a second explicit argument beside a literal.
+    // A rejected call had more than one explicit argument.
     unread_sibling: bool,
+    // No local or module binding establishes a bare argument lookup. Predicate
+    // calls with opaque but bound values retain their partial diagnostics.
+    unresolved_lookup: bool,
 }
 
-fn has_literal_sibling(args: &str) -> bool {
-    let mut count = 0;
-    let mut literal = false;
-    for arg in split_top_level_args(args) {
-        let arg = arg.trim();
-        if !arg.is_empty() {
+impl CandidateCallRows {
+    fn reject_siblings(&mut self, args: &str, test: &PythonTest) {
+        let mut count = 0;
+        let mut unbound = false;
+        for arg in split_top_level_args(args)
+            .into_iter()
+            .map(str::trim)
+            .filter(|arg| !arg.is_empty())
+        {
             count += 1;
             let value = call_segment_keyword_name(arg)
-                .and_then(|_| arg.split_once('=').map(|(_, value)| value))
+                .and_then(|_| arg.split_once('=').map(|(_, value)| value.trim()))
                 .unwrap_or(arg);
-            literal |= literal_value(value).is_some();
+            let names = &test.constant_rebinding;
+            let root = value.split('.').next().unwrap_or(value);
+            unbound |= is_bare_name(value)
+                && !names.opaque
+                && !names.module_opaque
+                && !names.rebinds(root)
+                && !names.module_bound.iter().any(|bound| bound == root);
         }
+        self.unread_sibling |= count > 1;
+        self.unresolved_lookup |= count > 1 && unbound;
     }
-    count > 1 && literal
 }
 
 /// One related test's owner-call rows, whether some call went unbound or
@@ -2107,15 +2137,15 @@ fn candidate_call_rows(
                 else {
                     // Another call in the same test cannot rescue a row whose
                     // arguments may raise on both versions. Other tests are independent.
-                    return CandidateCallRows {
-                        rows: calls.rows,
-                        gaps: true,
-                        unread_input: true,
-                        unread_sibling: has_literal_sibling(arglist),
-                    };
+                    calls.reject_siblings(arglist, candidate.test);
+                    calls.gaps = true;
+                    calls.unread_input = true;
+                    return calls;
                 };
                 calls.unread_input |= unread_local;
-                calls.unread_sibling |= unread_local && has_literal_sibling(arglist);
+                if unread_local {
+                    calls.reject_siblings(arglist, candidate.test);
+                }
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
                 // The call runs from its name to its closing parenthesis,
@@ -2134,12 +2164,10 @@ fn candidate_call_rows(
                                 })
                             })
                         }) {
-                            return CandidateCallRows {
-                                rows: calls.rows,
-                                gaps: true,
-                                unread_input: true,
-                                unread_sibling: has_literal_sibling(arglist),
-                            };
+                            calls.reject_siblings(arglist, candidate.test);
+                            calls.gaps = true;
+                            calls.unread_input = true;
+                            return calls;
                         }
                         calls.rows.extend(parametrize.cases.iter().map(|case| {
                             parametrize_case_row(
@@ -2371,7 +2399,7 @@ fn bind_call_arguments(
             case_arguments.push((name, value.to_string()));
         } else if is_bare_name(value) {
             let literal_local =
-                super::test_local_literal::test_local_value(test, value, call_start?, |rhs| {
+                super::test_local_literal::assigned_argument(test, value, call_start?, |rhs| {
                     Some(is_literal_display(rhs) || is_empty_standard_mock(test, rhs))
                 })?;
             // A closed local value can reach the owner. For opaque

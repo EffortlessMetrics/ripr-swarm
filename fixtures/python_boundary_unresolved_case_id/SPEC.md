@@ -12,7 +12,7 @@ The comparison in `price` changes from `>` to `>=` at 100.
 
 ## Then
 
-Python evaluates the ID while defining the test. Pytest collects zero tests on either version because the ID raises NameError. The exact assertion supplies no boundary witness.
+Python evaluates the ID while defining the test. Pytest collects zero tests on either version because the ID raises NameError. Neither the parametrized assertion nor its independent sibling in that module supplies a boundary witness.
 
 ## Must Not
 

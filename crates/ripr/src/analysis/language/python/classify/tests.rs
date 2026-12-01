@@ -1846,6 +1846,55 @@ fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String
         "        return 'new'",
     )?;
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    let two_calls = "from src.subject import price\n\ndef test_price():\n    spare = 1 / 0\n    assert price(100, spare) == 'low'\n    assert price(*args) == 'low'\n";
+    let finding = classify_case(
+        source,
+        two_calls,
+        3,
+        "        return 'low'",
+        "        return 'new'",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// A generic oracle needs all explicit arguments even without a literal
+/// sibling, including when a method receiver is supplied implicitly.
+#[test]
+fn unread_method_and_name_only_calls_withhold_oracle_credit() -> Result<(), String> {
+    for (source, test, line, old, new, exposed) in [
+        (
+            "def price(amount, spare=None):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(missing_amount, missing_spare) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
+            "class Shop:\n    def price(self, amount, spare=None):\n        return 'new'\n",
+            "from src.subject import Shop\n\ndef test_price():\n    shop = Shop()\n    assert shop.price(100, missing) == 'old'\n",
+            3,
+            "        return 'old'",
+            "        return 'new'",
+            false,
+        ),
+        (
+            "class Shop:\n    def price(self, amount, spare=None):\n        return 'new'\n",
+            "from src.subject import Shop\n\ndef test_price():\n    shop = Shop()\n    assert shop.price(100, 1) == 'old'\n",
+            3,
+            "        return 'old'",
+            "        return 'new'",
+            true,
+        ),
+    ] {
+        let finding = classify_case(source, test, line, old, new)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{test}: {finding:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1853,11 +1902,21 @@ fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String
 /// when the containing function is called.
 #[test]
 fn helper_class_case_id_controls_module_collection() -> Result<(), String> {
-    for (prefix, label, exposed) in [
-        ("class Helper:", "MISSING", false),
-        ("class Helper:", "'ok'", true),
-        ("class Outer:\n    class Helper:", "MISSING", false),
-        ("def unused():\n    class Helper:", "MISSING", true),
+    for (prefix, row, exposed) in [
+        ("class Helper:", "pytest.param(7, id=MISSING)", false),
+        ("class Helper:", "(pytest.param(7, id=MISSING),)", false),
+        ("class Helper:", "[pytest.param(7, id='ok')]", true),
+        ("class Helper:", "pytest.param(7, id='ok')", true),
+        (
+            "class Outer:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "def unused():\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
     ] {
         let indent = if prefix.contains('\n') {
             "        "
@@ -1865,7 +1924,7 @@ fn helper_class_case_id_controls_module_collection() -> Result<(), String> {
             "    "
         };
         let tests = format!(
-            "import pytest\nfrom src.subject import bulk_discount\n{prefix}\n{indent}@pytest.mark.parametrize('q', [pytest.param(7, id={label})])\n{indent}def ordinary(self, q):\n{indent}    return q\n\ndef test_edge():\n    assert bulk_discount(100) == 0.0\n"
+            "import pytest\nfrom src.subject import bulk_discount\n{prefix}\n{indent}@pytest.mark.parametrize('q', [{row}])\n{indent}def ordinary(self, q):\n{indent}    return q\n\ndef test_edge():\n    assert bulk_discount(100) == 0.0\n"
         );
         let finding = classify_case(
             DISCOUNT_SOURCE,
@@ -1877,7 +1936,7 @@ fn helper_class_case_id_controls_module_collection() -> Result<(), String> {
         assert_eq!(
             finding.class == ExposureClass::Exposed,
             exposed,
-            "{prefix} {label}: {finding:?}"
+            "{prefix} {row}: {finding:?}"
         );
     }
     Ok(())

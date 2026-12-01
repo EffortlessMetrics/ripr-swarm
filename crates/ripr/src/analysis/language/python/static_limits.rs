@@ -279,6 +279,20 @@ pub(super) fn static_limit_for_focused_change(
                 .map(|decorator| (candidate.test, decorator))
         })
     {
+        if decorator == super::test_activation::UNRESOLVED_CASE_ID {
+            return Some(PythonStaticLimit {
+                kind: StaticLimitKind::UnsupportedSyntax,
+                evidence: format!(
+                    "static_limit unsupported_syntax: a pytest.param ID in the module of `{}` is not established at collection",
+                    test.qualified_name
+                ),
+                missing: [
+                    crate::domain::PYTHON_CASE_ID_LIMIT.0,
+                    crate::domain::PYTHON_CASE_ID_LIMIT.1,
+                ]
+                .join(" "),
+            });
+        }
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DecoratorIndirection,
             evidence: format!(
@@ -2065,8 +2079,15 @@ pub(super) fn heuristic_only_relation_limit(
     {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::UnsupportedSyntax,
-            evidence: format!("static_limit unsupported_syntax: arguments to `{}` are not established before the call", owner.name),
-            missing: "The assertion names the owner, but no eligible test establishes that its call arguments evaluate and bind.".to_string(),
+            evidence: format!(
+                "static_limit unsupported_syntax: arguments to `{}` are not established before the call",
+                owner.name
+            ),
+            missing: [
+                crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.0,
+                crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.1,
+            ]
+            .join(" "),
         });
     }
     if let Some(class) = dunder_method_class(owner)
