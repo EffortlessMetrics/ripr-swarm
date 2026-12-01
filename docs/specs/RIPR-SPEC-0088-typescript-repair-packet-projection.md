@@ -292,7 +292,7 @@ output (human):
     related test: src/pricing.test.ts::applies discount at threshold
     oracle: expect(result).toBeGreaterThan(50)
     verify: npx jest src/pricing.test.ts --testNamePattern "applies discount"
-    receipt: ripr receipt write --gap gap:typescript:predicate:xxxxxxxx --verify-command '...' --status not_run --out target/ripr/receipts/gap-typescript-predicate-xxxxxxxx.json
+    receipt: ripr receipt write --gap gap:typescript:predicate:xxxxxxxx --verify-command '...' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Apredicate%3Axxxxxxxx.json'
     edit surface: src/pricing.test.ts
     must not change:
       - src/pricing.ts (changed production file — test-only edits required)
