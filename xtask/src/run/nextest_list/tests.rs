@@ -225,6 +225,21 @@ fn forwarding_keeps_bytes_and_refuses_a_blocked_reader() -> Result<(), String> {
     assert_eq!(error, "listing_output_deadline");
     // Closing the reader releases the real blocked writer before the test ends.
     drop(reader);
+    for (timeout, reason, expected) in [
+        (Duration::from_secs(1), Some("terminated"), "terminated"),
+        (Duration::ZERO, None, "listing_output_deadline"),
+        (Duration::ZERO, Some("interrupted"), "interrupted"),
+    ] {
+        let ready = || -> Result<Receiver<Result<(), String>>, String> {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(())).map_err(|error| error.to_string())?;
+            Ok(rx)
+        };
+        let error = relay_writers(&[ready()?, ready()?], timeout, || reason)
+            .err()
+            .ok_or("completed output bypassed a pending relay refusal")?;
+        assert_eq!(error, expected);
+    }
     Ok(())
 }
 
@@ -294,6 +309,10 @@ fn cancellation_child(role: &str, root: &Path) -> Result<(), String> {
         let owner = wait_file(&root.join("owner"))?
             .parse::<u32>()
             .map_err(|error| error.to_string())?;
+        let waiting = Instant::now();
+        while live(owner)? && waiting.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(!live(owner)?, "orphaned wrapper did not finish");
         return Ok(());
     }
@@ -459,6 +478,15 @@ fn diagnostic_frames_are_bounded_and_not_child_output() -> Result<(), String> {
         .ok_or("oversized frame was published")?;
     assert!(error.contains("frame exceeds"));
     assert_eq!(fs::read(&path).map_err(|error| error.to_string())?, before);
+    let blocked = path.join("blocked.jsonl");
+    let error = append_frame(&blocked, &context.frame("started"))
+        .err()
+        .ok_or("evidence below a regular file was published")?;
+    let diagnostic = Bytes(Arc::new(Mutex::new(Vec::new())));
+    assert_eq!(evidence_failure(&blocked, &error, diagnostic.clone()), 125);
+    let bytes = diagnostic.0.lock().map_err(|error| error.to_string())?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+    assert!(text.contains(&blocked.display().to_string()) && text.contains(&error));
     File::options()
         .write(true)
         .open(&path)

@@ -305,12 +305,22 @@ fn relay<A: Write + Send + 'static, B: Write + Send + 'static>(
     timeout: Duration,
     cancelled: impl Fn() -> Option<&'static str>,
 ) -> Result<(), String> {
-    let stdout = writer(outputs.0, streams.0);
-    let stderr = writer(outputs.1, streams.1);
+    relay_writers(
+        &[writer(outputs.0, streams.0), writer(outputs.1, streams.1)],
+        timeout,
+        cancelled,
+    )
+}
+
+fn relay_writers(
+    writers: &[Receiver<Result<(), String>>; 2],
+    timeout: Duration,
+    cancelled: impl Fn() -> Option<&'static str>,
+) -> Result<(), String> {
     let started = Instant::now();
     let mut done = [false, false];
     loop {
-        for (index, rx) in [&stdout, &stderr].iter().enumerate() {
+        for (index, rx) in writers.iter().enumerate() {
             if done[index] {
                 continue;
             }
@@ -325,14 +335,14 @@ fn relay<A: Write + Send + 'static, B: Write + Send + 'static>(
                 }
             }
         }
-        if done.iter().all(|value| *value) {
-            return Ok(());
-        }
         if let Some(reason) = cancelled() {
             return Err(reason.to_string());
         }
         if started.elapsed() >= timeout {
             return Err("listing_output_deadline".to_string());
+        }
+        if done.iter().all(|value| *value) {
+            return Ok(());
         }
         thread::sleep(Duration::from_millis(1));
     }
@@ -370,6 +380,17 @@ fn append_frame(path: &Path, value: &Value) -> Result<(), String> {
     file.write_all(&bytes).map_err(|error| error.to_string())
 }
 
+fn evidence_failure<W: Write + Send + 'static>(report: &Path, error: &str, output: W) -> i32 {
+    let message = format!("listing evidence {}: {error}\n", report.display());
+    let _ = relay(
+        (std::io::sink(), output),
+        (Vec::new(), message.into_bytes()),
+        RELAY_LIMIT,
+        || None,
+    );
+    125
+}
+
 fn exit_code(status: Option<ExitStatus>, reason: Option<&str>) -> i32 {
     match reason {
         Some("listing_deadline" | "listing_output_deadline") => 124,
@@ -396,8 +417,8 @@ pub(crate) fn run(args: &[String]) -> i32 {
         Err(_) => return 125,
     };
     let report = context.report_path();
-    if append_frame(&report, &context.frame("started")).is_err() {
-        return 125;
+    if let Err(error) = append_frame(&report, &context.frame("started")) {
+        return evidence_failure(&report, &error, std::io::stderr());
     }
     let mut command = Command::new(&context.argv[0]);
     command.args(&context.argv[1..]);
@@ -436,8 +457,8 @@ pub(crate) fn run(args: &[String]) -> i32 {
         }
     };
     terminal["wrapper_exit"] = json!(code);
-    if append_frame(&report, &terminal).is_err() {
-        return 125;
+    if let Err(error) = append_frame(&report, &terminal) {
+        return evidence_failure(&report, &error, std::io::stderr());
     }
     code
 }
