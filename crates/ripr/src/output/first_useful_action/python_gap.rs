@@ -116,7 +116,7 @@ pub(super) fn eligible_python_row(value: &Value, root: &Path) -> bool {
 }
 
 /// A nested project's raw verify text is relative to its test runner's
-/// directory. Use the existing confined, shell-specific human form.
+/// directory. The rooted Bash form is available on Unix and in Git Bash.
 pub(super) fn verify_command(root: &Path, row: &Value) -> Option<String> {
     let raw = super::first_string_array_item(row, &["verification_commands"])?;
     if row.get("verify_cwd").is_none_or(Value::is_null) {
@@ -132,6 +132,5 @@ pub(super) fn verify_command(root: &Path, row: &Value) -> Option<String> {
     }
     let context =
         crate::output::markdown::selected_nested_verify_command_context(root, row, &raw, "");
-    let shell = if cfg!(windows) { "powershell" } else { "bash" };
-    context["verify"][shell].as_str().map(str::to_owned)
+    context["verify"]["bash"].as_str().map(str::to_owned)
 }

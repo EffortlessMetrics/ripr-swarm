@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0020"
+tests = [
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::nested_python_verify_keeps_its_project_directory",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::python_ledger_reaches_first_action_and_ci_panel",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::python_ledger_rejects_unusable_inputs",
+]

@@ -697,8 +697,13 @@ fn gap_record_report(
             ],
         )
     } else {
+        let mut why =
+            format!("Python preview gap {gap_id} has an advisory repair route: {route_kind}.");
+        if record["verify_cwd"].is_string() {
+            why.push_str(" Run the nested verify command in Git Bash on Windows or Bash on Unix.");
+        }
         (
-            format!("Python preview gap {gap_id} has an advisory repair route: {route_kind}."),
+            why,
             vec![
                 "The ledger ties this PR-local Python gap to the current source and test files.",
                 "The suggested test and verification command are advisory. Gate decisions remain separate.",
