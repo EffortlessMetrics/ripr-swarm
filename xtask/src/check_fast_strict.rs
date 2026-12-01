@@ -668,14 +668,13 @@ mod tests {
             "xtask/tests/docs_history_fetch.rs",
         ] {
             let (result, _) = selected_receipt(&[path], EMPTY_FAST_REPORT);
-            assert!(result.unwrap_err().contains("docs-history-workflow"));
+            assert!(result.is_err_and(|error| error.contains("docs-history-workflow")));
             let skipped =
                 EMPTY_FAST_REPORT.replace("Skipped:\n", "Skipped:\n- docs-history-workflow\n");
             assert!(
                 selected_receipt(&[path], &skipped)
                     .0
-                    .unwrap_err()
-                    .contains("docs-history-workflow")
+                    .is_err_and(|error| error.contains("docs-history-workflow"))
             );
         }
         assert!(!crate::check_fast_cli::selects_docs_history(&[
