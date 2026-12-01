@@ -13,5 +13,5 @@ tests = [
   "crates/ripr/tests/diff_file_mnemonic_prefixes.rs::mnemonic_side_prefixes_read_like_the_default_prefixes",
   "crates/ripr/tests/diff_file_mnemonic_prefixes.rs::prefix_free_paths_under_a_mnemonic_letter_stay_real_paths",
   "crates/ripr/tests/diff_file_mnemonic_prefixes.rs::unread_custom_prefix_names_the_prefix_cause",
-  "crates/ripr/src/analysis/workspace/discover.rs::tests::unread_side_prefix_echoes_only_a_short_plain_first_component",
+  "crates/ripr/src/analysis/workspace/discover/tests.rs::unread_side_prefix_echoes_only_a_short_plain_first_component",
 ]

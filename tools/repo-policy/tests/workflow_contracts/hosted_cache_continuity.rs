@@ -105,7 +105,7 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
         (
             gates,
             "Repository policy preflight",
-            "run: cargo xtask ci-policy",
+            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
         ),
         (
             gates,

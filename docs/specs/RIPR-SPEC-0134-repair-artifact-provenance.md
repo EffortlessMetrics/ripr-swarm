@@ -514,3 +514,61 @@ requirements. Actual unpublished package controls retain a healthy complete
 roster and exact wire-body positive before mutation/refusal/restoration;
 stand-in metadata and raw-archive controls establish the bounded negative
 cases, not live registry publication or hostile filesystem race safety.
+
+The existing read-only registry observer captures public HTTPS observations
+through the shared owned process. Its child environment is cleared without
+enumerating ambient values, with only the required Windows OS paths restored.
+Fixed paths/arguments prevent credential-bearing URLs, redirects, user config,
+proxy inference, globbing and retries. Null stdin, a 125-second deadline,
+32 MiB stdout and 16 KiB stderr bounds make an incomplete transfer unavailable;
+raw diagnostics cannot be promoted into evidence or disclose inherited values.
+The classifier still requires API/index agreement and exact downloaded bytes.
+Native no-network controls retain useful byte/status observations and refuse
+ambient-value inheritance, nonliteral endpoints, overflow, timeout and failed
+transfers. This process boundary does not authorize publication, prove registry
+availability, or establish native Windows execution from Unix-only controls.
+
+### Authenticated retained-origin capture
+
+The selected publication custody reader consumes the single sealed ship-input
+owner after actual workflow observation. Saved receipt JSON, a caller-shaped
+catalog and a bare policy view cannot construct a captured-input capability.
+The reachable `verify-retained-inputs` command revalidates the actual workflow
+and selected policy before capture and before receipt publication. It writes
+no execution-start or external mutation record and requests no channel
+publication credential.
+
+Each Git source binds the actual repository ID/name, exact commit, complete
+nonrecursive tree path, regular file mode and blob ID to raw size/digest-matched
+bytes. Each Actions source binds the actual repository, run/head and artifact
+identity, nonexpired metadata and archive digest before downloading once.
+The complete ZIP inventory must equal the catalog's whole artifact group,
+including explicit non-uploadable retained controls. Changed archive identity
+cannot substitute altered member bytes, missing controls or extra members.
+Physical origin aliases, contradictory bindings and ambiguous metadata refuse.
+
+Capture permits at most 256 members, 512 MiB of complete member bytes and
+512 MiB of aggregate compressed artifacts. JSON is bounded to 16 MiB, Git
+paths to 32 components and each fixed-host GET to 120 seconds with bounded
+drains. A failed process cannot promote a valid-looking HTTP/JSON prefix to
+complete origin evidence. ZIP capture performs no extraction and accepts only
+regular members,
+portable relative names, supported compression and signed 32-bit streaming
+descriptors. Raw local/central ZIP64 sentinels and extra tags refuse even when
+the footer is ordinary and the library normalizes matching sizes. Every
+central member must name disk zero. The declared central region contains
+exactly the declared entries, with no surplus records or unlisted bytes.
+Full indexed/local-header agreement and byte coverage, exact CRC/length and
+bounded reads refuse hidden or overlapping entries, links,
+aliases, collisions, unsupported containers and truncation. These bounds do
+not establish memory overhead, runtime cost or hostile filesystem race safety.
+
+The receipt binds the authenticated catalog digest, actual captured member
+size/digests and actual execution observation. A later run attempt's status
+or qualification cannot stand in for an artifact creation-attempt witness;
+that origin remains unestablished, and qualification is not evaluated here.
+The selected provenance result remains the sealed owner's result; capture
+cannot synthesize an attestation verification or waiver. A failed capture or
+changed execution attempt invalidates only its own prior receipt, preserving
+sibling evidence. The actual writer still needs live durable execution and
+per-write custody; read-only capture is independently useful but grants none.

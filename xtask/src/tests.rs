@@ -6757,6 +6757,32 @@ fn installed_wheel_identity_retention_is_exact() -> Result<(), String> {
 }
 
 #[test]
+fn dependency_seed_bootstrap_retention_is_exact() -> Result<(), String> {
+    for path in [
+        "tools/ci/dependency-seed.py",
+        "tools/ci/test_dependency_seed.py",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("the pre-build dependency reader needs retention: {path}"))?;
+        assert!(reason.contains("#7827"), "{path}: {reason}");
+    }
+    for path in [
+        "tools/ci/dependency-seed-extra.py",
+        "tools/ci/test_dependency_seed_extra.py",
+        "tools/ci/nested/dependency-seed.py",
+        "tools/ci/dependency-seed.py.extra.py",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        assert!(
+            non_rust_programming_retention_reason(path).is_none(),
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn shard_verifier_bootstrap_retention_is_exact() -> Result<(), String> {
     for path in [
         "tools/ci/shard-verifier-artifact.py",
@@ -6985,6 +7011,9 @@ fn rust_conversion_candidates_derive_retention_from_the_enforced_owner() -> Resu
         "tools/ci/test_shard_verifier_artifact.py",
         "tools/ci/main-qualification.py",
         "tools/ci/test_main_qualification.py",
+        "tools/ci/dependency-seed.py",
+        "tools/ci/test_dependency_seed.py",
+        "tools/ci/test_queue_group_current.py",
     ] {
         let enforced_reason = non_rust_programming_retention_reason(path)
             .ok_or_else(|| format!("approved boundary must be enforced-retained: {path}"))?;
@@ -7042,6 +7071,12 @@ fn rust_conversion_candidates_keep_neighboring_unapproved_paths_actionable() -> 
         "tools/ci/nested/main-qualification.py",
         "tools/ci/main-qualification.py.extra.py",
         "tools/ci/main-qualification.sh",
+        "tools/ci/dependency-seed-extra.py",
+        "tools/ci/test_dependency_seed_extra.py",
+        "tools/ci/test_queue_group_current_extra.py",
+        "tools/ci/nested/test_queue_group_current.py",
+        "tools/ci/test_queue_group_current.py.extra.py",
+        "tools/ci/test_queue_group_current.sh",
         "benchmarks/muse-plugin/fixtures/typescript-weak-assertion/src/other.rb",
         "scripts/check.py",
     ] {
@@ -9988,9 +10023,12 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&spaced_uppercase)
     );
 
-    let step_level_cleanup = workflow.replace(
-        "    uses: ./.github/workflows/rust-gates.yml\n    with:\n      runner-config: '\"ubuntu-latest\"'",
-        "    uses: ./.github/workflows/rust-gates.yml\n    # cleanup may use always()\n    with:\n      runner-config: '\"ubuntu-latest\"'",
+    let gate_call = "    uses: ./.github/workflows/rust-gates.yml\n";
+    assert_eq!(workflow.matches(gate_call).count(), 1, "unique gate call");
+    let step_level_cleanup = workflow.replacen(
+        gate_call,
+        "    uses: ./.github/workflows/rust-gates.yml\n    # cleanup may use always()\n",
+        1,
     );
     assert_ne!(step_level_cleanup, workflow, "fixture must add the comment");
     assert!(
@@ -31438,6 +31476,8 @@ jobs:
       - uses: actions/checkout@v6
       - run: cargo xtask check-static-language
       - run: cargo policy preflight
+      - run: cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight
+      - run: cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
       - name: Required Rust gates
         run: |
           cargo fmt --check
@@ -31473,6 +31513,29 @@ jobs:
     let has_root = |root: &str| enforced.iter().any(|(command, _)| command == root);
     assert!(enforced.contains(&("check-static-language".to_string(), String::new())));
     assert!(enforced.contains(&("check-agent-skills".to_string(), String::new())));
+    assert!(enforced.contains(&("ci-policy".to_string(), String::new())));
+    for (command, expected) in [
+        (
+            "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight",
+            "check-agent-skills",
+        ),
+        (
+            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+            "ci-policy",
+        ),
+    ] {
+        assert_eq!(
+            super::workflow_run_xtask_invocation(command),
+            Some((expected.to_string(), String::new()))
+        );
+        for changed in [
+            format!("{command} || true"),
+            format!("# {command}"),
+            command.replace("-p ", "-p other "),
+        ] {
+            assert!(super::workflow_run_xtask_invocation(&changed).is_none());
+        }
+    }
     assert!(super::workflow_run_xtask_invocation("cargo policy preflight || true").is_none());
     assert!(super::workflow_run_xtask_invocation("# cargo policy preflight").is_none());
     assert_eq!(
@@ -54721,13 +54784,51 @@ fn routed_rust_precommit_invocation_count_matches_delegated_owner() -> Result<()
     let workflow = routed_rust_workflow_text()?;
     let reusable = reusable_rust_workflow_text()?;
     let routed_count = workflow.matches("cargo xtask precommit").count();
-    let reusable_count = reusable.matches("cargo xtask ci-policy").count();
+    let reusable_count = required_ci_policy_invocation_count(&reusable);
     if routed_count != 1 || reusable_count != 1 {
         return Err(format!(
             "delegated Rust proof must invoke `cargo xtask precommit` once in routed-rust.yml (docs-gate) and once as ci-policy in rust-gates.yml, found routed={routed_count}, reusable={reusable_count}"
         ));
     }
     Ok(())
+}
+
+fn required_ci_policy_invocation_count(workflow: &str) -> usize {
+    workflow
+        .lines()
+        .map(str::trim)
+        .map(|line| line.strip_prefix("run: ").unwrap_or(line))
+        .filter(|line| {
+            matches!(
+                *line,
+                "cargo xtask ci-policy"
+                    | "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy"
+            )
+        })
+        .count()
+}
+
+#[test]
+fn ci_policy_invocation_count_requires_one_exact_workflow_command() {
+    let workflow = include_str!("../../.github/workflows/rust-gates.yml");
+    let measured = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+    assert_eq!(workflow.matches(measured).count(), 1);
+    assert_eq!(required_ci_policy_invocation_count(workflow), 1);
+    let canonical = workflow.replace(measured, "cargo xtask ci-policy");
+    assert_eq!(required_ci_policy_invocation_count(&canonical), 1);
+    for replacement in [
+        "echo omitted".to_string(),
+        format!("# {measured}"),
+        format!("{measured} || true"),
+        format!("{measured} --skip"),
+        measured.replace("-p xtask", "-p other"),
+    ] {
+        let changed = workflow.replace(measured, &replacement);
+        assert_ne!(changed, workflow);
+        assert_eq!(required_ci_policy_invocation_count(&changed), 0);
+    }
+    let duplicated = workflow.replace(measured, &format!("{measured}\n          {measured}"));
+    assert_eq!(required_ci_policy_invocation_count(&duplicated), 2);
 }
 
 /// Pins the drift-check expansion table to the precommit report so the two
@@ -56873,18 +56974,64 @@ fn routed_rust_docs_gate_runs_capability_registry_checks() -> Result<(), String>
         .nth(1)
         .and_then(|rest| rest.split("\n  result:").next())
         .ok_or("routed-rust.yml must declare a docs-gate job before result")?;
-    for needle in [
+    let after_capture = docs_gate
+        .split_once("\n      - name: Capture authenticated docs qualification inventory\n")
+        .map(|(_, rest)| rest)
+        .ok_or("docs-gate must capture the authenticated qualification inventory")?;
+    let capture_step = after_capture
+        .split("\n      - ")
+        .next()
+        .ok_or("docs-gate must contain the inventory capture step")?;
+    let capability_step = after_capture
+        .split_once(
+            "\n      - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)\n",
+        )
+        .and_then(|(_, rest)| rest.split("\n      - ").next())
+        .ok_or("docs-gate capability checks must follow the inventory capture step")?;
+    for (step, command) in [
+        (
+            capture_step,
+            "run: cargo policy qualification-scope capture",
+        ),
+        (
+            capability_step,
+            "cargo policy qualification-scope paths > \"$changed\"",
+        ),
+    ] {
+        for binding in [
+            "RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul",
+            "RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}",
+            "RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}",
+            "RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}",
+        ] {
+            if !step.lines().any(|line| line.trim() == binding) {
+                return Err(format!(
+                    "docs-gate inventory producer and capability consumer must bind `{binding}`"
+                ));
+            }
+        }
+        if !step.lines().any(|line| line.trim() == command) {
+            return Err(format!("docs-gate inventory step must execute `{command}`"));
+        }
+    }
+    for command in [
         "cargo xtask capability-docs --check",
         "cargo xtask check-capability-producers",
+    ] {
+        if !capability_step.lines().any(|line| line.trim() == command) {
+            return Err(format!(
+                "docs-gate capability step must execute `{command}`"
+            ));
+        }
+    }
+    for needle in [
         "docs/status/SUPPORT_TIERS.md",
         "docs/LANGUAGE_ADAPTER_PREVIEW.md",
-        "core.quotePath=false",
         "docs/specs/",
-        "--name-only -z",
         "read -r -d '' path",
     ] {
-        if !docs_gate.contains(needle) {
-            return Err(format!("docs-gate must contain `{needle}`"));
+        if !capability_step.contains(needle) {
+            return Err(format!("docs-gate capability step must contain `{needle}`"));
         }
     }
     for line in docs_gate.lines().map(str::trim) {

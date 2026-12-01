@@ -841,10 +841,12 @@ fn precommit_goldens_for_output_changes() -> Result<(), String> {
     let mut changed = changed_files_vs_base(Path::new("."))?;
     changed.extend(git_changed_files(Path::new("."), "HEAD")?);
     let Some(trigger) = golden_staleness_trigger(&changed) else {
-        println!("goldens check: skipped, no output-surface or golden file changed vs origin/main");
+        println!(
+            "goldens check: skipped, no output-surface or golden file in the selected change set"
+        );
         return schema_producer_sweep::precommit_schema_sweep(&changed);
     };
-    println!("goldens check: running because `{trigger}` changed vs origin/main");
+    println!("goldens check: running because `{trigger}` is in the selected change set");
     match goldens_check_for_precommit()? {
         PrecommitGoldens::Verified => {
             println!("goldens check: pass");
@@ -1185,6 +1187,9 @@ fn categorize_changed_files(files: &[String]) -> ChangedFileCategories {
 }
 
 fn changed_files_vs_base(root: &Path) -> Result<Vec<String>, String> {
+    if let Some(scope) = repo_policy::qualification_scope::load_from_env(root)? {
+        return Ok(scope.paths());
+    }
     git_changed_files(root, "origin/main...HEAD")
 }
 
@@ -3206,8 +3211,17 @@ fn flush_workflow_step_invocations(
 fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> {
     // The maintained preflight discharges this existing command obligation
     // through the same implementation; no second command catalogue is added.
-    if line == "cargo policy preflight" {
+    if matches!(
+        line,
+        "cargo policy preflight"
+            | "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight"
+    ) {
         return Some(("check-agent-skills".to_string(), String::new()));
+    }
+    // The measured gate expands only this alias to capture Cargo's real unit
+    // records; its workflow contract still pins the native failure exit.
+    if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
+        return Some(("ci-policy".to_string(), String::new()));
     }
     if line.contains("|| true") {
         return None;
@@ -19829,6 +19843,18 @@ fn collect_pr_changes() -> Result<Vec<ChangedPath>, String> {
     // set); only identity handling is exact now.
     let mut changes = BTreeMap::<String, BTreeSet<String>>::new();
 
+    if let Some(scope) = repo_policy::qualification_scope::load_from_env(Path::new("."))? {
+        for entry in scope.entries {
+            for change in entry.changes {
+                add_changed_path(&mut changes, &change.path, &change.status);
+            }
+        }
+        return Ok(changes
+            .into_iter()
+            .map(|(path, statuses)| ChangedPath { path, statuses })
+            .collect());
+    }
+
     add_name_status_bytes(
         &mut changes,
         &run_output_optional_bytes(
@@ -22952,6 +22978,19 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 }
 
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
+    if path == "tools/ci/test_queue_group_current.py" {
+        return Some(
+            "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",
+        );
+    }
+    if matches!(
+        path,
+        "tools/ci/dependency-seed.py" | "tools/ci/test_dependency_seed.py"
+    ) {
+        return Some(
+            "The optional dependency seed must validate landed native provenance and restore before Cargo builds workspace binaries; runner-provided stdlib Python avoids compiling its own cache reader. Its source, archive, workflow and native Cargo freshness controls run through the Rust-owned dependency_seed integration target (#7827).",
+        );
+    }
     if matches!(
         path,
         "tools/ci/main-qualification.py" | "tools/ci/test_main_qualification.py"
