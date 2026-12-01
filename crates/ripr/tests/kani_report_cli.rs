@@ -337,6 +337,10 @@ impl Fixture {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(stderr.contains(reason), "expected {reason:?}, got {stderr}");
+        assert!(
+            stderr.contains("see `ripr reports kani --help`"),
+            "{stderr}"
+        );
         assert!(!String::from_utf8_lossy(&output.stdout).contains("Wrote "));
         assert!(!self.report_path("json").exists());
         assert!(!self.report_path("md").exists());
@@ -567,6 +571,20 @@ fn given_changed_source_or_export_when_binding_is_unchanged_then_import_refuses(
 }
 
 #[test]
+fn documented_binding_imports_the_retained_failure() -> TestResult {
+    let case = CAPTURE_CASES
+        .iter()
+        .find(|case| case.id == "failure")
+        .ok_or("failure capture")?;
+    let mut fixture = Fixture::new(case)?;
+    let example = include_str!("../../../docs/verification/kani-binding-v1.example.json");
+    fs::write(fixture.root.join("binding.json"), example)?;
+    fixture.binding = parse(example)?;
+    fixture.assert_imported(case)?;
+    fixture.close()
+}
+
+#[test]
 fn given_malformed_native_with_matching_digest_when_imported_then_parser_refuses() -> TestResult {
     let case = &CAPTURE_CASES[0];
     for malformed in [
@@ -578,7 +596,7 @@ fn given_malformed_native_with_matching_digest_when_imported_then_parser_refuses
         fixture.native = malformed.into();
         fixture.binding["artifact_sha256"] = digest(fixture.native.as_bytes()).into();
         fixture.write_inputs()?;
-        fixture.assert_refused(&[], "invalid native JSON")?;
+        fixture.assert_refused(&[], "--input: invalid native JSON")?;
         fixture.close()?;
     }
     let mut wrong_input = Fixture::new(case)?;
@@ -608,7 +626,7 @@ fn given_invalid_binding_when_imported_then_no_report_is_written() -> TestResult
     ] {
         let fixture = Fixture::new(&CAPTURE_CASES[0])?;
         fs::write(fixture.root.join("binding.json"), malformed)?;
-        fixture.assert_refused(&[], "invalid Kani binding JSON")?;
+        fixture.assert_refused(&[], "--binding: invalid Kani binding JSON")?;
         fixture.close()?;
     }
     for (pointer, value, reason) in [
@@ -640,7 +658,7 @@ fn given_invalid_binding_when_imported_then_no_report_is_written() -> TestResult
     let mut promoted_binding = Fixture::new(&CAPTURE_CASES[0])?;
     promoted_binding.binding["receipt"] = json!(true);
     promoted_binding.write_inputs()?;
-    promoted_binding.assert_refused(&[], "invalid Kani binding JSON")?;
+    promoted_binding.assert_refused(&[], "--binding: invalid Kani binding JSON")?;
     promoted_binding.close()
 }
 

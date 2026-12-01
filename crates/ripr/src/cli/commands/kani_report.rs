@@ -39,7 +39,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         crate::app::kani_import::MAX_BINDING_BYTES as u64,
     )?;
     let report =
-        crate::app::kani_import::import_kani_report(&options.root, &native_json, &binding_json)?;
+        crate::app::kani_import::import_kani_report(&options.root, &native_json, &binding_json)
+            .map_err(|err| format!("{err}; see `{}`", help_pointer()))?;
     let rendered_json = output::kani_report::render_json(&report)?;
     let rendered_markdown = output::kani_report::render_markdown(&report)?;
 

@@ -111,7 +111,7 @@ fn leaf_note_openings(path: &str) -> &'static [&'static str] {
         "reports ci-packet" => &["The CI packet runs"],
         "reports ci-summary" => &["The CI summary prints"],
         "reports gap-ledger" => &["The gap decision ledger"],
-        "reports kani" => &["The Kani report imports"],
+        "reports kani" => &["The binding JSON requires", "The Kani report imports"],
         "reports ts-limitations" => &["The TypeScript limitation leaderboard"],
         "reports ts-false-actionable" => &["The TypeScript false-actionable audit report"],
         "policy readiness" => &["The policy readiness report", POLICY_LIMITS],
@@ -312,6 +312,12 @@ mod tests {
             }
         }
         let kani = leaf_help("reports kani").unwrap_or_default();
+        assert!(kani.contains("ripr_kani_binding.v1"), "{kani}");
+        assert!(kani.contains("docs/OUTPUT_SCHEMA.md"), "{kani}");
+        assert!(
+            kani.contains("docs/verification/kani-binding-v1.example.json"),
+            "{kani}"
+        );
         assert!(kani.contains("Exit 0 means"), "{kani}");
         assert!(!kani.contains("The CI packet runs"), "{kani}");
         let ci = leaf_help("reports ci-packet").unwrap_or_default();

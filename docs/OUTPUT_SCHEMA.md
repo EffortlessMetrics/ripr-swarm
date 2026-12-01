@@ -405,6 +405,23 @@ The binding uses `schema_version: "ripr_kani_binding.v1"` and these required fie
 
 Digests use `sha256:<64 lowercase hex>`. To derive `repository.source_digest`, sort source files by path and hash the UTF-8 concatenation of each `path\tsha256:<filehex>\n` record. The snapshot identity is `captured:<source_digest>`. Each returned harness file must be listed with the harness role. Files are checked individually inside the selected root; symlinks, traversal, duplicate paths, malformed bindings and mismatched hashes are refused. Native input is bounded to 16 MiB, binding input to 2 MiB, source inventory to 4096 files, each source file to 16 MiB and total source bytes to 256 MiB.
 
+To try the [one-file example binding](verification/kani-binding-v1.example.json),
+run these commands in a POSIX shell at the repository root. The retained export
+names its source `proof.rs`, so copy the [retained source bytes](../crates/ripr/src/app/kani_import/fixtures/native-captures/proof.rs.txt)
+under that name in a fresh directory.
+
+```sh
+capture=crates/ripr/src/app/kani_import/fixtures/native-captures
+root=$(mktemp -d)
+cp "$capture/proof.rs.txt" "$root/proof.rs"
+ripr reports kani --root "$root" --input "$capture/failure.native.json" --binding docs/verification/kani-binding-v1.example.json
+```
+
+The import writes both reports under `$root/target/ripr/reports/`. The example
+binds one source file and one harness. The retained verdict for `a_failure` is
+`FAILURE`; exit 0 means the import succeeded. The binding's invocation describes
+an offline example and the report records `external_unattested` provenance.
+
 Target and selected identities are checked against native results. Other context fields are retained declarations, not evidence that the verifier used them. Partial runs retain missing selected scope. Native success, safety checks, unreachable checks and expected-panic results keep their native meaning; successful-property identities and functional coverage are not synthesized from counts. This report establishes no source-inventory completeness, authentic or fresh execution, non-vacuity, specification adequacy, discharged stub contracts, static exposure improvement, repair receipt or merge approval. See [the assurance contract](specs/RIPR-SPEC-0135-assurance-state-vocabulary.md#external-kani-observation-import).
 
 ## Repair card (`RepairCardV1`, schema `repair_card.v1`)
