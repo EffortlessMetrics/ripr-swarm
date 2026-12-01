@@ -248,7 +248,10 @@ fn hit_or_miss_never_substitutes_for_compilation_or_tests() {
 fn supervised_test_selection_remains_mandatory() {
     for command in [
         "          true\n".to_owned(),
-        format!("          printf '%s\\n' '{}'\n", REQUIRED_TEST_COMMAND.trim()),
+        format!(
+            "          printf '%s\\n' '{}'\n",
+            REQUIRED_TEST_COMMAND.trim()
+        ),
         REQUIRED_TEST_COMMAND.replace("--workspace", "-p ripr"),
         REQUIRED_TEST_COMMAND.replace("--profile ci", "--profile default"),
         REQUIRED_TEST_COMMAND.replace("hash:${{ matrix.shard }}/2", "hash:1/4"),
