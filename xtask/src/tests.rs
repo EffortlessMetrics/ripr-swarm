@@ -54792,6 +54792,58 @@ fn routed_rust_docs_gate_runs_full_precommit_table() -> Result<(), String> {
         &lines,
         "docs-gate job (docs-only PRs must run the full gate table)",
     )?;
+    let require_debug_profile = |text: &str| -> Result<(), String> {
+        let documents = yaml_rust2::YamlLoader::load_from_str(&format!("jobs:\n  docs-gate:{text}"))
+            .map_err(|error| format!("parse docs-gate profile: {error}"))?;
+        let [document] = documents.as_slice() else {
+            return Err("docs-gate profile must be in one YAML document".to_string());
+        };
+        let job = &document["jobs"]["docs-gate"];
+        if job["env"]["CARGO_PROFILE_DEV_DEBUG"].as_str() != Some("0") {
+            return Err("docs-gate must own CARGO_PROFILE_DEV_DEBUG=0 at job scope".to_string());
+        }
+        let steps = job["steps"].as_vec().ok_or("docs-gate must have steps")?;
+        if steps
+            .iter()
+            .any(|step| step["env"]["CARGO_PROFILE_DEV_DEBUG"] != yaml_rust2::Yaml::BadValue)
+        {
+            return Err("docs-gate steps must not shadow the job debug profile".to_string());
+        }
+        Ok(())
+    };
+    require_debug_profile(docs_gate)?;
+    let profile = "    env:\n      CARGO_PROFILE_DEV_DEBUG: \"0\"\n";
+    assert_eq!(docs_gate.matches(profile).count(), 1);
+    let checkout = docs_gate
+        .lines()
+        .find(|line| line.trim_start().starts_with("- uses: actions/checkout@"))
+        .ok_or("docs-gate must check out the exact source")?;
+    assert_eq!(docs_gate.matches(checkout).count(), 1);
+    let no_profile = docs_gate.replacen(profile, "", 1);
+    let moved = no_profile.replacen(
+        checkout,
+        &format!("{checkout}\n        env:\n          CARGO_PROFILE_DEV_DEBUG: \"0\""),
+        1,
+    );
+    let shadowed = docs_gate.replacen(
+        checkout,
+        &format!("{checkout}\n        env:\n          CARGO_PROFILE_DEV_DEBUG: \"1\""),
+        1,
+    );
+    for (label, changed) in [
+        ("removed job profile", no_profile),
+        (
+            "wrong debug value",
+            docs_gate.replacen(profile, "    env:\n      CARGO_PROFILE_DEV_DEBUG: \"1\"\n", 1),
+        ),
+        ("step-only profile", moved),
+        ("step override", shadowed),
+    ] {
+        assert_ne!(changed, docs_gate, "{label} must alter the real docs job");
+        if let Ok(()) = require_debug_profile(&changed) {
+            return Err(format!("accepted docs debug profile control: {label}"));
+        }
+    }
     Ok(())
 }
 
