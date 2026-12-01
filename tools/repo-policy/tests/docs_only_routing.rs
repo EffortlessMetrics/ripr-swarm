@@ -46,14 +46,32 @@ fn detector_step() -> TestResult<&'static str> {
         .ok_or_else(|| "classification step body".into())
 }
 
+fn extension_step(name: &str) -> TestResult<&'static str> {
+    let marker = format!("      - name: {name}\n");
+    let selection = job("vscode-select")?;
+    assert_eq!(selection.matches(marker.as_str()).count(), 1);
+    let (_, tail) = selection
+        .split_once(marker.as_str())
+        .ok_or("extension selection step")?;
+    tail.split("\n      - ")
+        .next()
+        .ok_or_else(|| "extension selection step body".into())
+}
+
 fn shell(name: &str) -> TestResult<String> {
     let source = if name == "result" {
         result_step()?
     } else if name == "detect-docs-only" {
         detector_step()?
+    } else if name == "vscode-select" {
+        extension_step("Detect extension surface change")?
     } else {
         job(name)?
     };
+    step_shell(source)
+}
+
+fn step_shell(source: &str) -> TestResult<String> {
     assert_eq!(source.matches("        run: |\n").count(), 1);
     let (_, body) = source.split_once("        run: |\n").ok_or("shell block")?;
     let script = body
@@ -1304,6 +1322,191 @@ fn vscode_select_env(
         .collect::<Vec<_>>();
     assert_eq!(values.len(), 1, "exactly one selection output: {outputs}");
     Ok(values[0].to_owned())
+}
+
+fn extension_history_acquire(
+    fixture: &Fixture,
+    script: &str,
+    base: &str,
+    head: &str,
+    source: &Path,
+) -> TestResult<String> {
+    let temporary = fixture.root.join(".git/extension-history");
+    fs::create_dir_all(&temporary)?;
+    let rewrite = format!("url.file://{}.insteadOf", source.display());
+    let output = fixture.run(
+        script,
+        &[
+            ("SERVER_URL", "https://github.com"),
+            ("REPOSITORY", "EffortlessMetrics/ripr-swarm"),
+            ("BASE_SHA", base),
+            ("HEAD_SHA", head),
+            ("RUNNER_TEMP", temporary.to_str().ok_or("temporary path")?),
+            ("GIT_ALLOW_PROTOCOL", "file"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", &rewrite),
+            (
+                "GIT_CONFIG_VALUE_0",
+                "https://github.com/EffortlessMetrics/ripr-swarm.git",
+            ),
+        ],
+        None,
+    )?;
+    assert!(output.status.success(), "history acquisition: {output:?}");
+    let outputs = fs::read_to_string(fixture.root.join(".git/actions-output"))?;
+    if outputs.is_empty() {
+        return Ok(String::new());
+    }
+    assert_eq!(outputs.lines().count(), 1, "one complete history output");
+    Ok(outputs
+        .trim_end()
+        .strip_prefix("git_dir=")
+        .ok_or("history output")?
+        .to_owned())
+}
+
+fn extension_history_select(
+    fixture: &Fixture,
+    history: &str,
+    event: &str,
+    base: &str,
+    head: &str,
+) -> TestResult<String> {
+    let rewrite = format!("url.file://{}.insteadOf", fixture.root.display());
+    vscode_select_env(
+        fixture,
+        &shell("vscode-select")?,
+        &[
+            ("EXTENSION_GIT_DIR", history),
+            ("EVENT_NAME", event),
+            ("BASE_SHA", base),
+            ("HEAD_SHA", head),
+            ("GROUP_BASE_SHA", base),
+            ("GROUP_HEAD_SHA", head),
+            ("GROUP_BASE_REF", "refs/heads/main"),
+            ("LABELS", ""),
+            ("GIT_ALLOW_PROTOCOL", "file"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", &rewrite),
+            (
+                "GIT_CONFIG_VALUE_0",
+                "https://github.com/EffortlessMetrics/ripr-swarm.git",
+            ),
+        ],
+        None,
+    )
+}
+
+fn extension_history_has_only_commits_and_trees(fixture: &Fixture, history: &str) -> TestResult<bool> {
+    let objects = fixture.git(&[
+        "--git-dir",
+        history,
+        "cat-file",
+        "--batch-all-objects",
+        "--batch-check=%(objecttype)",
+    ])?;
+    assert!(objects.lines().any(|kind| kind == "commit"));
+    assert!(objects.lines().any(|kind| kind == "tree"));
+    Ok(objects.lines().all(|kind| matches!(kind, "commit" | "tree")))
+}
+
+#[test]
+fn extension_blobless_history_preserves_selection_and_fresh_prefix_settlement() -> TestResult {
+    let fixture = Fixture::new()?;
+    fixture.git(&["config", "uploadpack.allowFilter", "true"])?;
+    fixture.git(&["config", "uploadpack.allowAnySHA1InWant", "true"])?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.git(&["checkout", "-b", "extension-prefix"])?;
+    fixture.write("editors/vscode/line\nbreak.ts", "export {};\n")?;
+    let base = fixture.commit()?;
+    fixture.write("README.md", "documentation tail\n")?;
+    let head = fixture.commit()?;
+    let fetch = step_shell(extension_step(
+        "Fetch exact extension comparison history without blobs",
+    )?)?;
+    let history = extension_history_acquire(&fixture, &fetch, &base, &head, &fixture.root)?;
+    assert!(!history.is_empty());
+    assert_eq!(
+        fixture.git(&["--git-dir", &history, "rev-parse", "--is-bare-repository"])?,
+        "true"
+    );
+    for (event, expected) in [("pull_request", "false"), ("merge_group", "true")] {
+        assert_eq!(
+            extension_history_select(&fixture, &history, event, &base, &head)?,
+            expected
+        );
+        assert_eq!(
+            vscode_select_subject(&fixture, event, &base, &head, &base, &head, "")?,
+            expected,
+            "full-checkout and bare paths must retain the same selection"
+        );
+        assert!(extension_history_has_only_commits_and_trees(&fixture, &history)?);
+    }
+    // The same prepared history must observe a destination that settles later.
+    fixture.git(&["update-ref", "refs/heads/main", &base])?;
+    assert_eq!(
+        extension_history_select(&fixture, &history, "merge_group", &base, &head)?,
+        "false"
+    );
+    fixture.git(&["checkout", "-b", "diverged", &protected])?;
+    fixture.write("other.txt", "unrelated destination change\n")?;
+    let diverged = fixture.commit()?;
+    fixture.git(&["update-ref", "refs/heads/main", &diverged])?;
+    assert_eq!(
+        extension_history_select(&fixture, &history, "merge_group", &base, &head)?,
+        "true"
+    );
+    assert!(extension_history_has_only_commits_and_trees(&fixture, &history)?);
+    // Prove the no-blob oracle observes transport, not just a filter spelling.
+    let unfiltered = fetch.replace("--filter=blob:none ", "");
+    assert_ne!(unfiltered, fetch);
+    let unfiltered = extension_history_acquire(&fixture, &unfiltered, &base, &head, &fixture.root)?;
+    assert!(!extension_history_has_only_commits_and_trees(&fixture, &unfiltered)?);
+    Ok(())
+}
+
+#[test]
+fn extension_history_misses_retain_full_checkout_and_conservative_selection() -> TestResult {
+    let fixture = Fixture::new()?;
+    fixture.git(&["config", "uploadpack.allowFilter", "true"])?;
+    let base = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("README.md", "documentation\n")?;
+    let head = fixture.commit()?;
+    let fetch = step_shell(extension_step(
+        "Fetch exact extension comparison history without blobs",
+    )?)?;
+    for (base, head, source) in [
+        ("--upload-pack=bad", head.as_str(), fixture.root.clone()),
+        (base.as_str(), "invalid", fixture.root.clone()),
+        (base.as_str(), head.as_str(), fixture.root.join("missing")),
+    ] {
+        assert!(extension_history_acquire(&fixture, &fetch, base, head, &source)?.is_empty());
+    }
+    assert_eq!(vscode_select(&fixture, &base, &head, "")?, "false");
+    assert_eq!(
+        extension_history_select(
+            &fixture,
+            "/missing-extension-history",
+            "pull_request",
+            &base,
+            &head,
+        )?,
+        "true"
+    );
+    let selection = job("vscode-select")?;
+    assert!(selection.contains("        if: '!steps.extension_history.outputs.git_dir'\n"));
+    assert!(selection.contains("          fetch-depth: 0\n"));
+    assert!(selection.contains("          persist-credentials: false\n"));
+    assert!(selection.contains(
+        "          EXTENSION_GIT_DIR: ${{ steps.extension_history.outputs.git_dir }}\n"
+    ));
+    assert!(fetch.lines().any(|line| {
+        line.trim_start()
+            .starts_with("timeout --kill-after=5s 120s git ")
+    }));
+    assert!(!selection.contains("GH_TOKEN"));
+    assert!(!selection.contains("GITHUB_TOKEN"));
+    Ok(())
 }
 
 fn require_equal<A, B>(actual: A, expected: B, context: &str) -> TestResult
