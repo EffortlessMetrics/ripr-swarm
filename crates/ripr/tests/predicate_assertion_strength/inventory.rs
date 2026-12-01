@@ -19,7 +19,10 @@ fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::E
     let output = command.output()?;
     assert!(
         output.status.success(),
-        "libtest listing failed: {output:?}"
+        "libtest listing failed: {} (stdout_bytes={}, stderr_bytes={})",
+        output.status,
+        output.stdout.len(),
+        output.stderr.len()
     );
     let listing = String::from_utf8(output.stdout)?;
     let mut cases = Vec::new();
