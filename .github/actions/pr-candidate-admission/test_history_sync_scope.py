@@ -85,12 +85,14 @@ class WorkflowFixture(unittest.TestCase):
                       DOCS_DETECT_RESULT='success', DOCS_ONLY='false',
                       DOCS_GATE_RESULT='skipped', ELIGIBILITY_RESULT='success',
                       VSCODE_CHECK_RESULT='success', GITHUB_RESULT='success',
-                      GITHUB_TESTS_RESULT='success',
+                      GITHUB_TESTS_RESULT='success', POLICY_PREFLIGHT_RESULT='skipped',
                       GITHUB_PR_EVIDENCE='generated',
                       ADMISSION_HISTORY_SYNC='not_requested', ADMISSION_HEAD=HEAD,
                       HISTORY_SYNC_LIVE_RESULT='skipped',
                       WORKFLOW_REF='refs/pull/42/merge')
         values.update(overrides)
+        if values['EVENT_NAME'] == 'merge_group' and 'POLICY_PREFLIGHT_RESULT' not in overrides:
+            values['POLICY_PREFLIGHT_RESULT'] = 'success'
         # The test driver owns these paths, not the workflow fixture data.
         values.pop('GITHUB_STEP_SUMMARY', None)
         values.pop('GITHUB_OUTPUT', None)
@@ -292,10 +294,12 @@ class NativeAdmissionTests(WorkflowFixture):
         values = dict(ADMISSION_RESULT='success', PROOF_PHASE='qualification',
                       ADMISSION_STATUS='admitted', DOCS_DETECT_RESULT='success',
                       DOCS_ONLY='false', EVENT_NAME='merge_group', LABEL_NAME='',
-                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false')
+                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false',
+                      POLICY_PREFLIGHT_RESULT='success')
         values.update(overrides)
         atoms = {
             'needs.admission.result': 'ADMISSION_RESULT',
+            'needs.policy-preflight.result': 'POLICY_PREFLIGHT_RESULT',
             'needs.admission.outputs.proof_phase': 'PROOF_PHASE',
             'needs.admission.outputs.status': 'ADMISSION_STATUS',
             'needs.admission.outputs.docs_only': 'DOCS_ONLY',
@@ -316,7 +320,8 @@ class NativeAdmissionTests(WorkflowFixture):
             self.assertIsNotNone(needs, job)
             outcomes = {'admission': 'ADMISSION_RESULT',
                         'detect-docs-only': 'DOCS_DETECT_RESULT',
-                        'vscode-select': 'SELECT_RESULT'}
+                        'vscode-select': 'SELECT_RESULT',
+                        'policy-preflight': 'POLICY_PREFLIGHT_RESULT'}
             if any(values[outcomes[need.strip()]] != 'success'
                    for need in needs.group(1).split(',')):
                 return False
@@ -423,7 +428,7 @@ class NativeAdmissionTests(WorkflowFixture):
                                False, 'scope is missing or unknown')
 
     def test_h_cannot_claim_allocated_or_borrowed_product_evidence(self) -> None:
-        for name in ('GITHUB_RESULT', 'GITHUB_TESTS_RESULT', 'DOCS_GATE_RESULT',
+        for name in ('POLICY_PREFLIGHT_RESULT', 'GITHUB_RESULT', 'GITHUB_TESTS_RESULT', 'DOCS_GATE_RESULT',
                      'VSCODE_SELECT_RESULT', 'VSCODE_E2E_RESULT', 'VSCODE_CHECK_RESULT'):
             for value in ('success', 'failure', 'cancelled', ''):
                 self.assert_result(self.admitted(**{name: value}), False, 'no product jobs')
@@ -470,6 +475,39 @@ class NativeAdmissionTests(WorkflowFixture):
         self.assertIn('ELIGIBILITY_RESULT: ${{ steps.eligibility.outcome }}', result)
         self.assert_result(self.admitted(), True, 'proof phase: `admission`')
         self.assert_result(self.results(), True, 'proof phase: `qualification`')
+
+
+    def test_queue_preflight_failure_withholds_every_product_and_refuses_result(self) -> None:
+        self.assertTrue(self.allocated('policy-preflight'))
+        for status in ('failure', 'skipped', 'cancelled', ''):
+            for docs in ('false', 'true'):
+                with self.subTest(status=status, docs=docs):
+                    for job in ('rust-github', 'rust-github-tests', 'docs-gate', 'vscode-e2e'):
+                        self.assertFalse(self.allocated(job, POLICY_PREFLIGHT_RESULT=status,
+                                                        DOCS_ONLY=docs), job)
+                    self.assert_result(self.results(EVENT_NAME='merge_group', DOCS_ONLY=docs,
+                                                    DOCS_GATE_RESULT='success',
+                                                    POLICY_PREFLIGHT_RESULT=status),
+                                       False, 'queue policy preflight did not succeed')
+        for job, needs in (('rust-github', 'admission, detect-docs-only, policy-preflight'),
+                           ('rust-github-tests', 'admission, detect-docs-only, policy-preflight'),
+                           ('docs-gate', 'admission, detect-docs-only, policy-preflight'),
+                           ('vscode-e2e', 'vscode-select, policy-preflight')):
+            # Check the actual dependency line, including skipped-needs semantics.
+            self.assertIn(f'    needs: [{needs}]', self.source.split(f'  {job}:\n', 1)[1].split('    steps:', 1)[0])
+
+    def test_skipped_queue_preflight_preserves_non_group_qualification(self) -> None:
+        for event in ('pull_request', 'workflow_dispatch', 'push'):
+            self.assertFalse(self.allocated('policy-preflight', EVENT_NAME=event))
+            for job in ('rust-github', 'rust-github-tests', 'vscode-e2e'):
+                self.assertTrue(self.allocated(job, EVENT_NAME=event,
+                                              POLICY_PREFLIGHT_RESULT='skipped'), job)
+            self.assert_result(self.results(EVENT_NAME=event, WORKFLOW_REF='refs/heads/main'),
+                               True, 'selected implementation job succeeded')
+        self.assertTrue(self.allocated('docs-gate', EVENT_NAME='pull_request',
+                                       DOCS_ONLY='true', POLICY_PREFLIGHT_RESULT='skipped'))
+        self.assert_result(self.admitted(), True, 'current H admitted')
+        self.assert_result(self.synced(), True, 'selected implementation job succeeded')
 
 
 class DocsGateBaseTests(unittest.TestCase):

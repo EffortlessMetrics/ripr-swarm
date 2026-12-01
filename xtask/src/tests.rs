@@ -9372,9 +9372,10 @@ jobs:
     name: Detect Docs-Only Surface
     timeout-minutes: 10
   rust-github:
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, policy-preflight]
     if: >-
       !cancelled() &&
+      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
@@ -9386,9 +9387,10 @@ jobs:
       use-scratch: false
       test-shards: 2
   rust-github-tests:
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, policy-preflight]
     if: >-
       !cancelled() &&
+      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
@@ -10173,7 +10175,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, policy-preflight]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),
@@ -10185,7 +10187,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),

@@ -679,7 +679,7 @@ def landed_native(api, sha):
     require(NATIVE.run_identity(run, sha) == identity, "native_run_changed")
     jobs = NATIVE.job_inventory(api, run, sha)
     result = NATIVE.native_result(api, run, jobs, sha)
-    verdict, _ = NATIVE.judge(run, jobs, result)
+    verdict, _ = NATIVE.judge(run, jobs, result, layout=NATIVE.producer_layout(api, sha))
     require(verdict == "green" and NATIVE.SHARDS <= set(jobs), "producer_not_qualified_shards")
     require(NATIVE.run_identity(api.get(f"actions/runs/{run['id']}"), sha) == identity
             and NATIVE.run_identity(NATIVE.inventory(api, sha), sha) == identity,
