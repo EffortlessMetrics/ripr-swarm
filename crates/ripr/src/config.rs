@@ -414,20 +414,10 @@ fn is_repository_boundary(directory: &Path) -> bool {
     document.get("workspace").is_some_and(toml::Value::is_table)
 }
 
-/// Whether the loaded `ripr.toml` sets `[languages].enabled` itself, rather
-/// than leaving the built-in default in place. Reads the exact text the
-/// config was parsed from, so a config-free run and a `[languages]` table
-/// without `enabled` both read as the default.
+/// Whether the loaded config explicitly selected languages, including when
+/// a registered spelling supplied the canonical `languages.enabled` value.
 pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
-    config
-        .source_text()
-        .and_then(|text| toml::from_str::<toml::Value>(text).ok())
-        .is_some_and(|document| {
-            document
-                .get("languages")
-                .and_then(|languages| languages.get("enabled"))
-                .is_some()
-        })
+    config.languages_enabled_explicit
 }
 
 /// Whether the loaded `ripr.toml` writes a `[languages]` table: an explicit
@@ -1400,6 +1390,7 @@ impl RiprConfig {
         }
         if let Some(languages) = raw.languages {
             if let Some(enabled) = languages.enabled {
+                config.languages_enabled_explicit = true;
                 (
                     config.languages.enabled,
                     config.languages.uncompiled_configured,

@@ -1569,6 +1569,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "profiles.bun_ub",
         "source_path",
         "source_text",
+        "languages_enabled_explicit",
         "deprecation_warnings",
         "workspace_crates",
         "verification_contract_decision",

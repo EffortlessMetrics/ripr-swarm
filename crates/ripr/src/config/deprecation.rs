@@ -169,6 +169,31 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_language_selection_stays_explicit_for_doctor() -> Result<(), String> {
+        let registry = Registry {
+            entries: &[KeyChange {
+                table: "languages",
+                old: "fixture_old_enabled",
+                retired_in: (0, 12),
+                rename: Some(Rename {
+                    since: (0, 11),
+                    replacement: "enabled",
+                }),
+            }],
+            release: "0.11.0",
+        };
+        let old = load("[languages]\nfixture_old_enabled = ['rust']", registry)?;
+        let new = load("[languages]\nenabled = ['rust']", registry)?;
+        let implicit = load("[languages]", registry)?;
+        assert_eq!(old.languages.enabled, [crate::domain::LanguageId::Rust]);
+        assert_eq!(old.languages.enabled, new.languages.enabled);
+        assert!(super::super::languages_enabled_is_explicit(&old));
+        assert!(super::super::languages_enabled_is_explicit(&new));
+        assert!(!super::super::languages_enabled_is_explicit(&implicit));
+        Ok(())
+    }
+
+    #[test]
     fn an_outright_retirement_names_the_release_and_removal() {
         let removed = Registry {
             entries: &[KeyChange {
