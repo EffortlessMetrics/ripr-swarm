@@ -894,7 +894,11 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
         let jobs = self_hosted_build_jobs("true", "6")?;
-        for native_exit in [0, 37] {
+        for (native_exit, command, expected) in [
+            (0, "cargo fmt --check", 0),
+            (37, "cargo fmt --check", 37),
+            (0, "cargo 'fmt --check'", 98),
+        ] {
             let mut formatting = portfolio(&source, jobs)?
                 .into_iter()
                 .find(|step| step.name == "Formatting preflight")
@@ -906,11 +910,13 @@ mod tests {
             ] {
                 assert!(formatting.environment.contains(&(key.into(), value.into())));
             }
+            assert_eq!(formatting.script.matches("cargo fmt --check").count(), 1);
+            formatting.script = formatting.script.replacen("cargo fmt --check", command, 1);
             formatting.script = format!(
-                "format_calls=0\ncargo() {{ test \"$*\" = 'fmt --check' || return 98; format_calls=$((format_calls + 1)); return {native_exit}; }}\n{}\ntest \"$format_calls\" = 1",
+                "format_calls=0\ncargo() {{ test \"$#\" = 2 && test \"$1\" = fmt && test \"$2\" = --check || return 98; format_calls=$((format_calls + 1)); return {native_exit}; }}\n{}\ntest \"$format_calls\" = 1",
                 formatting.script
             );
-            assert_eq!(execute(&formatting, "base", "head")?, native_exit);
+            assert_eq!(execute(&formatting, "base", "head")?, expected);
         }
         Ok(())
     }
@@ -920,8 +926,12 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
         let jobs = self_hosted_build_jobs("true", "6")?;
-        let golden_field = "          FRESH_TREE: ${{ steps.goldens_fresh_merge.outputs.worktree }}";
-        assert_eq!(source.matches(golden_field).count(), 1);
+        let golden_owner = concat!(
+            "      - name: Golden and fixture contracts\n",
+            "        id: goldens_fixtures\n",
+            "        env:\n",
+        );
+        assert_eq!(source.matches(golden_owner).count(), 1);
         for (key, expression, projected) in [
             (
                 "NATIVE_FORMATTING_RECEIPT",
@@ -949,7 +959,7 @@ mod tests {
                     unsupported.clone(),
                 ),
                 (
-                    source.replacen(golden_field, &format!("{field}\n{golden_field}"), 1),
+                    source.replacen(golden_owner, &format!("{golden_owner}{field}\n"), 1),
                     unsupported.clone(),
                 ),
             ] {
