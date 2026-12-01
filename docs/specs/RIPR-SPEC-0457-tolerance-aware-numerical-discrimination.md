@@ -8,7 +8,9 @@ Created: 2026-12-01
 
 Linked issues: [#16598](https://github.com/EffortlessMetrics/ripr-swarm/issues/16598), #5532, #5560. The language contracts are [R](RIPR-SPEC-0401-r-preview-package-testthat-numerical-data-boundaries.md) and [Julia](RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md).
 
-Support-tier impact: none. Policy impact: spec registration and verdict-corpus scope declarations.
+Support-tier impact: None. See [support tiers](../status/SUPPORT_TIERS.md).
+
+Policy impact: spec registration and verdict-corpus scope declarations.
 
 ## Problem
 
@@ -39,6 +41,10 @@ A reviewer must be able to change one bound, coordinate, type, missing position 
 The contract defines static evidence for a named alternative. Solver convergence, floating-point stability, runtime behavior, mutation adequacy and language support require their own evidence. Adapter implementations, public verdict changes and executable corpus enrollment are outside this proposal.
 
 ## Acceptance Examples
+
+- example `composite-row`: A 2-by-2 data frame with a changed score still satisfies its dimensions and names assertions. The scalar score row carries its own tolerance.
+- example `inclusive-bound`: At reference 8 and absolute tolerance 0.5, results of 8.5 and 8.75 fall on opposite sides of the inclusive bound.
+- example `view-or-copy`: A write through the first position of a Julia view reaches its parent. The same write to a detached copy leaves the parent at 1.
 
 ### Scalar boundaries
 
@@ -92,4 +98,4 @@ R #6171 under #5855 and Julia #6189 under #5868 own the planned numerical produc
 
 ## Metrics
 
-Registration and review cover the proposed contract. Executed R and Julia case counts and discrimination rates require future named cohorts with retained observations and denominators.
+`spec_contract_registered` tracks registration of the proposed contract. Executed R and Julia case counts and discrimination rates require future named cohorts with retained observations and denominators.
