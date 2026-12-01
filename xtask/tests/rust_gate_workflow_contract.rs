@@ -1348,7 +1348,6 @@ fn prepared_guide_help_cannot_cover_native_commands_or_change_owner_and_order() 
     assert!(!guide_help_handoff_is_closed(&changed));
 }
 
-
 const SCOREBOARD_PRODUCT_STEPS: &[&str] = &[
     r#"name: Authorize native product for scoreboard fixtures
         timeout-minutes: 2
