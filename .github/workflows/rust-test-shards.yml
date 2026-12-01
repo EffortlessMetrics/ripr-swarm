@@ -24,6 +24,11 @@ on:
         description: Prefix for the retained per-shard and summary artifacts.
         required: true
         type: string
+      retain-editor-test-harness:
+        description: Retain the selected merge-group test harness for the dependent editor job.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -140,6 +145,11 @@ jobs:
           fi
           free -m
 
+      - name: Bind source inputs for the selected editor test harness
+        if: inputs.retain-editor-test-harness && github.event_name == 'merge_group' && matrix.shard == 1
+        timeout-minutes: 1
+        run: python3 -I tools/ci/editor-test-harness.py prepare
+
       - name: Bind source inputs for optional guide help
         run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable"
 
@@ -196,6 +206,21 @@ jobs:
           }
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
           build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics
+
+      - name: Retain the current native editor test harness
+        id: editor-test-harness
+        if: inputs.retain-editor-test-harness && github.event_name == 'merge_group' && matrix.shard == 1
+        timeout-minutes: 3
+        run: python3 -I tools/ci/editor-test-harness.py freeze
+
+      - name: Upload the native editor test harness
+        if: inputs.retain-editor-test-harness && github.event_name == 'merge_group' && matrix.shard == 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-editor-harness-xtask-${{ github.run_attempt }}
+          path: ${{ steps.editor-test-harness.outputs.path }}
+          if-no-files-found: error
+          retention-days: 1
 
       # Optional same-job help artifact; package/portable proof keeps normal Cargo.
       - name: Prepare the existing CLI for guide help

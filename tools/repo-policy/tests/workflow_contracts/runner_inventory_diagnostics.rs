@@ -224,7 +224,6 @@ fn hosted_jobs_require_admission_docs_and_cancellation_guards() {
             "needs.admission.outputs.docs_only != 'true'",
             "needs.admission.outputs.docs_only != 'true' || true",
         ),
-        ("needs: [admission, detect-docs-only]", "needs: [admission]"),
     ] {
         let changed = WORKFLOW.replace(old, new);
         assert_ne!(changed, WORKFLOW, "fixture did not mutate {old}");
@@ -238,4 +237,40 @@ fn hosted_jobs_require_admission_docs_and_cancellation_guards() {
             );
         }
     }
+}
+
+#[test]
+fn hosted_jobs_keep_their_exact_admission_and_editor_dependencies() {
+    for (job, expected) in [
+        ("rust-github", "needs: [admission, detect-docs-only]"),
+        (
+            "rust-github-tests",
+            "needs: [admission, detect-docs-only, vscode-select]",
+        ),
+    ] {
+        for replacement in [
+            "needs: [admission]",
+            "needs: [detect-docs-only]",
+            "needs: [admission, detect-docs-only, foreign-producer]",
+        ] {
+            let changed = WORKFLOW.replace(expected, replacement);
+            assert_ne!(changed, WORKFLOW);
+            assert!(
+                findings(&changed)
+                    .iter()
+                    .any(|finding| finding.contains(&format!("hosted job `{job}`"))),
+                "{job} accepted dependency drift {replacement}"
+            );
+        }
+    }
+    let changed = WORKFLOW.replace(
+        "needs: [admission, detect-docs-only, vscode-select]",
+        "needs: [admission, detect-docs-only]",
+    );
+    assert_ne!(changed, WORKFLOW);
+    assert!(
+        findings(&changed)
+            .iter()
+            .any(|finding| finding.contains("hosted job `rust-github-tests`"))
+    );
 }
