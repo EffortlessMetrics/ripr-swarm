@@ -28,34 +28,12 @@ pub(super) fn test_local_literal(
 /// text, for a rule that reads one literal form more than [`literal_value`]
 /// does (the match-alternative rule reads `1+2j`). Every other condition is
 /// the same.
-pub(super) fn test_local_value<T>(
+pub(super) fn test_local_value(
     test: &PythonTest,
     name: &str,
     call_start: usize,
-    read: impl Fn(&str) -> Option<T>,
-) -> Option<T> {
-    single_assignment_before_call(test, name, call_start, false, read)
-}
-
-/// Read only whether a supplied argument is established. A test parameter
-/// overwritten unconditionally before the call can hold a new literal even
-/// though its original parametrized value cannot be credited.
-pub(super) fn assigned_argument<T>(
-    test: &PythonTest,
-    name: &str,
-    call_start: usize,
-    read: impl Fn(&str) -> Option<T>,
-) -> Option<T> {
-    single_assignment_before_call(test, name, call_start, true, read)
-}
-
-fn single_assignment_before_call<T>(
-    test: &PythonTest,
-    name: &str,
-    call_start: usize,
-    allow_parameter: bool,
-    read: impl Fn(&str) -> Option<T>,
-) -> Option<T> {
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     if !is_simple_python_identifier(name) {
         return None;
     }
@@ -74,8 +52,7 @@ fn single_assignment_before_call<T>(
         _ => return None,
     };
     let (arguments, body) = function;
-    let parameter = arguments_name(arguments, name);
-    if parameter && !allow_parameter {
+    if arguments_name(arguments, name) {
         return None;
     }
     let (binding_range, value) = body.iter().find_map(|statement| {
@@ -101,7 +78,7 @@ fn single_assignment_before_call<T>(
         binding_start: usize::from(binding_range.start()),
         binding_seen: false,
     };
-    module_fold(&mut uses, if parameter { body } else { &module.body }).ok()?;
+    module_fold(&mut uses, &module.body).ok()?;
     uses.binding_seen.then_some(value)
 }
 

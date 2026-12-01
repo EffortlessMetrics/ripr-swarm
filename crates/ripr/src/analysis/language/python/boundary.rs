@@ -254,7 +254,6 @@ pub(super) fn python_boundary_evidence(
     let constants = unrebound_constants(owner, related_candidates);
     let StrongOwnerCallRows {
         mut rows,
-        partial_rows,
         gaps,
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
@@ -367,7 +366,6 @@ pub(super) fn python_boundary_evidence(
     }
     let mut observed_values: Vec<ValueFact> = rows
         .iter()
-        .chain(&partial_rows)
         .flat_map(|row| {
             row.bindings
                 .iter()
@@ -1872,7 +1870,8 @@ type CaseArguments = Vec<(String, String)>;
 
 /// What one call's arguments bind: scalar literals, the parametrize pairing,
 /// the element literals of list-like arguments, the key literals of dict
-/// arguments. An unread name withholds the whole call row (#16324).
+/// arguments, and whether an explicit argument was a bare name the reader
+/// could not bind (#15287).
 type BoundArguments = (
     BTreeMap<String, Binding>,
     CaseArguments,
@@ -1938,15 +1937,17 @@ pub(super) fn strong_owner_call_rows_with_gaps(
 /// test local, a parametrize argname without readable cases).
 struct StrongOwnerCallRows {
     rows: Vec<CallRow>,
-    // Literal argument spellings in a call with an opaque local. They may
-    // describe the test but cannot establish an executed boundary witness.
-    partial_rows: Vec<CallRow>,
     gaps: bool,
     unread_inputs: bool,
 }
 
-fn owner_call_shape(owner: &PythonOwner) -> Option<(bool, usize)> {
-    Some(match owner.owner_kind {
+fn strong_owner_call_rows_detail(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> StrongOwnerCallRows {
+    let (method_call, skip) = match owner.owner_kind {
         Some(OwnerKind::Method) => (true, 1),
         Some(OwnerKind::ClassMethod) => (
             true,
@@ -1958,26 +1959,15 @@ fn owner_call_shape(owner: &PythonOwner) -> Option<(bool, usize)> {
             ),
         ),
         Some(OwnerKind::Function) => (false, 0),
-        _ => return None,
-    })
-}
-
-fn strong_owner_call_rows_detail(
-    owner: &PythonOwner,
-    constants: &[PythonModuleConstant],
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
-) -> StrongOwnerCallRows {
-    let Some((method_call, skip)) = owner_call_shape(owner) else {
-        return StrongOwnerCallRows {
-            rows: Vec::new(),
-            partial_rows: Vec::new(),
-            gaps: true,
-            unread_inputs: false,
-        };
+        _ => {
+            return StrongOwnerCallRows {
+                rows: Vec::new(),
+                gaps: true,
+                unread_inputs: false,
+            };
+        }
     };
     let mut rows = Vec::new();
-    let mut partial_rows = Vec::new();
     let mut gaps = false;
     let mut unread_inputs = false;
     for candidate in related_candidates {
@@ -1994,51 +1984,16 @@ fn strong_owner_call_rows_detail(
         if !strong {
             continue;
         }
-        let calls = candidate_call_rows(owner, constants, candidate, method_call, skip);
-        if calls.unread_input {
-            partial_rows.extend(calls.rows);
-        } else {
-            rows.extend(calls.rows);
-        }
-        gaps |= calls.gaps || calls.unread_input;
-        unread_inputs |= calls.unread_input;
+        let (candidate_rows, candidate_gaps, candidate_unread) =
+            candidate_call_rows(owner, constants, candidate, method_call, skip);
+        rows.extend(candidate_rows);
+        gaps |= candidate_gaps;
+        unread_inputs |= candidate_unread;
     }
     StrongOwnerCallRows {
         rows,
-        partial_rows,
         gaps,
         unread_inputs,
-    }
-}
-
-/// Whether a direct test calls a function with an unread sibling argument.
-/// Generic assertion selection must exclude that test even if a different
-/// test in the module has a readable call.
-pub(super) fn unread_direct_sibling(
-    owner: &PythonOwner,
-    constants: &[PythonModuleConstant],
-    candidate: &PythonRelatedCandidate<'_>,
-    predicate: bool,
-) -> bool {
-    use super::related_tests::PythonRelationKind;
-    let Some((method, skip)) = owner_call_shape(owner) else {
-        return false;
-    };
-    if owner.parameters.len() <= skip + 1
-        || !matches!(
-            candidate.relation,
-            PythonRelationKind::SyntacticCall
-                | PythonRelationKind::ImportAliasCall
-                | PythonRelationKind::LocalBinding
-        )
-    {
-        return false;
-    }
-    let calls = candidate_call_rows(owner, constants, candidate, method, skip);
-    if predicate {
-        calls.unresolved_lookup
-    } else {
-        calls.unread_sibling
     }
 }
 
@@ -2054,46 +2009,8 @@ pub(super) fn owner_call_rows_for_candidate(
     if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
         return None;
     }
-    let calls = candidate_call_rows(owner, constants, candidate, false, 0);
-    (!calls.gaps && !calls.unread_input && !calls.rows.is_empty()).then_some(calls.rows)
-}
-
-#[derive(Default)]
-struct CandidateCallRows {
-    rows: Vec<CallRow>,
-    gaps: bool,
-    unread_input: bool,
-    // A rejected call had more than one explicit argument.
-    unread_sibling: bool,
-    // No local or module binding establishes a bare argument lookup. Predicate
-    // calls with opaque but bound values retain their partial diagnostics.
-    unresolved_lookup: bool,
-}
-
-impl CandidateCallRows {
-    fn reject_siblings(&mut self, args: &str, test: &PythonTest) {
-        let mut count = 0;
-        let mut unbound = false;
-        for arg in split_top_level_args(args)
-            .into_iter()
-            .map(str::trim)
-            .filter(|arg| !arg.is_empty())
-        {
-            count += 1;
-            let value = call_segment_keyword_name(arg)
-                .and_then(|_| arg.split_once('=').map(|(_, value)| value.trim()))
-                .unwrap_or(arg);
-            let names = &test.constant_rebinding;
-            let root = value.split('.').next().unwrap_or(value);
-            unbound |= is_bare_name(value)
-                && !names.opaque
-                && !names.module_opaque
-                && !names.rebinds(root)
-                && !names.module_bound.iter().any(|bound| bound == root);
-        }
-        self.unread_sibling |= count > 1;
-        self.unresolved_lookup |= count > 1 && unbound;
-    }
+    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0);
+    (!gaps && !rows.is_empty()).then_some(rows)
 }
 
 /// One related test's owner-call rows, whether some call went unbound or
@@ -2105,8 +2022,10 @@ fn candidate_call_rows(
     candidate: &PythonRelatedCandidate<'_>,
     method_call: bool,
     skip: usize,
-) -> CandidateCallRows {
-    let mut calls = CandidateCallRows::default();
+) -> (Vec<CallRow>, bool, bool) {
+    let mut rows = Vec::new();
+    let mut gaps = false;
+    let mut unbound = false;
     // The test body, plus the call each callable-form exception assertion
     // makes (RIPR-SPEC-0238 rule 13: `assertRaisesRegex(E, 'm', owner, 20)`
     // calls `owner(20)`).
@@ -2125,7 +2044,7 @@ fn candidate_call_rows(
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
                     .then(|| arglist.as_ptr().addr() - text.as_ptr().addr());
-                let Some((bindings, case_arguments, elements, dict_keys, unread_local)) =
+                let Some((bindings, case_arguments, elements, dict_keys, unread_name)) =
                     bind_call_arguments(
                         owner,
                         constants,
@@ -2135,17 +2054,11 @@ fn candidate_call_rows(
                         call_start,
                     )
                 else {
-                    // Another call in the same test cannot rescue a row whose
-                    // arguments may raise on both versions. Other tests are independent.
-                    calls.reject_siblings(arglist, candidate.test);
-                    calls.gaps = true;
-                    calls.unread_input = true;
-                    return calls;
+                    gaps = true;
+                    unbound = true;
+                    continue;
                 };
-                calls.unread_input |= unread_local;
-                if unread_local {
-                    calls.reject_siblings(arglist, candidate.test);
-                }
+                unbound |= unread_name;
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
                 // The call runs from its name to its closing parenthesis,
@@ -2157,19 +2070,14 @@ fn candidate_call_rows(
                     (Some(parametrize), false) => {
                         // A case row naming a value (`(MUSL_AMD64, (1, 2))`)
                         // passes an input the reader does not bind (#15287).
-                        if parametrize.cases.iter().any(|case| {
+                        unbound |= parametrize.cases.iter().any(|case| {
                             case_arguments.iter().any(|(_, argname)| {
                                 case.get(argname).is_some_and(|value| {
                                     literal_value(value).is_none() && is_bare_name(value.trim())
                                 })
                             })
-                        }) {
-                            calls.reject_siblings(arglist, candidate.test);
-                            calls.gaps = true;
-                            calls.unread_input = true;
-                            return calls;
-                        }
-                        calls.rows.extend(parametrize.cases.iter().map(|case| {
+                        });
+                        rows.extend(parametrize.cases.iter().map(|case| {
                             parametrize_case_row(
                                 &candidate.test.file,
                                 line,
@@ -2181,7 +2089,7 @@ fn candidate_call_rows(
                             )
                         }));
                     }
-                    _ => calls.rows.push(CallRow {
+                    _ => rows.push(CallRow {
                         file: candidate.test.file.clone(),
                         line,
                         text,
@@ -2193,8 +2101,8 @@ fn candidate_call_rows(
             }
         }
     }
-    calls.gaps = candidate_rows == 0;
-    calls
+    gaps |= candidate_rows == 0;
+    (rows, gaps, unbound)
 }
 
 /// The owner's own name plus any `from M import owner as alias` alias and
@@ -2277,23 +2185,23 @@ fn call_line_text(body: &str, offset: usize, call_len: usize) -> String {
     )
 }
 
-/// Whether the call segment is `name=value` (a keyword argument).
-fn keyword_segment(segment: &str) -> bool {
-    call_segment_keyword_name(segment).is_some()
-}
-
 /// Bind a call's literal arguments to owner parameters. Positional arguments
 /// bind in declaration order after `skip` implicit receivers; keyword
 /// arguments bind by name; an omitted parameter with a literal default binds
 /// to that default. An argument naming an owner-module constant the test
-/// imports binds to that constant's literal. Unread arguments and invalid
-/// bindings withhold the row. An opaque local preserves only the spellings of
-/// its sibling literals for diagnostics.
+/// imports binds to that constant's literal. Returns None for a `*args` /
+/// `**kwargs` unpack, whose binding is undecidable. Other non-literal
+/// arguments stay unbound (unresolved).
 ///
 /// The second value pairs each owner parameter whose argument is a bare
 /// parametrize argname of the test (`sign(x)` under `parametrize("x", ...)`)
 /// with that argname, for per-case expansion (#4559). An argname the test body
 /// rebinds is not paired.
+/// Whether the call segment is `name=value` (a keyword argument).
+fn keyword_segment(segment: &str) -> bool {
+    call_segment_keyword_name(segment).is_some()
+}
+
 fn bind_call_arguments(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2314,7 +2222,7 @@ fn bind_call_arguments(
     let mut elements = BTreeMap::new();
     let mut dict_keys = BTreeMap::new();
     let mut case_arguments = Vec::new();
-    let mut unread_local = false;
+    let mut unread_name = false;
     let mut position = 0usize;
     for segment in split_top_level_args(arglist) {
         let segment = segment.trim();
@@ -2338,7 +2246,9 @@ fn bind_call_arguments(
                 (name, segment)
             }
         };
-        let name = name?;
+        let Some(name) = name else {
+            continue;
+        };
         // A keyword names a declared, keyword-bindable parameter or it is
         // captured by `**kwargs`; it never binds an owner local of that name
         // (`limit = 10` in the body is not `limit=3` at the call).
@@ -2349,11 +2259,7 @@ fn bind_call_arguments(
             .any(|parameter| parameter.name == name && !parameter.positional_only)
             && keyword_segment(segment)
         {
-            // The signature inventory omits **kwargs, so this binding is unknown.
-            return None;
-        }
-        if bound_names.contains(&name) {
-            return None;
+            continue;
         }
         bound_names.push(name.clone());
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
@@ -2398,25 +2304,14 @@ fn bind_call_arguments(
         {
             case_arguments.push((name, value.to_string()));
         } else if is_bare_name(value) {
-            let literal_local =
-                super::test_local_literal::assigned_argument(test, value, call_start?, |rhs| {
-                    Some(is_literal_display(rhs) || is_empty_standard_mock(test, rhs))
-                })?;
-            // A closed local value can reach the owner. For opaque
-            // setup, keep sibling spellings solely for diagnostics.
-            unread_local |= !literal_local;
-        } else if owner.parameters.len() > skip + 1 && !is_literal_display(value) {
-            // Python evaluates every supplied argument before entering the owner.
-            // A known boundary value in another slot cannot credit this call.
-            return None;
+            unread_name = true;
         }
     }
     for parameter in owner.parameters.iter().skip(skip) {
         if bound_names.contains(&parameter.name) {
             continue;
         }
-        let default = parameter.default.as_deref()?;
-        if let Some(value) = literal_value(default) {
+        if let Some(value) = parameter.default.as_deref().and_then(literal_value) {
             bindings.insert(
                 parameter.name.clone(),
                 Binding {
@@ -2426,27 +2321,7 @@ fn bind_call_arguments(
             );
         }
     }
-    Some((bindings, case_arguments, elements, dict_keys, unread_local))
-}
-
-/// An empty call to an unrebound standard mock constructor produces an
-/// object without evaluating user arguments. Callback tests use this value
-/// as the receiver of their exact effect assertion.
-fn is_empty_standard_mock(test: &PythonTest, value: &str) -> bool {
-    let Some(name) = value.strip_suffix("()").map(str::trim) else {
-        return false;
-    };
-    !test.constant_rebinding.rebinds(name)
-        && test.imports.iter().any(|import| {
-            import.source_module == "unittest.mock"
-                && matches!(import.imported.as_str(), "Mock" | "MagicMock")
-                && import.alias == name
-        })
-}
-
-fn is_literal_display(value: &str) -> bool {
-    super::approx_band::parse_expression(value)
-        .is_some_and(|expr| super::fixtures::is_literal_display_argument(&expr))
+    Some((bindings, case_arguments, elements, dict_keys, unread_name))
 }
 
 /// A bare (optionally dotted) name such as `quantity` or `cases.LOW`: test

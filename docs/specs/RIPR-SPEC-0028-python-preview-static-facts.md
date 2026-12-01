@@ -1459,19 +1459,23 @@ witness. An operator flip (`==` -> `!=`), an identity test (`is`) and a `!=`
 edit that also changes the text around the comparison (`n != 11 and on` ->
 `n != 10 or on`) stay outside this gate.
 
-A boundary row requires its other supplied argument names to be bound as
-well (#16324). Python evaluates arguments before entering the owner. An
-unread name in a sibling argument leaves the call unresolved, even when
-another argument equals the boundary. A separate test with an established
-boundary call can still supply the witness. For other probes, an exact
-assertion that calls the function or method with unread sibling arguments cannot
-supply its oracle. Guarded-return and additive-term checks use the remaining
-eligible tests. In literal parametrization tables,
-an unresolved `pytest.param` ID can prevent import of the whole test module.
-This includes decorators evaluated inside ordinary helper classes. A nested
-class in an uncalled function does not execute while importing the module.
-Literal string IDs, `None`, and module constants resolved to either value at
-the decorator retain their ordinary collection evidence.
+For a direct multi-argument function or method call, a test cannot witness
+a change if a straight-line setup or a supplied argument demonstrably raises
+before entry (#16324). The generic reader checks candidate promotions for
+absent names, division of literal numbers by zero, unhashable literal keys or
+members, calls to names bound to noncallable literals, and arguments a parsed
+fixed function signature rejects. It reclassifies
+with the failing test set aside so a separate runnable assertion can still
+supply the witness. Opaque arguments, loop-bound values, callbacks and fixture
+paths retain the existing readers’ evidence. Existing negative findings retain
+their boundary-specific explanation.
+
+In literal pytest case tables, a demonstrably invalid `pytest.param(..., id=...)`
+or a failed lookup in that expression prevents module collection. This includes
+decorators inside eagerly defined helper classes. A function-local class is
+deferred until the function runs. Defined values of unknown type, including
+computed IDs, do not establish a collection failure. Other modules retain
+their independent test evidence.
 
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It

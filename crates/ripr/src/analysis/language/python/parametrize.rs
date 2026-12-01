@@ -566,6 +566,12 @@ fn nested_unread_case_id(expr: &Expr, scope: ParametrizeScope<'_>) -> bool {
 
 fn param_row_call<'a>(row: &'a Expr, scope: ParametrizeScope<'_>) -> Option<&'a ast::ExprCall> {
     let Expr::Call(call) = row else { return None };
+    let name = expr_full_name(scope.resolve(&call.func))?;
+    let root = name.split('.').next()?;
+    // A project helper can also be called param. Its ID contract is unknown.
+    if scope.module_values.binds(root) && !scope.imports.iter().any(|import| import.alias == root) {
+        return None;
+    }
     (scope.pytest_kind(&call.func, "pytest.param", "param") == Some(MarkKind::Pytest))
         .then_some(call)
 }
@@ -575,8 +581,21 @@ fn unread_case_id(row: &ast::ExprCall, scope: ParametrizeScope<'_>) -> bool {
         if keyword.arg.as_deref() != Some("id") {
             return false;
         }
-        !matches!(scope.resolve_value(&keyword.value), Expr::Constant(value)
-            if matches!(value.value, ast::Constant::Str(_) | ast::Constant::None))
+        let value = scope.resolve(&keyword.value);
+        match value {
+            Expr::Constant(c) => !matches!(c.value, ast::Constant::Str(_) | ast::Constant::None),
+            Expr::Tuple(_) | Expr::List(_) | Expr::Dict(_) | Expr::Set(_) => true,
+            _ => super::call_failure::evaluation_fails(value, &|name, called| {
+                !scope.class_shadows(name)
+                    && (scope
+                        .module_values
+                        .absent_at(name, usize::from(value.range().start()))
+                        || (called
+                            && scope
+                                .module_value(name, usize::from(value.range().start()))
+                                .is_some_and(|v| matches!(v, Expr::Constant(_)))))
+            }),
+        }
     })
 }
 

@@ -1762,6 +1762,14 @@ fn boundary_credit_requires_a_bound_sibling_argument() -> Result<(), String> {
         ),
         ("assert price(100, 1 / 0) == 'low'", false),
         (
+            "if False:\n        price(100, missing)\n    assert price(100, 1) == 'low'",
+            true,
+        ),
+        (
+            "try:\n        price(100, missing)\n    except NameError:\n        pass\n    assert price(100, 1) == 'low'",
+            true,
+        ),
+        (
             "spare = [1, 2]\n    assert price(100, spare) == 'low'",
             true,
         ),
@@ -1865,6 +1873,22 @@ fn unread_method_and_name_only_calls_withhold_oracle_credit() -> Result<(), Stri
     for (source, test, line, old, new, exposed) in [
         (
             "def price(amount, spare=None):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
+            "def price(amount, spare=None, **extras):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            true,
+        ),
+        (
+            "def price(amount, spare=None):\n    return 'new'\n",
             "from src.subject import price\n\ndef test_price():\n    assert price(missing_amount, missing_spare) == 'old'\n",
             2,
             "    return 'old'",
@@ -1888,7 +1912,7 @@ fn unread_method_and_name_only_calls_withhold_oracle_credit() -> Result<(), Stri
             true,
         ),
     ] {
-        let finding = classify_case(source, test, line, old, new)?;
+        let finding = classify_replaced_case(source, test, line, old, new)?;
         assert_eq!(
             finding.class == ExposureClass::Exposed,
             exposed,
@@ -1951,6 +1975,9 @@ fn boundary_credit_requires_an_established_case_id() -> Result<(), String> {
         ("42", false),
         ("'edge'", true),
         ("LABEL", true),
+        ("str(42)", true),
+        ("pytest.HIDDEN_PARAM", true),
+        ("1 / 0", false),
         ("None", true),
     ] {
         let tests = format!(

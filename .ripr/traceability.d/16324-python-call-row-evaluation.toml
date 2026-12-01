@@ -8,7 +8,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/classify/tests.rs::unread_method_and_name_only_calls_withhold_oracle_credit",
 ]
 code = [
-  "crates/ripr/src/analysis/language/python/boundary.rs",
+  "crates/ripr/src/analysis/language/python/call_failure.rs",
   "crates/ripr/src/analysis/language/python/parametrize.rs",
 ]
 fixtures = [
