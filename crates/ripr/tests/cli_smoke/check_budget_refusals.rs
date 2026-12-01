@@ -113,21 +113,21 @@ fn check_budget_flag_and_environment_reach_analysis_timeout() -> Result<(), Stri
 fn check_json_partial_default_base_timeout_refuses_each_priority_boundary()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
-    let root = FixtureRoot(init_check_refusal_repo("partial-default-base-timeout", 2)?);
+    // Keep the repo and shim after either a returned error or an assertion panic.
+    // Only the explicit cleanup below may remove this fixture after success.
+    let root = init_check_refusal_repo("partial-default-base-timeout", 2)?;
+    eprintln!(
+        "partial-default-base fixture (retained on failure): {}",
+        root.display()
+    );
     run_git(
-        &root.0,
+        &root,
         &["update-ref", "refs/remotes/origin/integration", "HEAD"],
     )?;
+    run_git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD~1"])?;
+    run_git(&root, &["update-ref", "refs/remotes/origin/master", "HEAD"])?;
     run_git(
-        &root.0,
-        &["update-ref", "refs/remotes/origin/main", "HEAD~1"],
-    )?;
-    run_git(
-        &root.0,
-        &["update-ref", "refs/remotes/origin/master", "HEAD"],
-    )?;
-    run_git(
-        &root.0,
+        &root,
         &[
             "symbolic-ref",
             "refs/remotes/origin/HEAD",
@@ -136,13 +136,20 @@ fn check_json_partial_default_base_timeout_refuses_each_priority_boundary()
     )?;
 
     // Exec the stalled process instead of orphaning a sleeping shell child.
-    let shim_dir = tempfile::tempdir()?;
-    let shim = shim_dir.path().join("git");
+    // Resolve the utility independently of the PATH containing our Git shim.
+    let sleep = ["/usr/bin/sleep", "/bin/sleep"]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.is_file())
+        .ok_or("missing standard sleep utility at /usr/bin/sleep or /bin/sleep")?;
+    let shim_dir = root.join(".git").join("partial-default-base-shim");
+    std::fs::create_dir(&shim_dir)?;
+    let shim = shim_dir.join("git");
     std::fs::write(
         &shim,
         r#"#!/bin/sh
 case " $* " in
-    *" $RIPR_TEST_STALLED_PROBE ") exec sleep 15 ;;
+    *" $RIPR_TEST_STALLED_PROBE ") exec "$RIPR_TEST_SLEEP" 15 ;;
 esac
 PATH="$RIPR_TEST_ORIGINAL_PATH" exec git "$@"
 "#,
@@ -150,7 +157,7 @@ PATH="$RIPR_TEST_ORIGINAL_PATH" exec git "$@"
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
     let original_path = std::env::var_os("PATH").ok_or("missing PATH")?;
     let search_path = std::env::join_paths(
-        std::iter::once(shim_dir.path().to_path_buf()).chain(std::env::split_paths(&original_path)),
+        std::iter::once(shim_dir).chain(std::env::split_paths(&original_path)),
     )?;
     for (probe, has_symref) in [
         ("symbolic-ref --quiet refs/remotes/origin/HEAD", true),
@@ -159,17 +166,18 @@ PATH="$RIPR_TEST_ORIGINAL_PATH" exec git "$@"
     ] {
         if !has_symref {
             run_git(
-                &root.0,
+                &root,
                 &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
             )?;
         }
         let mut cmd = probe_command(env!("CARGO_BIN_EXE_ripr"));
-        cmd.current_dir(&root.0)
+        cmd.current_dir(&root)
             .args(["check", "--root"])
-            .arg(&root.0)
+            .arg(&root)
             .args(["--worktree", "--json", "--git-timeout", "1"])
             .env("PATH", &search_path)
             .env("RIPR_TEST_ORIGINAL_PATH", &original_path)
+            .env("RIPR_TEST_SLEEP", sleep)
             .env("RIPR_TEST_STALLED_PROBE", probe)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -184,5 +192,6 @@ PATH="$RIPR_TEST_ORIGINAL_PATH" exec git "$@"
             "expected original higher-priority probe {probe}: {refusal}"
         );
     }
+    std::fs::remove_dir_all(&root)?;
     Ok(())
 }
