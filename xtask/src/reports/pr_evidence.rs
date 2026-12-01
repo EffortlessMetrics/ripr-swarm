@@ -539,9 +539,8 @@ fn run_ripr_check_binary_with_env(
     child_env: &[(&str, &str)],
 ) -> Result<String, String> {
     #[cfg(target_os = "linux")]
-    let guarded = queue_currentness::capture_if_enabled(
-        binary, &ripr_args, options, timeout, child_env,
-    )?;
+    let guarded =
+        queue_currentness::capture_if_enabled(binary, &ripr_args, options, timeout, child_env)?;
     #[cfg(not(target_os = "linux"))]
     let guarded = None;
     let output = match guarded {

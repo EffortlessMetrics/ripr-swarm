@@ -940,8 +940,7 @@ fn capture_output_sampled_owned(
     } else {
         OwnedProcess::spawn(command)
     };
-    let mut child = spawn
-        .map_err(|err| format!("failed to run {error_context}: {err}"))?;
+    let mut child = spawn.map_err(|err| format!("failed to run {error_context}: {err}"))?;
     #[cfg(all(test, target_os = "linux"))]
     let mut session = isolated_test.then(|| test_session::TestSession::new(child.id()));
     let stdout = child
@@ -981,10 +980,18 @@ fn capture_output_sampled_owned(
         // an ordinary completed or timed-out output.
         let cleanup = child.terminate_tree();
         let stdout = drain_stream_reader_bounded(
-            stdout_rx, stdout_handle, POST_KILL_DRAIN_GRACE, "stdout", error_context,
+            stdout_rx,
+            stdout_handle,
+            POST_KILL_DRAIN_GRACE,
+            "stdout",
+            error_context,
         );
         let stderr = drain_stream_reader_bounded(
-            stderr_rx, stderr_handle, POST_KILL_DRAIN_GRACE, "stderr", error_context,
+            stderr_rx,
+            stderr_handle,
+            POST_KILL_DRAIN_GRACE,
+            "stderr",
+            error_context,
         );
         return Err(format!(
             "{error_context}: guarded child wait failed: {}; cleanup={cleanup:?}; stdout={stdout:?}; stderr={stderr:?}",
@@ -1614,7 +1621,8 @@ fn wait_for_child_sampled(
                 // real status again; this owner also settles descendants before
                 // reaping a naturally exited primary. A proven stop remains
                 // non-proof even when the preserved native status is zero.
-                let status = child.try_wait()
+                let status = child
+                    .try_wait()
                     .map_err(|err| format!("failed to observe guarded {error_context}: {err}"))?;
                 let status = match status {
                     Some(status) => status,
