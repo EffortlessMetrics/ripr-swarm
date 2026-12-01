@@ -38,6 +38,7 @@ impl PreviewFactCacheStats {
     /// The counters a run that never touched the cache carries. `did_work`
     /// stays false so the `-v` disclosure line stays silent instead of
     /// borrowing numbers the run did not produce.
+    #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
     pub(crate) fn zero_work() -> Self {
         Self::default()
     }
@@ -131,9 +132,9 @@ pub(crate) struct LanguageDiffResult {
 }
 
 // Producer accounting DTOs compile below the adapters; existing paths remain.
-pub(crate) use ripr_contract::analysis::language_outcome::{
-    RepoCapFired, RepoFileAccounting, RepoLimitingStage,
-};
+pub(crate) use ripr_contract::analysis::language_outcome::RepoFileAccounting;
+#[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
+pub(crate) use ripr_contract::analysis::language_outcome::{RepoCapFired, RepoLimitingStage};
 
 /// Per-language results returned by [`LanguageAdapter::analyze_repo`].
 ///
@@ -185,6 +186,13 @@ pub(crate) trait LanguageAdapter {
     /// The adapter is responsible for filtering `changed_files` to the
     /// subset it accepts, building any language-specific index, applying
     /// oracle policy, generating probes, and classifying them.
+    #[cfg_attr(
+        not(any(test, feature = "lang-perl", feature = "lang-typescript")),
+        expect(
+            dead_code,
+            reason = "the pipeline dispatches diffs through this trait only for Perl and TypeScript"
+        )
+    )]
     fn analyze_diff(
         &self,
         options: &AnalysisOptions,
@@ -197,6 +205,13 @@ pub(crate) trait LanguageAdapter {
     /// The adapter discovers files it accepts under the workspace root,
     /// classifies production vs. test/example files, builds its index,
     /// generates probes, and classifies them.
+    #[cfg_attr(
+        not(any(test, feature = "lang-perl", feature = "lang-python")),
+        expect(
+            dead_code,
+            reason = "the pipeline dispatches repo scans through this trait only for Perl and Python"
+        )
+    )]
     fn analyze_repo(
         &self,
         options: &AnalysisOptions,

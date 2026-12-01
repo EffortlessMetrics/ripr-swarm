@@ -633,3 +633,142 @@ fn a_switch_clause_some_test_input_can_select_keeps_exposed() -> Result<(), Stri
     }
     Ok(())
 }
+
+const SHAPE: &str = "export function size(x: unknown): number {\n  if (Array.isArray(x)) {\n    return 1;\n  }\n  return 2;\n}\n";
+
+fn shape_arm(
+    label: &str,
+    source: &str,
+    line: usize,
+    removed: &str,
+    calls: &[(&str, &str)],
+) -> Result<Finding, String> {
+    let added = removed.replace("1", "99");
+    let source = source.replace(removed.trim(), added.trim());
+    let test = format!(
+        "import {{ size }} from \"../src/price\";\ntest(\"size\", () => {{\n{}}});\n",
+        calls
+            .iter()
+            .map(|(call, expected)| format!("  expect({call}).toBe({expected});\n"))
+            .collect::<String>()
+    );
+    finding_at(label, &source, line, removed, &added, &test)
+}
+
+#[test]
+fn array_is_array_and_typeof_guards_withdraw_exposed_for_other_inputs() -> Result<(), String> {
+    let typeof_source = SHAPE.replace("Array.isArray(x)", "typeof x === 'object'");
+    for (label, source) in [("is-array", SHAPE), ("typeof", typeof_source.as_str())] {
+        let skipped = shape_arm(
+            &format!("{label}-skipped"),
+            source,
+            3,
+            "    return 1;",
+            &[("size(5)", "2")],
+        )?;
+        assert_eq!(skipped.class, ExposureClass::ReachableUnrevealed, "{label}");
+        let entered = shape_arm(
+            &format!("{label}-entered"),
+            source,
+            3,
+            "    return 1;",
+            &[("size([1])", "1")],
+        )?;
+        assert_eq!(entered.class, ExposureClass::Exposed, "{label}");
+        let computed = shape_arm(
+            &format!("{label}-computed"),
+            source,
+            3,
+            "    return 1;",
+            &[("size(make())", "2")],
+        )?;
+        assert_ne!(
+            computed.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// #16435: a test registered through a renamed root reads like its `test`
+/// spelling. The outer registration callee is the runner; any other call
+/// through the alias inside the test is still unread.
+fn renamed_registration(prelude: &str, root: &str, body: &str) -> String {
+    format!(
+        "{prelude}\nimport {{ price }} from \"../src/price\";\n{root}(\"price\", () => {{\n{body}}});\n"
+    )
+}
+
+#[test]
+fn a_renamed_registration_root_withdraws_exposed_like_its_test_spelling() -> Result<(), String> {
+    let unentered = "  expect(price(2)).toBe(20);\n";
+    for (label, prelude, root) in [
+        (
+            "alias-test-reference",
+            "import { test, expect } from 'vitest';",
+            "test",
+        ),
+        (
+            "alias-test-as-t",
+            "import { test as t, expect } from 'vitest';",
+            "t",
+        ),
+        (
+            "alias-it-as-spec",
+            "import { it as spec, expect } from 'vitest';",
+            "spec",
+        ),
+        (
+            "alias-only-member",
+            "import { test as t, expect } from 'vitest';",
+            "t.only",
+        ),
+    ] {
+        let finding = then_arm(label, &renamed_registration(prelude, root, unentered))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("no related test call enters")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<(), String> {
+    let prelude = "import { test as t, expect } from 'vitest';";
+    for (label, body) in [
+        // Positive control: the entering call keeps the credit.
+        ("alias-entered", "  expect(price(3, 'HALF')).toBe(15);\n"),
+        // A nested call through the alias is not the registration callee.
+        (
+            "alias-nested-call",
+            "  t(\"inner\", () => {});\n  expect(price(2)).toBe(20);\n",
+        ),
+        // A commented owner call the call reader cannot parse may enter the
+        // arm, so the guard keeps the verdict (#16438 review).
+        (
+            "alias-commented-call",
+            "  expect(price(2)).toBe(20);\n  expect(price /* discounted */ (3, 'HALF')).toBe(15);\n",
+        ),
+    ] {
+        let finding = then_arm(label, &renamed_registration(prelude, "t", body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}

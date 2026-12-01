@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0151"
+tests = [
+  "crates/ripr-contract/src/domain/probe/decision_helper_tests.rs::only_a_candidate_current_finding_is_actionable_and_others_disclose_why",
+  "crates/ripr/src/lsp/hover.rs::top_limitation_parity_tests::hover_names_the_old_line_of_a_finding_on_removed_code",
+  "crates/ripr/src/lsp/backend/delivery_selection_parity_tests.rs::hover_over_removed_lines_sharing_a_position_names_every_old_line",
+  "crates/ripr/src/output/human/agent_tests.rs::explain_agent_stop_names_the_old_line_of_removed_code",
+  "crates/ripr/src/mcp/gaps.rs::tests::evidence_core_carries_the_old_line_of_a_finding_on_removed_code",
+  "crates/ripr/src/mcp/protocol.rs::tests::brief_gap_text_names_the_old_line_of_removed_code",
+]
+code = [
+  "crates/ripr/src/lsp/backend.rs",
+  "crates/ripr/src/mcp/gaps.rs",
+  "crates/ripr/src/mcp/protocol.rs",
+]

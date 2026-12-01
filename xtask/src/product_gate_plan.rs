@@ -463,13 +463,24 @@ mod tests {
     const REQUIRED_WORKFLOW: &str = include_str!("../../.github/workflows/rust-gates.yml");
     const NEXTEST_CONFIG: &str = include_str!("../../.config/nextest.toml");
     const GATE_PLAN_DOC: &str = include_str!("../../docs/ci/PRODUCT_GATE_PLAN.md");
+    const MEASURED_POLICY_PREFLIGHT: &str =
+        "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
+    const MEASURED_CI_POLICY: &str =
+        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
 
-    /// Shell command lines in a workflow, with a single-line `run:` unwrapped.
+    /// Shell command lines with `run:` unwrapped and the two exact measured
+    /// alias expansions mapped to their existing owners. Decorations and other
+    /// Cargo invocations retain their original text and cannot claim that credit.
     fn workflow_command_lines(workflow: &str) -> Vec<&str> {
         workflow
             .lines()
             .map(str::trim)
             .map(|line| line.strip_prefix("run: ").unwrap_or(line))
+            .map(|line| match line {
+                MEASURED_POLICY_PREFLIGHT => "cargo policy preflight",
+                MEASURED_CI_POLICY => "cargo xtask ci-policy",
+                _ => line,
+            })
             .filter(|line| line.starts_with("cargo "))
             .collect()
     }
@@ -548,8 +559,8 @@ mod tests {
     }
 
     /// The one condition a declared runner step may carry (#10507): the hosted caller
-    /// passes `test-shards: 4` and `rust-test-shards.yml` runs the same selection as
-    /// four partitions. Only the nextest row may carry it, spelled exactly, so the
+    /// passes `test-shards: 2` and `rust-test-shards.yml` runs the same selection as
+    /// two partitions. Only the nextest row may carry it, spelled exactly, so the
     /// doctest row and every other `if:` spelling stay rejected.
     const SANCTIONED_SHARD_CONDITION: &str = "        if: inputs.test-shards == 1";
 
@@ -604,11 +615,25 @@ mod tests {
         let lines = workflow_command_lines(workflow);
         let mut violations = Vec::new();
         for gate in product_gate_definitions() {
-            if !lines.contains(&gate.command) {
+            // The canonical leaf commands remain valid focused reruns. The
+            // required workflow executes these predicates inside ci-policy,
+            // whose original leaf owners and failure propagation are retained.
+            let command = match gate.id {
+                ProductGateId::Dependencies
+                | ProductGateId::ProcessPolicy
+                | ProductGateId::NetworkPolicy => "cargo xtask ci-policy",
+                _ => gate.command,
+            };
+            // The shared producer preserves two obligations, not a blanket
+            // credit for other evidence gates or an earlier report on disk.
+            let joint_fixture_producer =
+                matches!(gate.id, ProductGateId::Goldens | ProductGateId::Fixtures)
+                    && lines.contains(&"cargo xtask goldens check-with-fixtures");
+            if !lines.contains(&command) && !joint_fixture_producer {
                 violations.push(format!(
                     "{} command `{}` is not executed by the required workflow",
                     gate.id.as_str(),
-                    gate.command
+                    command
                 ));
             }
         }
@@ -796,6 +821,98 @@ mod tests {
         assert_eq!(
             required_workflow_runner_violations(REQUIRED_WORKFLOW),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn collected_policy_predicates_require_their_workflow_owner() {
+        assert_eq!(REQUIRED_WORKFLOW.matches(MEASURED_CI_POLICY).count(), 1);
+        let missing = REQUIRED_WORKFLOW.replace(MEASURED_CI_POLICY, "echo omitted");
+        assert_ne!(missing, REQUIRED_WORKFLOW);
+        let violations = required_workflow_runner_violations(&missing);
+        for id in [
+            ProductGateId::Precommit,
+            ProductGateId::Dependencies,
+            ProductGateId::ProcessPolicy,
+            ProductGateId::NetworkPolicy,
+        ] {
+            assert!(
+                violations
+                    .iter()
+                    .any(|message| message.starts_with(id.as_str()))
+            );
+        }
+    }
+
+    #[test]
+    fn measured_policy_commands_require_exact_alias_expansions() {
+        for (measured, alias, owner) in [
+            (
+                MEASURED_POLICY_PREFLIGHT,
+                "cargo policy preflight",
+                ProductGateId::AgentSkills,
+            ),
+            (
+                MEASURED_CI_POLICY,
+                "cargo xtask ci-policy",
+                ProductGateId::Precommit,
+            ),
+        ] {
+            assert_eq!(REQUIRED_WORKFLOW.matches(measured).count(), 1);
+            let canonical = REQUIRED_WORKFLOW.replace(measured, alias);
+            assert!(required_workflow_runner_violations(&canonical).is_empty());
+            for replacement in [
+                "echo omitted".to_string(),
+                format!("# {measured}"),
+                format!("{measured} || true"),
+                format!("{measured} --skip"),
+                measured.replace("-p ", "-p other "),
+                measured.replace("--message-format=json-render-diagnostics", ""),
+                measured.replace("run ", "build "),
+            ] {
+                let changed = REQUIRED_WORKFLOW.replace(measured, &replacement);
+                assert_ne!(changed, REQUIRED_WORKFLOW);
+                assert!(
+                    required_workflow_runner_violations(&changed)
+                        .iter()
+                        .any(|violation| violation.starts_with(owner.as_str())),
+                    "{replacement} must not discharge {}",
+                    owner.as_str()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn joint_fixture_command_preserves_both_required_obligations() {
+        let joint = "cargo xtask goldens check-with-fixtures";
+        for (replacement, missing) in [
+            ("cargo xtask goldens check", ProductGateId::Fixtures),
+            ("cargo xtask fixtures", ProductGateId::Goldens),
+            ("true", ProductGateId::Goldens),
+            ("true", ProductGateId::Fixtures),
+            (
+                "cargo xtask goldens check-with-fixtures || true",
+                ProductGateId::Fixtures,
+            ),
+        ] {
+            let changed = REQUIRED_WORKFLOW.replace(joint, replacement);
+            assert_ne!(changed, REQUIRED_WORKFLOW);
+            assert!(
+                required_workflow_runner_violations(&changed)
+                    .iter()
+                    .any(|violation| violation.starts_with(missing.as_str()))
+            );
+        }
+        let missing = REQUIRED_WORKFLOW.replace(
+            "run: cargo xtask check-evidence-promotion-honesty",
+            "run: true",
+        );
+        assert_ne!(missing, REQUIRED_WORKFLOW);
+        assert!(
+            required_workflow_runner_violations(&missing)
+                .iter()
+                .any(|violation| violation.contains("check-evidence-promotion-honesty"))
         );
     }
 

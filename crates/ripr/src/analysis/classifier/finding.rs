@@ -1,9 +1,11 @@
 use super::evidence::{AssertionRefusalNote, ClassifiedProbeEvidence};
 use crate::analysis::classify::{
-    ASSERTION_CONTEXT_UNESTABLISHED, OwnerPinSyntax, ProbeContext, body_contains_owner_call,
-    ensure_unknown_stop_reason, exact_error_variant, exact_oracle_gap_next_step,
-    is_partial_eq_method, missing_evidence, oracle_crediting_relations, recommended_next_step,
-    recommended_next_step_with_boundary, stop_reasons, wrapper_error_seam_expression,
+    ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, OwnerPinSyntax, ProbeContext,
+    body_contains_owner_call, bool_owner_exact_result_next_step, ensure_unknown_stop_reason,
+    exact_error_variant, exact_oracle_gap_next_step, is_partial_eq_method, missing_evidence,
+    oracle_crediting_relations, recommended_next_step, recommended_next_step_with_boundary,
+    self_comparison_next_step, shared_owner_call_identity, stop_reasons,
+    wrapper_error_seam_expression,
 };
 use crate::analysis::rust_index::TestSummary;
 use crate::domain::*;
@@ -18,6 +20,46 @@ const PROXIMITY_ONLY_INSPECTION_NEXT_STEP: &str = "The indexed related tests do 
 /// instead of leaving the two lines to read as unrelated.
 const PROXIMITY_ONLY_BOUNDARY_INSPECTION_NEXT_STEP: &str = "The indexed related tests do not establish a call to the changed owner, and no test input that exercises the changed condition was detected. Inspect existing tests, doctests and examples for a call whose input makes that condition both true and false before changing assertions; add a test only if that inspection finds none.";
 const NO_BOUNDARY_INPUT_MISSING: &str = "No detected boundary input for the changed predicate";
+
+/// #15537 review: whether the asserted call of the owner's name in `row`'s
+/// oracle, spelled with `qualifier`, is the owner itself. A row's relation
+/// reason is test-level reach, so a test that calls the owner and asserts a
+/// same-named rival must not count. With a same-package rival, the shared
+/// owner-call identity resolves the spelled call in the row's test. Without
+/// one, only a bare call with no other same-named function in the index is
+/// unambiguous. Anything else is unsettled and answers `false` (the family
+/// template stands).
+fn asserted_call_settles_on_owner(
+    context: &ProbeContext<'_>,
+    row: &RelatedTest,
+    qualifier: &[String],
+) -> bool {
+    let Some(owner) = context.owner_fn else {
+        return false;
+    };
+    let tests: Vec<&TestSummary> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| *test)
+        .filter(|test| test.file == row.file && test.name == row.name)
+        .collect();
+    if tests.is_empty() {
+        return false;
+    }
+    match shared_owner_call_identity(context.index, owner) {
+        Some(identity) => tests
+            .iter()
+            .all(|test| identity.resolve_call(test, context.index, qualifier) == CallTarget::Owner),
+        None => {
+            qualifier.is_empty()
+                && !context
+                    .index
+                    .functions()
+                    .iter()
+                    .any(|function| function.name == owner.name && function.id != owner.id)
+        }
+    }
+}
 
 #[cfg(test)]
 pub(in crate::analysis) fn build_finding(
@@ -90,7 +132,8 @@ pub(in crate::analysis) fn build_finding_with_origins(
     }
     // #12040: a build-time check constrains this line; a violating edit fails
     // to build. The classifier withholds a ruled-out reach separately.
-    if context.compile_time_guarded
+    // #15933: a line inside a `compile_error!` is build-time code itself.
+    if (context.compile_time_guarded || context.in_compile_error)
         && let Some(at) = stop_reasons
             .iter()
             .position(|reason| *reason == StopReason::NoChangedRustLine)
@@ -158,6 +201,13 @@ pub(in crate::analysis) fn build_finding_with_origins(
             unconfirmed,
             &evidence.implicit_dispatch_tests,
         );
+        if swaps_one_error_variant_for_another(context.probe) {
+            mark_ok_only_pins_not_observing(
+                &mut related_tests,
+                &context.related_tests,
+                context.owner_fn.map(|owner| owner.name.as_str()),
+            );
+        }
     }
     let fallback_pin_syntax = OwnerPinSyntax::default();
     let collection_contents_check_side_effect =
@@ -282,6 +332,34 @@ pub(in crate::analysis) fn build_finding_with_origins(
         // related test does not have; the strongest related oracle is
         // already exact, so name the input that is actually missing.
         Some(step)
+    } else if class == ExposureClass::WeaklyExposed
+        && !context.owner_assertion_shaped
+        // Every matched row must be listed: a row the window dropped could
+        // carry a genuinely broad assertion.
+        && related_tests.len() >= evidence.related_tests_matched_total
+        && let Some(step) = bool_owner_exact_result_next_step(
+            context.probe,
+            &class,
+            context.owner_fn,
+            &related_tests,
+            &|row, qualifier| asserted_call_settles_on_owner(context, row, qualifier),
+        )
+    {
+        // #15149: a `-> bool` owner's `assert!(owner(..))` already checks the
+        // exact result, so the broad-assertion template names a rewrite that
+        // checks the same values; the missing piece is a deciding input.
+        Some(step)
+    } else if let Some(step) = self_comparison_next_step(
+        context.probe,
+        &class,
+        &related_tests,
+        context.owner_fn.is_some(),
+        context.owner_assertion_shaped,
+        evidence.related_tests_matched_total,
+    ) {
+        // #13037 review: the strongest related assertions compare a value
+        // with its own copy; "strengthen the assertion" would misstate why.
+        Some(step)
     } else if class == ExposureClass::NoStaticPath && context.unmounted_build_script {
         Some(crate::domain::BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP.to_string())
     } else {
@@ -390,6 +468,7 @@ pub(in crate::analysis) fn build_finding_with_origins(
         // evidence; this constructor has none, so the disposition stays the
         // explicit unknown (#3280).
         source_currentness: crate::domain::SourceCurrentness::UnresolvedSubject,
+        base_line: None,
     };
     let receipt =
         origins.and_then(|_| crate::value_origins::ValueOrigins::prepare(&finding, files));
@@ -532,6 +611,141 @@ fn annotate_related_test_misses(
             }
         };
     }
+}
+
+/// Whether the probe's line only replaces one `Err` variant with a different
+/// one (#14454): an `error_path` or `return_value` probe whose base and head
+/// lines each hold exactly one `Err` construction, with differing literal
+/// variants, and are otherwise identical up to whitespace. A guard, pattern
+/// or second return changed on the same line, or unknown base text, fails
+/// closed.
+fn swaps_one_error_variant_for_another(probe: &Probe) -> bool {
+    if !matches!(
+        probe.family,
+        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+    ) {
+        return false;
+    }
+    let Some(before_line) = probe.before.as_deref() else {
+        return false;
+    };
+    let one_err = |text: &str| text.matches("Err(").count() + text.matches("Err::<").count() == 1;
+    if !one_err(before_line) || !one_err(&probe.expression) {
+        return false;
+    }
+    let (Some(before), Some(after)) = (
+        exact_error_variant(before_line),
+        exact_error_variant(&probe.expression),
+    ) else {
+        return false;
+    };
+    // Whitespace and a trailing `;` or `,` are spelling, not behavior: the
+    // probe expression is stored without the statement terminator.
+    let squeeze = |text: &str| {
+        text.split_whitespace()
+            .collect::<String>()
+            .trim_end_matches([';', ','])
+            .to_string()
+    };
+    before != after
+        && before_line.matches(before.as_str()).count() == 1
+        && squeeze(&before_line.replacen(before.as_str(), &after, 1)) == squeeze(&probe.expression)
+}
+
+/// #14454: on an `Err`-to-`Err` variant swap, a row the annotation pass
+/// marked `missing_exact_assertion` with an equality pin, or `weak_assertion`
+/// with a direct owner pattern, whose oracle pins only the `Ok` arm
+/// cannot observe the change. If its input reaches the changed branch the
+/// pin fails on old and new code alike, and if not the change is never
+/// seen. Such a row is `assertion_not_observing`; its role and oracle stay,
+/// so no class or gate moves.
+fn mark_ok_only_pins_not_observing(
+    related_tests: &mut [RelatedTest],
+    summaries: &[(&TestSummary, RelationReason)],
+    owner: Option<&str>,
+) {
+    // A panic expectation can inspect the variant printed by unwrap/expect.
+    // Keep that test's original annotation without claiming its message matches.
+    let panic_tests: BTreeSet<_> = summaries
+        .iter()
+        .filter(|(test, _)| {
+            test.attrs
+                .iter()
+                .filter(|attr| attr.contains("should_panic"))
+                .any(|attr| {
+                    let compact: String = attr.split_whitespace().collect();
+                    compact == "#[should_panic]"
+                        || compact.starts_with("#[should_panic(")
+                        || crate::analysis::facts::cfg_predicates::attribute_introduces_bare(
+                            attr,
+                            "should_panic",
+                        )
+                })
+        })
+        .map(|(test, _)| (&test.file, test.start_line, &test.name))
+        .collect();
+    for test in related_tests.iter_mut() {
+        let Some(oracle) = test.oracle.as_deref() else {
+            continue;
+        };
+        let only_ok = match test.miss {
+            Some(RelatedTestMiss::MissingExactAssertion) => pins_only_the_ok_arm(oracle),
+            Some(RelatedTestMiss::WeakAssertion)
+                if test.relation_reason == Some(RelationReason::DirectOwnerCall) =>
+            {
+                owner
+                    .is_some_and(|owner| crate::analysis::classify::matches_owner_ok(oracle, owner))
+            }
+            _ => false,
+        };
+        if only_ok && !panic_tests.contains(&(&test.file, test.line, &test.name)) {
+            test.miss = Some(RelatedTestMiss::AssertionNotObserving);
+            test.miss_support = None;
+        }
+    }
+}
+
+/// Whether an oracle is an `assert_eq!` or `debug_assert_eq!` with an `Ok(..)`
+/// value or a direct `.unwrap()` / `.expect(..)` of the call, so it only
+/// ever passes on the success arm (#14454). `assert_ne!`, any text naming
+/// `Err`, and error accessors (`.err()`, `.unwrap_err()`, `.expect_err(..)`,
+/// `.map_err(..)`) are excluded: those can observe an error.
+fn pins_only_the_ok_arm(oracle: &str) -> bool {
+    let oracle = oracle.trim_start();
+    let oracle = oracle.strip_prefix("debug_").unwrap_or(oracle);
+    if !oracle.starts_with("assert_eq!")
+        || oracle.contains("Err")
+        || [".err()", "_err(", "_err::<"]
+            .iter()
+            .any(|accessor| oracle.contains(accessor))
+    {
+        return false;
+    }
+    crate::analysis::classify::assertion_comparison_operands(oracle).is_some_and(|operands| {
+        let [left, right] = &operands;
+        let (left, right) = (left.trim(), right.trim());
+        pins_ok_against(left, right) || pins_ok_against(right, left)
+    })
+}
+
+/// Whether `side` pins the success arm of the call compared against `other`.
+/// Fails closed when the Ok side cannot be the changed call's result: an
+/// `Ok(..)` wrapping a call compared with a bare binding (`Ok(f(x))` against
+/// `expected`, which may hold an `Err`), or an unwrap of a bare binding
+/// compared with a call (`f(x)` against `expected.unwrap()`).
+fn pins_ok_against(side: &str, other: &str) -> bool {
+    // An argument list marks a call; `()` (a unit value or a no-argument
+    // method such as `.to_string()`) does not.
+    let has_call = |text: &str| text.replace("()", "").contains('(');
+    if let Some(inner) = side.strip_prefix("Ok(") {
+        return !has_call(inner) || has_call(other);
+    }
+    let receiver = side.strip_suffix(".unwrap()").or_else(|| {
+        side.rfind(".expect(")
+            .filter(|&at| side.ends_with(')') && !side[at..].contains(")."))
+            .map(|at| &side[..at])
+    });
+    receiver.is_some_and(|receiver| has_call(receiver) || !has_call(other))
 }
 
 /// Strongest first.
@@ -691,7 +905,8 @@ fn text_calls_owner(text: &str, owner_name: &str) -> bool {
 /// whose initializer (to the next `;`) calls `owner_name` binds the name; the
 /// name is dropped when the body binds it through a covered non-owner form:
 /// another `let` of the same name, a destructuring pattern that mentions it,
-/// a `for` loop variable, or a plain `<ident> = ...` reassignment. The scan is
+/// a `for` loop variable, a plain `<ident> = ...` reassignment, a field write
+/// (`<ident>.0 = ...`) or a `&mut <ident>` borrow. The scan is
 /// position-blind, so each covered rebinding fails closed (RIPR-SPEC-0001): an
 /// assertion after `let amount = tax(100); let amount = 0;` is not credited as
 /// observing `tax`. Uppercase single-name patterns (`let Some(x) = ...`) and
@@ -736,17 +951,96 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
             }
         }
     }
+    /// The part of `text` that belongs to one statement or match arm: it stops
+    /// at `;` or `,` outside brackets, or at an unmatched closing bracket, so
+    /// a block-tail `amount = 0 }` does not swallow the code after it.
+    fn statement_prefix(text: &str) -> &str {
+        let mut depth = 0usize;
+        for (index, byte) in text.bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    if depth == 0 {
+                        return &text[..index];
+                    }
+                    depth -= 1;
+                }
+                b';' | b',' if depth == 0 => return &text[..index],
+                _ => {}
+            }
+        }
+        text
+    }
+    /// End of a wildcard declaration's pattern and optional type, before its
+    /// initializer or terminating semicolon. Generic commas and associated
+    /// type equalities belong to the type, not to value-binding syntax.
+    fn wildcard_pattern_end(text: &str) -> Option<usize> {
+        let bytes = text.as_bytes();
+        let mut brackets = Vec::new();
+        for (index, &byte) in bytes.iter().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => brackets.push(byte),
+                b')' | b']' | b'}' => {
+                    let open = match byte {
+                        b')' => b'(',
+                        b']' => b'[',
+                        _ => b'{',
+                    };
+                    if brackets.pop() != Some(open) {
+                        return None;
+                    }
+                }
+                // Nested non-angle groups already protect their contents;
+                // `<`/`>` inside a const expression need not balance.
+                b'<' if brackets.last().is_none_or(|open| *open == b'<') => {
+                    brackets.push(byte);
+                }
+                b'>' if brackets.last() == Some(&b'<')
+                    && index.checked_sub(1).and_then(|at| bytes.get(at)) != Some(&b'-') =>
+                {
+                    brackets.pop();
+                }
+                b'=' | b';' if brackets.is_empty() => return Some(index),
+                _ => {}
+            }
+        }
+        None
+    }
+    /// Whether an initializer's value is the owner's result. A block whose
+    /// statements precede its tail (`{ tax(2); 0 }`, or one cut at its first
+    /// `;`) cannot be read as the owner's value, so it fails closed.
+    fn value_from_owner(initializer: &str, owner_name: &str) -> bool {
+        let opens = initializer.matches(['(', '[', '{']).count();
+        let closes = initializer.matches([')', ']', '}']).count();
+        opens == closes && !initializer.contains(';') && text_calls_owner(initializer, owner_name)
+    }
     // Quoted text and comments are not code: mask them before every scan.
     let masked = crate::analysis::extract::mask::mask_comments_and_strings(body);
     let body = masked.as_str();
     let bytes = body.as_bytes();
     // Every binding event: (name, initializer calls the owner).
     let mut events: Vec<(String, bool)> = Vec::new();
+    let mut wildcard_patterns = Vec::new();
     let mut cursor = 0;
     while let Some(offset) = body[cursor..].find("let ") {
         let start = cursor + offset;
         cursor = start + "let ".len();
         if start > 0 && is_ident_byte(bytes[start - 1]) {
+            continue;
+        }
+        // A wildcard binds no value name. Skip it before scanning the type:
+        // `let _: amount = ...` must not shadow a local named `amount`, even
+        // when an array type's semicolon precedes the initializer delimiter.
+        if body[cursor..]
+            .trim_start()
+            .strip_prefix('_')
+            .is_some_and(|tail| tail.trim_start().starts_with(['=', ':', ';']))
+        {
+            // The later reassignment scan must also ignore type names here,
+            // without ignoring writes inside the discarded initializer.
+            if let Some(pattern_end) = wildcard_pattern_end(&body[cursor..]) {
+                wildcard_patterns.push(cursor..cursor + pattern_end);
+            }
             continue;
         }
         let Some(assign) = body[cursor..].find('=') else {
@@ -781,10 +1075,11 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
                     .next()
                     .is_some_and(|character| character.is_ascii_uppercase())
                 && !head[name.len()..].trim_start().starts_with(['(', '{', '@'])
+                && !head[name.len()..].trim_start().starts_with("::")
         });
         match simple {
             Some(name) => {
-                events.push((name.to_string(), text_calls_owner(initializer, owner_name)))
+                events.push((name.to_string(), value_from_owner(initializer, owner_name)))
             }
             None => record_pattern_bindings(pattern, &mut events),
         }
@@ -815,7 +1110,53 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
             if !(before_ok && after_ok) {
                 continue;
             }
+            if wildcard_patterns
+                .iter()
+                .any(|pattern| pattern.contains(&at))
+            {
+                continue;
+            }
             let tail = body[from..].trim_start();
+            // `&mut name` lets the callee overwrite it, and `name.0 = ..` /
+            // `name.field = ..` rewrites part of it: neither is still the
+            // owner's result.
+            let head = body[..at].trim_end();
+            if head.ends_with("&mut") {
+                events.push((name.clone(), false));
+                continue;
+            }
+            if at > 0 && bytes[at - 1] == b'.' {
+                // `other.name`: a field label, not the local.
+                continue;
+            }
+            if tail.starts_with('.') {
+                // `name.0 = ..`, `name.a.b -= ..`: walk the field path, then
+                // look for a plain or compound assignment operator.
+                let mut after_field = tail;
+                let mut segments = 0usize;
+                while let Some(field) = after_field.strip_prefix('.') {
+                    let field_end = field
+                        .find(|character: char| {
+                            !character.is_ascii_alphanumeric() && character != '_'
+                        })
+                        .unwrap_or(field.len());
+                    if field_end == 0 {
+                        break;
+                    }
+                    after_field = field[field_end..].trim_start();
+                    segments += 1;
+                }
+                const COMPOUND: [&str; 10] =
+                    ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>="];
+                let plain = after_field.starts_with('=')
+                    && !after_field.starts_with("==")
+                    && !after_field.starts_with("=>");
+                let compound = COMPOUND.iter().any(|op| after_field.starts_with(op));
+                if segments > 0 && (plain || compound) {
+                    events.push((name.clone(), false));
+                }
+                continue;
+            }
             // `=` or a compound assignment (`+=`, `<<=`, ...); comparisons
             // (`==`, `<=`, `>=`, `!=`) and `=>` are not rebindings.
             let operator = ["<<", ">>"]
@@ -829,15 +1170,11 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
             if !assign.starts_with('=') || assign.starts_with("==") || assign.starts_with("=>") {
                 continue;
             }
-            if at > 0 && bytes[at - 1] == b'.' {
-                continue;
-            }
-            let head = body[..at].trim_end();
             if head.ends_with("let") || head.ends_with("mut") || head.ends_with("ref") {
                 continue;
             }
-            let initializer = assign[1..].split(';').next().unwrap_or("");
-            events.push((name.clone(), text_calls_owner(initializer, owner_name)));
+            let initializer = statement_prefix(&assign[1..]);
+            events.push((name.clone(), value_from_owner(initializer, owner_name)));
         }
     }
     let mut bound: Vec<String> = Vec::new();
@@ -940,1030 +1277,4 @@ fn refused_assertion_next_step(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        ActivationEvidence, Unconfirmed, annotate_related_test_misses,
-        bound_identifiers_from_owner_calls, exact_oracle_aligns_with_sink,
-        oracle_binds_sink_identity, oracle_text_aligns_with_sink, sink_kind_corresponds,
-    };
-    use crate::analysis::classifier::evidence::ClassifiedProbeEvidence;
-    use crate::analysis::rust_index::TestSummary;
-    use crate::domain::{
-        Confidence, DeltaKind, FlowSinkFact, FlowSinkKind, OracleKind, OracleStrength, Probe,
-        ProbeFamily, ProbeId, RelatedTest, RelationReason, RevealEvidence, RiprEvidence,
-        SourceLocation, StageEvidence, StageState, SymbolId,
-    };
-    use std::path::PathBuf;
-
-    fn matched_row(name: &str, strength: OracleStrength) -> RelatedTest {
-        RelatedTest {
-            name: name.to_string(),
-            file: PathBuf::from("tests/effects.rs"),
-            line: 4,
-            oracle: Some(format!("{name}_assertion")),
-            oracle_kind: OracleKind::ExactValue,
-            oracle_strength: strength,
-            relation_reason: None,
-            relation_confidence: None,
-            miss: None,
-            miss_support: None,
-            role: crate::domain::RelatedTestRole::Contributing,
-        }
-    }
-
-    #[test]
-    fn exposed_marks_proximity_only_oracle_rows_as_no_call_path() {
-        // #7642: on an exposed finding a matched oracle row linked by
-        // proximity only never invokes the owner, so it must not render as
-        // an unqualified oracle row next to the reaching test.
-        let row = |name: &str, reason: Option<RelationReason>| RelatedTest {
-            relation_reason: reason,
-            ..matched_row(name, OracleStrength::Strong)
-        };
-        let mut rows = vec![
-            row("reaches_owner", Some(RelationReason::DirectOwnerCall)),
-            row(
-                "sibling_asserts_elsewhere",
-                Some(RelationReason::SameTestFile),
-            ),
-            row("named_after_owner", Some(RelationReason::OwnerNamedTest)),
-            row(
-                "assertion_target",
-                Some(RelationReason::AssertionTargetAffinity),
-            ),
-            row("no_relation_recorded", None),
-        ];
-        annotate_related_test_misses(
-            &mut rows,
-            &crate::domain::ExposureClass::Exposed,
-            true,
-            &ProbeFamily::MatchArm,
-            &ActivationEvidence::default(),
-            Unconfirmed::Confirmed,
-            &Default::default(),
-        );
-        assert_eq!(
-            rows.iter().map(|row| row.miss).collect::<Vec<_>>(),
-            vec![
-                None,
-                Some(crate::domain::RelatedTestMiss::NoCallPath),
-                Some(crate::domain::RelatedTestMiss::NoCallPath),
-                Some(crate::domain::RelatedTestMiss::NoCallPath),
-                None,
-            ]
-        );
-        // For an owner without a function, assertion-target affinity is how
-        // the owner is observed, so that row keeps no miss; file proximity
-        // still does not call the owner.
-        let mut module_rows = vec![
-            row(
-                "sibling_asserts_elsewhere",
-                Some(RelationReason::SameTestFile),
-            ),
-            row(
-                "assertion_target",
-                Some(RelationReason::AssertionTargetAffinity),
-            ),
-        ];
-        annotate_related_test_misses(
-            &mut module_rows,
-            &crate::domain::ExposureClass::Exposed,
-            false,
-            &ProbeFamily::MatchArm,
-            &ActivationEvidence::default(),
-            Unconfirmed::Confirmed,
-            &Default::default(),
-        );
-        assert_eq!(
-            module_rows.iter().map(|row| row.miss).collect::<Vec<_>>(),
-            vec![Some(crate::domain::RelatedTestMiss::NoCallPath), None,]
-        );
-    }
-
-    #[test]
-    fn exposed_keeps_unmatched_and_oracle_free_rows_unannotated() {
-        // Rows reveal already annotated, and rows with no matched oracle,
-        // keep their existing state: the pass annotates matched oracle rows
-        // only.
-        let mut rows = vec![
-            RelatedTest {
-                miss: Some(crate::domain::RelatedTestMiss::AssertionNotObserving),
-                miss_support: None,
-                role: crate::domain::RelatedTestRole::ExaminedOnly,
-                relation_reason: Some(RelationReason::SameTestFile),
-                ..matched_row("examined_only", OracleStrength::None)
-            },
-            RelatedTest {
-                oracle: None,
-                relation_reason: Some(RelationReason::SameTestFile),
-                ..matched_row("no_oracle_row", OracleStrength::None)
-            },
-        ];
-        annotate_related_test_misses(
-            &mut rows,
-            &crate::domain::ExposureClass::StaticUnknown,
-            true,
-            &ProbeFamily::MatchArm,
-            &ActivationEvidence::default(),
-            Unconfirmed::Confirmed,
-            &Default::default(),
-        );
-        assert_eq!(
-            rows.iter().map(|row| row.miss).collect::<Vec<_>>(),
-            vec![
-                Some(crate::domain::RelatedTestMiss::AssertionNotObserving),
-                None,
-            ]
-        );
-    }
-
-    #[test]
-    fn mixed_confirmation_marks_only_the_strongest_rows_unconfirmed() {
-        // A strong unconfirmed oracle beside a medium mock that confirms:
-        // only the strong row is established as unconfirmed.
-        let mut rows = vec![
-            matched_row("strong_exact", OracleStrength::Strong),
-            matched_row("medium_mock", OracleStrength::Medium),
-        ];
-        annotate_related_test_misses(
-            &mut rows,
-            &crate::domain::ExposureClass::WeaklyExposed,
-            true,
-            &ProbeFamily::CallDeletion,
-            &ActivationEvidence::default(),
-            Unconfirmed::StrongestRank,
-            &Default::default(),
-        );
-        assert_eq!(
-            rows.iter().map(|row| row.miss).collect::<Vec<_>>(),
-            vec![
-                Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed),
-                None
-            ]
-        );
-    }
-
-    #[test]
-    fn no_static_path_reports_the_missing_call_before_an_assertion_reason() {
-        let row = |name: &str, reason: RelationReason, miss| RelatedTest {
-            relation_reason: Some(reason),
-            miss,
-            // The reveal producer pairs examined-only rows with this miss.
-            role: if miss == Some(crate::domain::RelatedTestMiss::AssertionNotObserving) {
-                crate::domain::RelatedTestRole::ExaminedOnly
-            } else {
-                crate::domain::RelatedTestRole::Contributing
-            },
-            ..matched_row(name, OracleStrength::None)
-        };
-        let mut rows = vec![
-            row(
-                "same_file_refused",
-                RelationReason::SameTestFile,
-                Some(crate::domain::RelatedTestMiss::AssertionNotCredited),
-            ),
-            row(
-                "same_module_no_assertion",
-                RelationReason::SameModule,
-                Some(crate::domain::RelatedTestMiss::NoAssertion),
-            ),
-            row(
-                "same_file_unmatched",
-                RelationReason::SameTestFile,
-                Some(crate::domain::RelatedTestMiss::AssertionNotObserving),
-            ),
-            row(
-                "seam_callee_refused",
-                RelationReason::SeamCalleeCall,
-                Some(crate::domain::RelatedTestMiss::AssertionNotCredited),
-            ),
-            row(
-                "direct_call_refused",
-                RelationReason::DirectOwnerCall,
-                Some(crate::domain::RelatedTestMiss::AssertionNotCredited),
-            ),
-            row(
-                "owner_named_refused",
-                RelationReason::OwnerNamedTest,
-                Some(crate::domain::RelatedTestMiss::AssertionNotCredited),
-            ),
-            row(
-                "assertion_target_refused",
-                RelationReason::AssertionTargetAffinity,
-                Some(crate::domain::RelatedTestMiss::AssertionNotCredited),
-            ),
-        ];
-        let mut module_owner_rows = rows.clone();
-        annotate_related_test_misses(
-            &mut rows,
-            &crate::domain::ExposureClass::NoStaticPath,
-            true,
-            &ProbeFamily::ReturnValue,
-            &ActivationEvidence::default(),
-            Unconfirmed::Confirmed,
-            &Default::default(),
-        );
-        assert_eq!(
-            rows.iter().map(|row| row.miss).collect::<Vec<_>>(),
-            vec![
-                Some(crate::domain::RelatedTestMiss::NoCallPath),
-                Some(crate::domain::RelatedTestMiss::NoCallPath),
-                Some(crate::domain::RelatedTestMiss::AssertionNotObserving),
-                Some(crate::domain::RelatedTestMiss::NoCallPath),
-                Some(crate::domain::RelatedTestMiss::AssertionNotCredited),
-                // #7531: a test named after a function owner, or asserting
-                // a token it names, never has to run it (#5335).
-                Some(crate::domain::RelatedTestMiss::NoCallPath),
-                Some(crate::domain::RelatedTestMiss::NoCallPath),
-            ]
-        );
-        // For an owner without a function, the assertion-target affinity is
-        // how the owner is observed, so that row keeps reveal's reason.
-        annotate_related_test_misses(
-            &mut module_owner_rows,
-            &crate::domain::ExposureClass::NoStaticPath,
-            false,
-            &ProbeFamily::ReturnValue,
-            &ActivationEvidence::default(),
-            Unconfirmed::Confirmed,
-            &Default::default(),
-        );
-        assert_eq!(
-            module_owner_rows.last().and_then(|row| row.miss),
-            Some(crate::domain::RelatedTestMiss::AssertionNotCredited)
-        );
-
-        let mut gap = vec![row(
-            "same_file_refused",
-            RelationReason::SameTestFile,
-            Some(crate::domain::RelatedTestMiss::AssertionNotCredited),
-        )];
-        annotate_related_test_misses(
-            &mut gap,
-            &crate::domain::ExposureClass::WeaklyExposed,
-            true,
-            &ProbeFamily::ReturnValue,
-            &ActivationEvidence::default(),
-            Unconfirmed::Confirmed,
-            &Default::default(),
-        );
-        assert_eq!(
-            gap[0].miss,
-            Some(crate::domain::RelatedTestMiss::AssertionNotCredited),
-            "only no_static_path rewrites a recorded miss"
-        );
-    }
-
-    /// #5564: Rust assigns `missing_input` / `missing_exact_assertion` to
-    /// every eligible row from one finding-wide fact, so it attaches that
-    /// same typed fact to each row it assigns, and only to those rows. The
-    /// miss itself is unchanged by the support (control 9).
-    #[test]
-    fn rust_attaches_the_universal_fact_only_to_rows_it_assigns_the_miss() {
-        use crate::domain::{
-            DiscriminatorShape, MissingDiscriminatorFact, RelatedTestMiss, RelatedTestMissSupport,
-        };
-        let fact = |value: &str| MissingDiscriminatorFact {
-            value: value.to_string(),
-            reason: "no related test passes the boundary".to_string(),
-            flow_sink: None,
-            shape: DiscriminatorShape::Boundary,
-            drafted_boundary: None,
-        };
-        let rows = || {
-            vec![
-                matched_row("strong_a", OracleStrength::Strong),
-                matched_row("weak_b", OracleStrength::Weak),
-                matched_row("strong_c", OracleStrength::Medium),
-            ]
-        };
-        let run = |family: &ProbeFamily, facts: Vec<MissingDiscriminatorFact>| {
-            let mut rows = rows();
-            let activation = ActivationEvidence {
-                missing_discriminators: facts,
-                ..ActivationEvidence::default()
-            };
-            annotate_related_test_misses(
-                &mut rows,
-                &crate::domain::ExposureClass::WeaklyExposed,
-                true,
-                family,
-                &activation,
-                Unconfirmed::Confirmed,
-                &Default::default(),
-            );
-            rows
-        };
-        let support = |value: &str| {
-            Some(RelatedTestMissSupport {
-                value: value.to_string(),
-                flow_sink: None,
-            })
-        };
-
-        let boundary = run(&ProbeFamily::Predicate, vec![fact("len == 0")]);
-        assert_eq!(
-            boundary.iter().map(|row| row.miss).collect::<Vec<_>>(),
-            vec![
-                Some(RelatedTestMiss::MissingInput),
-                Some(RelatedTestMiss::WeakAssertion),
-                Some(RelatedTestMiss::MissingInput),
-            ]
-        );
-        assert_eq!(
-            boundary
-                .iter()
-                .map(|row| row.miss_support.clone())
-                .collect::<Vec<_>>(),
-            vec![support("len == 0"), None, support("len == 0")]
-        );
-
-        let exact = run(&ProbeFamily::ErrorPath, vec![fact("CalcError::TooLarge")]);
-        assert_eq!(exact[0].miss, Some(RelatedTestMiss::MissingExactAssertion));
-        assert_eq!(exact[0].miss_support, support("CalcError::TooLarge"));
-        // The weak row keeps its own reason and no support.
-        assert_eq!(exact[1].miss_support, None);
-
-        // No fact: the verdict-side miss assignment is the same shape as
-        // before, with no support to carry.
-        let none = run(&ProbeFamily::Predicate, Vec::new());
-        assert!(none.iter().all(|row| row.miss_support.is_none()));
-        assert_eq!(none[0].miss, None);
-    }
-
-    #[test]
-    fn unverified_observation_marks_every_matched_row_unconfirmed() {
-        let mut rows = vec![
-            matched_row("strong_exact", OracleStrength::Strong),
-            matched_row("medium_mock", OracleStrength::Medium),
-        ];
-        annotate_related_test_misses(
-            &mut rows,
-            &crate::domain::ExposureClass::WeaklyExposed,
-            true,
-            &ProbeFamily::CallDeletion,
-            &ActivationEvidence::default(),
-            Unconfirmed::AllRows,
-            &Default::default(),
-        );
-        assert!(rows.iter().all(|row| {
-            row.miss == Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed)
-        }));
-    }
-
-    fn probe(family: ProbeFamily, expression: &str) -> Probe {
-        Probe {
-            id: ProbeId("probe:test".to_string()),
-            location: SourceLocation::new("src/lib.rs", 12, 2),
-            owner: Some(SymbolId("owner:calculate".to_string())),
-            family,
-            delta: DeltaKind::Value,
-            before: Some(expression.to_string()),
-            after: Some(expression.to_string()),
-            expression: expression.to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        }
-    }
-
-    fn sink(kind: FlowSinkKind, text: &str) -> FlowSinkFact {
-        FlowSinkFact {
-            kind,
-            text: text.to_string(),
-            line: 12,
-            owner: Some(SymbolId("owner:calculate".to_string())),
-        }
-    }
-
-    fn related(name: &str, oracle: &str, strength: OracleStrength) -> RelatedTest {
-        RelatedTest {
-            name: name.to_string(),
-            file: PathBuf::from("tests/errors.rs"),
-            line: 4,
-            oracle: Some(oracle.to_string()),
-            oracle_kind: OracleKind::ExactValue,
-            oracle_strength: strength,
-            relation_reason: Some(RelationReason::DirectOwnerCall),
-            relation_confidence: Some(crate::domain::RelationConfidence::High),
-            miss: None,
-            miss_support: None,
-            role: crate::domain::RelatedTestRole::Contributing,
-        }
-    }
-
-    fn evidence(
-        sinks: Vec<FlowSinkFact>,
-        related_tests: Vec<RelatedTest>,
-    ) -> ClassifiedProbeEvidence {
-        let yes = StageEvidence::new(StageState::Yes, Confidence::Medium, "stage");
-        ClassifiedProbeEvidence {
-            ripr: RiprEvidence {
-                reach: yes.clone(),
-                infect: yes.clone(),
-                propagate: StageEvidence::new(
-                    StageState::Weak,
-                    Confidence::Low,
-                    "propagation weak",
-                ),
-                reveal: RevealEvidence {
-                    observe: yes.clone(),
-                    discriminate: yes.clone(),
-                },
-            },
-            evidence: Vec::new(),
-            flow_sinks: sinks,
-            propagation_witness: None,
-            activation: ActivationEvidence::default(),
-            related_tests_matched_total: related_tests.len(),
-            complete_proximity_oracles_only: false,
-            direct_rows: Vec::new(),
-            related_tests,
-            reach: yes.clone(),
-            infect: yes.clone(),
-            propagate: StageEvidence::new(StageState::Weak, Confidence::Low, "propagation weak"),
-            literal_fixture_receiver_pinned: false,
-            observe: yes.clone(),
-            discriminate: yes,
-            reach_ruled_out: true,
-            proximity_reach_of_named_owner: false,
-            assigned_field_weakly_read: false,
-            assertion_refusal: None,
-            refusals_are_analyzer_limits: false,
-            mixed_refusal_is_analyzer_limit: false,
-            implicit_dispatch_tests: Default::default(),
-            debug_assert_eq_pins: Vec::new(),
-            related_call_budget_saturated: false,
-        }
-    }
-
-    fn test_summary(name: &str, body: &str) -> TestSummary {
-        TestSummary {
-            name: name.to_string(),
-            file: PathBuf::from("tests/errors.rs"),
-            start_line: 1,
-            end_line: 6,
-            body: body.into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            assertions: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            generated: None,
-        }
-    }
-
-    fn alignment(
-        family: ProbeFamily,
-        expression: &str,
-        sinks: Vec<FlowSinkFact>,
-        related_tests: Vec<RelatedTest>,
-        summaries: &[TestSummary],
-    ) -> bool {
-        let paired = summaries
-            .iter()
-            .map(|summary| (summary, RelationReason::DirectOwnerCall))
-            .collect::<Vec<_>>();
-        exact_oracle_aligns_with_sink(
-            &probe(family, expression),
-            Some("calculate"),
-            &paired,
-            &evidence(sinks, related_tests),
-        )
-    }
-
-    #[test]
-    fn family_selects_corresponding_sink_and_rejects_siblings() {
-        assert!(sink_kind_corresponds(
-            &ProbeFamily::ReturnValue,
-            &FlowSinkKind::ReturnValue
-        ));
-        // WCtF: a return-value companion probe on an `Err(...)` change observes
-        // the error-variant sink.
-        assert!(sink_kind_corresponds(
-            &ProbeFamily::ReturnValue,
-            &FlowSinkKind::ErrorVariant
-        ));
-        assert!(sink_kind_corresponds(
-            &ProbeFamily::ErrorPath,
-            &FlowSinkKind::ErrorVariant
-        ));
-        assert!(sink_kind_corresponds(
-            &ProbeFamily::FieldConstruction,
-            &FlowSinkKind::StructField
-        ));
-        assert!(!sink_kind_corresponds(
-            &ProbeFamily::FieldConstruction,
-            &FlowSinkKind::ReturnValue
-        ));
-        assert!(!sink_kind_corresponds(
-            &ProbeFamily::ReturnValue,
-            &FlowSinkKind::StructField
-        ));
-    }
-
-    #[test]
-    fn error_variant_sink_accepts_return_value_probe_with_pinned_variant() {
-        // WCtF: the companion return-value probe of an `Err(...)` change must
-        // credit an exact-variant oracle instead of demanding a "broader"
-        // assertion.
-        assert!(alignment(
-            ProbeFamily::ReturnValue,
-            "return Err(ParseError::TooLong(name.len()))",
-            vec![sink(
-                FlowSinkKind::ErrorVariant,
-                "Result::Err(ParseError::TooLong)"
-            )],
-            vec![related(
-                "too_long_rejected",
-                "assert_eq!(err, ParseError::TooLong(12));",
-                OracleStrength::Strong,
-            )],
-            &[test_summary(
-                "too_long_rejected",
-                "let err = validate(\"aaaaaaaaaaaa\").unwrap_err();"
-            )],
-        ));
-    }
-
-    /// #9175: a demoted (name-only) row retained for display cannot align an
-    /// exact oracle while another related test reaches the owner, exactly
-    /// the rule the reveal pass applies to oracle credit.
-    #[test]
-    fn name_only_relation_cannot_align_an_exact_oracle_beside_a_reaching_test() {
-        let probe = probe(ProbeFamily::ReturnValue, "amount");
-        let evidence = evidence(
-            vec![sink(FlowSinkKind::ReturnValue, "amount")],
-            vec![related(
-                "amount_pinned",
-                "assert_eq!(amount, 3)",
-                OracleStrength::Strong,
-            )],
-        );
-        let pinned = test_summary("amount_pinned", "let amount = calculate(5);");
-        let reaching = test_summary("reaches_owner", "calculate(1);");
-        let aligns = |reason: RelationReason, with_reaching: bool| {
-            let mut paired = vec![(&pinned, reason)];
-            if with_reaching {
-                paired.push((&reaching, RelationReason::DirectOwnerCall));
-            }
-            exact_oracle_aligns_with_sink(&probe, Some("calculate"), &paired, &evidence)
-        };
-        assert!(aligns(RelationReason::DirectOwnerCall, true), "setup");
-        assert!(
-            !aligns(RelationReason::WeakTokenSubstring, true),
-            "a demoted row beside a reaching test must not align"
-        );
-        assert!(
-            !aligns(RelationReason::WeakTokenSubstring, false),
-            "a name-token row never aligns, even alone (#9169)"
-        );
-        assert!(
-            !aligns(RelationReason::OwnerNamedTest, true),
-            "an owner-named row beside a reaching test must not align"
-        );
-        assert!(
-            aligns(RelationReason::OwnerNamedTest, false),
-            "with no reaching test the owner-named credit rule is unchanged"
-        );
-    }
-
-    #[test]
-    fn direct_value_and_field_alignment_rejects_embedded_tokens() {
-        // An owner-bound assertion aligns the direct value sink.
-        assert!(alignment(
-            ProbeFamily::ReturnValue,
-            "amount",
-            vec![sink(FlowSinkKind::ReturnValue, "amount")],
-            vec![related(
-                "amount_pinned",
-                "assert_eq!(amount, 3)",
-                OracleStrength::Strong,
-            )],
-            &[test_summary("amount_pinned", "let amount = calculate(5);")],
-        ));
-        // An owner-bound field assertion aligns the field sink.
-        assert!(alignment(
-            ProbeFamily::FieldConstruction,
-            "status: amount,",
-            vec![sink(FlowSinkKind::StructField, "status: amount")],
-            vec![related(
-                "status_pinned",
-                "assert_eq!(cfg.status, amount)",
-                OracleStrength::Strong,
-            )],
-            &[test_summary("status_pinned", "let cfg = calculate(5);")],
-        ));
-        // Near-name tokens never align.
-        assert!(!alignment(
-            ProbeFamily::ReturnValue,
-            "amount",
-            vec![sink(FlowSinkKind::ReturnValue, "amount")],
-            vec![related(
-                "amount_total",
-                "assert_eq!(amount_total, 3)",
-                OracleStrength::Strong,
-            )],
-            &[test_summary("amount_total", "let amount = calculate(5);")],
-        ));
-        assert!(!alignment(
-            ProbeFamily::FieldConstruction,
-            "status: amount,",
-            vec![sink(FlowSinkKind::StructField, "status: amount")],
-            vec![related(
-                "status_code",
-                "assert_eq!(cfg.status_code, amount)",
-                OracleStrength::Strong,
-            )],
-            &[test_summary("status_code", "let cfg = calculate(5);")],
-        ));
-    }
-
-    #[test]
-    fn token_only_alignment_without_sink_identity_fails_closed() {
-        // WCtH: `other` is a different value than the wrapped `Ok(amount)`
-        // sink; the test body binds `other` from an unrelated source, so the
-        // token overlap must not suppress repair guidance.
-        assert!(!alignment(
-            ProbeFamily::ReturnValue,
-            "amount",
-            vec![sink(FlowSinkKind::ReturnValue, "Ok(amount)")],
-            vec![related(
-                "wrapped_compare",
-                "assert_eq!(other, Ok(amount))",
-                OracleStrength::Strong,
-            )],
-            &[test_summary(
-                "wrapped_compare",
-                "let other = other_producer(); assert_eq!(other, Ok(amount));"
-            )],
-        ));
-        // XQFW: `other.status` is not the constructed sink `status: amount`
-        // unless `other` is bound from the changed owner.
-        assert!(!alignment(
-            ProbeFamily::FieldConstruction,
-            "status: amount,",
-            vec![sink(FlowSinkKind::StructField, "status: amount")],
-            vec![related(
-                "field_compare",
-                "assert_eq!(other.status, amount)",
-                OracleStrength::Strong,
-            )],
-            &[test_summary(
-                "field_compare",
-                "let other = unrelated_builder();"
-            )],
-        ));
-    }
-
-    #[test]
-    fn owner_bound_assertions_credit_sink_identity() {
-        // The test body binds the asserted receiver from the owner call.
-        assert!(alignment(
-            ProbeFamily::ReturnValue,
-            "amount",
-            vec![sink(FlowSinkKind::ReturnValue, "Ok(amount)")],
-            vec![related(
-                "wrapped_compare",
-                "assert_eq!(other, Ok(amount))",
-                OracleStrength::Strong,
-            )],
-            &[test_summary(
-                "wrapped_compare",
-                "let other = calculate(5); assert_eq!(other, Ok(amount));"
-            )],
-        ));
-        // The assertion itself calls the owner.
-        assert!(alignment(
-            ProbeFamily::ReturnValue,
-            "amount",
-            vec![sink(FlowSinkKind::ReturnValue, "Ok(amount)")],
-            vec![related(
-                "inline_call",
-                "assert_eq!(calculate(5), Ok(amount))",
-                OracleStrength::Strong,
-            )],
-            &[test_summary("inline_call", "let seed = 5;")],
-        ));
-    }
-
-    #[test]
-    fn mixed_strength_oracles_require_one_aligned_exact_assertion() {
-        // XNFm: a strong-but-unaligned assertion in one test must not be
-        // combined with a weak assertion that happens to contain every sink
-        // token in another; the repair guidance stays.
-        let shared_sinks = vec![sink(FlowSinkKind::ReturnValue, "Ok(amount)")];
-        let summaries = [test_summary("weak_token_match", "let seed = calculate(5);")];
-        let mixed = vec![
-            related(
-                "strong_unaligned",
-                "assert_eq!(score, 42);",
-                OracleStrength::Strong,
-            ),
-            related(
-                "weak_token_match",
-                "assert_eq!(result, Ok(amount));",
-                OracleStrength::Weak,
-            ),
-        ];
-        assert!(!alignment(
-            ProbeFamily::ReturnValue,
-            "amount",
-            shared_sinks.clone(),
-            mixed,
-            &summaries,
-        ));
-        // The same weak token-matcher plus an aligned strong assertion keeps
-        // the suppression: one assertion carries both strength and alignment.
-        let aligned_strong = vec![
-            related(
-                "weak_token_match",
-                "assert_eq!(result, Ok(amount));",
-                OracleStrength::Weak,
-            ),
-            related(
-                "aligned_strong",
-                "assert_eq!(other, Ok(amount))",
-                OracleStrength::Strong,
-            ),
-        ];
-        let bound_summaries = [
-            test_summary("weak_token_match", "let seed = calculate(5);"),
-            test_summary("aligned_strong", "let other = calculate(5);"),
-        ];
-        assert!(alignment(
-            ProbeFamily::ReturnValue,
-            "amount",
-            shared_sinks,
-            aligned_strong,
-            &bound_summaries,
-        ));
-    }
-
-    #[test]
-    fn alignment_fails_closed_without_test_body_or_owner() {
-        // No matching test summary (body unavailable) → fail closed.
-        assert!(!alignment(
-            ProbeFamily::ReturnValue,
-            "amount",
-            vec![sink(FlowSinkKind::ReturnValue, "amount")],
-            vec![related(
-                "amount_pinned",
-                "assert_eq!(amount, 3)",
-                OracleStrength::Strong,
-            )],
-            &[test_summary("another_test", "let amount = calculate(5);")],
-        ));
-        // Token rule without an owner name cannot bind identity.
-        assert!(!oracle_text_aligns_with_sink(
-            "amount",
-            &FlowSinkKind::ReturnValue,
-            "amount",
-            "assert_eq!(amount, 3)",
-            None,
-            "let amount = calculate(5);"
-        ));
-    }
-
-    #[test]
-    fn owner_binding_scan_handles_mut_and_fails_closed_on_patterns() {
-        assert_eq!(
-            bound_identifiers_from_owner_calls(
-                "let mut result = calculate(5); let other = helper();",
-                "calculate"
-            ),
-            vec!["result".to_string()]
-        );
-        // `let Some(x) = calculate()` is a pattern: the bound name is not
-        // textually derivable, so nothing is credited.
-        assert!(
-            bound_identifiers_from_owner_calls("let Some(x) = calculate();", "calculate")
-                .is_empty()
-        );
-        // A longer identifier ending in the owner name is not an owner call.
-        assert!(!oracle_binds_sink_identity(
-            "assert_eq!(other, Ok(amount))",
-            "let other = recalculate(5);",
-            Some("calculate")
-        ));
-    }
-
-    #[test]
-    fn owner_binding_scan_drops_a_name_the_body_rebinds() {
-        // #6973: the covered rebinding forms fail closed; controls keep the
-        // owner binding when no covered form rebinds it.
-        let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax");
-        assert_eq!(
-            bound("let amount = tax(100); assert_eq!(amount, 90);"),
-            vec!["amount".to_string()]
-        );
-        for (label, body) in [
-            (
-                "shadowing let",
-                "let amount = tax(100); let amount = 0; assert_eq!(amount, 0);",
-            ),
-            (
-                "shadowing destructure",
-                "let amount = tax(100); let (amount, _) = pair(); assert_eq!(amount, 0);",
-            ),
-            (
-                "shadowing pattern",
-                "let amount = tax(100); let Some(amount) = lookup() else { return }; assert_eq!(amount, 0);",
-            ),
-            (
-                "reassignment",
-                "let mut amount = tax(100); amount = 0; assert_eq!(amount, 0);",
-            ),
-            (
-                "compound assignment",
-                "let mut amount = tax(100); amount *= 0; assert_eq!(amount, 0);",
-            ),
-            (
-                "shifted assignment",
-                "let mut amount = tax(100); amount <<= 1; assert_eq!(amount, 0);",
-            ),
-            (
-                "for variable",
-                "let amount = tax(100); for amount in 0..3 { assert_eq!(amount, 0); }",
-            ),
-            (
-                "reference type ascription",
-                "let amount = tax(100); let &amount: &u32 = &0; assert_eq!(amount, 0);",
-            ),
-            (
-                "type annotation containing semicolon",
-                "let amount = tax(100); let amount: [u8; 3] = [0; 3]; assert_eq!(amount, 0);",
-            ),
-        ] {
-            assert!(bound(body).is_empty(), "{label}: {body}");
-        }
-        // Rebinding from the owner again, comparisons and other names keep it.
-        assert_eq!(
-            bound("let mut amount = tax(1); amount = tax(2); assert_eq!(amount, 3);"),
-            vec!["amount".to_string()]
-        );
-        assert_eq!(
-            bound("let amount = tax(1); assert!(amount == 1); let other = 0;"),
-            vec!["amount".to_string()]
-        );
-        assert_eq!(
-            bound("let amount = tax(1); assert!(amount <= 1 && amount >= 0 && amount != 2);"),
-            vec!["amount".to_string()]
-        );
-        // Only a real rebinding of the local counts: a field write, a quoted
-        // or commented loop, a struct-pattern field label and a comparison
-        // leave the owner binding in place.
-        for (label, body) in [
-            (
-                "field write",
-                "let amount = tax(100); other.amount = 0; assert_eq!(amount, 90);",
-            ),
-            (
-                "quoted loop",
-                "let amount = tax(100); let note = \"for amount in examples\"; assert_eq!(amount, 90);",
-            ),
-            (
-                "commented loop",
-                "let amount = tax(100); // for amount in examples\n assert_eq!(amount, 90);",
-            ),
-            (
-                "struct field label",
-                "let amount = tax(100); let Record { amount: other } = record; assert_eq!(amount, 90);",
-            ),
-        ] {
-            assert_eq!(bound(body), vec!["amount".to_string()], "{label}: {body}");
-        }
-        // A label never hides a real binding of the same word, or of a word
-        // that merely contains the label.
-        for (label, body) in [
-            (
-                "label and binding share a name",
-                "let amount = tax(100); let Record { amount: amount } = r; assert_eq!(amount, 0);",
-            ),
-            (
-                "later binding of the label name",
-                "let amount = tax(100); let Rec { amount: x, y: amount } = r; assert_eq!(amount, 0);",
-            ),
-            (
-                "shorthand after a longer label",
-                "let amount = tax(100); let Record { total_amount: x, amount } = r; assert_eq!(amount, 0);",
-            ),
-        ] {
-            assert!(bound(body).is_empty(), "{label}: {body}");
-        }
-        // The shadowed test is not credited as observing the owner.
-        assert!(!oracle_binds_sink_identity(
-            "assert_eq!(amount, 0)",
-            "let amount = tax(100); let amount = 0;",
-            Some("tax")
-        ));
-        assert!(oracle_binds_sink_identity(
-            "assert_eq!(amount, 90)",
-            "let amount = tax(100);",
-            Some("tax")
-        ));
-    }
-
-    #[test]
-    fn owner_binding_scan_distinguishes_for_loop_field_labels_from_bindings() {
-        let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax");
-        assert!(
-            bound("let amount = tax(100); for Record { amount: amount } in records { assert_eq!(amount, 0); }")
-                .is_empty(),
-            "a same-named field binding in a for-loop pattern rebinds the owner result"
-        );
-        assert_eq!(
-            bound(
-                "let amount = tax(100); for Record { amount: other } in records { assert_eq!(amount, 90); }"
-            ),
-            vec!["amount".to_string()],
-            "a struct field label in a for-loop pattern does not rebind the owner result"
-        );
-    }
-
-    #[test]
-    fn error_alignment_rejects_near_name_variant_tokens() {
-        assert!(oracle_text_aligns_with_sink(
-            "return Err(CalcError::TooLarge);",
-            &FlowSinkKind::ErrorVariant,
-            "Result::Err(CalcError::TooLarge)",
-            "assert_eq!(err, CalcError::TooLarge)",
-            Some("calculate"),
-            "let err = calculate(5).unwrap_err();",
-        ));
-        assert!(!oracle_text_aligns_with_sink(
-            "return Err(CalcError::TooLarge);",
-            &FlowSinkKind::ErrorVariant,
-            "Result::Err(CalcError::TooLarge)",
-            "assert_eq!(err, CalcError::TooLarger)",
-            Some("calculate"),
-            "let err = calculate(5).unwrap_err();",
-        ));
-        // A sibling variant of the same enum does not align an error sink.
-        assert!(!oracle_text_aligns_with_sink(
-            "return Err(CalcError::TooLarge);",
-            &FlowSinkKind::ErrorVariant,
-            "Result::Err(CalcError::TooLarge)",
-            "assert_eq!(err, CalcError::Negative)",
-            Some("calculate"),
-            "let err = calculate(5).unwrap_err();",
-        ));
-    }
-
-    #[test]
-    fn refused_assertion_next_step_offers_a_static_limit_only_for_a_limit_refusal() {
-        use super::{AssertionRefusalNote, refused_assertion_next_step};
-        let note = |calls_owner, is_analyzer_limit| AssertionRefusalNote {
-            macro_name: "assert_eq".to_string(),
-            location: "`assert_eq!` in t at tests/t.rs:3".to_string(),
-            reason: "reason".to_string(),
-            calls_owner,
-            is_analyzer_limit,
-        };
-        let limit = refused_assertion_next_step(
-            Some(&note(true, true)),
-            "assert_eq",
-            "changed returned value",
-        );
-        assert!(
-            limit.contains("this is a static limit, not a missing test"),
-            "{limit}"
-        );
-
-        // #6903: an `#[ignore]`d, cfg-off, conditional or rebound assertion.
-        let not_limit = refused_assertion_next_step(
-            Some(&note(true, false)),
-            "assert_eq",
-            "changed returned value",
-        );
-        assert!(
-            not_limit.contains("this is not a static limit"),
-            "{not_limit}"
-        );
-        assert!(
-            !not_limit.contains("static limit, not a missing test"),
-            "{not_limit}"
-        );
-        let mut unidentified = note(true, false);
-        unidentified.macro_name.clear();
-        unidentified.location = "assertion in t at tests/t.rs:3".to_string();
-        let generic =
-            refused_assertion_next_step(Some(&unidentified), "assert_eq", "changed effect");
-        assert!(
-            generic.contains("as the intended standard assertion macro"),
-            "{generic}"
-        );
-        assert!(!generic.contains("`!`"), "{generic}");
-
-        for unrelated in [Some(note(false, true)), Some(note(false, false)), None] {
-            assert!(
-                refused_assertion_next_step(
-                    unrelated.as_ref(),
-                    "assert_eq",
-                    "changed returned value"
-                )
-                .starts_with("Establish that the test is collected")
-            );
-        }
-    }
-}
+mod tests;

@@ -106,9 +106,15 @@ fn reconciliation_projection_keeps_count_blocker_and_unsupported_refusals() -> R
         has_unsupported_limitation,
     };
     let selected = [LanguageId::Rust];
-    assert!(reconcile(&aggregate, &selected, &[], Some(input(1, false, true))).is_err());
-    assert!(reconcile(&aggregate, &selected, &[], Some(input(0, true, true))).is_err());
-    assert!(reconcile(&aggregate, &selected, &[], Some(input(0, false, false))).is_err());
+    if let Ok(()) = reconcile(&aggregate, &selected, &[], Some(input(1, false, true))) {
+        return Err("finding-count mismatch must be refused".to_string());
+    }
+    if let Ok(()) = reconcile(&aggregate, &selected, &[], Some(input(0, true, true))) {
+        return Err("complete outcome with an unsupported child must be refused".to_string());
+    }
+    if let Ok(()) = reconcile(&aggregate, &selected, &[], Some(input(0, false, false))) {
+        return Err("missing unsupported-input disclosure must be refused".to_string());
+    }
     reconcile(&aggregate, &selected, &[], Some(input(0, false, true)))?;
     Ok(())
 }

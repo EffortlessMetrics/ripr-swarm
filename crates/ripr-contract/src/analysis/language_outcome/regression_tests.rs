@@ -19,6 +19,7 @@ fn finding(language: Option<LanguageId>) -> Finding {
             delta: DeltaKind::Control,
             before: None,
             after: None,
+            before_condition: None,
             expression: "value > 0".to_string(),
             expected_sinks: Vec::new(),
             required_oracles: Vec::new(),
@@ -52,6 +53,7 @@ fn finding(language: Option<LanguageId>) -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
+        base_line: None,
         analysis_scope: crate::domain::AnalysisScope::Diff,
     }
 }
@@ -145,7 +147,9 @@ fn disclosure_table_and_json_preserve_mode_and_status() -> Result<(), String> {
             reason: Some("producer cap".to_string()),
         }]
     );
-    assert!(view.reconcile_public_runs(&[]).is_err());
+    if let Ok(()) = view.reconcile_public_runs(&[]) {
+        return Err("missing public run must be refused".to_string());
+    }
     view.reconcile_public_runs(&view.public_runs)?;
     Ok(())
 }
@@ -174,14 +178,18 @@ fn completeness_requires_evidence_and_rejects_contradictory_counts() -> Result<(
         wrong.resources.production_files = production_files;
         let mut aggregate = LanguageAggregate::new_repo();
         aggregate.record(wrong);
-        assert!(aggregate.finish().validate().is_err());
+        if let Ok(()) = aggregate.finish().validate() {
+            return Err("unknown or zero production scope must be refused".to_string());
+        }
     }
     let mut wrong = complete_zero;
     wrong.findings_by_language.insert("rust".to_string(), 1);
     assert!(wrong.contradiction().is_some());
     let mut aggregate = LanguageAggregate::new_repo();
     aggregate.record(wrong);
-    assert!(aggregate.finish().validate().is_err());
+    if let Ok(()) = aggregate.finish().validate() {
+        return Err("complete-zero outcome carrying findings must be refused".to_string());
+    }
     Ok(())
 }
 
@@ -210,7 +218,9 @@ fn duplicate_order_keeps_one_blocker_and_the_same_digest() -> Result<(), String>
         assert_eq!(aggregate.outcomes.len(), 1);
         assert_eq!(aggregate.blockers(), vec![("python", "failed")]);
         assert_eq!(aggregate.conflicts, BTreeSet::from(["python".to_string()]));
-        assert!(aggregate.validate().is_err());
+        if let Ok(()) = aggregate.validate() {
+            return Err("conflicting duplicate outcomes must be refused".to_string());
+        }
         if let Some(expected) = &expected {
             assert_eq!(&aggregate.semantic_digest, expected);
         }
@@ -270,18 +280,19 @@ fn nonempty_family_counts_preserve_diff_labels_and_repo_deduplication() -> Resul
         &findings,
         None,
     )?;
-    assert!(reconcile(&repo, &[LanguageId::TypeScript], &findings, None).is_err());
+    if let Ok(()) = reconcile(&repo, &[LanguageId::TypeScript], &findings, None) {
+        return Err("single selected family label must not hide duplicate findings".to_string());
+    }
     let mut unequal = LanguageAggregate::new_repo();
     unequal.record(repo_child(LanguageId::TypeScript, &findings, 4));
     unequal.record(repo_child(LanguageId::JavaScript, &findings[..1], 4));
-    assert!(
-        reconcile(
-            &unequal.finish(),
-            &[LanguageId::TypeScript, LanguageId::JavaScript],
-            &findings,
-            None
-        )
-        .is_err()
-    );
+    if let Ok(()) = reconcile(
+        &unequal.finish(),
+        &[LanguageId::TypeScript, LanguageId::JavaScript],
+        &findings,
+        None,
+    ) {
+        return Err("unequal shared-family finding counts must be refused".to_string());
+    }
     Ok(())
 }

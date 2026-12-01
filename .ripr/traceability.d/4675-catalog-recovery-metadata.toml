@@ -9,7 +9,7 @@ tests = [
   "crates/ripr/src/lsp/diagnostic_catalog.rs::tests::missing_recovery_stays_typed_unavailable",
   "crates/ripr/src/lsp/diagnostic_catalog.rs::tests::client_capability_cannot_change_catalog_state",
   "crates/ripr/src/lsp/diagnostic_catalog.rs::tests::recovery_kind_names_are_stable",
-  "crates/ripr/src/lsp/diagnostics.rs::seam_diagnostic_tests::emitted_named_family_codes_keep_catalog_metadata",
+  "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::emitted_named_family_codes_keep_catalog_metadata",
 ]
 code = [
   "crates/ripr/src/lsp/diagnostic_catalog.rs",
