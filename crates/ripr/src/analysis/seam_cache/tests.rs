@@ -952,11 +952,9 @@ fn file_fact_store_compacts_bytes_without_changing_legacy_admission() -> Result<
         }
         let key = RepoFileFactCacheKey::new(file, source.as_bytes());
         let envelope = FileFactCacheEnvelope::new(key.clone(), facts.clone());
-        let legacy = serde_json::to_vec_pretty(&checksummed_body(
-            &envelope,
-            envelope.expected_digest()?,
-        ))
-        .map_err(|err| err.to_string())?;
+        let legacy =
+            serde_json::to_vec_pretty(&checksummed_body(&envelope, envelope.expected_digest()?))
+                .map_err(|err| err.to_string())?;
         cache.store_file_facts(&key, &facts)?;
         let entry = cache.entry_path(&key);
         let stored = std::fs::read(&entry).map_err(|err| err.to_string())?;
