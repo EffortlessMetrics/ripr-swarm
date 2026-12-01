@@ -18,6 +18,12 @@ fn load(text: &str, registry: Registry) -> Result<RiprConfig, String> {
         .map_err(|failure| failure.human_display(root.path(), cfg!(windows)))
 }
 
+fn refusal(text: &str, registry: Registry) -> Result<String, String> {
+    load(text, registry)
+        .err()
+        .ok_or_else(|| format!("fixture unexpectedly accepted: {text}"))
+}
+
 fn at(release: &'static str) -> Registry {
     Registry {
         entries: CHANGES,
@@ -48,14 +54,10 @@ fn disk_loader_accepts_only_the_registered_spelling_during_grace() -> Result<(),
     assert_eq!(current.reports.max_related_tests, 8);
     assert!(current.deprecation_warnings.is_empty());
 
-    assert!(load(old, SHIPPED).unwrap_err().contains("unknown field"));
-    assert!(
-        load(old, at("0.9.9"))
-            .unwrap_err()
-            .contains("unknown field")
-    );
+    assert!(refusal(old, SHIPPED)?.contains("unknown field"));
+    assert!(refusal(old, at("0.9.9"))?.contains("unknown field"));
     assert_eq!(load(old, at("0.11.99"))?.reports.max_related_tests, 7);
-    let expired = crate::config::config_error_summary(&load(old, at("0.12.0")).unwrap_err());
+    let expired = crate::config::config_error_summary(&refusal(old, at("0.12.0"))?);
     assert!(expired.contains("`reports.fixture_old_limit` was retired in ripr 0.12.0; use `reports.max_related_tests` instead"), "{expired}");
     Ok(())
 }
@@ -86,7 +88,7 @@ fn a_renamed_language_selection_stays_explicit_for_doctor() -> Result<(), String
 }
 
 #[test]
-fn an_outright_retirement_names_the_release_and_removal() {
+fn an_outright_retirement_names_the_release_and_removal() -> Result<(), String> {
     let removed = Registry {
         entries: &[KeyChange {
             table: "reports",
@@ -96,23 +98,24 @@ fn an_outright_retirement_names_the_release_and_removal() {
         }],
         release: "0.12.0",
     };
-    let error = load("reports.fixture_removed = 1", removed).unwrap_err();
+    let error = refusal("reports.fixture_removed = 1", removed)?;
     assert!(
         crate::config::config_error_summary(&error).ends_with(
             "`reports.fixture_removed` was retired in ripr 0.12.0; remove it from ripr.toml"
         ),
         "{error}"
     );
+    Ok(())
 }
 
 #[test]
-fn disk_loader_refuses_conflicts_unregistered_paths_and_invalid_values() {
+fn disk_loader_refuses_conflicts_unregistered_paths_and_invalid_values() -> Result<(), String> {
     let registry = at("0.11.0");
     for text in [
         "[reports]\nfixture_old_limit = 7\nmax_related_tests = 8",
         "[reports]\nmax_related_tests = 8\nfixture_old_limit = 7",
     ] {
-        let error = load(text, registry).unwrap_err();
+        let error = refusal(text, registry)?;
         assert!(error.contains("sets both `reports.fixture_old_limit` and `reports.max_related_tests`; remove the deprecated"), "{error}");
     }
     for registry in [registry, at("0.12.0")] {
@@ -121,7 +124,7 @@ fn disk_loader_refuses_conflicts_unregistered_paths_and_invalid_values() {
             "[lsp]\nfixture_old_limit = 1",
             "\"reports.fixture_old_limit\" = 1",
         ] {
-            let error = load(text, registry).unwrap_err();
+            let error = refusal(text, registry)?;
             assert!(error.contains("unknown field"), "{error}");
             assert!(
                 !error.contains("deprecated") && !error.contains("retired"),
@@ -129,13 +132,15 @@ fn disk_loader_refuses_conflicts_unregistered_paths_and_invalid_values() {
             );
         }
     }
-    let bad = crate::config::config_error_summary(
-        &load("[reports]\nfixture_old_limit = 'secret'", registry).unwrap_err(),
-    );
+    let bad = crate::config::config_error_summary(&refusal(
+        "[reports]\nfixture_old_limit = 'secret'",
+        registry,
+    )?);
     assert!(
         bad.contains("line 2") && bad.contains("whole number") && !bad.contains("secret"),
         "{bad}"
     );
-    let invalid = load("[reports]\nfixture_old_limit = 0", registry).unwrap_err();
+    let invalid = refusal("[reports]\nfixture_old_limit = 0", registry)?;
     assert!(invalid.contains("max_related_tests"), "{invalid}");
+    Ok(())
 }
