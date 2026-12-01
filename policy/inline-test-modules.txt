@@ -3,26 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/cli/commands.rs|1
-crates/ripr/src/cli/commands/agent_card.rs|1
-crates/ripr/src/cli/commands/agent_gap_packet.rs|1
-crates/ripr/src/cli/commands/agent_stub.rs|2
-crates/ripr/src/cli/commands/annotations.rs|1
-crates/ripr/src/cli/commands/assistant_loop.rs|1
-crates/ripr/src/cli/commands/baseline.rs|1
-crates/ripr/src/cli/commands/cache.rs|1
-crates/ripr/src/cli/commands/capabilities.rs|1
-crates/ripr/src/cli/commands/check.rs|4
-crates/ripr/src/cli/commands/check_budget.rs|1
-crates/ripr/src/cli/commands/check_fanout.rs|1
-crates/ripr/src/cli/commands/ci_summary.rs|1
-crates/ripr/src/cli/commands/completions.rs|1
-crates/ripr/src/cli/commands/config.rs|1
-crates/ripr/src/cli/commands/context.rs|1
-crates/ripr/src/cli/commands/doctor.rs|1
-crates/ripr/src/cli/commands/feedback.rs|1
-crates/ripr/src/cli/commands/first_action.rs|1
-crates/ripr/src/cli/commands/first_pr.rs|1
 crates/ripr/src/cli/commands/gate.rs|1
 crates/ripr/src/cli/commands/init.rs|1
 crates/ripr/src/cli/commands/init_agents.rs|1
