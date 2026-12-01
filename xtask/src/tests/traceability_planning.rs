@@ -323,7 +323,13 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             mod tests;
             #[path = "sibling.rs"] mod other;
             mod inline { #[test] fn shared() {} }
-            proptest::proptest! { #[test] fn property(n in 0u8..10) { prop_assert!(n < 10); } }
+            proptest::proptest! {
+                #![proptest_config({
+                    #[test] fn config_helper() {}
+                    ProptestConfig::default()
+                })]
+                #[test] fn property(n in 0u8..10) { prop_assert!(n < 10); }
+            }
             // fn decoy() {}
             const SAMPLE: &str = r#"fn decoy() {}"#;
         "##,
@@ -360,6 +366,7 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
         for suffix in [
             "missing",
             "decoy",
+            "config_helper",
             "tests::share",
             "inline::relocated",
             "tests::sibling_only",

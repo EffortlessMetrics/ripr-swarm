@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile};
+use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind};
 
 #[derive(Default)]
 pub(super) struct TestSymbols(BTreeMap<PathBuf, Declarations>);
@@ -26,7 +26,7 @@ impl TestSymbols {
                     .map_err(|err| format!("read {}: {err}", path.display()))?;
                 let tree = SourceFile::parse(&source, Edition::CURRENT).tree();
                 let mut declarations = Declarations::default();
-                declarations.collect(tree.items(), "", path, &source);
+                declarations.collect(tree.items(), "", path);
                 Ok(entry.insert(declarations))
             }
         }
@@ -58,13 +58,7 @@ impl Declarations {
         }
     }
 
-    fn collect(
-        &mut self,
-        items: impl Iterator<Item = ast::Item>,
-        prefix: &str,
-        owner: &Path,
-        source: &str,
-    ) {
+    fn collect(&mut self, items: impl Iterator<Item = ast::Item>, prefix: &str, owner: &Path) {
         for item in items {
             match item {
                 ast::Item::Fn(function) => {
@@ -80,16 +74,28 @@ impl Declarations {
                         )
                     }) =>
                 {
-                    let starts = crate::test_oracle_line_starts(source);
-                    for test in crate::test_oracle_tests_in_macro_tree(source, &starts, &call) {
-                        self.insert_function(prefix, &test.name);
+                    if let Some(tree) = call.token_tree() {
+                        // Property signatures are direct tokens. Their argument lists,
+                        // bodies and the configuration attribute are nested token trees.
+                        let mut tokens = tree
+                            .syntax()
+                            .children_with_tokens()
+                            .filter(|element| !element.kind().is_trivia());
+                        while let Some(element) = tokens.next() {
+                            if element.kind() == SyntaxKind::FN_KW
+                                && let Some(name) = tokens.next().and_then(|next| next.into_token())
+                                && name.kind() == SyntaxKind::IDENT
+                            {
+                                self.insert_function(prefix, name.text());
+                            }
+                        }
                     }
                 }
                 ast::Item::Module(module) => {
                     let Some(name) = module.name() else { continue };
                     let name = name.text().to_string();
                     if let Some(inline) = module.item_list() {
-                        self.collect(inline.items(), &format!("{prefix}{name}::"), owner, source);
+                        self.collect(inline.items(), &format!("{prefix}{name}::"), owner);
                     } else if prefix.is_empty() {
                         let child = if let Some(relative) =
                             crate::rust_region_scan::module_path_attribute(&module)
