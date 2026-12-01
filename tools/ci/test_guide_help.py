@@ -309,5 +309,152 @@ class PreparedHelp(unittest.TestCase):
         self.assertFalse((self.directory / "manifest.json").exists())
 
 
+
+class GuideObservationReports(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="guide-observation-control-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.base = self.root / "target/nextest/ci"
+        self.metrics = self.base / "build-metrics"
+        self.metrics.mkdir(parents=True)
+        self.first = "rendered_default_help_routes_share_one_canonical_first_run"
+        self.second = "public_docs_only_pass_flags_the_command_help_lists"
+        self.package = "help_harness_stays_out_of_the_package_and_runs_every_case_standalone"
+        self.identity = {"repository": "fixture/ripr", "run_id": "100", "run_attempt": "1",
+                         "job": "shards", "event_sha": "a" * 40}
+        environment = {"GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": str(self.root),
+                       "GITHUB_REPOSITORY": "fixture/ripr", "GITHUB_RUN_ID": "100",
+                       "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "shards", "GITHUB_SHA": "a" * 40}
+        patch = mock.patch.dict(os.environ, environment)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.context = ("repository=fixture/ripr\ncheckout_sha=" + "a" * 40 +
+                        "\nrun_id=100\nrun_attempt=1\nprofile=ci\nshard=1/2\n")
+        (self.base / "run-context.txt").write_text(self.context + "nextest_exit=0\n")
+        names = (self.first, self.second, self.package)
+        (self.base / "list-1.txt").write_text(
+            "".join("xtask::ripr_public_guide_contract " + name + "\n" for name in names))
+        self.xml = ('<testsuites tests="3"><testsuite tests="3">' +
+                    "".join('<testcase classname="xtask::ripr_public_guide_contract" name="' +
+                            name + '"/>' for name in names) + "</testsuite></testsuites>")
+        (self.base / "junit.xml").write_text(self.xml)
+        self.receipt(101, self.first, "prepared_help")
+        self.receipt(102, self.second, "prepared_unavailable")
+        self.receipt(102, self.second, "normal_cargo")
+        self.receipt(103, self.package, "normal_cargo")
+        self.original = {path: path.read_bytes() for path in self.base.rglob("*") if path.is_file()}
+
+    def receipt(self, pid, name, route):
+        value = {"schema": "ripr-guide-help-observation/v1",
+                 "consumer": "ripr_public_guide_contract::ripr_help",
+                 "identity": dict(self.identity), "run_context": self.context,
+                 "route": route, "elapsed_seconds": 0.125, "test": name,
+                 "cargo_records": {"fresh": 3, "rebuilt": 1} if route == "normal_cargo" else None,
+                 "scope": "one process selection; elapsed includes waiting; records are not runner-minutes"}
+        path = self.metrics / f"guide-help-{pid}-{route}.json"
+        path.write_text(json.dumps(value))
+        return path
+
+    def reset(self):
+        for path in self.base.rglob("*"):
+            if path.is_file():
+                path.unlink()
+        for path, data in self.original.items():
+            path.write_bytes(data)
+
+    def changed_receipt(self, change):
+        path = self.metrics / "guide-help-101-prepared_help.json"
+        value = json.loads(path.read_text())
+        change(value)
+        path.write_text(json.dumps(value))
+
+    def reported(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            GUIDE.report(self.root)
+        text = output.getvalue()
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertLessEqual(len(text), 16404)
+        self.assertTrue(text.startswith("guide_help_report="))
+        return json.loads(text.removeprefix("guide_help_report="))
+
+    def test_report_joins_selected_consumers_and_keeps_package_cost_separate(self):
+        report = self.reported()
+        self.assertEqual(report["status"], "reported")
+        self.assertEqual(report["selected_consumers"], 2)
+        self.assertEqual(len(report["consumers"]), 6)
+        rows = {row["test"]: row for row in report["consumers"]}
+        self.assertEqual((rows[self.first]["route"], rows[self.first]["test_result"]),
+                         ("prepared_help", "passed"))
+        self.assertEqual(rows[self.second]["route"], "cargo_fallback")
+        self.assertEqual(len(rows[self.second]["records"]), 2)
+        self.assertEqual(sum(row["route"] == "not_selected" for row in report["consumers"]), 4)
+        self.assertEqual((report["package_control"]["test"], report["package_control"]["route"]),
+                         (self.package, "normal_cargo"))
+        (self.base / "junit.xml").write_text(
+            self.xml.replace('name="' + self.first + '"/>',
+                             'name="' + self.first + '"><failure/></testcase>'))
+        changed = {row["test"]: row for row in self.reported()["consumers"]}
+        self.assertEqual(changed[self.first]["test_result"], "failed")
+
+    def test_report_refuses_incomplete_foreign_and_duplicate_evidence(self):
+        path = self.metrics / "guide-help-101-prepared_help.json"
+        controls = (
+            ("missing-context", lambda: (self.base / "run-context.txt").unlink()),
+            ("missing-selection", lambda: (self.base / "list-1.txt").unlink()),
+            ("truncated-junit", lambda: (self.base / "junit.xml").write_text("<testsuites>")),
+            ("truncated-receipt", lambda: path.write_text('{"route":')),
+            ("legacy-unbound", lambda: self.changed_receipt(lambda value: value.pop("schema"))),
+            ("wrong-checkout", lambda: self.changed_receipt(
+                lambda value: value.update(run_context=self.context.replace("a" * 40, "b" * 40)))),
+            ("wrong-event", lambda: self.changed_receipt(
+                lambda value: value["identity"].update(event_sha="b" * 40))),
+            ("wrong-attempt", lambda: self.changed_receipt(
+                lambda value: value["identity"].update(run_attempt="2"))),
+            ("duplicate-consumer", lambda: self.receipt(104, self.first, "prepared_help")),
+            ("duplicate-field", lambda: path.write_text(
+                path.read_text().replace('"route": "prepared_help"',
+                                         '"route": "normal_cargo", "route": "prepared_help"'))),
+            ("duplicate-native-case", lambda: (self.base / "junit.xml").write_text(
+                self.xml.replace("</testsuite>", '<testcase classname="xtask::ripr_public_guide_contract" '
+                                 'name="' + self.first + '"/></testsuite>'))),
+            ("nonfinite-duration", lambda: self.changed_receipt(
+                lambda value: value.update(elapsed_seconds=float("nan")))),
+            ("oversized-receipt", lambda: path.write_bytes(b" " * 32769)),
+        )
+        for name, change in controls:
+            with self.subTest(control=name):
+                self.reset()
+                change()
+                self.assertEqual(self.reported()["status"], "unavailable")
+
+    def test_report_never_runs_a_producer_and_discloses_absence_and_history_context(self):
+        for path in self.metrics.glob("guide-help-*.json"):
+            path.unlink()
+        with mock.patch.object(GUIDE, "command", side_effect=AssertionError("no Git or Cargo")), \
+                mock.patch.object(GUIDE.subprocess, "run", side_effect=AssertionError("no child")):
+            missing = self.reported()
+        self.assertEqual(missing["status"], "reported")
+        self.assertEqual(sum(row["route"] == "not_recorded" for row in missing["consumers"]), 2)
+        self.reset()
+        self.context = self.context.replace("a" * 40, "b" * 40)
+        (self.base / "run-context.txt").write_text(self.context + "nextest_exit=0\n")
+        for path in self.metrics.glob("guide-help-*.json"):
+            path.unlink()
+        self.receipt(101, self.first, "normal_cargo")
+        self.receipt(102, self.second, "prepared_unavailable")
+        self.receipt(102, self.second, "normal_cargo")
+        self.receipt(103, self.package, "normal_cargo")
+        history = self.reported()
+        self.assertEqual(history["status"], "reported")
+        self.assertEqual(history["identity"]["event_sha"], "a" * 40)
+        self.assertEqual(history["native_context"]["checkout_sha"], "b" * 40)
+        (self.metrics / "guide-help-101-normal_cargo.json").unlink()
+        self.receipt(101, self.first, "prepared_help")
+        self.assertEqual(self.reported()["status"], "unavailable")
+
+
+
 if __name__ == "__main__":
     unittest.main()
