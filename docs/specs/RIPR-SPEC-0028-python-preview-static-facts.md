@@ -1463,7 +1463,10 @@ A boundary row requires its other supplied argument names to be bound as
 well (#16324). Python evaluates arguments before entering the owner. An
 unread name in a sibling argument leaves the call unresolved, even when
 another argument equals the boundary. A separate test with an established
-boundary call can still supply the witness. In literal parametrization tables,
+boundary call can still supply the witness. For other probes, an exact
+assertion that calls the function with a literal and an unread sibling cannot
+supply its oracle. Guarded-return and additive-term checks use the remaining
+eligible tests. In literal parametrization tables,
 an unresolved `pytest.param` ID can prevent import of the whole test module.
 Literal string IDs, `None`, and module constants resolved to either value at
 the decorator retain their ordinary collection evidence.

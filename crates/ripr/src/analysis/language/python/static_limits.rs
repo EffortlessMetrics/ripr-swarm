@@ -2059,6 +2059,16 @@ pub(super) fn heuristic_only_relation_limit(
     {
         return None;
     }
+    if related_candidates
+        .iter()
+        .any(|candidate| candidate.relation == PythonRelationKind::UnreadCallArguments)
+    {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!("static_limit unsupported_syntax: arguments to `{}` are not established before the call", owner.name),
+            missing: "The assertion names the owner, but no eligible test establishes that its call arguments evaluate and bind.".to_string(),
+        });
+    }
     if let Some(class) = dunder_method_class(owner)
         && related_candidates
             .iter()

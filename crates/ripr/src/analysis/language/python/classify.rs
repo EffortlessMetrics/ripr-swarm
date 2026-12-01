@@ -590,48 +590,30 @@ fn classify_change_for_owner_inner<'a>(
             None => cross_module_callers_exceed_cap(owner, owners),
         };
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
+    // The predicate reader retains partial argument spellings for diagnostics.
+    // Other probes must exclude a rejected call before selecting an oracle or
+    // checking the guard and term inputs of the remaining tests.
+    if family != ProbeFamily::Predicate && owner.parameters.len() > 1 {
+        let constants = super::boundary::unrebound_constants(owner, &related_candidates);
+        for candidate in &mut related_candidates {
+            if super::boundary::unread_direct_sibling(owner, &constants, candidate) {
+                candidate.relation = PythonRelationKind::UnreadCallArguments;
+            }
+        }
+    }
     // `f(g(x)) == g(x)` pins `f` but not `g` (#9814): the exact reading is
     // per finding, so a test with such an assertion is replaced by its
     // owner-resolved copy for this finding only.
-    // The predicate reader retains partial argument spellings for its own
-    // diagnostics. Other probes select eligible assertions before reading
-    // guards and returned terms, so an unread call cannot supply their oracle.
-    let call_constants = (family != ProbeFamily::Predicate && owner.parameters.len() > 1)
-        .then(|| super::boundary::unrebound_constants(owner, &related_candidates));
     let owner_exact: Vec<Option<PythonTest>> = related_candidates
         .iter()
-        .map(|candidate| {
-            let mut resolved = super::owner_exact::owner_exact_test(candidate.test, owner);
-            if call_constants.as_ref().is_some_and(|constants| {
-                super::boundary::unread_direct_sibling(owner, constants, candidate)
-            }) {
-                resolved
-                    .get_or_insert_with(|| candidate.test.clone())
-                    .activation_controls
-                    .push(super::test_activation::collection_control(
-                        &format!(
-                            "arguments to `{}` not established before the call",
-                            owner.name
-                        ),
-                        super::test_activation::DeclarationSite::Function,
-                    ));
-            }
-            resolved
-        })
+        .map(|candidate| super::owner_exact::owner_exact_test(candidate.test, owner))
         .collect();
     let mut related_candidates: Vec<PythonRelatedCandidate<'_>> = related_candidates
         .into_iter()
         .zip(&owner_exact)
-        .map(|(candidate, resolved)| {
-            let test = resolved.as_ref().unwrap_or(candidate.test);
-            PythonRelatedCandidate {
-                test,
-                relation: if super::test_activation::has_activation_control(test) {
-                    PythonRelationKind::ActivationLimited
-                } else {
-                    candidate.relation
-                },
-            }
+        .map(|(candidate, resolved)| PythonRelatedCandidate {
+            test: resolved.as_ref().unwrap_or(candidate.test),
+            relation: candidate.relation,
         })
         .collect();
     if let Some(dropped) = set_aside_mock_siblings {
