@@ -11,11 +11,9 @@ An absent handoff retains Cargo; an invalid configured handoff refuses reuse.
 import argparse
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import platform
-import re
 import secrets
 import shutil
 import stat
@@ -23,7 +21,6 @@ import subprocess
 import sys
 import time
 import tomllib
-import xml.etree.ElementTree as ET
 
 
 SCHEMA = "ripr-guide-help/v1"
@@ -298,173 +295,14 @@ def verify(root, directory):
     return copied
 
 
-
-# These six consumers use the closed help-only route. The package control
-# retains normal Cargo. This report never supplies test or cache authority.
-REPORT_CONSUMERS = (
-    "rendered_default_help_routes_share_one_canonical_first_run",
-    "public_docs_only_pass_flags_the_command_help_lists",
-    "doctor_exit_code_guide_distinguishes_analysis_and_source_build",
-    "first_run_surfaces_require_clean_checkout_guidance",
-    "targeted_test_workflow_discloses_mutants_json_only_denominator",
-    "targeted_test_workflow_names_the_cargo_mutants_producer",
-)
-REPORT_PACKAGE = "help_harness_stays_out_of_the_package_and_runs_every_case_standalone"
-REPORT_BINARY = "xtask::ripr_public_guide_contract"
-REPORT_CONTEXT_KEYS = ("repository", "checkout_sha", "run_id", "run_attempt", "profile", "shard")
-REPORT_ROUTES = ("prepared_help", "prepared_unavailable", "normal_cargo")
-
-
-def report_bytes(root, path, limit):
-    require(path.is_file() and not path.is_symlink()
-            and path.resolve().is_relative_to(root), "missing regular report input")
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    require(len(data) <= limit, "oversized report input")
-    return data
-
-
-def report_context(text):
-    require(isinstance(text, str) and len(text.encode("utf-8")) <= 16384,
-            "missing bounded native run context")
-    values = {}
-    for line in text.splitlines():
-        name, separator, value = line.partition("=")
-        if separator and name.strip() in REPORT_CONTEXT_KEYS:
-            require(name == name.strip() and name not in values, "ambiguous native run context")
-            values[name] = value
-    require(set(values) == set(REPORT_CONTEXT_KEYS), "incomplete native run context")
-    require(values["profile"] == "ci" and values["shard"] in ("1/2", "2/2"),
-            "foreign native test selection")
-    require(re.fullmatch("[0-9a-f]{40}", values["checkout_sha"]) is not None,
-            "invalid native checkout identity")
-    return values
-
-
-def report_identity():
-    keys = {"repository": "GITHUB_REPOSITORY", "run_id": "GITHUB_RUN_ID",
-            "run_attempt": "GITHUB_RUN_ATTEMPT", "job": "GITHUB_JOB",
-            "event_sha": "GITHUB_SHA"}
-    identity = {key: os.environ[name] for key, name in keys.items()}
-    require(os.environ.get("GITHUB_ACTIONS") == "true", "not an Actions report")
-    require(all(identity.values()) and
-            re.fullmatch("[0-9a-f]{40}", identity["event_sha"]) is not None,
-            "invalid native event identity")
-    require(all(re.fullmatch("[1-9][0-9]*", identity[key]) for key in ("run_id", "run_attempt")),
-            "invalid native run identity")
-    return identity
-
-
-def unique_json_object(pairs):
-    value = {}
-    for key, item in pairs:
-        require(key not in value, "duplicate observation field")
-        value[key] = item
-    return value
-
-
-def guide_observation_report(root):
-    root = root.resolve(strict=True)
-    require(Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True) == root,
-            "foreign report workspace")
-    identity = report_identity()
-    base = root / "target/nextest/ci"
-    context = report_context(report_bytes(root, base / "run-context.txt", 16384).decode("utf-8"))
-    require(all(context[key] == identity[key] for key in ("repository", "run_id", "run_attempt")),
-            "foreign native run context")
-    shard = context["shard"][0]
-    listed = report_bytes(root, base / f"list-{shard}.txt", 8 * 1024 * 1024).decode("utf-8").splitlines()
-    require(listed and len(listed) <= 100000 and all(line and line == line.strip() for line in listed)
-            and len(listed) == len(set(listed)), "missing or duplicate native selection")
-    xml = report_bytes(root, base / "junit.xml", 32 * 1024 * 1024)
-    require(b"<!DOCTYPE" not in xml and b"<!ENTITY" not in xml, "unsupported native XML declarations")
-    document = ET.fromstring(xml)
-    require(document.tag == "testsuites", "foreign native JUnit root")
-    cases = {}
-    for case in document.findall("./testsuite/testcase"):
-        key = case.get("classname", "") + " " + case.get("name", "")
-        require(key not in cases, "duplicate native testcase")
-        cases[key] = ("failed" if case.find("failure") is not None or case.find("error") is not None
-                      else "skipped" if case.find("skipped") is not None else "passed")
-    selected = set(listed)
-    names = (*REPORT_CONSUMERS, REPORT_PACKAGE)
-    observations = {name: [] for name in names}
-    files = []
-    for path in (base / "build-metrics").glob("guide-help-*.json"):
-        require(len(files) < 128, "too many guide observation files")
-        files.append(path)
-    for path in sorted(files):
-        value = json.loads(report_bytes(root, path, 32768), object_pairs_hook=unique_json_object)
-        require(isinstance(value, dict), "malformed guide observation")
-        name = value.get("test")
-        if name not in observations or REPORT_BINARY + " " + name not in selected:
-            continue
-        require(value.get("schema") == "ripr-guide-help-observation/v1"
-                and value.get("consumer") == "ripr_public_guide_contract::ripr_help",
-                "unbound or foreign guide observation")
-        require(value.get("identity") == identity and report_context(value.get("run_context")) == context,
-                "wrong guide observation source or run")
-        route = value.get("route")
-        require(route in REPORT_ROUTES and re.fullmatch(
-            r"guide-help-[1-9][0-9]*-" + route + r"\.json", path.name) is not None,
-            "invalid guide observation route")
-        elapsed = value.get("elapsed_seconds")
-        require(type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 0,
-                "invalid guide observation duration")
-        cargo = value.get("cargo_records")
-        require(cargo is None if route != "normal_cargo" else
-                isinstance(cargo, dict) and set(cargo) == {"fresh", "rebuilt"} and
-                all(type(count) is int and 0 <= count <= 1000000 for count in cargo.values()),
-                "invalid guide Cargo observation")
-        require(not any(row["route"] == route for row in observations[name]),
-                "duplicate guide consumer observation")
-        if route == "prepared_help":
-            require(identity["event_sha"] == context["checkout_sha"],
-                    "prepared help event differs from native checkout")
-        observations[name].append({"route": route, "elapsed_seconds": elapsed, "cargo_records": cargo})
-    rows = []
-    for name in names:
-        key = REPORT_BINARY + " " + name
-        records = sorted(observations[name], key=lambda row: row["route"])
-        routes = [row["route"] for row in records]
-        route = ("not_selected" if key not in selected else
-                 "not_recorded" if not routes else
-                 "cargo_fallback" if routes == ["normal_cargo", "prepared_unavailable"] else
-                 routes[0] if len(routes) == 1 else "mixed")
-        rows.append({"test": name, "selected": key in selected,
-                     "test_result": cases.get(key, "not_reported"), "route": route, "records": records})
-    return {"schema": "ripr-guide-help-report/v1", "status": "reported",
-            "identity": identity, "native_context": context, "binary": REPORT_BINARY,
-            "selected_consumers": sum(row["selected"] for row in rows[:-1]),
-            "consumers": rows[:-1], "package_control": rows[-1],
-            "scope": "observed selections only; full test cover belongs to verify-test-shards; "
-                     "durations include waiting and are not runner-minutes"}
-
-
-def report(root):
-    try:
-        value = guide_observation_report(root)
-    except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
-        value = {"schema": "ripr-guide-help-report/v1", "status": "unavailable",
-                 "reason": str(error) if isinstance(error, Refusal) else type(error).__name__}
-    encoded = json.dumps(value, sort_keys=True, ensure_ascii=True)
-    if len(encoded) > 16384:
-        encoded = json.dumps({"schema": "ripr-guide-help-report/v1", "status": "unavailable",
-                              "reason": "oversized guide report"}, sort_keys=True)
-    print("guide_help_report=" + encoded)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("prepare", "freeze", "verify", "report"))
+    parser.add_argument("operation", choices=("prepare", "freeze", "verify"))
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--captures", nargs=2, default=("", ""))
     args = parser.parse_args()
     try:
         root = args.root.resolve(strict=True)
-        if args.operation == "report":
-            report(root)
-            return 0
         directory = owned_directory()
         if args.operation == "prepare":
             prepare(root, directory)

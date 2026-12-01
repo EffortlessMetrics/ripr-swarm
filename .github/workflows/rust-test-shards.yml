@@ -334,12 +334,6 @@ jobs:
           fi
           exit "$test_exit"
 
-      - name: Report guide consumer observations
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 1
-        run: python3 -I tools/ci/guide-help.py report
-
       # A failed or aborted shard keeps its context and status but must not inherit
       # a stale XML; `verify` treats a missing status file as a failed shard.
       - name: Upload shard results
