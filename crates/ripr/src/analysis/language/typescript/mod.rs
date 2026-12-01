@@ -806,6 +806,7 @@ impl TypeScriptAdapter {
         // Export facts of every cleanly parsed non-test file, kept for the
         // re-export index: the facts cache clears itself at its entry bound,
         // which a large workspace exceeds within this loop.
+        let mut plain_require_locals = std::collections::HashMap::new();
         let mut export_facts_by_file: std::collections::HashMap<PathBuf, ModuleExportFacts> =
             std::collections::HashMap::new();
         let mut pending_fact_stores: Vec<PendingFactStore> = Vec::new();
@@ -1096,6 +1097,9 @@ impl TypeScriptAdapter {
                         sites: Vec::new(),
                     });
                 }
+                if let Some(local) = &facts.export_facts.plain_require_local {
+                    plain_require_locals.insert(relative.clone(), local.clone());
+                }
                 all_tests.extend(tests);
             } else {
                 // #10071/#10044: owners came out of the same single parse as
@@ -1155,6 +1159,14 @@ impl TypeScriptAdapter {
             &mut all_tests,
         );
 
+        let classes = related_tests::ExportedClasses::from_owners(&all_owners);
+        reexport_index.prune_absent_class_imports(
+            &mut all_tests,
+            &plain_require_locals,
+            &classes,
+            &options.root,
+        );
+
         // A named import of `export * as ns from` reads as the namespace import
         // it binds (RIPR-SPEC-0095).
         reexport_index.rewrite_namespace_reexport_imports(
@@ -1167,7 +1179,7 @@ impl TypeScriptAdapter {
         // direct import of the declaring module (#13592 B3).
         reexport_index.rewrite_class_barrel_imports(
             &mut all_tests,
-            &related_tests::ExportedClasses::from_owners(&all_owners),
+            &classes,
             alias_map_ref,
             Some(&options.root),
         );

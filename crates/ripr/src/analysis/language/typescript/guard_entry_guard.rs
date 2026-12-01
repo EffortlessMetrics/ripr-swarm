@@ -1018,7 +1018,7 @@ fn default_may_assign(text: &str) -> bool {
 
 /// `Object.prototype` members a destructuring default reads through the
 /// prototype when the literal has no own key.
-const INHERITED_KEYS: [&str; 12] = [
+pub(super) const INHERITED_KEYS: [&str; 12] = [
     "constructor",
     "toString",
     "toLocaleString",
