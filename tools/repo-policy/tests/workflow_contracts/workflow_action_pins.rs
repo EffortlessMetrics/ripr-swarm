@@ -385,7 +385,10 @@ fn pin_contract_rejects_missing_wrong_or_neighboring_inputs() -> Result<(), Stri
             step.replace("          toolchain: 1.95.0", ""),
             step.replace("toolchain: 1.95.0", "toolchain: stable"),
         ] {
-            let wrong = routed.replacen(step, &replacement, 1);
+            let selected = format!("\n      - {step}\n      - ");
+            let changed_step = format!("\n      - {replacement}\n      - ");
+            assert_eq!(routed.matches(selected.as_str()).count(), 1);
+            let wrong = routed.replacen(selected.as_str(), changed_step.as_str(), 1);
             assert_ne!(wrong, routed, "mutation must change one routed step");
             assert!(verify(&wrong, routed_pin).is_err());
         }
