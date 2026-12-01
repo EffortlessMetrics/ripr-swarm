@@ -20,6 +20,8 @@
 //!   This check only sets `static_limit_kind` to name the limitation.
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
+mod isolated_calls;
+
 use crate::analysis::classify::call_identity::{
     production_text_calls_owner, shared_owner_call_identity,
 };
@@ -201,6 +203,7 @@ impl WitnessMemo {
 }
 
 struct ReachGraph<'a> {
+    isolated_test_uses: OnceLock<Option<isolated_calls::TestUses>>,
     all_tests: Vec<&'a TestFact>,
     /// Each test body with comments and strings masked, aligned with
     /// `all_tests` and filled on first use. Witness corroboration reads a
@@ -559,6 +562,7 @@ impl<'a> ReachGraph<'a> {
         }
         Self {
             all_tests,
+            isolated_test_uses: OnceLock::new(),
             masked_test_bodies,
             test_identifiers,
             receiver_checks,
@@ -1706,6 +1710,21 @@ impl OwnerReach<'_, '_> {
                     || (!self.graph.by_name.contains_key(name)
                         && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')))
         })
+    }
+
+    /// Supplemental negative evidence for a changed field assignment. Keep
+    /// the established opaque/deep and implicit dispatch allowances (#9225).
+    pub(in crate::analysis) fn only_other_tests_use_owner(&self, test: &TestFact) -> bool {
+        !self.path_untraced
+            && !self.implicit_dispatch
+            && test.generated.is_none()
+            && self
+                .graph
+                .isolated_test_uses
+                .get_or_init(|| isolated_calls::read(self.index))
+                .as_ref()
+                .and_then(|uses| uses.get(&self.owner_name))
+                .is_some_and(|callers| !callers.contains(test.name.trim_start_matches("r#")))
     }
 }
 

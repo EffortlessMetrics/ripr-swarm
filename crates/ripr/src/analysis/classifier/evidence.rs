@@ -1653,9 +1653,15 @@ impl ClassifiedProbeEvidence {
                 sibling_exclusion_admitted: &sibling_exclusion_admitted,
                 proximity_may_reach_owner: &|test| {
                     context.owner_fn.is_none_or(|owner| {
-                        owner_reach
-                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                            .test_may_reach(test)
+                        let reach =
+                            owner_reach.get_or_init(|| proximity_reach.owner_reach(&owner.name));
+                        reach.test_may_reach(test)
+                            && !(owner.file == test.file
+                                && crate::analysis::classify::field_assignment_target(
+                                    &context.probe.expression,
+                                )
+                                .is_some()
+                                && reach.only_other_tests_use_owner(test))
                     })
                 },
                 assertion_pins_other_function: &|test, assertion| {
