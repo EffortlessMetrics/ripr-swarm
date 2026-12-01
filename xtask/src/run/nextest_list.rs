@@ -249,13 +249,7 @@ fn capture(
     stream_limit: usize,
     cancelled: impl Fn() -> Option<&'static str>,
 ) -> Result<Captured, String> {
-    capture_with_observation(
-        command,
-        timeout,
-        stream_limit,
-        cancelled,
-        |elapsed| elapsed,
-    )
+    capture_with_observation(command, timeout, stream_limit, cancelled, |elapsed| elapsed)
 }
 
 fn capture_with_observation(
@@ -326,9 +320,9 @@ fn capture_with_acquisition(
                 tree_settled = true;
                 // The wait/settlement observation itself can cross the bound.
                 let elapsed = terminal_elapsed(started.elapsed());
-                reason = cancelled().map(str::to_string).or_else(|| {
-                    (elapsed >= timeout).then(|| "listing_deadline".to_string())
-                });
+                reason = cancelled()
+                    .map(str::to_string)
+                    .or_else(|| (elapsed >= timeout).then(|| "listing_deadline".to_string()));
                 break;
             }
             Ok(None) => {}

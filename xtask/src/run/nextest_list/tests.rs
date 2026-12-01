@@ -735,7 +735,11 @@ fn production_path_control(role: &str) -> Result<(), String> {
                 };
                 assert_eq!(terminal[format!("{stream}_error")], terminal["reason"]);
             } else {
-                let native_exit = if role == "stdout-writer-refused" { 37 } else { 0 };
+                let native_exit = if role == "stdout-writer-refused" {
+                    37
+                } else {
+                    0
+                };
                 assert_eq!(terminal["child_exit"], native_exit);
                 assert!(expected.starts_with(&stdout));
             }
