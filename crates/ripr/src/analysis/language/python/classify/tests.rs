@@ -1872,6 +1872,14 @@ fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String
 fn unread_method_and_name_only_calls_withhold_oracle_credit() -> Result<(), String> {
     for (source, test, line, old, new, exposed) in [
         (
+            "def price(amount):\n    return 'new'\n",
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
+            2,
+            "    return 'old'",
+            "    return 'new'",
+            false,
+        ),
+        (
             "def price(amount, spare=None):\n    return 'new'\n",
             "from src.subject import price\n\ndef test_price():\n    assert price(100, extra=1) == 'old'\n",
             2,

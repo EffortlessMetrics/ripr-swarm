@@ -67,8 +67,9 @@ use crate::analysis::probes::{collision_ordinals, collision_rank_key};
 use crate::domain::StaticLimitKind;
 use crate::domain::{
     Confidence, DiscriminatorShape, ExposureClass, Finding, LanguageId as DomainLanguageId,
-    LanguageStatus, MissingDiscriminatorFact, OracleKind, OracleStrength, Probe, ProbeFamily,
-    RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState, indefinite_article,
+    LanguageStatus, MissingDiscriminatorFact, OracleKind, OracleStrength, OwnerKind, Probe,
+    ProbeFamily, RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState,
+    indefinite_article,
 };
 use std::path::Path;
 
@@ -478,27 +479,30 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
     )?;
     // An existing negative can identify exactly which boundary is missing.
     // Only a promotion needs a second reading without the provably failing tests.
-    let failed: Vec<_> =
-        if ordinary.class == ExposureClass::Exposed && site.owner.parameters.len() > 1 {
-            let candidates = match related.as_deref_mut() {
-                Some(memo) => memo.candidates(site.owner, all_tests),
-                None => related_test_candidates(site.owner, all_tests),
-            };
-            candidates
-                .into_iter()
-                .filter(|c| {
-                    matches!(
-                        c.relation,
-                        PythonRelationKind::SyntacticCall
-                            | PythonRelationKind::ImportAliasCall
-                            | PythonRelationKind::LocalBinding
-                    ) && super::call_failure::before_entry(site.owner, owner_source, c.test)
-                })
-                .map(|c| c.test)
-                .collect()
-        } else {
-            Vec::new()
+    let failed: Vec<_> = if ordinary.class == ExposureClass::Exposed
+        && matches!(
+            site.owner.owner_kind,
+            Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+        ) {
+        let candidates = match related.as_deref_mut() {
+            Some(memo) => memo.candidates(site.owner, all_tests),
+            None => related_test_candidates(site.owner, all_tests),
         };
+        candidates
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c.relation,
+                    PythonRelationKind::SyntacticCall
+                        | PythonRelationKind::ImportAliasCall
+                        | PythonRelationKind::LocalBinding
+                ) && super::call_failure::before_entry(site.owner, owner_source, c.test)
+            })
+            .map(|c| c.test)
+            .collect()
+    } else {
+        Vec::new()
+    };
     if failed.is_empty() {
         if let (Some(real), Some(recorded)) = (value_origins.as_deref_mut(), scratch) {
             real.extend(recorded);
