@@ -27,7 +27,10 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 let value = expect_value(args, i, "--root")?;
                 if value.trim().is_empty() {
-                    return Err(crate::cli::usage_refusal::empty_value("--root", "swarm queue --root requires a non-empty path; pass a value right after --root"));
+                    return Err(crate::cli::usage_refusal::empty_value(
+                        "--root",
+                        "swarm queue --root requires a non-empty path; pass a value right after --root",
+                    ));
                 }
                 let reconciled = reconcile_root(&root, root_explicit, value, "swarm queue")?;
                 root = reconciled;
@@ -37,7 +40,10 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 let value = expect_value(args, i, "--gap-ledger")?;
                 if value.trim().is_empty() {
-                    return Err(crate::cli::usage_refusal::empty_value("--gap-ledger", "swarm queue --gap-ledger requires a non-empty path; pass a value right after --gap-ledger"));
+                    return Err(crate::cli::usage_refusal::empty_value(
+                        "--gap-ledger",
+                        "swarm queue --gap-ledger requires a non-empty path; pass a value right after --gap-ledger",
+                    ));
                 }
                 gap_ledger = PathBuf::from(value);
             }
@@ -45,7 +51,10 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 let value = expect_value(args, i, "--language")?;
                 if value.trim().is_empty() {
-                    return Err(crate::cli::usage_refusal::empty_value("--language", "swarm queue --language requires a non-empty language; pass a value right after --language"));
+                    return Err(crate::cli::usage_refusal::empty_value(
+                        "--language",
+                        "swarm queue --language requires a non-empty language; pass a value right after --language",
+                    ));
                 }
                 language = value.to_string();
             }
@@ -210,9 +219,7 @@ mod tests {
             top: 10,
         };
         let expected_path = output::outcome::display_path(&options.gap_ledger);
-        let err = run(options)
-            .err()
-            .ok_or("missing gap ledger must fail")?;
+        let err = run(options).err().ok_or("missing gap ledger must fail")?;
         assert!(
             err.contains(&format!(
                 "swarm queue --gap-ledger {expected_path} is invalid:"
