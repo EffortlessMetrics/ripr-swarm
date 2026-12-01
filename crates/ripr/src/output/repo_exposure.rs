@@ -15,8 +15,10 @@ use crate::analysis::SeamLimitInfo;
 use crate::analysis::SeamLimitSource;
 use crate::analysis::TypeScriptRepoReadiness;
 use crate::analysis::canonical_gap::{CanonicalGapIdentity, canonical_gap_identities};
+use crate::analysis::owner_opt_out::RepoOwnerOptOuts;
 use crate::analysis::resource_cost::trace_latency_phase;
 use crate::analysis::seams::SeamGripClass;
+use crate::analysis_outcome::AnalysisLimitation;
 use crate::output::evidence_record::{evidence_record_for, evidence_record_json_value};
 use crate::output::json::escape as json_escape;
 use crate::output::json::escape_into as json_escape_into;
@@ -89,6 +91,62 @@ impl PythonRepoExposureGuidance {
          seams only and does not render Python findings, so a zero-seam \
          result is not a clean Python result (named limitation).";
 }
+
+/// One seam-evidence-pass limitation (#13340) as a JSON object whose braces
+/// sit at `indent` spaces, with no trailing newline. The one writer for the
+/// `limitations[]` entry in `repo-exposure.json` and the pilot summary's
+/// `inventory_evidence_limitations`, so the two cannot drift.
+pub(crate) fn evidence_limitation_json_object(
+    limitation: &AnalysisLimitation,
+    indent: usize,
+) -> String {
+    let outer = " ".repeat(indent);
+    let inner = " ".repeat(indent + 2);
+    let mut out = format!("{outer}{{\n");
+    out.push_str(&format!(
+        "{inner}\"category\": \"{}\",\n",
+        limitation.kind.as_str()
+    ));
+    out.push_str(&format!(
+        "{inner}\"producer_stage\": \"{}\",\n",
+        limitation.producer_stage.as_str()
+    ));
+    out.push_str(&format!(
+        "{inner}\"scope\": \"{}\",\n",
+        evidence_limitation_scope(limitation)
+    ));
+    if let Some(path) = limitation.path.as_deref() {
+        out.push_str(&format!("{inner}\"path\": \"{}\",\n", json_escape(path)));
+    }
+    if let Some(detail) = limitation.bounded_detail.as_deref() {
+        out.push_str(&format!(
+            "{inner}\"detail\": \"{}\",\n",
+            json_escape(detail)
+        ));
+    }
+    out.push_str(&format!(
+        "{inner}\"repair_route\": \"{}\"\n",
+        json_escape(&limitation.recovery.detail)
+    ));
+    out.push_str(&format!("{outer}}}"));
+    out
+}
+
+/// Machine-readable `scope` of an evidence limitation: `path` when it names a
+/// skipped file or directory, `pass_wide` otherwise (matches the Markdown).
+pub(crate) fn evidence_limitation_scope(limitation: &AnalysisLimitation) -> &'static str {
+    if limitation.path.is_some() {
+        "path"
+    } else {
+        "pass_wide"
+    }
+}
+
+/// `run_status` of a repo-exposure run whose seam-evidence pass failed
+/// (#13340): every seam carries the opaque stand-in, so the inventory is not a
+/// complete result. The one pass-wide `producer_failure` entry in
+/// `limitations[]` names it; no single file is the cause.
+pub(crate) const EVIDENCE_FAILED_RUN_STATUS: &str = "limited_seam_evidence";
 
 /// Disclosure when repo exposure skipped generated Rust that `ripr check`
 /// already leaves out of scope, or read Rust files a parse limit declined
@@ -639,6 +697,7 @@ pub(crate) fn render_repo_exposure_json_with_limit(
         python_guidance,
         generated_skip,
         None,
+        &[],
     )
 }
 
@@ -653,6 +712,7 @@ pub(crate) fn render_repo_exposure_json_bounded(
     python_guidance: Option<&PythonRepoExposureGuidance>,
     generated_skip: Option<&GeneratedRustSkip>,
     byte_bound: Option<&RepoExposureByteBound>,
+    evidence_limitations: &[AnalysisLimitation],
 ) -> String {
     let mut bytes = Vec::new();
     if write_repo_exposure_json(
@@ -662,6 +722,7 @@ pub(crate) fn render_repo_exposure_json_bounded(
         python_guidance,
         generated_skip,
         byte_bound,
+        evidence_limitations,
         &mut bytes,
     )
     .is_err()
@@ -680,6 +741,10 @@ pub(crate) fn render_repo_exposure_json_bounded(
 /// each seam carries its evidence record. CLI callers use this writer path so
 /// the JSON schema stays unchanged while memory pressure scales with one seam
 /// record rather than the full artifact.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the failed-evidence limitations travel beside the sibling disclosures this writer already takes; bundling them would hide which authority supplies each"
+)]
 fn write_repo_exposure_json<W: io::Write>(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
@@ -687,6 +752,7 @@ fn write_repo_exposure_json<W: io::Write>(
     python_guidance: Option<&PythonRepoExposureGuidance>,
     generated_skip: Option<&GeneratedRustSkip>,
     byte_bound: Option<&RepoExposureByteBound>,
+    evidence_limitations: &[AnalysisLimitation],
     out: &mut W,
 ) -> io::Result<()> {
     let mut seams = SeamJsons::new(classified, 0);
@@ -701,6 +767,8 @@ fn write_repo_exposure_json<W: io::Write>(
             generated_skip,
             analysis_inputs: None,
             byte_bound,
+            evidence_limitations,
+            owner_opt_outs: &RepoOwnerOptOuts::default(),
         },
         None,
         None,
@@ -713,12 +781,18 @@ fn write_repo_exposure_json<W: io::Write>(
 /// worktree, and content identity.  The first pass hashes the exact document
 /// with the fixed content placeholder; the second pass emits the same bytes
 /// with the resulting digest.  This preserves the bounded-memory writer path.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the failed-evidence limitations travel beside the sibling disclosures this writer already takes; bundling them would hide which authority supplies each"
+)]
 pub(crate) fn write_repo_exposure_json_with_context<W: io::Write>(
     classified: &[ClassifiedSeam],
     limit_info: Option<&SeamLimitInfo>,
     ts_guidance: Option<&TsFullRepoGuidance>,
     python_guidance: Option<&PythonRepoExposureGuidance>,
     generated_skip: Option<&GeneratedRustSkip>,
+    evidence_limitations: &[AnalysisLimitation],
+    owner_opt_outs: RepoOwnerOptOuts,
     context: &RepoExposureArtifactContext,
     out: &mut W,
 ) -> Result<(), String> {
@@ -752,6 +826,8 @@ pub(crate) fn write_repo_exposure_json_with_context<W: io::Write>(
         generated_skip,
         analysis_inputs: analysis_inputs.as_ref(),
         byte_bound: None,
+        evidence_limitations,
+        owner_opt_outs: &owner_opt_outs,
     };
     // The hash pass streams the document through `Sha256Writer`, which
     // hashes each chunk without buffering it, so no destination I/O
@@ -790,12 +866,18 @@ pub(crate) fn write_repo_exposure_json_with_context<W: io::Write>(
 
 /// Render a producer-owned repo-exposure artifact for non-streaming library
 /// callers.  The CLI uses the streaming sibling above.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the streaming writer's disclosures one for one; bundling them would hide which authority supplies each"
+)]
 pub(crate) fn render_repo_exposure_json_with_context(
     classified: &[ClassifiedSeam],
     limit_info: Option<&SeamLimitInfo>,
     ts_guidance: Option<&TsFullRepoGuidance>,
     python_guidance: Option<&PythonRepoExposureGuidance>,
     generated_skip: Option<&GeneratedRustSkip>,
+    evidence_limitations: &[AnalysisLimitation],
+    owner_opt_outs: RepoOwnerOptOuts,
     context: &RepoExposureArtifactContext,
 ) -> Result<String, String> {
     let mut bytes = Vec::new();
@@ -805,6 +887,8 @@ pub(crate) fn render_repo_exposure_json_with_context(
         ts_guidance,
         python_guidance,
         generated_skip,
+        evidence_limitations,
+        owner_opt_outs,
         context,
         &mut bytes,
     )?;
@@ -1001,6 +1085,12 @@ struct RepoExposureJsonDisclosures<'a> {
     analysis_inputs: Option<&'a serde_json::Value>,
     /// The byte-budget cut of `seams[]` (#12108); `None` when nothing was cut.
     byte_bound: Option<&'a RepoExposureByteBound>,
+    /// The seam-evidence pass's own limitations (#13340); empty for a healthy
+    /// walk, which keeps the document byte-identical.
+    evidence_limitations: &'a [AnalysisLimitation],
+    /// Seams withheld because their owner opted out (#14139); the top-level
+    /// `owner_opt_outs` member renders only when the count is non-zero.
+    owner_opt_outs: &'a RepoOwnerOptOuts,
 }
 
 fn write_repo_exposure_json_document<W: io::Write>(
@@ -1017,6 +1107,8 @@ fn write_repo_exposure_json_document<W: io::Write>(
         generated_skip,
         analysis_inputs,
         byte_bound,
+        evidence_limitations,
+        owner_opt_outs,
     } = disclosures;
     // The seams' own slice: the entry index below can never run past it.
     let metrics = ExposureMetrics::from(seams.order.iter().map(|idx| &seams.classified[*idx]));
@@ -1056,8 +1148,14 @@ fn write_repo_exposure_json_document<W: io::Write>(
         || ts_guidance.is_some()
         || python_guidance.is_some()
         || generated_skip.is_some()
-        || byte_bound.is_some();
+        || byte_bound.is_some()
+        || !evidence_limitations.is_empty();
     match (limit_info, declined) {
+        // A failed evidence pass outranks every other cut: the seams it left
+        // are opaque stand-ins, so no count read from them is a result.
+        _ if !evidence_limitations.is_empty() => {
+            writeln!(out, "  \"run_status\": \"{EVIDENCE_FAILED_RUN_STATUS}\",")?;
+        }
         (None, None) if byte_bound.is_some() => {
             writeln!(
                 out,
@@ -1105,6 +1203,14 @@ fn write_repo_exposure_json_document<W: io::Write>(
             )?;
             writeln!(out, "    }}")?;
             first = false;
+        }
+        for limitation in evidence_limitations {
+            if !first {
+                writeln!(out, "    ,")?;
+            }
+            first = false;
+            out.write_all(evidence_limitation_json_object(limitation, 4).as_bytes())?;
+            writeln!(out)?;
         }
         if let Some(bound) = byte_bound {
             if !first {
@@ -1342,6 +1448,9 @@ fn write_repo_exposure_json_document<W: io::Write>(
         writeln!(out, "  ],")?;
     }
 
+    if let Some(disclosure) = repo_owner_opt_outs_json(owner_opt_outs) {
+        writeln!(out, "  \"owner_opt_outs\": {disclosure},")?;
+    }
     writeln!(out, "  \"metrics\": {{")?;
     writeln!(out, "    \"seams_total\": {},", metrics.seams_total)?;
     if let Some(bound) = byte_bound {
@@ -1408,19 +1517,79 @@ pub(crate) fn render_refusal_json(notice: &crate::core_error::RefusalNotice) -> 
     )
 }
 
+/// The `repo-exposure-summary-json` refusal (#14499): the summary's own
+/// envelope with `run_status: "refused"`, the typed limitation, zeroed
+/// metrics and an empty `top_files`, so a planning consumer reads a refused
+/// run rather than zero bytes or an all-clear.
+pub(crate) fn render_summary_refusal_json(
+    notice: &crate::core_error::RefusalNotice,
+    root: &Path,
+    base: Option<&str>,
+    mode: &str,
+) -> String {
+    // The empty-inventory summary supplies every aggregate, breakdown and
+    // limit field at zero, so the refused document keeps the normal shape.
+    let mut value = repo_exposure_summary_json_value(&[], root, base, mode);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("run_status".to_string(), json!("refused"));
+        object.insert(
+            "limitations".to_string(),
+            json!([{
+                "category": notice.identity,
+                "repair_route": notice.repair_route,
+                "message": notice.message,
+            }]),
+        );
+    }
+    match serde_json::to_string_pretty(&value) {
+        Ok(mut json) => {
+            json.push('\n');
+            json
+        }
+        Err(_) => "{}\n".to_string(),
+    }
+}
+
 /// Render a bounded repo exposure summary JSON.
 ///
 /// Unlike `repo-exposure-json`, this shape deliberately omits per-seam
 /// evidence arrays and nested evidence records. It is for badge, queue, and
 /// large-repo planning consumers that need aggregate counts and bounded top
 /// files without multi-GB payloads.
+#[cfg(test)]
 pub(crate) fn render_repo_exposure_summary_json(
     classified: &[ClassifiedSeam],
     root: &Path,
     base: Option<&str>,
     mode: &str,
 ) -> String {
-    let value = repo_exposure_summary_json_value(classified, root, base, mode);
+    render_repo_exposure_summary_json_with_owner_opt_outs(
+        classified,
+        root,
+        base,
+        mode,
+        RepoOwnerOptOuts::default(),
+    )
+}
+
+/// [`render_repo_exposure_summary_json`] for an inventory that already
+/// withheld the seams of opted-out owners (#14139): the counts exclude them
+/// and a top-level `owner_opt_outs` member discloses how many, only when any
+/// were withheld.
+pub(crate) fn render_repo_exposure_summary_json_with_owner_opt_outs(
+    classified: &[ClassifiedSeam],
+    root: &Path,
+    base: Option<&str>,
+    mode: &str,
+    owner_opt_outs: RepoOwnerOptOuts,
+) -> String {
+    let mut value = repo_exposure_summary_json_value(classified, root, base, mode);
+    if let (Some(disclosure), Some(object)) = (
+        repo_owner_opt_outs_json(&owner_opt_outs),
+        value.as_object_mut(),
+    ) {
+        object.insert("owner_opt_outs".to_string(), disclosure);
+    }
     match serde_json::to_string_pretty(&value) {
         Ok(mut json) => {
             json.push('\n');
@@ -1555,6 +1724,34 @@ fn repo_exposure_summary_json_value(
             "top_files_truncated": top_files_total > MAX_TOP_FILES_SUMMARY_JSON,
         },
         "top_files": top_files_json,
+    })
+}
+
+/// The top-level `owner_opt_outs` disclosure every repo-scope JSON format
+/// shares (#14139): the withheld seam count and its reason token, the same
+/// shape as the diff-scope check JSON member. `None` when nothing was
+/// withheld, so the member is absent and the document unchanged.
+pub(crate) fn repo_owner_opt_outs_json(owner_opt_outs: &RepoOwnerOptOuts) -> Option<Value> {
+    (!owner_opt_outs.is_empty()).then(|| {
+        json!({
+            "withheld": owner_opt_outs.withheld(),
+            "reason": owner_opt_outs.reason().as_str(),
+            "seam_ids": owner_opt_outs.seam_ids,
+            "owners": owner_opt_outs.owners,
+        })
+    })
+}
+
+/// The repo-scope Markdown disclosure line (#14139), or `None` when nothing
+/// was withheld.
+pub(crate) fn repo_owner_opt_outs_md(owner_opt_outs: &RepoOwnerOptOuts) -> Option<String> {
+    (!owner_opt_outs.is_empty()).then(|| {
+        format!(
+            "Withheld by owner opt-out ({}): {} {} whose owner carries `#[mutants::skip]`; not counted above.\n",
+            owner_opt_outs.reason().as_str(),
+            owner_opt_outs.withheld(),
+            if owner_opt_outs.withheld() == 1 { "seam" } else { "seams" },
+        )
     })
 }
 
@@ -1759,6 +1956,18 @@ Next: point `--root` at the directory holding `Cargo.toml` (or at TypeScript or 
 sources with that language enabled in `ripr.toml`), then run `ripr doctor --root <DIR>` \
 to see what the root can analyze.\n";
 
+/// True when a skipped-path limitation already explains why the inventory is
+/// empty (every Rust path was unreadable), so "nothing to analyze, try another
+/// root" would mislead.
+fn limitations_explain_empty_inventory(evidence_limitations: &[AnalysisLimitation]) -> bool {
+    for limitation in evidence_limitations {
+        if limitation.path.is_some() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Render the repo exposure Markdown report. The output uses the
 /// static seam evidence vocabulary only — no runtime-mutation outcome
 /// words per RIPR-SPEC-0005 § Static-Language Boundaries.
@@ -1775,15 +1984,18 @@ pub(crate) fn render_repo_exposure_md(
         ts_guidance,
         python_guidance,
         None,
+        &[],
     )
 }
 
+#[cfg(test)]
 pub(crate) fn render_repo_exposure_md_with_generated_skip(
     classified: &[ClassifiedSeam],
     limit_info: Option<&SeamLimitInfo>,
     ts_guidance: Option<&TsFullRepoGuidance>,
     python_guidance: Option<&PythonRepoExposureGuidance>,
     generated_skip: Option<&GeneratedRustSkip>,
+    evidence_limitations: &[AnalysisLimitation],
 ) -> String {
     render_repo_exposure_md_with_limit(
         classified,
@@ -1791,6 +2003,7 @@ pub(crate) fn render_repo_exposure_md_with_generated_skip(
         ts_guidance,
         python_guidance,
         generated_skip,
+        evidence_limitations,
     )
 }
 
@@ -1800,6 +2013,30 @@ pub(crate) fn render_repo_exposure_md_with_limit(
     ts_guidance: Option<&TsFullRepoGuidance>,
     python_guidance: Option<&PythonRepoExposureGuidance>,
     generated_skip: Option<&GeneratedRustSkip>,
+    evidence_limitations: &[AnalysisLimitation],
+) -> String {
+    render_repo_exposure_md_with_owner_opt_outs(
+        classified,
+        limit_info,
+        ts_guidance,
+        python_guidance,
+        generated_skip,
+        evidence_limitations,
+        RepoOwnerOptOuts::default(),
+    )
+}
+
+/// [`render_repo_exposure_md_with_limit`] for an inventory that already
+/// withheld the seams of opted-out owners (#14139). The summary counts
+/// exclude them; one line under the table names how many were withheld.
+pub(crate) fn render_repo_exposure_md_with_owner_opt_outs(
+    classified: &[ClassifiedSeam],
+    limit_info: Option<RepoExposureLimit<'_>>,
+    ts_guidance: Option<&TsFullRepoGuidance>,
+    python_guidance: Option<&PythonRepoExposureGuidance>,
+    generated_skip: Option<&GeneratedRustSkip>,
+    evidence_limitations: &[AnalysisLimitation],
+    owner_opt_outs: RepoOwnerOptOuts,
 ) -> String {
     let metrics = ExposureMetrics::from(classified.iter());
     let mut out = String::new();
@@ -1824,13 +2061,44 @@ pub(crate) fn render_repo_exposure_md_with_limit(
             metrics.count_for(class)
         ));
     }
+    if let Some(line) = repo_owner_opt_outs_md(&owner_opt_outs) {
+        out.push('\n');
+        out.push_str(&line);
+    }
 
     let has_limitations = limit_info.is_some()
         || ts_guidance.is_some()
         || python_guidance.is_some()
-        || generated_skip.is_some();
+        || generated_skip.is_some()
+        || !evidence_limitations.is_empty();
     if has_limitations {
         out.push_str("\n## Limitations\n\n");
+        // Keep the #13340 failed-pass wording for a pass-wide failure only.
+        // A named path was skipped; the other paths classified normally.
+        // Mirrors the JSON `limited_seam_evidence` status and pass-wide
+        // `producer_failure` without discrediting readable seams.
+        for limitation in evidence_limitations {
+            if let Some(path) = limitation.path.as_deref() {
+                out.push_str(&format!(
+                    "> Path skipped ({}; producer_stage: {}; scope: path): \
+                     `{path}` was skipped; the remaining seams were classified normally.",
+                    limitation.kind.as_str(),
+                    limitation.producer_stage.as_str(),
+                ));
+            } else {
+                out.push_str(&format!(
+                    "> Seam evidence unavailable ({}; producer_stage: {}; scope: pass_wide): \
+                     the shared test-evidence pass failed, so the counts above are not a \
+                     complete inventory result and every seam carries opaque stand-in evidence.",
+                    limitation.kind.as_str(),
+                    limitation.producer_stage.as_str(),
+                ));
+            }
+            if let Some(detail) = limitation.bounded_detail.as_deref() {
+                out.push_str(&format!(" Detail: {}.", detail.trim_end_matches('.')));
+            }
+            out.push_str(&format!(" Next: {}\n\n", limitation.recovery.detail));
+        }
         // Seam-limit disclosure: emit only when a real cap fired.
         for limit in limit_info
             .into_iter()
@@ -1897,7 +2165,11 @@ pub(crate) fn render_repo_exposure_md_with_limit(
         // An empty report must still name a next step (an empty directory
         // used to end here with nothing to do). Language guidance above
         // already names its own next step.
-        if ts_guidance.is_none() && python_guidance.is_none() && generated_skip.is_none() {
+        if ts_guidance.is_none()
+            && python_guidance.is_none()
+            && generated_skip.is_none()
+            && !limitations_explain_empty_inventory(evidence_limitations)
+        {
             out.push_str(REPO_EXPOSURE_EMPTY_NEXT_STEP);
         }
         return out;
@@ -2355,6 +2627,8 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
             generated_skip: None,
             analysis_inputs: None,
             byte_bound: None,
+            evidence_limitations: &[],
+            owner_opt_outs: &RepoOwnerOptOuts::default(),
         };
         let document = |budget: usize| -> Result<Vec<u8>, String> {
             let mut out = Vec::new();
@@ -2478,6 +2752,7 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
         let evidence = TestGripEvidence {
             seam_id: seam.id().clone(),
             related_tests: vec![std::sync::Arc::new(RelatedTestGrip {
+                assertion_targets_non_function: None,
                 test_name: "below_threshold_has_no_discount".to_string(),
                 file: std::path::PathBuf::from("tests/pricing_tests.rs"),
                 line: 5,
@@ -2496,6 +2771,7 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
                 relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
             })],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2662,7 +2938,7 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
                     "repair_route": route,
                 }])
             );
-            let md = render_repo_exposure_md_with_limit(&classified, limit, None, None, None);
+            let md = render_repo_exposure_md_with_limit(&classified, limit, None, None, None, &[]);
             assert_eq!(
                 md.lines().find(|line| line.starts_with("> Partial scan:")),
                 Some(markdown_line)
@@ -2674,7 +2950,7 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
         assert_eq!(artifact["run_status"], "complete");
         assert_eq!(artifact["seams"].as_array().map(Vec::len), Some(1));
         assert!(artifact.get("limitations").is_none());
-        let md = render_repo_exposure_md_with_limit(&classified, None, None, None, None);
+        let md = render_repo_exposure_md_with_limit(&classified, None, None, None, None, &[]);
         assert!(!md.contains("> Partial scan:"));
         Ok(())
     }
@@ -2753,6 +3029,7 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
             None,
             None,
             Some(&skip),
+            &[],
         );
         assert!(md.contains("rust_files_declined"), "{md}");
         assert!(!md.contains("generated_rust_source_skipped"), "{md}");
@@ -2813,6 +3090,7 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
             None,
             None,
             Some(&skip),
+            &[],
         );
         assert!(
             md.contains("generated_rust_source_skipped"),
@@ -3455,12 +3733,21 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
             .as_str()
             .ok_or_else(|| format!("related test file is not a string: {seam}"))?;
 
-        if seam_file != "crates/faultline-app/src/lib.rs" {
-            return Err(format!("seam file must use forward slashes: {seam_file}"));
+        // A backslash is a separator on Windows and a file-name byte, spelled
+        // `%5C`, on Unix (#15908).
+        let host = |path: &str| {
+            if cfg!(unix) {
+                path.replace('/', "%5C")
+            } else {
+                path.to_string()
+            }
+        };
+        if seam_file != host("crates/faultline-app/src/lib.rs") {
+            return Err(format!("seam file must use the host spelling: {seam_file}"));
         }
-        if related_file != "crates/faultline-app/tests/integration.rs" {
+        if related_file != host("crates/faultline-app/tests/integration.rs") {
             return Err(format!(
-                "related test file must use forward slashes: {related_file}"
+                "related test file must use the host spelling: {related_file}"
             ));
         }
         Ok(())
@@ -3503,7 +3790,8 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
         limit: Option<RepoExposureLimit<'_>>,
         bound: Option<&RepoExposureByteBound>,
     ) -> Result<serde_json::Value, String> {
-        let json = render_repo_exposure_json_bounded(classified, limit, None, None, None, bound);
+        let json =
+            render_repo_exposure_json_bounded(classified, limit, None, None, None, bound, &[]);
         serde_json::from_str(&json).map_err(|err| format!("bounded JSON did not parse: {err}"))
     }
 
@@ -3590,7 +3878,8 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
                     None,
                     None,
                     None,
-                    bound.as_ref()
+                    bound.as_ref(),
+                    &[]
                 ),
                 unbounded
             );
@@ -3930,6 +4219,7 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
             None,
             None,
             Some(&bound),
+            &[],
         ))
     }
 
@@ -3957,6 +4247,7 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
             None,
             None,
             Some(&bound),
+            &[],
         ))
     }
 
@@ -4161,5 +4452,37 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
                 "`{invalid}` must fail closed, not fall back to a default or the opt-out"
             );
         }
+    }
+
+    #[test]
+    fn path_scoped_limitation_does_not_discredit_readable_seams() -> Result<(), String> {
+        use crate::analysis_outcome::{
+            AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind, AnalysisStage,
+        };
+        let limitation = AnalysisLimitation::new(
+            AnalysisLimitationKind::LanguageScopeUnsupported,
+            AnalysisStage::LanguageAdapter,
+            AnalysisRecovery::new(AnalysisRecoveryKind::Retry, "Restore read access.")?,
+        )
+        .with_path("src/locked.rs")?;
+        let markdown =
+            render_repo_exposure_md_with_limit(&[], None, None, None, None, &[limitation]);
+        assert!(
+            markdown.contains("`src/locked.rs` was skipped"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("the remaining seams were classified normally"),
+            "{markdown}"
+        );
+        assert!(
+            !markdown.contains("the shared test-evidence pass failed"),
+            "{markdown}"
+        );
+        assert!(
+            !markdown.contains("every seam carries opaque stand-in evidence"),
+            "{markdown}"
+        );
+        Ok(())
     }
 }

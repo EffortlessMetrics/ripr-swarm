@@ -40,6 +40,48 @@ pub(crate) struct RepairFixSite {
     /// when the fix site is the seam's own production file (#5516). `None`
     /// for a test-surface fix site.
     pub(crate) inline_test_module: Option<String>,
+    /// The producer-owned new-test proposal kind (`integration` or
+    /// `inline_unit`) when this fix site is the shared gate's proposal target
+    /// rather than an existing test (#13538). `test_name`, `line` and `oracle`
+    /// are then placeholders (empty, 0, `None`): there is no test yet.
+    pub(crate) new_test_kind: Option<&'static str>,
+}
+
+impl RepairFixSite {
+    /// The fix-site shape of the shared gate's proposal target, or `None` when
+    /// the proposal cannot be confined the way the edit cage confines it: an
+    /// integration proposal must sit on a shared test-surface path and an
+    /// inline proposal must name its one governed module. Fail-closed: this
+    /// only ever narrows what the shared verdict admitted.
+    fn from_proposal(
+        selected: &crate::analysis::new_test_target::SelectedProposal,
+    ) -> Option<Self> {
+        use crate::analysis::new_test_target::NewTestKind;
+        let (kind, inline_test_module) = match (selected.kind, &selected.module) {
+            _ if !crate::analysis::new_test_target::is_plain_relative_path(&selected.file) => {
+                return None;
+            }
+            (NewTestKind::Integration, None)
+                if crate::analysis::new_test_target::is_integration_test_file_shape(
+                    &selected.file,
+                ) && crate::analysis::is_test_surface_path(&selected.file) =>
+            {
+                ("integration", None)
+            }
+            (NewTestKind::InlineUnit, Some(module)) => ("inline_unit", Some(module.clone())),
+            _ => return None,
+        };
+        Some(Self {
+            test_name: String::new(),
+            file: selected.file.clone(),
+            line: 0,
+            oracle: None,
+            oracle_kind: "none",
+            oracle_strength: "none",
+            inline_test_module,
+            new_test_kind: Some(kind),
+        })
+    }
 }
 
 /// Producer-fact repair readiness for one canonical item, computed once when
@@ -79,6 +121,14 @@ pub(crate) struct RepairReadiness {
     /// The shared repair validator's own explanation when the seam-level
     /// admission refused an otherwise finding-ready item (#8717).
     pub(crate) seam_detail: Option<String>,
+    /// The inline test target whose uncommitted changes hold the seam's repair
+    /// start (typed, from the shared held-target predicate); set only with
+    /// `seam_gate_refused`, never parsed from `seam_detail`.
+    pub(crate) held_file: Option<String>,
+    /// The producer-owned new-test proposal the seam's repair follows
+    /// (#13204): the shared projection. When it also takes a fix-site shape
+    /// (#13538) it is the item's fix site and the item is ready.
+    pub(crate) proposed_new_test: Option<crate::analysis::new_test_target::SelectedProposal>,
 }
 
 impl RepairReadiness {
@@ -100,6 +150,14 @@ impl RepairReadiness {
             self.fix_site = None;
             self.ineligibility = Some(*code);
             self.seam_detail = Some(detail.clone());
+            self.held_file = None;
+        }
+        if let Some(SeamVerdict::Held { file, detail }) = verdict {
+            self.ready = false;
+            self.fix_site = None;
+            self.ineligibility = Some(crate::mcp::repair_admission::SEAM_GATE_REFUSED);
+            self.seam_detail = Some(detail.clone());
+            self.held_file = Some(file.clone());
         }
         // A fix site on the seam's own production file is not a test surface,
         // but the shared validator admitted that seam with its one governed
@@ -115,6 +173,52 @@ impl RepairReadiness {
             site.inline_test_module = Some(module.clone());
             self.ready = true;
             self.ineligibility = None;
+        }
+        self
+    }
+
+    /// Adopts the producer-owned new-test proposal when the shared gate's
+    /// verdict names one (#13204, #13538). The verdict is the one authority:
+    /// `ripr agent repair --phase before` starts from that proposal exactly
+    /// when `repair_packet_eligibility` selects it, so a finding that passed
+    /// the finding-level actionability and discriminator gates but held only
+    /// for lack of an existing fix site (`fix_site_not_established`, or an
+    /// existing test off a test surface) is promoted, with the proposal as its
+    /// fix site, which is the file the CLI edit cage allows
+    /// (`selected_target.path`). A ready item takes the same proposal fix site
+    /// so MCP never names a different file than the cage. An item held by any
+    /// other gate is untouched and names no proposal, and a proposal that
+    /// cannot take a fix-site shape (see [`RepairFixSite::from_proposal`])
+    /// stays held.
+    pub(crate) fn with_selected_proposal(mut self, verdict: Option<&SeamVerdict>) -> Self {
+        let Some(SeamVerdict::AdmittedProposed(selected)) = verdict else {
+            return self;
+        };
+        if !(self.ready
+            || matches!(
+                self.ineligibility,
+                Some("fix_site_not_established" | "fix_site_not_test_surface")
+            ))
+        {
+            return self;
+        }
+        self.proposed_new_test = Some(selected.clone());
+        if let Some(site) = RepairFixSite::from_proposal(selected) {
+            self.ready = true;
+            self.fix_site = Some(site);
+            self.ineligibility = None;
+            self.seam_detail = None;
+        } else if self.ready {
+            // The shared gate's target is the proposal, but it cannot take a
+            // fix-site shape: the existing-test fix site would name a file the
+            // CLI cage does not allow, so hold the item instead.
+            self.ready = false;
+            self.fix_site = None;
+            self.ineligibility = Some("fix_site_not_established");
+            self.seam_detail = Some(format!(
+                "the shared repair gate (`ripr repair`) targets the new-test proposal `{}`, which cannot be confined as a fix site here, so no matching fix site is established",
+                selected.file
+            ));
         }
         self
     }
@@ -162,7 +266,7 @@ impl RepairReadiness {
             // condition (strength and relation confidence are applied by
             // `fix_site_candidates`); the test-surface predicate is re-applied
             // here so swapping candidates can never widen the edit surface.
-            Some(candidate) if !crate::analysis::is_test_surface_path(&candidate.file) => {
+            Some(candidate) if !fix_site_is_test_surface(root, &candidate.file) => {
                 self.ready = false;
                 self.fix_site = Some(candidate);
                 self.ineligibility = Some("fix_site_not_test_surface");
@@ -196,6 +300,8 @@ impl RepairReadiness {
                 fix_site: None,
                 ineligibility: Some("not_candidate_actionable"),
                 seam_detail: None,
+                held_file: None,
+                proposed_new_test: None,
             };
         }
         let producer_named_missing_discriminator =
@@ -218,6 +324,8 @@ impl RepairReadiness {
                 fix_site: None,
                 ineligibility: Some("missing_discriminator"),
                 seam_detail: None,
+                held_file: None,
+                proposed_new_test: None,
             };
         }
         let discriminator_unpopulated = finding
@@ -241,6 +349,8 @@ impl RepairReadiness {
                 fix_site: None,
                 ineligibility: Some(ineligibility),
                 seam_detail: None,
+                held_file: None,
+                proposed_new_test: None,
             };
         }
         // The gate contract is "a strong, high-confidence directly-related
@@ -262,17 +372,21 @@ impl RepairReadiness {
                 fix_site: None,
                 ineligibility: Some("fix_site_not_established"),
                 seam_detail: None,
+                held_file: None,
+                proposed_new_test: None,
             };
         };
         let Some(fix_site) = candidates
             .into_iter()
-            .find(|site| crate::analysis::is_test_surface_path(&site.file))
+            .find(|site| fix_site_is_test_surface(root, &site.file))
         else {
             return Self {
                 ready: false,
                 fix_site: Some(first),
                 ineligibility: Some("fix_site_not_test_surface"),
                 seam_detail: None,
+                held_file: None,
+                proposed_new_test: None,
             };
         };
         Self {
@@ -280,6 +394,8 @@ impl RepairReadiness {
             fix_site: Some(fix_site),
             ineligibility: None,
             seam_detail: None,
+            held_file: None,
+            proposed_new_test: None,
         }
     }
 
@@ -317,6 +433,13 @@ impl RepairReadiness {
             None if self
                 .fix_site
                 .as_ref()
+                .is_some_and(|site| site.new_test_kind.is_some()) =>
+            {
+                "every evaluated producer fact is established: candidate-current source, an established discriminator, and a producer-owned new-test proposal that the shared repair gate admitted as the seam's one repair target; no existing test is extended"
+            }
+            None if self
+                .fix_site
+                .as_ref()
                 .is_some_and(|site| site.oracle_strength != "strong") =>
             {
                 "every evaluated producer fact is established: candidate-current source, an established discriminator, and a high-confidence directly-related test of weaker oracle strength that the repair extends to pin the named missing discriminator"
@@ -333,6 +456,16 @@ impl RepairReadiness {
             }
         }
     }
+}
+
+/// Whether a fix site's file is a test surface. The site spells its file as
+/// stable path text (`%` escaped as `%25`), while the manifest authority
+/// compares native names, so `spec/discount%.rs` is decoded before it asks
+/// (#15910). A name that is not UTF-8 is not admitted.
+fn fix_site_is_test_surface(root: &Path, file: &str) -> bool {
+    crate::analysis::decode_stable_path_text(file)
+        .to_str()
+        .is_some_and(|native| crate::analysis::is_test_surface(root, native))
 }
 
 /// High-confidence directly-related tests that can be the fix site, strongest
@@ -369,6 +502,7 @@ fn fix_site_candidates(
             oracle_kind: test.oracle_kind.as_str(),
             oracle_strength: test.oracle_strength.as_str(),
             inline_test_module: None,
+            new_test_kind: None,
         })
         .collect()
 }
@@ -379,7 +513,7 @@ pub(crate) struct GapItem {
     pub(crate) file: String,
     /// Exposure class wire token (`exposed`, `weakly_exposed`, ...) captured
     /// at projection time, so list filters re-read stored facts (#7464).
-    class: String,
+    pub(super) class: String,
     /// Language wire string (`rust`, `python`, ...) or `None` when the
     /// producer populated no language; stored for the same filter route.
     language: Option<String>,
@@ -399,6 +533,10 @@ pub(crate) struct GapItem {
     /// `ripr_prepare_repair` carries it in `next` for `seam_not_found` and
     /// `seam_ambiguous` (#11622); it is not part of any served document.
     pub(crate) stub_route: Option<(String, usize, &'static str)>,
+    /// The changed seam's id when `--at` on `stub_route`'s line would refuse as
+    /// ambiguous; the refusal's stub command then names `--seam-id` instead.
+    /// An ambiguous line with no single validated seam has no `stub_route`.
+    pub(crate) stub_seam_id: Option<String>,
     /// Complete bounded evidence document (without the per-request snapshot
     /// binding and links, which are injected at serve time). The repair
     /// projection reads `changed_behavior` and the discriminator from it.
@@ -438,13 +576,39 @@ fn static_limit_token(kind: crate::domain::StaticLimitKind) -> String {
         .unwrap_or_else(|| "static_limitation".to_string())
 }
 
+/// The wire shape of the shared proposal projection on a gap item: snake_case
+/// kind, file, the inline module only when one exists, and a plain statement.
+pub(crate) fn proposed_new_test_json(
+    selected: &crate::analysis::new_test_target::SelectedProposal,
+) -> serde_json::Value {
+    let mut value = json!({
+        "kind": selected.kind,
+        "file": selected.file,
+        "summary": selected.statement(),
+    });
+    if let Some(module) = &selected.module {
+        value["module"] = json!(module);
+    }
+    value
+}
+
+/// The canonical item identity a finding projects to: its canonical gap id
+/// when the producer assigned one, else the finding id. One owner for the
+/// served item and the owner opt-out withheld record (#14138), so a withheld
+/// id refuses under the same spelling a served item would have carried.
+pub(crate) fn canonical_id_of(finding: &Finding) -> String {
+    finding
+        .canonical_gap
+        .as_ref()
+        .map(|gap| gap.id.clone())
+        .unwrap_or_else(|| finding.id.clone())
+}
+
 impl GapItem {
-    /// `root` is the analyzed workspace root: item locations render through
-    /// the shared finding-location owner (#5996), so an MCP item names the
-    /// finding's file with the same workspace-relative string the check,
-    /// context and LSP surfaces emit. Related-test and fix-site files keep
-    /// the repository-relative renderer (#5254 item 6), which additionally
-    /// tolerates verbatim/UNC/case spelling drift.
+    /// `root` is the analyzed workspace root. Item locations use the shared
+    /// finding-location renderer with a bare workspace-relative spelling.
+    /// Related tests and fix sites use the repository-relative renderer
+    /// (#5254 item 6), which also tolerates verbatim/UNC/case spelling drift.
     #[cfg(test)]
     pub(crate) fn from_finding(finding: &Finding, root: &Path) -> Result<Self, String> {
         Self::from_finding_admitted(finding, root, &SeamAdmission::unevaluated())
@@ -459,12 +623,10 @@ impl GapItem {
         root: &Path,
         admission: &SeamAdmission,
     ) -> Result<Self, String> {
-        let canonical_id = finding
-            .canonical_gap
-            .as_ref()
-            .map(|gap| gap.id.clone())
-            .unwrap_or_else(|| finding.id.clone());
-        let file = crate::analysis::finding_location_text(root, &finding.probe.location.file);
+        let canonical_id = canonical_id_of(finding);
+        let file = crate::analysis::finding_location_text_bare(root, &finding.probe.location.file);
+        let served_file =
+            crate::analysis::finding_location_text_bare(root, &finding.probe.location.file);
         let class = finding.class.as_str().to_string();
         let language = finding
             .language
@@ -474,16 +636,23 @@ impl GapItem {
 
         let repair_readiness = RepairReadiness::from_finding(finding, root)
             .with_seam_verdict(admission.verdict(&finding.id).as_ref())
-            .with_recommended_target(finding, root, admission.verdict(&finding.id).as_ref());
+            .with_recommended_target(finding, root, admission.verdict(&finding.id).as_ref())
+            .with_selected_proposal(admission.verdict(&finding.id).as_ref());
         let mut list_summary = json!({
             "canonical_id": canonical_id,
             "class": class,
             "language": language,
-            "file": file,
+            "file": served_file,
             "line": line,
             "repair_packet_ready": repair_readiness.ready,
             "repair_ineligibility": repair_readiness.ineligibility,
         });
+        // Additive (#13204): present only when the shared gate's target is the
+        // producer-owned new-test proposal; the same projection the repair
+        // card and packet read.
+        if let Some(selected) = &repair_readiness.proposed_new_test {
+            list_summary["proposed_new_test"] = proposed_new_test_json(selected);
+        }
         // Additive (#12921): present only for a `no_static_path` item reached
         // solely by a proof harness ripr does not evaluate. It is a disclosure,
         // never test coverage; the class above is unchanged.
@@ -492,6 +661,23 @@ impl GapItem {
         }
         let list_summary_bytes = serialized_bytes(&list_summary)?;
 
+        // Only the stub-routed refusals print a stub command, so only they pay
+        // for the ambiguity probe. An ambiguous `--at` line names the
+        // validated seam id, or drops the route when no single seam stubs.
+        let stub_route = crate::app::test_stub::stub_route_location(finding, root);
+        let (stub_route, stub_seam_id) = if stub_route.is_some()
+            && matches!(
+                repair_readiness.ineligibility,
+                Some("seam_not_found" | "seam_ambiguous")
+            ) {
+            match crate::app::test_stub::stub_route_seam_choice(root, finding) {
+                crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None),
+                crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => (stub_route, Some(id)),
+                crate::app::test_stub::StubRouteSeamChoice::Unrunnable => (None, None),
+            }
+        } else {
+            (stub_route, None)
+        };
         let evidence_core = gap_evidence_core(finding, &canonical_id, root, &repair_readiness)?;
         let (evidence_bytes, evidence_sha256) = serialized_evidence_identity(&evidence_core)?;
         Ok(Self {
@@ -502,7 +688,8 @@ impl GapItem {
             language,
             list_summary,
             list_summary_bytes,
-            stub_route: crate::app::test_stub::stub_route_location(finding, root),
+            stub_route,
+            stub_seam_id,
             evidence_core,
             evidence_bytes,
             candidate_actionable: finding.is_candidate_actionable(),
@@ -519,6 +706,16 @@ impl GapItem {
 
     pub(crate) fn class(&self) -> &str {
         &self.class
+    }
+
+    /// The gap is closed: an `exposed` item the shared seam gate refused as
+    /// `seam_already_gripped` (existing tests already check the seam). The one
+    /// predicate behind the default list exclusion and every "nothing to do"
+    /// wording.
+    pub(crate) fn is_closed_gap(&self) -> bool {
+        self.class == crate::domain::ExposureClass::Exposed.as_str()
+            && self.repair_readiness.ineligibility
+                == Some(crate::mcp::repair_admission::SEAM_ALREADY_GRIPPED)
     }
 
     /// Whether this item is reached only by a proof harness ripr does not
@@ -602,6 +799,11 @@ impl GapItem {
                     "{}; keep the snapshot's explicit `base`, if any, in the refresh request, then re-read this limitation against the new snapshot",
                     self.repair_readiness.detail()
                 )
+            } else if self.is_closed_gap() {
+                // The gap is closed: the same decision `ripr_prepare_repair`
+                // words as `nothing_to_do`. "Make the test change it implies"
+                // would contradict it.
+                "nothing to do: existing tests already grip this seam, so the change is already pinned; refresh only after further edits".to_string()
             } else if let Some(step) = advisory_next_step {
                 format!("{step}; then {refresh_recovery}")
             } else {
@@ -776,6 +978,32 @@ fn gap_evidence_core(
             })
         })
         .collect::<Vec<_>>();
+    let mut changed_behavior = json!({
+        "expression": finding.probe.expression,
+        "before": finding.probe.before,
+        "after": finding.probe.after,
+        "delta_kind": finding.probe.delta.as_str(),
+        "probe_family": finding.probe.family.as_str(),
+        "expected_sinks": finding.probe.expected_sinks,
+    });
+    // #14420: a head-only match arm (`Size::Medium =>`) also names the result
+    // the flow model read on its line (`450`), the value a test must pin.
+    // Present only when read, so other gaps keep their bytes.
+    if let (Some(result), Some(object)) = (
+        crate::output::flow_sink_line::head_only_arm_result(finding),
+        changed_behavior.as_object_mut(),
+    ) {
+        object.insert("arm_result".to_string(), Value::from(result));
+    }
+    // #15420: a predicate whose `before` is the whole old line also names
+    // the old `if`/`while` condition, at the granularity of `after`. Present
+    // only when read; `before` keeps the whole old line.
+    if let (Some(condition), Some(object)) = (
+        crate::analysis::old_condition_of_whole_line(finding),
+        changed_behavior.as_object_mut(),
+    ) {
+        object.insert("before_condition".to_string(), Value::from(condition));
+    }
     let source_currentness = serde_json::to_value(finding.source_currentness)
         .map_err(|error| format!("serialize source currentness: {error}"))?;
     let static_limitation = finding
@@ -799,24 +1027,17 @@ fn gap_evidence_core(
         })
         .unwrap_or(Value::Null);
 
-    Ok(json!({
+    let mut core = json!({
         "canonical_id": canonical_id,
         "finding_id": finding.id,
         "class": finding.class.as_str(),
         "language": finding.language.as_ref().map(|language| language.as_str()),
         "location": {
-            "file": crate::analysis::finding_location_text(root, &finding.probe.location.file),
+            "file": crate::analysis::finding_location_text_bare(root, &finding.probe.location.file),
             "line": finding.probe.location.line,
             "column": finding.probe.location.column,
         },
-        "changed_behavior": {
-            "expression": finding.probe.expression,
-            "before": finding.probe.before,
-            "after": finding.probe.after,
-            "delta_kind": finding.probe.delta.as_str(),
-            "probe_family": finding.probe.family.as_str(),
-            "expected_sinks": finding.probe.expected_sinks,
-        },
+        "changed_behavior": changed_behavior,
         "causal_attribution": canonical_gap,
         "discriminator_availability": activation,
         "related_tests_total": finding.related_tests_total(),
@@ -835,7 +1056,14 @@ fn gap_evidence_core(
             "allowed_edit_surface": "none_declared",
             "must_not_change": "none_declared",
         },
-    }))
+    });
+    // #15335: the old-file line of a finding on removed code. `location.line`
+    // stays the current-file position; the key is present only when the
+    // producer named exactly one removed line, as in check JSON.
+    if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
+        object.insert("base_line".to_string(), Value::from(base_line));
+    }
+    Ok(core)
 }
 
 /// #11213: the finding's own `missing` and `recommended_next_step`, read from
@@ -861,10 +1089,11 @@ pub(super) fn finding_guidance(item: &GapItem) -> Value {
 
 /// Budget items for the shared [`crate::lsp::diagnostic_budget`] authority.
 /// Eligibility is the producer's candidate-actionability predicate captured
-/// at projection time; MCP does not invent its own filter or ranking. The
-/// selection key uses the same unset (128) ranks the LSP delivery bridge
-/// uses, so the budget's evidence-owned order (selection key, then canonical
-/// id, then document) is the only ordering applied.
+/// at projection time; MCP does not invent its own filter or ranking. Every
+/// item here is a gap from the analyzed change, so they share one unset
+/// (128) selection key and the budget's canonical-id-then-document order is
+/// the only ordering applied. (The LSP bridge ranks the same findings ahead
+/// of repository seam inventory rows, which this list never carries.)
 pub(crate) fn budget_items(
     items: &[GapItem],
 ) -> Vec<crate::lsp::diagnostic_budget::DiagnosticBudgetItem> {
@@ -875,6 +1104,7 @@ pub(crate) fn budget_items(
         .iter()
         .map(|item| DiagnosticBudgetItem {
             canonical_id: item.canonical_id.clone(),
+            // Budget buckets keep the shared finding-location spelling.
             document: item.file.clone(),
             payload_bytes: item.list_summary_bytes(),
             inline_detail_bytes: item
@@ -1075,6 +1305,7 @@ pub(crate) fn test_finding() -> Result<Finding, String> {
             normalized_discriminator: "total == 10000".to_string(),
         }),
         probe: Probe {
+            before_condition: None,
             id: ProbeId("probe:test:1".to_string()),
             location: SourceLocation::new("src/lib.rs", 12, 5),
             owner: Some(crate::domain::SymbolId("symbol:checkout".to_string())),
@@ -1126,6 +1357,7 @@ pub(crate) fn test_finding() -> Result<Finding, String> {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     })
 }
 
@@ -1341,13 +1573,9 @@ mod tests {
         Ok(())
     }
 
-    /// #5996: one finding, one location string on every surface. The MCP
-    /// item file must join byte-for-byte with the check JSON `probe.file`,
-    /// the context packet `probe.file` and the human finding header for the
-    /// same finding — including when the analyzed root is a verbatim Windows
-    /// path (the MCP server's root spelling), which previously leaked the
-    /// raw `//?/` producer join no other surface produced and no editor
-    /// resolves.
+    /// #5996: a verbatim Windows analysis root must not leak into finding
+    /// locations. MCP gap locations use the bare spelling (#15645). Check
+    /// JSON, context and the human header keep their `./` spelling.
     ///
     /// #8743 scope note: the packet here is rendered with the default
     /// configuration, and this test claims parity only for fields that are
@@ -1357,8 +1585,7 @@ mod tests {
     /// carry a different `severity` value under a user override; full-packet
     /// parity is only claimed when the effective configurations match.
     #[test]
-    fn one_finding_renders_one_location_string_on_every_surface_under_default_config()
-    -> Result<(), String> {
+    fn finding_location_keeps_each_surface_spelling_under_default_config() -> Result<(), String> {
         // check-local-context forbids drive-letter path literals; assemble
         // the verbatim root from parts (the `//?/` text lives in the owner's
         // own unit tests).
@@ -1370,12 +1597,15 @@ mod tests {
         let mut finding = finding()?;
         finding.probe.location =
             crate::domain::SourceLocation::new(root.join("src").join("main.rs"), 4, 1);
+        // Check/context/human keep the shared `./` spelling (#5996); the MCP
+        // item serves the same location without that prefix.
         let expected = "./src/main.rs";
+        let served = "src/main.rs";
 
         let item = GapItem::from_finding(&finding, &root)?;
-        if item.file != expected {
+        if item.file != served {
             return Err(format!(
-                "MCP item file must be workspace-relative: {}",
+                "MCP diagnostic budget key must keep the shared spelling: {}",
                 item.file
             ));
         }
@@ -1390,7 +1620,7 @@ mod tests {
                     item.evidence_core
                 )
             })?;
-        if location_file != expected {
+        if location_file != served {
             return Err(format!(
                 "MCP gap location file must be workspace-relative: {location_file}"
             ));
@@ -1414,8 +1644,11 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         };
         let check_json: Value = serde_json::from_str(&crate::output::json::render(&output))
@@ -1588,6 +1821,29 @@ mod tests {
                 "non-candidate-current findings must map to the producer's filtered state"
                     .to_string(),
             );
+        }
+        Ok(())
+    }
+
+    /// #15335: the gap document carries the old-file line of a finding on
+    /// removed code beside the unchanged current-file location, and omits
+    /// the key when the producer named none.
+    #[test]
+    fn evidence_core_carries_the_old_line_of_a_finding_on_removed_code() -> Result<(), String> {
+        let mut removed = finding()?;
+        removed.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        let line = removed.probe.location.line;
+        let without = GapItem::from_finding(&removed, Path::new("."))?;
+        if without.evidence_core.get("base_line").is_some() {
+            return Err(format!("base_line invented: {}", without.evidence_core));
+        }
+        removed.base_line = Some(line + 11);
+        let with = GapItem::from_finding(&removed, Path::new("."))?;
+        if with.evidence_core["base_line"] != serde_json::json!(line + 11)
+            || with.evidence_core["location"]["line"] != serde_json::json!(line)
+            || with.evidence_core["source_currentness"] != "base_deleted"
+        {
+            return Err(format!("old line not carried: {}", with.evidence_core));
         }
         Ok(())
     }
@@ -1997,9 +2253,12 @@ mod tests {
                 oracle_kind: "exact_value",
                 oracle_strength: "strong",
                 inline_test_module: None,
+                new_test_kind: None,
             }),
             ineligibility: None,
             seam_detail: None,
+            held_file: None,
+            proposed_new_test: None,
         }
     }
 
@@ -2022,7 +2281,216 @@ mod tests {
         {
             return Err(format!("refused verdict must block readiness: {blocked:?}"));
         }
-        for verdict in [Some(&SeamVerdict::Admitted), None] {
+        let proposed =
+            SeamVerdict::AdmittedProposed(crate::analysis::new_test_target::SelectedProposal {
+                kind: crate::analysis::new_test_target::NewTestKind::Integration,
+                file: "tests/new.rs".to_string(),
+                module: None,
+            });
+        // The proposal disclosure never changes the admission decision: the
+        // proposed verdict keeps readiness exactly as `Admitted` does.
+        let admitted_same = ready_readiness().with_seam_verdict(Some(&SeamVerdict::Admitted));
+        let proposed_same = ready_readiness().with_seam_verdict(Some(&proposed));
+        if (
+            admitted_same.ready,
+            admitted_same.ineligibility,
+            admitted_same.fix_site.is_some(),
+        ) != (
+            proposed_same.ready,
+            proposed_same.ineligibility,
+            proposed_same.fix_site.is_some(),
+        ) {
+            return Err(
+                "a proposed verdict must decide readiness exactly like Admitted".to_string(),
+            );
+        }
+        let disclosed = ready_readiness().with_selected_proposal(Some(&proposed));
+        let undisclosed = ready_readiness().with_selected_proposal(Some(&SeamVerdict::Admitted));
+        if disclosed.proposed_new_test.is_none() || undisclosed.proposed_new_test.is_some() {
+            return Err("only a proposed verdict discloses the proposal".to_string());
+        }
+        // The proposal-only case (#13538): no existing fix site is the finding
+        // gate's refusal, and the shared verdict's proposal is the fix site, so
+        // the item is ready and names the proposal file as its edit target.
+        let mut proposal_only = ready_readiness();
+        proposal_only.ready = false;
+        proposal_only.fix_site = None;
+        proposal_only.ineligibility = Some("fix_site_not_established");
+        let promoted = proposal_only
+            .clone()
+            .with_selected_proposal(Some(&proposed));
+        if promoted.proposed_new_test.is_none()
+            || !promoted.ready
+            || promoted.ineligibility.is_some()
+            || promoted.fix_site.as_ref().map(|site| site.file.as_str()) != Some("tests/new.rs")
+            || promoted
+                .fix_site
+                .as_ref()
+                .and_then(|site| site.new_test_kind)
+                != Some("integration")
+        {
+            return Err(format!(
+                "a proposal-only item is ready on the proposal file: {promoted:?}"
+            ));
+        }
+        // Fail-closed: a proposal that cannot take a fix-site shape (an
+        // off-test-surface integration file, or an inline proposal naming no
+        // module) is disclosed but never lifts the hold.
+        for bad in [
+            crate::analysis::new_test_target::SelectedProposal {
+                kind: crate::analysis::new_test_target::NewTestKind::Integration,
+                file: "src/lib.rs".to_string(),
+                module: None,
+            },
+            crate::analysis::new_test_target::SelectedProposal {
+                kind: crate::analysis::new_test_target::NewTestKind::InlineUnit,
+                file: "src/lib.rs".to_string(),
+                module: None,
+            },
+        ] {
+            let held = proposal_only
+                .clone()
+                .with_selected_proposal(Some(&SeamVerdict::AdmittedProposed(bad)));
+            if held.ready || held.ineligibility != Some("fix_site_not_established") {
+                return Err(format!("an unshapeable proposal must stay held: {held:?}"));
+            }
+        }
+        // Path-shape defense in depth (shared preflight helpers).
+        for bad_file in [
+            "../x/tests/a.rs",
+            "/abs/tests/a.rs",
+            "tests/sub/dir/a.rs",
+            "tests/.rs",
+            "tests/a.txt",
+        ] {
+            let bad = crate::analysis::new_test_target::SelectedProposal {
+                kind: crate::analysis::new_test_target::NewTestKind::Integration,
+                file: bad_file.to_string(),
+                module: None,
+            };
+            if RepairFixSite::from_proposal(&bad).is_some() {
+                return Err(format!("`{bad_file}` must not take a fix-site shape"));
+            }
+        }
+        // A READY item whose proposal cannot take a fix-site shape must be
+        // held, never keep the stale existing-test fix site.
+        for bad in [
+            crate::analysis::new_test_target::SelectedProposal {
+                kind: crate::analysis::new_test_target::NewTestKind::Integration,
+                file: "src/lib.rs".to_string(),
+                module: None,
+            },
+            crate::analysis::new_test_target::SelectedProposal {
+                kind: crate::analysis::new_test_target::NewTestKind::InlineUnit,
+                file: "src/lib.rs".to_string(),
+                module: None,
+            },
+        ] {
+            let held =
+                ready_readiness().with_selected_proposal(Some(&SeamVerdict::AdmittedProposed(bad)));
+            if held.ready
+                || held.fix_site.is_some()
+                || held.ineligibility != Some("fix_site_not_established")
+                || held.seam_detail.is_none()
+            {
+                return Err(format!("a ready unshapeable proposal must hold: {held:?}"));
+            }
+        }
+        // A ready item with an existing fix site takes the proposal fix site.
+        let swapped = ready_readiness().with_selected_proposal(Some(&proposed));
+        if !swapped.ready
+            || swapped.fix_site.as_ref().map(|site| site.file.as_str()) != Some("tests/new.rs")
+            || swapped
+                .fix_site
+                .as_ref()
+                .and_then(|site| site.new_test_kind)
+                != Some("integration")
+        {
+            return Err(format!("the ready existing site must swap: {swapped:?}"));
+        }
+        // fix_site_not_test_surface lifts on a shapeable proposal.
+        let mut off_surface = ready_readiness();
+        off_surface.ready = false;
+        off_surface.ineligibility = Some("fix_site_not_test_surface");
+        let lifted = off_surface.with_selected_proposal(Some(&proposed));
+        if !lifted.ready || lifted.ineligibility.is_some() {
+            return Err(format!("not_test_surface must lift: {lifted:?}"));
+        }
+        // An inline proposal naming its module lifts, confined to that module.
+        let inline =
+            SeamVerdict::AdmittedProposed(crate::analysis::new_test_target::SelectedProposal {
+                kind: crate::analysis::new_test_target::NewTestKind::InlineUnit,
+                file: "src/lib.rs".to_string(),
+                module: Some("tests".to_string()),
+            });
+        let inline_lifted = proposal_only.clone().with_selected_proposal(Some(&inline));
+        let inline_site = inline_lifted.fix_site.as_ref();
+        if !inline_lifted.ready
+            || inline_site.map(|site| site.file.as_str()) != Some("src/lib.rs")
+            || inline_site.and_then(|site| site.inline_test_module.as_deref()) != Some("tests")
+            || inline_site.and_then(|site| site.new_test_kind) != Some("inline_unit")
+        {
+            return Err(format!("an inline proposal must lift: {inline_lifted:?}"));
+        }
+        // No verdict, or an Admitted verdict, never lifts the hold.
+        for verdict in [None, Some(&SeamVerdict::Admitted)] {
+            let held = proposal_only.clone().with_selected_proposal(verdict);
+            if held.ready || held.ineligibility != Some("fix_site_not_established") {
+                return Err(format!("no proposal verdict must stay held: {held:?}"));
+            }
+        }
+        // Negative: an item held by any other gate, or a refused verdict, names
+        // no proposal.
+        for gate in [
+            "not_candidate_actionable",
+            "missing_discriminator",
+            "static_limitation",
+        ] {
+            let mut not_ready = ready_readiness();
+            not_ready.ready = false;
+            not_ready.ineligibility = Some(gate);
+            if not_ready
+                .with_selected_proposal(Some(&proposed))
+                .proposed_new_test
+                .is_some()
+            {
+                return Err(format!(
+                    "an item held by `{gate}` must not disclose a proposal"
+                ));
+            }
+        }
+        let refused_here = SeamVerdict::Refused {
+            code: crate::mcp::repair_admission::SEAM_ALREADY_GRIPPED,
+            detail: "refused".to_string(),
+        };
+        if ready_readiness()
+            .with_selected_proposal(Some(&refused_here))
+            .proposed_new_test
+            .is_some()
+        {
+            return Err("a refused verdict must not disclose a proposal".to_string());
+        }
+        // The wire shape: snake_case kind, no null module.
+        let wire = proposed_new_test_json(&crate::analysis::new_test_target::SelectedProposal {
+            kind: crate::analysis::new_test_target::NewTestKind::Integration,
+            file: "tests/new.rs".to_string(),
+            module: None,
+        });
+        if wire
+            != json!({"kind": "integration", "file": "tests/new.rs", "summary": "add a new integration test file `tests/new.rs`"})
+        {
+            return Err(format!("unexpected proposed_new_test shape: {wire}"));
+        }
+        let inline_wire =
+            proposed_new_test_json(&crate::analysis::new_test_target::SelectedProposal {
+                kind: crate::analysis::new_test_target::NewTestKind::InlineUnit,
+                file: "src/lib.rs".to_string(),
+                module: Some("tests".to_string()),
+            });
+        if inline_wire["kind"] != "inline_unit" || inline_wire["module"] != "tests" {
+            return Err(format!("unexpected inline shape: {inline_wire}"));
+        }
+        for verdict in [Some(&SeamVerdict::Admitted), Some(&proposed), None] {
             let kept = ready_readiness().with_seam_verdict(verdict);
             if !kept.ready || kept.ineligibility.is_some() || kept.fix_site.is_none() {
                 return Err(format!("admitted/unevaluated must keep ready: {kept:?}"));
@@ -2033,6 +2501,8 @@ mod tests {
             fix_site: None,
             ineligibility: Some("missing_discriminator"),
             seam_detail: None,
+            held_file: None,
+            proposed_new_test: None,
         }
         .with_seam_verdict(Some(&refused));
         // #10718: the shared validator is the one authority for the cause, so
@@ -2057,6 +2527,8 @@ mod tests {
             fix_site: None,
             ineligibility: Some("missing_discriminator"),
             seam_detail: None,
+            held_file: None,
+            proposed_new_test: None,
         }
         .with_seam_verdict(Some(&withheld));
         if worktree.ineligibility != Some("missing_discriminator") || worktree.seam_detail.is_some()
@@ -2154,6 +2626,8 @@ mod tests {
             fix_site: None,
             ineligibility: Some("discriminator_not_populated_for_language"),
             seam_detail: None,
+            held_file: None,
+            proposed_new_test: None,
         };
         let truncated = unready.clone().with_seam_verdict(Some(&refused));
         if truncated.ineligibility != Some(SEAM_INVENTORY_TRUNCATED)
@@ -2165,6 +2639,36 @@ mod tests {
             code: "seam_gate_refused",
             detail: "gate".to_string(),
         };
+        // The held-target file is typed: only a `Held` verdict carries it; an
+        // ordinary `seam_gate_refused` (even one whose prose names a file)
+        // yields none.
+        let prose = SeamVerdict::Refused {
+            code: "seam_gate_refused",
+            detail: crate::app::task_first::held_inline_reason("src/lib.rs"),
+        };
+        if unready
+            .clone()
+            .with_seam_verdict(Some(&prose))
+            .held_file
+            .is_some()
+            || unready
+                .clone()
+                .with_seam_verdict(Some(&ordinary))
+                .held_file
+                .is_some()
+        {
+            return Err("a non-held refusal must carry no held file".to_string());
+        }
+        let held = SeamVerdict::Held {
+            file: "src/lib.rs".to_string(),
+            detail: "held".to_string(),
+        };
+        let held = unready.clone().with_seam_verdict(Some(&held));
+        if held.held_file.as_deref() != Some("src/lib.rs")
+            || held.ineligibility != Some("seam_gate_refused")
+        {
+            return Err(format!("a held verdict must type its file: {held:?}"));
+        }
         let outranked = unready.clone().with_seam_verdict(Some(&ordinary));
         if outranked.ineligibility != Some("seam_gate_refused") || outranked.seam_detail.is_none() {
             return Err(format!(
@@ -2232,6 +2736,8 @@ mod tests {
             fix_site: None,
             ineligibility: Some("fix_site_not_test_surface"),
             seam_detail: None,
+            held_file: None,
+            proposed_new_test: None,
         };
         let reason = readiness.reason();
         for needle in [
@@ -2422,6 +2928,32 @@ mod tests {
         let other = GapItem::from_finding(&unlimited, Path::new("."))?;
         let other = other.limitation_document("snapshot:sha256:abc");
         assert_ne!(limitation_field(&other, "stage")?, "producer_static_limit");
+        Ok(())
+    }
+
+    /// Closed gap: an already-gripped `exposed` item's limitation says nothing
+    /// remains to do, while an already-gripped non-exposed item keeps the
+    /// edit-and-refresh recovery.
+    #[test]
+    fn already_gripped_exposed_limitation_says_nothing_to_do() -> Result<(), String> {
+        let refused = |class: &str| -> Result<Value, String> {
+            let mut item = GapItem::from_finding(&finding()?, Path::new("."))?;
+            item.class = class.to_string();
+            item.repair_readiness =
+                ready_readiness().with_seam_verdict(Some(&SeamVerdict::Refused {
+                    code: crate::mcp::repair_admission::SEAM_ALREADY_GRIPPED,
+                    detail: "the seam is already gripped".to_string(),
+                }));
+            Ok(item.limitation_document("snapshot:sha256:abc"))
+        };
+        let exposed = refused("exposed")?;
+        let recovery = limitation_field(&exposed, "recovery")?;
+        assert!(recovery.starts_with("nothing to do"), "{recovery}");
+        assert!(!recovery.contains("make the test change"), "{recovery}");
+        let weak = refused("weakly_exposed")?;
+        let weak_recovery = limitation_field(&weak, "recovery")?;
+        assert!(!weak_recovery.starts_with("nothing to do"), "{weak}");
+        assert!(weak_recovery.contains("ripr_refresh"), "{weak}");
         Ok(())
     }
 
@@ -2888,32 +3420,31 @@ mod tests {
 
     #[test]
     fn gap_projection_renders_every_served_file_root_relative() -> Result<(), String> {
-        // #5254 item 6: the observed wire leak was a canonicalized finding
-        // file served verbatim. Every served file renders relative to the
-        // analyzed root: the item, the list summary, and the evidence
-        // location through the shared finding-location owner (#5996, with
-        // its `./` prefix), related tests and the fix site through the
-        // repository-relative renderer. Host-native absolute roots (no
-        // filesystem touch) so the test pins the threading on every host;
-        // the verbatim/case spelling matrix lives portably with the
-        // renderer in `output::path`.
+        // #5254 item 6 and #15645: the list and evidence spell the same
+        // file under an absolute root and with both relative input forms.
         let root = std::env::temp_dir().join("ripr-gap-path-root");
         let mut finding = finding()?;
-        finding.probe.location.file = root.join("src/lib.rs");
         finding.related_tests[0].file = root.join("tests/checkout.rs");
 
+        for (root, file) in [
+            (root.as_path(), root.join("src/lib.rs")),
+            (Path::new("."), PathBuf::from("./src/lib.rs")),
+            (Path::new("."), PathBuf::from("src/lib.rs")),
+        ] {
+            finding.probe.location.file = file;
+            let item = GapItem::from_finding(&finding, root)?;
+            let expected =
+                crate::analysis::finding_location_text_bare(root, &finding.probe.location.file);
+            let budget = budget_items(std::slice::from_ref(&item));
+            assert_eq!(budget[0].document, expected);
+            assert_eq!(item.list_summary["file"], "src/lib.rs");
+            assert_eq!(item.evidence_core["location"]["file"], "src/lib.rs");
+            assert_eq!(item.list_summary["canonical_id"], "gap:test:1");
+            assert_eq!(item.evidence_core["canonical_id"], "gap:test:1");
+        }
+
+        finding.probe.location.file = root.join("src/lib.rs");
         let item = GapItem::from_finding(&finding, &root)?;
-        assert_eq!(item.file, "./src/lib.rs");
-        assert_eq!(
-            item.list_summary.pointer("/file").and_then(Value::as_str),
-            Some("./src/lib.rs")
-        );
-        assert_eq!(
-            item.evidence_core
-                .pointer("/location/file")
-                .and_then(Value::as_str),
-            Some("./src/lib.rs")
-        );
         assert_eq!(
             item.evidence_core
                 .pointer("/related_tests/0/file")
@@ -2938,6 +3469,33 @@ mod tests {
         Ok(())
     }
 
+    /// The served file never carries the presentational `./` prefix, while
+    /// a plain relative root (already bare) and an out-of-root file are
+    /// unchanged by the normalization.
+    #[test]
+    fn served_finding_file_strips_only_the_dot_slash_prefix() {
+        let root = std::env::temp_dir().join("ripr-gap-path-root");
+        assert_eq!(
+            crate::analysis::finding_location_text_bare(&root, &root.join("src/lib.rs")),
+            "src/lib.rs"
+        );
+        assert_eq!(
+            crate::analysis::finding_location_text_bare(Path::new("."), Path::new("src/lib.rs")),
+            "src/lib.rs"
+        );
+        let outside = std::env::temp_dir().join("ripr-gap-path-elsewhere/lib.rs");
+        assert_eq!(
+            crate::analysis::finding_location_text_bare(&root, &outside),
+            outside.to_string_lossy().replace('\\', "/"),
+            "an out-of-root file keeps its exact stable spelling"
+        );
+        assert_eq!(
+            crate::analysis::finding_location_text_bare(&root, Path::new("../x")),
+            "../x",
+            "a parent-relative file keeps its spelling"
+        );
+    }
+
     #[test]
     fn gap_projection_keeps_an_out_of_root_file_stable() -> Result<(), String> {
         // A file the root does not contain cannot be expressed relatively;
@@ -2948,11 +3506,84 @@ mod tests {
         finding.probe.location.file = elsewhere.join("lib.rs");
 
         let item = GapItem::from_finding(&finding, &root)?;
-        assert!(
-            item.file.contains("ripr-gap-path-elsewhere") && item.file.ends_with("lib.rs"),
-            "an out-of-root file must keep its full stable spelling, got: {}",
-            item.file
-        );
+        let expected = crate::analysis::finding_location_text(&root, &finding.probe.location.file);
+        assert_eq!(item.file, expected);
+        assert_eq!(item.list_summary["file"], expected.as_str());
+        assert_eq!(item.evidence_core["location"]["file"], expected.as_str());
+        Ok(())
+    }
+
+    /// #14420: `ripr_get_gap` names a head-only arm's result beside its
+    /// head, so an agent sees the value a test must pin. The field is absent
+    /// when the flow model read none, and the expression stays the head.
+    #[test]
+    fn get_gap_names_a_head_only_arm_result() -> Result<(), String> {
+        let mut finding = finding()?;
+        finding.probe.family = crate::domain::ProbeFamily::MatchArm;
+        finding.probe.expression = "Size::Medium =>".to_string();
+        let line = finding.probe.location.line;
+        finding.flow_sinks = vec![crate::domain::FlowSinkFact {
+            kind: crate::domain::FlowSinkKind::MatchArm,
+            text: "450".to_string(),
+            line,
+            owner: None,
+        }];
+        let root = Path::new("repo");
+        let core = gap_evidence_core(&finding, "gap:test:1", root, &ready_readiness())?;
+        if core["changed_behavior"]["arm_result"] != "450"
+            || core["changed_behavior"]["expression"] != "Size::Medium =>"
+        {
+            return Err(format!(
+                "arm result not named: {}",
+                core["changed_behavior"]
+            ));
+        }
+
+        // A sink on another line was not read for this head.
+        let mut elsewhere = finding.clone();
+        elsewhere.flow_sinks[0].line = line + 1;
+        let core = gap_evidence_core(&elsewhere, "gap:test:1", root, &ready_readiness())?;
+        if core["changed_behavior"].get("arm_result").is_some() {
+            return Err(format!("off-line sink named: {}", core["changed_behavior"]));
+        }
+
+        // A non-arm probe never carries the field.
+        let mut predicate = finding;
+        predicate.probe.family = crate::domain::ProbeFamily::Predicate;
+        let core = gap_evidence_core(&predicate, "gap:test:1", root, &ready_readiness())?;
+        if core["changed_behavior"].get("arm_result").is_some() {
+            return Err(format!("non-arm probe named: {}", core["changed_behavior"]));
+        }
+        Ok(())
+    }
+
+    /// #15420: `ripr_get_gap` names the old condition when `before` is the
+    /// whole old line and the producer carried one, and leaves the field out
+    /// when `before` is already the condition. `before` is unchanged either way.
+    #[test]
+    fn get_gap_names_the_old_condition_of_a_whole_old_line() -> Result<(), String> {
+        let mut finding = finding()?;
+        finding.probe.family = crate::domain::ProbeFamily::Predicate;
+        finding.probe.before = Some("if total >= 100 { total - 10 } else { total }".to_string());
+        finding.probe.after = Some("total > 200".to_string());
+        finding.probe.before_condition = Some("total >= 100".to_string());
+        let root = Path::new("repo");
+        let core = gap_evidence_core(&finding, "gap:test:1", root, &ready_readiness())?;
+        if core["changed_behavior"]["before_condition"] != "total >= 100"
+            || core["changed_behavior"]["before"] != "if total >= 100 { total - 10 } else { total }"
+        {
+            return Err(format!(
+                "old condition not named: {}",
+                core["changed_behavior"]
+            ));
+        }
+
+        let mut cut = finding;
+        cut.probe.before = Some("total >= 100".to_string());
+        let core = gap_evidence_core(&cut, "gap:test:1", root, &ready_readiness())?;
+        if core["changed_behavior"].get("before_condition").is_some() {
+            return Err(format!("cut before named: {}", core["changed_behavior"]));
+        }
         Ok(())
     }
 }

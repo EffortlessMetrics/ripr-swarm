@@ -11,7 +11,6 @@
 //! This avoids recompilation and keeps the analysis in-process.
 
 use crate::app::{CheckInput, Mode, OutputFormat, check_workspace};
-use crate::cli::{reconcile_root, unknown_argument};
 use crate::output::markdown::{code_span, inline_prose, table_cell_text, table_code_span};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -19,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::subcommand::{NonEmptyPlaceholder, invocation_repo_root, non_empty_arg};
+use super::subcommand::invocation_repo_root;
 
 const DEFAULT_ROOT: &str = ".";
 const DEFAULT_BASE: &str = "origin/main";
@@ -29,14 +28,14 @@ const PR_EVIDENCE_MD: &str = "target/ripr/pr/repo-exposure.md";
 const PR_DIFF: &str = "target/ripr/pr/pr.diff";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct PrEvidenceOptions {
-    root: String,
-    base: String,
+pub(crate) struct PrEvidenceOptions {
+    pub(crate) root: String,
+    pub(crate) base: String,
     /// `false` when `--base` was omitted: `base` then holds a placeholder
     /// until [`run_pr_evidence`] resolves the repository's default branch.
-    base_explicit: bool,
-    head: String,
-    check: bool,
+    pub(crate) base_explicit: bool,
+    pub(crate) head: String,
+    pub(crate) check: bool,
 }
 
 impl Default for PrEvidenceOptions {
@@ -60,12 +59,9 @@ impl Default for PrEvidenceOptions {
 ///
 /// When the check fails, an `error` packet is still written so downstream
 /// consumers see a contract-valid, actionable artifact rather than a gap.
-pub(crate) fn run_pr_evidence(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        print_help();
-        return Ok(());
-    }
-    let mut options = parse_options(args)?;
+/// Run `ripr pr-evidence` for parsed options. Argv parsing and `--help` live in
+/// the CLI adapter (`cli::commands::pr_evidence`).
+pub(crate) fn execute_pr_evidence(mut options: PrEvidenceOptions) -> Result<(), String> {
     let repo = invocation_repo_root()?;
     ensure_root_inside_invocation_repo(&repo, &options.root)?;
     if !options.base_explicit {
@@ -75,63 +71,18 @@ pub(crate) fn run_pr_evidence(args: &[String]) -> Result<(), String> {
         // failure, never a guessed base recorded in the packet.
         options.base =
             crate::analysis::resolve_effective_base(&repo, None, Some(PR_EVIDENCE_GIT_DEADLINE))
-                .map_err(|err| format!("pr-evidence: {err}"))?;
+                .map_err(|err| {
+                    format!(
+                        "pr-evidence: {}",
+                        crate::git::without_saved_diff_route(&err.to_string())
+                    )
+                })?;
     }
     if options.check {
         check_pr_evidence(&repo, &options)
     } else {
         write_pr_evidence(&repo, &options)
     }
-}
-
-fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String> {
-    let mut options = PrEvidenceOptions::default();
-    let mut root_explicit = false;
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                let value =
-                    non_empty_arg("pr-evidence", args, i, "--root", NonEmptyPlaceholder::Value)?;
-                // #9008/#10542: an identical repeat is absorbed for scripted
-                // double-root invocations; a conflicting value is a usage
-                // error naming both values.
-                let reconciled = reconcile_root(
-                    std::path::Path::new(&options.root),
-                    root_explicit,
-                    value,
-                    "pr-evidence",
-                )?;
-                options.root = reconciled.display().to_string();
-                root_explicit = true;
-            }
-            "--base" => {
-                i += 1;
-                options.base =
-                    non_empty_arg("pr-evidence", args, i, "--base", NonEmptyPlaceholder::Value)?
-                        .to_string();
-                options.base_explicit = true;
-            }
-            "--head" => {
-                i += 1;
-                options.head =
-                    non_empty_arg("pr-evidence", args, i, "--head", NonEmptyPlaceholder::Value)?
-                        .to_string();
-            }
-            "--check" => options.check = true,
-            other => return Err(unknown_argument("pr-evidence", other)),
-        }
-        i += 1;
-    }
-    Ok(options)
-}
-
-fn print_help() {
-    println!(
-        "{}",
-        crate::cli::help::render_command_help(PR_EVIDENCE_HELP, &[])
-    );
 }
 
 /// Help body for `ripr pr-evidence`. Also the flag source for unknown-argument
@@ -168,8 +119,8 @@ fn write_pr_evidence_with_runner(
     options: &PrEvidenceOptions,
     run_check: impl FnOnce(&Path, &PrEvidenceOptions) -> Result<String, String>,
 ) -> Result<(), String> {
-    verify_revision(repo, &options.base)?;
-    verify_revision(repo, &options.head)?;
+    verify_revision(repo, "--base", &options.base)?;
+    verify_revision(repo, "--head", &options.head)?;
     let changed_files = changed_files(repo, options)?;
     write_diff(repo, options)?;
     match run_check(repo, options) {
@@ -194,8 +145,8 @@ fn write_pr_evidence_from_check_json(
     options: &PrEvidenceOptions,
     check_json: &str,
 ) -> Result<(), String> {
-    verify_revision(repo, &options.base)?;
-    verify_revision(repo, &options.head)?;
+    verify_revision(repo, "--base", &options.base)?;
+    verify_revision(repo, "--head", &options.head)?;
 
     let changed_files = changed_files(repo, options)?;
     write_diff(repo, options)?;
@@ -295,15 +246,20 @@ pub fn reject_pr_evidence_error_packet(packet: &Value) -> Option<String> {
 }
 
 fn check_pr_evidence(repo: &Path, options: &PrEvidenceOptions) -> Result<(), String> {
-    verify_revision(repo, &options.base)?;
-    verify_revision(repo, &options.head)?;
+    verify_revision(repo, "--base", &options.base)?;
+    verify_revision(repo, "--head", &options.head)?;
     let changed_files = changed_files(repo, options)?;
     let json_path = repo.join(PR_EVIDENCE_JSON);
     let markdown_path = repo.join(PR_EVIDENCE_MD);
     let text = fs::read_to_string(&json_path)
-        .map_err(|err| format!("missing or unreadable {PR_EVIDENCE_JSON}: {err}"))?;
+        .map_err(|err| {
+        format!(
+            "missing or unreadable {PR_EVIDENCE_JSON}: {}; run `ripr pr-evidence` with the same --base, --head and --root to write it, then rerun with --check",
+            crate::bounded_input::read_failure_detail(&err)
+        )
+    })?;
     let packet: Value = serde_json::from_str(&text)
-        .map_err(|err| format!("{PR_EVIDENCE_JSON} is not valid JSON: {err}"))?;
+        .map_err(|err| format!("{PR_EVIDENCE_JSON} is not valid JSON: {err}; regenerate it with `ripr pr-evidence` (same --base, --head and --root), then rerun with --check"))?;
     if let Some(error) = reject_pr_evidence_error_packet(&packet) {
         return Err(error);
     }
@@ -328,11 +284,43 @@ fn check_pr_evidence(repo: &Path, options: &PrEvidenceOptions) -> Result<(), Str
     ))
 }
 
-fn verify_revision(repo: &Path, rev: &str) -> Result<(), String> {
+/// Refuse a `--base` / `--head` that git cannot resolve to a commit (#14076
+/// follow-up). The refusal names the flag and the next step. It does not
+/// print the Debug-formatted git argv or empty stdout/stderr blocks; the one
+/// useful line of git's own stderr is kept so a non-repository or a broken
+/// object store is still visible.
+fn verify_revision(repo: &Path, flag: &str, rev: &str) -> Result<(), String> {
     let commit = format!("{rev}^{{commit}}");
-    run_git_output(repo, &["rev-parse", "--verify", commit.as_str()])
-        .map(|_| ())
-        .map_err(|err| format!("bad base/head revision {rev:?}: {err}"))
+    let output = crate::git::run_git_output_with_deadline(
+        repo,
+        &["rev-parse", "--verify", commit.as_str()],
+        Some(PR_EVIDENCE_GIT_DEADLINE),
+    )
+    .map_err(|err| {
+        format!(
+            "pr-evidence could not run git to resolve {flag} `{rev}`: {}; check that git is installed and on PATH, then rerun",
+            crate::git::without_saved_diff_route(&err.to_string())
+        )
+    })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("not a git repository") {
+        return Err(format!(
+            "pr-evidence needs a git repository, and {} is not inside one; run it from inside the repository, or pass `--root <path>` naming a directory inside it",
+            repo.display()
+        ));
+    }
+    let detail = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| format!(" (git: {line})"))
+        .unwrap_or_default();
+    Err(format!(
+        "pr-evidence {flag} `{rev}` does not resolve to a commit{detail}; check the spelling (`git branch --list` shows local branches), fetch the ref if it lives on a remote, or pass `{flag} <rev>` naming a commit this repository has"
+    ))
 }
 
 fn changed_files(repo: &Path, options: &PrEvidenceOptions) -> Result<Vec<String>, String> {
@@ -349,7 +337,7 @@ fn changed_files(repo: &Path, options: &PrEvidenceOptions) -> Result<Vec<String>
             "--name-only",
             "-z",
             "--diff-filter=ACMR",
-            "--ignore-submodules=none",
+            crate::git::SUBMODULE_POINTERS_ONLY,
             range.as_str(),
         ],
     )?;
@@ -447,7 +435,7 @@ fn ensure_root_inside_invocation_repo(repo: &Path, root: &str) -> Result<(), Str
         _ => Err(format!(
             "pr-evidence root {root} is not inside the Git work tree of the current directory \
              ({}); pr-evidence reads history and writes target/ripr/pr/ from the current \
-             directory, so run it from the repository that contains the root \
+             directory; run it from the repository that contains the root \
              (for example `cd <repository> && ripr pr-evidence --root <member>`)",
             repo.display()
         )),
@@ -463,9 +451,12 @@ fn command_root_path(repo: &Path, root: &str) -> PathBuf {
     }
 }
 
+/// Strict UTF-8 git capture for this file's tests; production callers decode
+/// bytes at the call site.
+#[cfg(test)]
 fn run_git_output(repo: &Path, args: &[&str]) -> Result<String, String> {
     String::from_utf8(run_git_output_bytes(repo, args)?)
-        .map_err(|err| format!("git {args:?} produced non-UTF-8 output: {err}"))
+        .map_err(|err| format!("git {} produced non-UTF-8 output: {err}", args.join(" ")))
 }
 
 /// Cooperative deadline for every git probe in this file (#2303, #4363).
@@ -476,7 +467,7 @@ const PR_EVIDENCE_GIT_DEADLINE: Duration = Duration::from_mins(1);
 
 /// Capture raw git stdout bytes through this file's single git call site
 /// (#4006). Path inventories decode through the shared NUL authority at
-/// the call site; other callers keep the strict UTF-8 wrapper above. The
+/// the call site; tests keep the strict UTF-8 wrapper above. The
 /// spawn goes through the shared `crate::git` deadline and process-owner
 /// authority (#4363).
 fn run_git_output_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -490,15 +481,22 @@ fn run_git_output_bytes_within(
     args: &[&str],
     deadline: Duration,
 ) -> Result<Vec<u8>, String> {
-    let output = crate::git::run_git_output_with_deadline(repo, args, Some(deadline))
-        .map_err(|err| format!("failed to run git {args:?}: {err}"))?;
+    let output =
+        crate::git::run_git_output_with_deadline(repo, args, Some(deadline)).map_err(|err| {
+            format!(
+                "failed to run git {}: {}; fix the git failure, then rerun the command",
+                args.join(" "),
+                crate::git::without_saved_diff_route(&err.to_string())
+            )
+        })?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         Err(format!(
-            "git {args:?} failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            "git {} failed\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            args.join(" ")
         ))
     }
 }
@@ -1159,793 +1157,14 @@ fn string_field<'a>(packet: &'a Value, key: &str, fallback: &'a str) -> &'a str 
     packet.get(key).and_then(Value::as_str).unwrap_or(fallback)
 }
 
+/// Publish one packet file through the shared atomic writer: the bytes go to
+/// a same-directory temporary file that then replaces the destination. An
+/// interrupted or failed run leaves the previous complete file (or none), so
+/// a reader such as `ripr pr-evidence check` or a later CI step never sees a
+/// truncated packet, panel or diff.
 fn write_parented_file(path: &Path, label: &str, contents: impl AsRef<[u8]>) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create parent dir for {label}: {err}"))?;
-    }
-    fs::write(path, contents).map_err(|err| format!("failed to write {label}: {err}"))
+    crate::atomic_file::write(path, contents.as_ref(), label)
 }
 
 #[cfg(test)]
-mod tests {
-
-    #[test]
-    fn changed_files_digest_is_nul_framed_sorted_and_deduplicated() {
-        let pair_a = changed_files_sha256(&["a\nb".to_string(), "c".to_string()]);
-        let pair_b = changed_files_sha256(&["a".to_string(), "b\nc".to_string()]);
-        assert_ne!(pair_a, pair_b, "embedded newline must not collide");
-        let ab = changed_files_sha256(&["b".to_string(), "a".to_string(), "a".to_string()]);
-        assert_eq!(
-            ab,
-            changed_files_sha256(&["a".to_string(), "b".to_string()])
-        );
-        let omitted = changed_files_sha256(&["a".to_string()]);
-        assert_ne!(ab, omitted, "omission changes the digest");
-        assert!(valid_sha256_digest(&ab));
-    }
-
-    #[test]
-    fn changed_files_digest_matches_shared_corpus() -> Result<(), String> {
-        // Both PR-evidence producers carry their own copy of the digest
-        // helper; this corpus (digests computed independently with Python
-        // hashlib) is the shared oracle that keeps them in agreement.
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("tests/fixtures/verification/ripr/changed-files-digest.corpus.json");
-        let text =
-            fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
-        let corpus: Value = serde_json::from_str(&text)
-            .map_err(|err| format!("parse {}: {err}", path.display()))?;
-        let cases = corpus["cases"].as_array().ok_or("corpus has no cases")?;
-        if cases.len() < 8 {
-            return Err(format!("corpus shrank to {} cases", cases.len()));
-        }
-        for case in cases {
-            let name = case["name"].as_str().ok_or("case without name")?;
-            let paths = case["paths"]
-                .as_array()
-                .ok_or("case without paths")?
-                .iter()
-                .map(|p| p.as_str().map(str::to_string).ok_or("non-string path"))
-                .collect::<Result<Vec<_>, _>>()?;
-            let want = case["sha256"].as_str().ok_or("case without sha256")?;
-            let got = changed_files_sha256(&paths);
-            if got != want {
-                return Err(format!("{name}: digest {got}, corpus expects {want}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn packets_carry_digest_and_validator_rejects_malformed_digest() {
-        let changed = vec!["src/lib.rs".to_string()];
-        let check = json!({"summary": {"weakly_exposed": 0, "reachable_unrevealed": 0, "no_static_path": 0}});
-        for mut packet in [
-            pr_evidence_packet(&options(), &changed, &check),
-            pr_evidence_error_packet(&options(), &changed, "boom"),
-        ] {
-            assert_eq!(
-                packet["summary"]["changed_files_sha256"],
-                changed_files_sha256(&changed)
-            );
-            assert!(packet["summary"]["changed_files_recipe"].is_string());
-            let ok = validate_packet_value(&packet, &options(), 1, true);
-            assert!(!ok.iter().any(|v| v.contains("changed_files_")), "{ok:?}");
-            packet["summary"]["changed_files_sha256"] = json!("sha256:xyz");
-            packet["summary"]["changed_files_recipe"] = json!("");
-            let bad = validate_packet_value(&packet, &options(), 1, true);
-            assert!(bad.iter().any(|v| v.contains("changed_files_sha256")));
-            assert!(bad.iter().any(|v| v.contains("changed_files_recipe")));
-        }
-    }
-    use super::*;
-
-    fn options() -> PrEvidenceOptions {
-        PrEvidenceOptions {
-            root: ".".to_string(),
-            base: "origin/main".to_string(),
-            base_explicit: true,
-            head: "HEAD".to_string(),
-            check: false,
-        }
-    }
-
-    #[test]
-    fn run_git_output_bytes_forwards_its_deadline_to_git() -> Result<(), String> {
-        // #4363: a zero deadline is refused before spawn with the named
-        // timeout error. Dropping the deadline would instead report the
-        // missing root as a spawn failure, which this rejects.
-        let missing = std::env::temp_dir().join(format!(
-            "ripr-pr-evidence-deadline-missing-{}",
-            std::process::id()
-        ));
-        let bounded =
-            run_git_output_bytes_within(&missing, &["rev-parse", "HEAD"], Duration::from_mins(1));
-        match bounded {
-            Err(err) if !err.contains(crate::git::GIT_INVOCATION_TIMEOUT_PREFIX) => {}
-            other => return Err(format!("control: expected a spawn failure, got {other:?}")),
-        }
-        match run_git_output_bytes_within(&missing, &["rev-parse", "HEAD"], Duration::ZERO) {
-            Err(err) if err.contains(crate::git::GIT_INVOCATION_TIMEOUT_PREFIX) => Ok(()),
-            other => Err(format!("zero deadline must be refused, got {other:?}")),
-        }
-    }
-
-    /// Issue #3930: the PR-evidence diff rides the same pinned Git
-    /// presentation as the analysis loaders. On an ordinary repository the
-    /// packet diff must be byte-identical to the pre-repair argv output;
-    /// non-UTF-8 git output must fail with a named error rather than
-    /// record replacement characters (the pre-#3930 contract); and a
-    /// textconv driver that hides source must not reach the packet
-    /// artifact: the pre-repair argv is the control (an empty patch proves
-    /// the fixture hides the edit), and `write_diff` must retain the
-    /// source edit.
-    #[test]
-    fn write_diff_ignores_textconv_like_analysis_loaders() -> Result<(), String> {
-        use crate::testing::fixture_git::{fixture_git_ok, remove_fixture_tree};
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        /// Scoped cleanup: the unique temporary repository is removed on
-        /// every exit, including early `?` returns and panics (Windows
-        /// readonly Git objects included).
-        struct FixtureGuard<'a> {
-            repo: &'a Path,
-        }
-        impl Drop for FixtureGuard<'_> {
-            fn drop(&mut self) {
-                let _ = remove_fixture_tree(self.repo);
-            }
-        }
-
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| format!("system time before unix epoch: {error}"))?
-            .as_nanos();
-        let repo = std::env::temp_dir().join(format!(
-            "ripr-pr-evidence-textconv-{}-{stamp}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _guard = FixtureGuard { repo: &repo };
-        fs::create_dir_all(repo.join("src"))
-            .map_err(|error| format!("create fixture src failed: {error}"))?;
-        fixture_git_ok(&repo, &["init", "--initial-branch=main"])?;
-        for (key, value) in [
-            ("user.name", "PR Evidence"),
-            ("user.email", "pr-evidence@example.com"),
-            ("commit.gpgsign", "false"),
-            ("core.autocrlf", "false"),
-        ] {
-            fixture_git_ok(&repo, &["config", "--local", key, value])?;
-        }
-        fs::write(repo.join(".gitattributes"), "src/lib.rs diff=audit\n")
-            .map_err(|error| format!("write gitattributes failed: {error}"))?;
-        // Seven lines with the edit on line 4: three context lines exist
-        // on each side, so `--unified=0` and `--unified=3` produce
-        // different bytes and the byte-identity pin below discriminates
-        // the evidence-path context selection.
-        fs::write(
-            repo.join("src/lib.rs"),
-            "pub const A: u32 = 1;\n\
-             pub const B: u32 = 2;\n\
-             pub const C: u32 = 3;\n\
-             pub const VALUE: u32 = 1;\n\
-             pub const D: u32 = 4;\n\
-             pub const E: u32 = 5;\n\
-             pub const F: u32 = 6;\n",
-        )
-        .map_err(|error| format!("write base source failed: {error}"))?;
-        fixture_git_ok(&repo, &["add", "."])?;
-        fixture_git_ok(&repo, &["commit", "--quiet", "-m", "base"])?;
-        fixture_git_ok(&repo, &["tag", "evidence-base"])?;
-        fs::write(
-            repo.join("src/lib.rs"),
-            "pub const A: u32 = 1;\n\
-             pub const B: u32 = 2;\n\
-             pub const C: u32 = 3;\n\
-             pub const VALUE: u32 = 2;\n\
-             pub const D: u32 = 4;\n\
-             pub const E: u32 = 5;\n\
-             pub const F: u32 = 6;\n",
-        )
-        .map_err(|error| format!("write edited source failed: {error}"))?;
-        fixture_git_ok(&repo, &["add", "src/lib.rs"])?;
-        fixture_git_ok(&repo, &["commit", "--quiet", "-m", "edit"])?;
-        let range = "evidence-base...HEAD";
-        let options = PrEvidenceOptions {
-            root: ".".to_string(),
-            base: "evidence-base".to_string(),
-            base_explicit: true,
-            head: "HEAD".to_string(),
-            check: false,
-        };
-        // Byte-compatibility: with no ambient diff configuration yet, the
-        // routed packet diff must be byte-identical to the pre-repair argv
-        // output (three context lines, the pre-#3930 presentation). The
-        // baseline states context and color explicitly so ambient
-        // `diff.context` / color configuration cannot move it while the
-        // packet command stays pinned; on ordinary repositories this is
-        // exactly what the pre-repair argv emitted.
-        let baseline = &[
-            "diff",
-            "--binary",
-            "--no-ext-diff",
-            "--unified=3",
-            "--no-color",
-            range,
-        ];
-        let raw = run_git_output(&repo, baseline)?;
-        write_diff(&repo, &options)?;
-        let pinned = fs::read(repo.join(PR_DIFF))
-            .map_err(|error| format!("read packet diff failed: {error}"))?;
-        assert_eq!(
-            pinned,
-            raw.as_bytes(),
-            "packet diff must stay byte-identical to the pre-repair argv on ordinary repositories"
-        );
-        // Strictness: a tracked text file with non-UTF-8 bytes must fail
-        // the packet diff with a named error (the pre-#3930 contract),
-        // never record replacement characters. No textconv driver is
-        // configured yet, so the raw bytes reach the decode. The edit is
-        // restored afterwards for the textconv phases below.
-        fs::write(
-            repo.join("src/lib.rs"),
-            b"pub const VALUE: u32 = 1;\nlatin1: \xe9\n",
-        )
-        .map_err(|error| format!("write non-UTF-8 source failed: {error}"))?;
-        fixture_git_ok(&repo, &["add", "src/lib.rs"])?;
-        fixture_git_ok(&repo, &["commit", "--quiet", "-m", "non-utf8"])?;
-        match write_diff(&repo, &options) {
-            Ok(()) => {
-                return Err("packet diff must reject non-UTF-8 git output".to_string());
-            }
-            Err(err) => assert!(
-                err.contains("UTF-8"),
-                "unexpected strict-decode error: {err}"
-            ),
-        }
-        fs::write(
-            repo.join("src/lib.rs"),
-            "pub const A: u32 = 1;\n\
-             pub const B: u32 = 2;\n\
-             pub const C: u32 = 3;\n\
-             pub const VALUE: u32 = 2;\n\
-             pub const D: u32 = 4;\n\
-             pub const E: u32 = 5;\n\
-             pub const F: u32 = 6;\n",
-        )
-        .map_err(|error| format!("restore edited source failed: {error}"))?;
-        fixture_git_ok(&repo, &["add", "src/lib.rs"])?;
-        fixture_git_ok(&repo, &["commit", "--quiet", "-m", "restore"])?;
-        // Git itself is the constant-output helper on Unix and
-        // Windows; no shell script, executable permission, or global
-        // environment mutation.
-        fixture_git_ok(
-            &repo,
-            &["config", "--local", "diff.audit.textconv", "git --version"],
-        )?;
-        // Control: the pre-repair argv lets the textconv hide the source
-        // edit. Without this control a broken fixture could let the
-        // regression pass. Same isolated baseline as above; the textconv
-        // driver still comes from the fixture-local configuration, so the
-        // control keeps its meaning under ambient git configuration.
-        let raw = run_git_output(&repo, baseline)?;
-        assert!(
-            raw.trim().is_empty(),
-            "the constant textconv must hide the source edit"
-        );
-        write_diff(&repo, &options)?;
-        let diff = fs::read_to_string(repo.join(PR_DIFF))
-            .map_err(|error| format!("read packet diff failed: {error}"))?;
-        assert!(
-            diff.contains("pub const VALUE"),
-            "packet diff must retain the source edit despite textconv"
-        );
-        assert!(
-            diff.contains("pub const C: u32 = 3;") && diff.contains("pub const D: u32 = 4;"),
-            "packet diff must keep the three-line presentation around the edit"
-        );
-        assert!(
-            !diff.contains('\u{1b}'),
-            "packet diff must not contain color"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn parse_defaults_and_check_mode() -> Result<(), String> {
-        assert_eq!(
-            parse_options(&[])?,
-            PrEvidenceOptions {
-                base_explicit: false,
-                ..options()
-            }
-        );
-        let parsed = parse_options(&["--base".into(), "main".into(), "--check".into()])?;
-        assert_eq!(parsed.base, "main");
-        assert!(parsed.base_explicit);
-        assert!(parsed.check);
-        Ok(())
-    }
-
-    #[test]
-    fn parse_rejects_unknown_or_empty_args() -> Result<(), String> {
-        match parse_options(&["--bad".into()]) {
-            Err(msg) if msg.contains("--bad") => Ok(()),
-            other => Err(format!("expected unknown-arg error, got {other:?}")),
-        }?;
-        match parse_options(&["--base".into(), "".into()]) {
-            Err(msg) if msg.contains("non-empty") => Ok(()),
-            other => Err(format!("expected non-empty error, got {other:?}")),
-        }
-    }
-
-    #[test]
-    fn packet_maps_check_summary_to_routing_fields() {
-        let check = json!({
-            "summary": {
-                "weakly_exposed": 2,
-                "reachable_unrevealed": 1,
-                "no_static_path": 0
-            },
-            "findings": [
-                {
-                    "classification": "weakly_exposed",
-                    "source_currentness": "candidate_current",
-                    "probe": {
-                        "family": "predicate",
-                        "file": "src/lib.rs",
-                        "line": 8,
-                        "expression": "amount >= threshold"
-                    }
-                },
-                {
-                    "classification": "weakly_exposed",
-                    "source_currentness": "candidate_current",
-                    "probe": {
-                        "family": "predicate",
-                        "file": "src/other.rs",
-                        "line": 3,
-                        "expression": "other >= bound"
-                    }
-                },
-                {
-                    "classification": "reachable_unrevealed",
-                    "source_currentness": "candidate_current",
-                    "probe": {
-                        "family": "side_effect",
-                        "file": "src/lib.rs",
-                        "line": 12,
-                        "expression": "publish(event)"
-                    }
-                }
-            ]
-        });
-        let changed = vec!["src/lib.rs".to_string(), "tests/lib.rs".to_string()];
-        let packet = pr_evidence_packet(&options(), &changed, &check);
-        assert_eq!(packet["summary"]["changed_files"], 2);
-        assert_eq!(packet["summary"]["weakly_exposed"], 2);
-        assert_eq!(packet["summary"]["reachable_unrevealed"], 1);
-        assert_eq!(packet["summary"]["severe_gaps"], 3);
-        assert_eq!(packet["summary"]["requires_targeted_mutation"], true);
-        assert_eq!(packet["summary"]["routing_reason"], "ripr severe gap");
-        assert_eq!(
-            packet["summary"]["targeted_mutation_route"]["status"],
-            "candidate"
-        );
-        assert_eq!(
-            packet["summary"]["targeted_mutation_route"]["candidates"][0]["from"],
-            ">="
-        );
-        assert_eq!(
-            packet["summary"]["targeted_mutation_route"]["candidates"][0]["to"],
-            ">"
-        );
-    }
-
-    #[test]
-    fn packet_names_limitation_when_severe_finding_has_no_safe_candidate() {
-        let packet = pr_evidence_packet(
-            &options(),
-            &["src/lib.rs".to_string()],
-            &json!({
-                "summary": {"weakly_exposed": 1, "reachable_unrevealed": 0, "no_static_path": 0},
-                "findings": [{
-                    "classification": "weakly_exposed",
-                    "source_currentness": "candidate_current",
-                    "probe": {"family": "call_presence", "file": "src/lib.rs", "line": 8, "expression": "publish(event)"}
-                }]
-            }),
-        );
-        assert_eq!(
-            packet["summary"]["targeted_mutation_route"]["status"],
-            "static_limitation"
-        );
-        assert_eq!(
-            packet["summary"]["targeted_mutation_route"]["candidates"]
-                .as_array()
-                .map(Vec::len),
-            Some(0)
-        );
-        assert_eq!(
-            packet["summary"]["targeted_mutation_route"]["limitations"][0]["kind"],
-            "no_safe_candidate"
-        );
-        assert!(validate_packet_value(&packet, &options(), 1, true).is_empty());
-    }
-
-    #[test]
-    fn targeted_mutation_route_covers_operator_variants_and_fail_closed_inputs() {
-        let mut findings = vec![
-            (">=", ">"),
-            ("<=", "<"),
-            ("==", "!="),
-            ("!=", "=="),
-            (">", ">="),
-            ("<", "<=")
-        ]
-        .into_iter()
-        .map(|(operator, _)| {
-            json!({
-                "classification": "weakly_exposed",
-                "source_currentness": "candidate_current",
-                "probe": {"family": "predicate", "file": "src/lib.rs", "line": 8, "expression": format!("value {operator} limit")}
-            })
-        })
-        .collect::<Vec<_>>();
-        findings.push(json!({
-            "classification": "weakly_exposed",
-            "source_currentness": "candidate_current",
-            "probe": {"family": "predicate", "file": "src/lib.rs", "line": 8, "expression": "value >= limit"}
-        }));
-        findings.push(json!({
-            "classification": "weakly_exposed",
-            "source_currentness": "candidate_current",
-            "probe": {"family": "call_presence", "file": "src/lib.rs", "line": 9, "expression": "publish(value)"}
-        }));
-        findings.push(
-            json!({"classification": "weakly_exposed", "source_currentness": "candidate_current"}),
-        );
-        findings.push(json!({
-            "classification": "weakly_exposed",
-            "source_currentness": "candidate_current",
-            "probe": {"family": "predicate", "line": 10, "expression": "value >= limit"}
-        }));
-        findings.push(json!({
-            "classification": "weakly_exposed",
-            "source_currentness": "candidate_current",
-            "probe": {"family": "predicate", "file": "src/lib.rs", "expression": "value >= limit"}
-        }));
-        findings.push(json!({
-            "classification": "weakly_exposed",
-            "source_currentness": "candidate_current",
-            "probe": {"family": "predicate", "file": "src/lib.rs", "line": 11, "expression": "value + limit"}
-        }));
-        let route = targeted_mutation_route(&json!({"findings": findings}), true);
-        assert_eq!(route["status"], "candidate");
-        assert_eq!(route["candidates"].as_array().map(Vec::len), Some(6));
-        assert_eq!(route["limitations"].as_array().map(Vec::len), Some(5));
-    }
-
-    #[test]
-    fn markdown_renders_targeted_mutation_candidate_and_limitation() {
-        let packet = pr_evidence_packet(
-            &options(),
-            &["src/lib.rs".to_string()],
-            &json!({
-                "summary": {"weakly_exposed": 1, "reachable_unrevealed": 0, "no_static_path": 0},
-                "findings": [
-                    {"classification": "weakly_exposed", "source_currentness": "candidate_current", "probe": {"family": "predicate", "file": "src/lib.rs", "line": 8, "expression": "value >= limit"}},
-                    {"classification": "weakly_exposed", "source_currentness": "candidate_current", "probe": {"family": "call_presence", "file": "src/lib.rs", "line": 9, "expression": "publish(value)"}}
-                ]
-            }),
-        );
-        let markdown = render_pr_evidence_markdown(&packet);
-        assert!(markdown.contains("route: `candidate`"));
-        assert!(markdown.contains("cargo mutants --file"));
-        assert!(markdown.contains("no safe concrete mutation candidate"));
-    }
-
-    #[test]
-    fn packet_without_check_summary_is_incomplete_and_warns() {
-        let packet = pr_evidence_packet(&options(), &[], &json!({}));
-        assert_eq!(packet["status"], "incomplete");
-        assert_eq!(packet["warnings"][0]["kind"], "invalid_json");
-        assert_eq!(
-            packet["summary"]["targeted_mutation_route"]["status"],
-            "not_required"
-        );
-    }
-
-    #[test]
-    fn error_packet_is_contract_valid_and_actionable() {
-        let changed = vec!["src/lib.rs".to_string()];
-        let packet = pr_evidence_error_packet(
-            &options(),
-            &changed,
-            "ripr check for PR evidence failed; retry command: ripr pr-evidence --base origin/main --head HEAD --root .",
-        );
-        assert_eq!(packet["status"], "error");
-        assert_eq!(packet["summary"]["changed_files"], 1);
-        assert_eq!(packet["summary"]["severe_gaps"], 0);
-        assert_eq!(packet["summary"]["ripr_severe_gap"], false);
-        assert_eq!(packet["warnings"][0]["kind"], "tool_error");
-        assert!(
-            packet["warnings"][0]["message"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("retry command")
-        );
-        let violations = validate_packet_value(&packet, &options(), 1, true);
-        assert_eq!(violations, Vec::<String>::new());
-    }
-
-    #[test]
-    fn validation_rejects_changed_file_drift() {
-        let packet = pr_evidence_packet(
-            &options(),
-            &["src/lib.rs".to_string()],
-            &json!({
-                "summary": {
-                    "weakly_exposed": 0,
-                    "reachable_unrevealed": 0,
-                    "no_static_path": 0
-                }
-            }),
-        );
-        let violations = validate_packet_value(&packet, &options(), 2, true);
-        assert!(
-            violations
-                .iter()
-                .any(|violation| { violation.contains("summary.changed_files is 1, expected 2") })
-        );
-    }
-
-    #[test]
-    fn validation_requires_markdown_artifact() {
-        let packet = pr_evidence_packet(
-            &options(),
-            &[],
-            &json!({
-                "summary": {
-                    "weakly_exposed": 0,
-                    "reachable_unrevealed": 0,
-                    "no_static_path": 0
-                }
-            }),
-        );
-        let violations = validate_packet_value(&packet, &options(), 0, false);
-        assert!(violations.contains(&format!("{PR_EVIDENCE_MD} is missing")));
-    }
-
-    #[test]
-    fn markdown_renders_stable_summary_sections() {
-        let packet = pr_evidence_packet(
-            &options(),
-            &["src/lib.rs".to_string()],
-            &json!({
-                "summary": {
-                    "weakly_exposed": 1,
-                    "reachable_unrevealed": 0,
-                    "no_static_path": 0
-                }
-            }),
-        );
-        let markdown = render_pr_evidence_markdown(&packet);
-        assert!(markdown.contains("# PR Evidence Summary"));
-        assert!(markdown.contains("## Fast Gate"));
-        assert!(markdown.contains("## RIPR"));
-        assert!(markdown.contains("## Targeted Mutation"));
-        assert!(markdown.contains("target/ripr/pr/repo-exposure.json"));
-    }
-
-    #[test]
-    fn markdown_renders_error_warnings() {
-        let packet = pr_evidence_error_packet(
-            &options(),
-            &["src/lib.rs".to_string()],
-            "ripr check for PR evidence failed; retry command: ripr pr-evidence --base origin/main --head HEAD --root .",
-        );
-        let markdown = render_pr_evidence_markdown(&packet);
-        assert!(markdown.contains("## Warnings"));
-        assert!(markdown.contains("tool_error"));
-        assert!(markdown.contains("retry command"));
-    }
-
-    #[test]
-    fn write_pr_evidence_writes_error_packet_when_check_fails() -> Result<(), String> {
-        let repo = temp_repo("ripr-pr-evidence-error-packet")?;
-        run_git(&repo, &["init"])?;
-        run_git(&repo, &["config", "user.email", "ripr-pr@example.invalid"])?;
-        run_git(&repo, &["config", "user.name", "RIPR PR Test"])?;
-        write_repo_file(&repo, "README.md", "# sample\n")?;
-        run_git(&repo, &["add", "."])?;
-        run_git(&repo, &["commit", "--no-gpg-sign", "-m", "initial"])?;
-        write_repo_file(&repo, "src/lib.rs", "pub fn value() -> u8 { 1 }\n")?;
-        run_git(&repo, &["add", "."])?;
-        run_git(&repo, &["commit", "--no-gpg-sign", "-m", "add rust"])?;
-
-        let options = PrEvidenceOptions {
-            base: "HEAD~1".to_string(),
-            head: "HEAD".to_string(),
-            ..options()
-        };
-        let generation_error = match write_pr_evidence_with_runner(
-            &repo,
-            &options,
-            |_repo, _options| {
-                Err("ripr check for PR evidence failed; retry command: ripr pr-evidence --base HEAD~1 --head HEAD --root .".to_string())
-            },
-        ) {
-            Ok(()) => return Err("producer failure did not fail closed".to_string()),
-            Err(error) => error,
-        };
-        assert!(generation_error.contains("producer failed"));
-
-        let check_error = match check_pr_evidence(&repo, &options) {
-            Ok(()) => return Err("standalone check accepted preserved error packet".to_string()),
-            Err(error) => error,
-        };
-        assert!(check_error.contains("producer failed"));
-
-        let packet_text = fs::read_to_string(repo.join(PR_EVIDENCE_JSON))
-            .map_err(|err| format!("read packet: {err}"))?;
-        let packet: Value =
-            serde_json::from_str(&packet_text).map_err(|err| format!("parse packet: {err}"))?;
-        assert_eq!(packet["status"], "error");
-        assert_eq!(packet["warnings"][0]["kind"], "tool_error");
-        assert!(repo.join(PR_DIFF).exists());
-        assert!(repo.join(PR_EVIDENCE_MD).exists());
-
-        fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn write_and_check_packet_in_git_repo() -> Result<(), String> {
-        let repo = temp_repo("ripr-pr-evidence-packet")?;
-        run_git(&repo, &["init"])?;
-        run_git(&repo, &["config", "user.email", "ripr-pr@example.invalid"])?;
-        run_git(&repo, &["config", "user.name", "RIPR PR Test"])?;
-        write_repo_file(&repo, "README.md", "# sample\n")?;
-        run_git(&repo, &["add", "."])?;
-        run_git(&repo, &["commit", "--no-gpg-sign", "-m", "initial"])?;
-        write_repo_file(&repo, "src/lib.rs", "pub fn value() -> u8 { 1 }\n")?;
-        run_git(&repo, &["add", "."])?;
-        run_git(&repo, &["commit", "--no-gpg-sign", "-m", "add rust"])?;
-
-        let options = PrEvidenceOptions {
-            base: "HEAD~1".to_string(),
-            head: "HEAD".to_string(),
-            ..options()
-        };
-        let check_json = r#"{
-          "summary": {
-            "weakly_exposed": 1,
-            "reachable_unrevealed": 0,
-            "no_static_path": 0
-          }
-        }"#;
-        write_pr_evidence_from_check_json(&repo, &options, check_json)?;
-        check_pr_evidence(&repo, &options)?;
-
-        let packet_text = fs::read_to_string(repo.join(PR_EVIDENCE_JSON))
-            .map_err(|err| format!("read packet: {err}"))?;
-        let packet: Value =
-            serde_json::from_str(&packet_text).map_err(|err| format!("parse packet: {err}"))?;
-        assert_eq!(packet["summary"]["changed_files"], 1);
-        assert_eq!(packet["summary"]["weakly_exposed"], 1);
-        assert_eq!(packet["summary"]["requires_targeted_mutation"], true);
-        assert!(repo.join(PR_DIFF).exists());
-        assert!(repo.join(PR_EVIDENCE_MD).exists());
-
-        fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn command_root_path_resolves_relative_to_repo() {
-        let repo = Path::new("/repo");
-        assert_eq!(command_root_path(repo, "."), Path::new("/repo/."));
-        assert_eq!(command_root_path(repo, "/abs/root"), Path::new("/abs/root"));
-    }
-
-    fn temp_repo(name: &str) -> Result<PathBuf, String> {
-        let unique = format!(
-            "{}-{}-{}",
-            name,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|err| format!("system clock before epoch: {err}"))?
-                .as_nanos()
-        );
-        let path = std::env::temp_dir().join(unique);
-        fs::create_dir_all(&path).map_err(|err| format!("create {}: {err}", path.display()))?;
-        Ok(path)
-    }
-
-    fn write_repo_file(repo: &Path, relative: &str, text: &str) -> Result<(), String> {
-        let path = repo.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("create {}: {err}", parent.display()))?;
-        }
-        fs::write(&path, text).map_err(|err| format!("write {}: {err}", path.display()))
-    }
-
-    fn run_git(repo: &Path, args: &[&str]) -> Result<(), String> {
-        run_git_output(repo, args).map(|_| ())
-    }
-
-    #[test]
-    fn strict_changed_file_inventory_rejects_non_utf8() -> Result<(), String> {
-        // The strict-failure side of the NUL authority at the product
-        // pr-evidence decode boundary: non-UTF-8 records fail loudly
-        // instead of collapsing through lossy conversion.
-        let err = match decode_changed_files(b"ok.txt\0\xffbad\0") {
-            Err(err) => err,
-            Ok(files) => {
-                return Err(format!("non-UTF-8 inventory must fail, decoded {files:?}"));
-            }
-        };
-        if !err.contains("not valid UTF-8") {
-            return Err(format!("unexpected strict-decode error: {err}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn changed_files_decode_exotic_names_exact() -> Result<(), String> {
-        // Discriminates NUL-delimited inventory (#4006): space and
-        // non-ASCII names must decode byte-exact; the old line parser kept
-        // git's C-quoted octal form. Asserts through the real
-        // `changed_files` production path.
-        let repo = names_repo("ripr-pr-evidence-names")?;
-        run_git(&repo, &["init"])?;
-        run_git(&repo, &["config", "user.email", "ripr@example.invalid"])?;
-        run_git(&repo, &["config", "user.name", "RIPR Test"])?;
-        write_repo_file(&repo, "base.txt", "base\n")?;
-        run_git(&repo, &["add", "."])?;
-        run_git(&repo, &["commit", "--no-gpg-sign", "-m", "initial"])?;
-        write_repo_file(&repo, "sp ace.txt", "spaces\n")?;
-        write_repo_file(&repo, "uni-\u{e9}.txt", "unicode\n")?;
-        run_git(&repo, &["add", "-A"])?;
-        run_git(&repo, &["commit", "--no-gpg-sign", "-m", "exotic"])?;
-
-        let options = PrEvidenceOptions {
-            base: "HEAD~1".to_string(),
-            head: "HEAD".to_string(),
-            ..PrEvidenceOptions::default()
-        };
-        let mut files = changed_files(&repo, &options)?;
-        files.sort();
-        let expected = vec!["sp ace.txt".to_string(), "uni-\u{e9}.txt".to_string()];
-        fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
-        if files != expected {
-            return Err(format!(
-                "exotic changed-file inventory mismatch: got {files:?}, want {expected:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    fn names_repo(name: &str) -> Result<PathBuf, String> {
-        let unique = format!(
-            "{}-{}-{}",
-            name,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|err| format!("system clock before epoch: {err}"))?
-                .as_nanos()
-        );
-        let path = std::env::temp_dir().join(unique);
-        fs::create_dir_all(&path).map_err(|err| format!("create {}: {err}", path.display()))?;
-        Ok(path)
-    }
-}
+mod tests;

@@ -1,13 +1,15 @@
 mod context_packet;
 mod finding_alignment;
-mod findings_priority;
+pub(crate) mod findings_priority;
 mod formatter;
 mod report;
 mod terse;
 
 pub(crate) use context_packet::CONTEXT_PACKET_VERSION_CONTRACT;
 pub use context_packet::render_context_packet;
-pub(crate) use context_packet::render_context_packet_with_explain_command;
+pub(crate) use context_packet::{
+    render_context_packet_with_explain_command, render_selected_context_packet,
+};
 // Test-only since #5994: production surfaces render through
 // `render_context_packet_with_explain_command`; the raw-DTO render is the
 // parity oracle for the LSP packet tests.
@@ -21,6 +23,8 @@ pub(crate) use report::{
     render_with_config,
 };
 pub(crate) use terse::render_terse;
+#[cfg(test)]
+pub(crate) use terse::restore_related_test_rows;
 
 pub(crate) use formatter::{array_field, escape, escape_into, field, float_field, number_field};
 
@@ -56,11 +60,12 @@ mod tests {
     };
     use crate::app::{CheckOutput, Mode};
     use crate::domain::{
-        ActivationEvidence, Confidence, DeltaKind, DiscriminatorShape, ExposureClass, Finding,
-        FindingCanonicalGap, FlowSinkFact, FlowSinkKind, LanguageId, LanguageStatus,
-        MissingDiscriminatorFact, OracleKind, OracleStrength, OwnerKind, Probe, ProbeFamily,
-        ProbeId, RelatedTest, RevealEvidence, RiprEvidence, SourceLocation, StageEvidence,
-        StageState, StaticLimitKind, Summary, SymbolId, ValueContext, ValueFact,
+        ActivationEvidence, Confidence, ConfidenceCap, DeltaKind, DiscriminatorShape,
+        ExposureClass, Finding, FindingCanonicalGap, FlowSinkFact, FlowSinkKind, LanguageId,
+        LanguageStatus, MissingDiscriminatorFact, OracleKind, OracleStrength, OwnerKind, Probe,
+        ProbeFamily, ProbeId, RelatedTest, RelatedTestMiss, RevealEvidence, RiprEvidence,
+        SourceLocation, StageEvidence, StageState, StaticLimitKind, Summary, SymbolId,
+        ValueContext, ValueFact,
     };
     use proptest::prelude::*;
     use std::path::{Path, PathBuf};
@@ -76,7 +81,8 @@ mod tests {
             )?,
         )
         .with_path("src/lib.rs")?
-        .with_affected_items(1)?;
+        .with_affected_items(1)?
+        .with_detail("the merge diff has three-way hunks.")?;
         let outcome = AnalysisOutcome::new(
             AnalysisOutcomeKind::UnsupportedInput,
             AnalysisIdentity {
@@ -127,6 +133,93 @@ mod tests {
         assert!(output.findings.is_empty() || human.contains("finding(s) below cover only"));
         assert!(!human.contains("combined_hunk_unsupported"));
         assert!(human.contains("two-way diff"));
+        // #14398: the producer's bounded cause reaches the human line, as it
+        // does the JSON limitation, ahead of the recovery.
+        assert_eq!(
+            value["analysis_outcome"]["outcome"]["limitations"][0]["bounded_detail"],
+            "the merge diff has three-way hunks."
+        );
+        assert!(
+            human.contains("affected items: 1; the merge diff has three-way hunks; recovery: "),
+            "{human}"
+        );
+        Ok(())
+    }
+
+    /// RIPR-SPEC-0429: the staged-evidence row form sits beside the `ripr`
+    /// object — five rows in Evidence order with the stage tokens and wire
+    /// values the typed stages hold. No row references a related test: the
+    /// general decision-set role is not stage provenance (#13453).
+    #[test]
+    fn finding_json_emits_structured_stage_rows_without_test_attribution() -> Result<(), String> {
+        let mut finding = unknown_finding();
+        finding.ripr = RiprEvidence {
+            reach: StageEvidence::new(StageState::Yes, Confidence::Medium, "reached"),
+            infect: StageEvidence::new(StageState::Weak, Confidence::Low, "weak infection"),
+            propagate: StageEvidence::new(StageState::Unknown, Confidence::Low, "unknown flow"),
+            reveal: RevealEvidence {
+                observe: StageEvidence::new(StageState::Yes, Confidence::Medium, "observed"),
+                discriminate: StageEvidence::new(StageState::No, Confidence::High, "no oracle"),
+            },
+        };
+        finding.related_tests.push(RelatedTest {
+            name: "below_threshold_has_no_discount".to_string(),
+            file: PathBuf::from("tests/pricing.rs"),
+            line: 4,
+            oracle: Some("assert_eq!(discounted_total(50, 100), 50);".to_string()),
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: crate::domain::RelatedTestRole::Contributing,
+        });
+        finding.related_tests.push(RelatedTest {
+            name: "examined_but_matched_nothing".to_string(),
+            file: PathBuf::from("tests/other.rs"),
+            line: 9,
+            oracle: None,
+            oracle_kind: OracleKind::Unknown,
+            oracle_strength: OracleStrength::None,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: Some(RelatedTestMiss::NoAssertion),
+            miss_support: None,
+            role: crate::domain::RelatedTestRole::ExaminedOnly,
+        });
+        finding.confidence_basis = vec![
+            ConfidenceCap::PreviewStagesNotModeled,
+            ConfidenceCap::ObservationNotConfirmed,
+            ConfidenceCap::BoundaryInputNotMatched,
+        ];
+
+        let mut out = String::new();
+        finding_json(&mut out, &finding, 0);
+
+        let stages_block = out
+            .split("\"evidence_stages\": [\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  ]").next())
+            .ok_or("evidence_stages block missing")?;
+        let expected = [
+            "    {\"stage\":\"reach\",\"state\":\"yes\",\"confidence\":\"medium\"},",
+            "    {\"stage\":\"infect\",\"state\":\"weak\",\"confidence\":\"low\"},",
+            "    {\"stage\":\"propagate\",\"state\":\"unknown\",\"confidence\":\"low\"},",
+            "    {\"stage\":\"observe\",\"state\":\"yes\",\"confidence\":\"medium\",\"basis\":[{\"code\":\"observation_not_confirmed\",\"summary\":\"the assertion is not confirmed to observe the changed value\"}]},",
+            "    {\"stage\":\"discriminate\",\"state\":\"no\",\"confidence\":\"high\"}",
+        ];
+        let actual = stages_block.lines().collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{stages_block}");
+        // The finding-level and oracle-level caps claim no row, and the
+        // contributing related test is never attributed to a stage.
+        assert!(
+            !stages_block.contains("preview_stages_not_modeled")
+                && !stages_block.contains("boundary_input_not_matched")
+                && !stages_block.contains("\"tests\"")
+                && !stages_block.contains("below_threshold_has_no_discount"),
+            "{stages_block}"
+        );
         Ok(())
     }
 
@@ -341,6 +434,8 @@ mod tests {
             stop_reason: crate::analysis::PartialDiffStopReason::LineBudget,
             next_file_changed_lines: Some(50),
             whole_diff_budgets: None,
+            over_limit_files: Vec::new(),
+            line_budget_limits: Vec::new(),
             partition_identity: "b".repeat(64),
         }
     }
@@ -433,9 +528,13 @@ mod tests {
             scope["continuation"].as_str(),
             Some(
                 "partial result: raise RIPR_PARTIAL_DIFF_LINE_BUDGET to at least 110, then re-run; \
-                 named partition continuation is not available"
+                 named partition continuation is not available. The whole diff exceeds the \
+                 current analysis-cost limits, so each raise selects only one more part of it: \
+                 to analyze every changed file, narrow the diff with a PATH argument (`ripr \
+                 check <path>...`) or a nearer `--base`"
             ),
-            "continuation must lead with the budget that stopped selection: {scope}"
+            "continuation must lead with the budget that stopped selection and, with no \
+             whole-diff budget (#15484), name the narrowing route: {scope}"
         );
         Ok(())
     }
@@ -1129,9 +1228,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         };
 
@@ -1262,9 +1364,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         };
 
@@ -1441,9 +1546,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         };
 
@@ -2245,6 +2353,7 @@ mod tests {
             normalized_discriminator: "return_value".to_string(),
         });
         finding.probe = Probe {
+            before_condition: None,
             id: ProbeId("probe:lib_My_App_pm:8:perl_return".to_string()),
             location: SourceLocation::new("lib/My/App.pm", 8, 5),
             owner: Some(SymbolId(
@@ -2323,6 +2432,7 @@ mod tests {
             id: "probe:src_lib_rs:1:static_unknown".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:src_lib_rs:1:static_unknown".to_string()),
                 location: SourceLocation::new("src/lib.rs", 1, 1),
                 owner: None,
@@ -2362,6 +2472,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -2387,9 +2498,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         }
     }
@@ -2527,9 +2641,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         };
 
@@ -2644,9 +2761,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         }
     }
@@ -2674,9 +2794,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         };
 
@@ -2740,9 +2863,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         };
 
@@ -2782,9 +2908,12 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         };
 
@@ -2798,5 +2927,38 @@ mod tests {
             !rendered.contains("--mode fast"),
             "json why must NOT recommend --mode fast; got:\n{rendered}"
         );
+    }
+
+    /// #15325: `summary.changed_rust_files` counts Rust-adapter files only, so
+    /// a JavaScript-only diff reports 0 there while the language-neutral
+    /// `changed_files_by_language` carries the real count.
+    #[test]
+    fn non_rust_diff_pins_rust_only_count_next_to_language_counts() -> Result<(), String> {
+        let mut output = sample_output(None);
+        output.summary.changed_rust_files = 0;
+        output.summary.changed_files_by_language = vec![
+            crate::domain::LanguageFileCount {
+                language: "javascript".to_string(),
+                files: 1,
+            },
+            crate::domain::LanguageFileCount {
+                language: "rust".to_string(),
+                files: 0,
+            },
+        ];
+        let rendered = render(&output);
+        let value: serde_json::Value =
+            serde_json::from_str(&rendered).map_err(|err| err.to_string())?;
+        let summary = &value["summary"];
+        assert_eq!(summary["changed_rust_files"], 0, "{rendered}");
+        assert_eq!(
+            summary["changed_files_by_language"],
+            serde_json::json!([
+                {"language": "javascript", "files": 1},
+                {"language": "rust", "files": 0}
+            ]),
+            "{rendered}"
+        );
+        Ok(())
     }
 }

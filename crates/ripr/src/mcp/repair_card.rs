@@ -23,9 +23,9 @@
 
 use super::gaps::GapItem;
 use super::workspace::{
-    AttemptFailure, CODE_ANALYSIS_FAILED, CODE_ITEM_NOT_FOUND, CODE_NO_SNAPSHOT,
-    CODE_STALE_SNAPSHOT, CODE_WORKSPACE_UNAVAILABLE, RECOVERY_REPAIR_TOO_LARGE, Snapshot,
-    WorkspaceSession, bounded_document,
+    AttemptFailure, CODE_ANALYSIS_FAILED, CODE_NO_SNAPSHOT, CODE_STALE_SNAPSHOT,
+    CODE_WORKSPACE_UNAVAILABLE, RECOVERY_REPAIR_TOO_LARGE, Snapshot, WorkspaceSession,
+    bounded_document,
 };
 use crate::agent::artifact::git_output;
 use crate::agent::command_specs::{AgentArtifactRoute, agent_inspection_command_spec};
@@ -246,7 +246,8 @@ pub(crate) fn gather_seam_inventory(
                 crate::app::task_first::inventory_for_repair(root, config)
                     .map(|(_, limit_info)| limit_info),
             ),
-        };
+        }
+        .with_evidence_limitations(&scoped.evidence_limitations);
         consumed_sources = scoped.consumed_sources;
         candidate_seams = scoped.classified;
     }
@@ -257,6 +258,82 @@ pub(crate) fn gather_seam_inventory(
         config: config.clone(),
         consumed_sources,
     })
+}
+
+/// Re-verify, at request time, the captured consumed-source digests of only
+/// the files one card's evidence is bound to. The refresh-time probe and
+/// custody are not re-run per read, and the server does not watch the
+/// worktree, so a source edit after the refresh would otherwise ride a card
+/// (or a prepared repair transaction) labeled current. The shared custody
+/// owner decides; this adapter reads bytes only. Both `ripr_get_repair_card`
+/// and `ripr_prepare_repair` call this one check and refuse with the same
+/// typed `stale_snapshot` failure (#15240).
+pub(super) fn verify_consumed_source_custody(
+    root: &Path,
+    snapshot: &Snapshot,
+    item: &GapItem,
+    producers: &SnapshotCardProducers,
+    entry: &ClassifiedSeam,
+    surface: &str,
+) -> Result<(), AttemptFailure> {
+    let evidence_paths = crate::app::repair_card_handoff::evidence_probe_paths(entry);
+    verify_consumed_paths(root, snapshot, item, producers, &evidence_paths, surface)
+}
+
+/// The native repo-relative path a rendered item or fix-site spelling names,
+/// in the spelling the captured digests are keyed by (the inventory records
+/// the native relative path it read). Rendered text is stable path text with
+/// a `./` prefix on item locations, so the leading `./` (repeated `./` and
+/// `.//` included) is dropped and the `%XX` layer is decoded: on Unix a
+/// literal backslash is a file-name byte the renderer spells `%5C`, and it
+/// decodes back to that byte rather than to a separator (#15908). Only on
+/// Windows is a backslash a separator, so only there is it unified to `/`
+/// before the prefix is stripped. Absolute and `..` paths are left as written
+/// so they stay uncapturable.
+pub(super) fn native_item_path(rendered: &str) -> PathBuf {
+    let unified = if cfg!(windows) {
+        rendered.replace('\\', "/")
+    } else {
+        rendered.to_string()
+    };
+    let mut rest = unified.as_str();
+    while let Some(stripped) = rest.strip_prefix("./") {
+        rest = stripped.trim_start_matches('/');
+    }
+    crate::analysis::decode_stable_path_text(rest)
+}
+
+/// The same digest comparison over an explicit set of native repo-relative
+/// paths (#15240): the caller names the files in their native spelling (seam
+/// evidence paths as recorded, rendered item paths through
+/// [`native_item_path`]); nothing here rewrites a path, the shared custody
+/// owner decides, and the typed `stale_snapshot` refusal is identical.
+pub(super) fn verify_consumed_paths(
+    root: &Path,
+    snapshot: &Snapshot,
+    item: &GapItem,
+    producers: &SnapshotCardProducers,
+    paths: &[PathBuf],
+    surface: &str,
+) -> Result<(), AttemptFailure> {
+    if let Some(drift) = producers
+        .consumed_sources
+        .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
+            std::fs::read(root.join(relative)).ok()
+        })
+    {
+        return Err(AttemptFailure::new(
+            CODE_STALE_SNAPSHOT,
+            format!(
+                "{surface} for canonical item {} is unavailable: {}; the snapshot no longer describes the files on disk",
+                item.canonical_id,
+                drift.describe()
+            ),
+            "run ripr_refresh again to analyze the current source, then retry",
+        )
+        .with_data(json!({ "current_snapshot_id": snapshot.snapshot_id })));
+    }
+    Ok(())
 }
 
 /// Bind the repair-card producers into one committing snapshot from the
@@ -376,7 +453,21 @@ fn retain_unambiguous_item_bindings(bindings: &mut Vec<SeamCardBinding>) {
 /// the CLI's words (`agent card seam_id <id> <reason>`) minus the root-bound
 /// remedy command, which this root-relative adapter words as a repository
 /// command instead (#10718).
-fn policy_omitted_failure(seam_id: &str, reason: &str) -> AttemptFailure {
+fn policy_omitted_failure(seam_id: &str, reason: &str, closed_gap: bool) -> AttemptFailure {
+    // The default policy omits `strongly_gripped` seams because the existing
+    // tests already pin the change: a closed gap, not a configuration problem.
+    // The typed code stays `policy_omitted` (pinned); only the words change.
+    // Closed only when the ITEM's own finding is `exposed`: a weaker finding
+    // bound to a strongly gripped seam is still open (typed check on the item).
+    if closed_gap {
+        return AttemptFailure::new(
+            AgentCardRefusalKind::PolicyOmitted.as_str(),
+            format!(
+                "agent card seam_id {seam_id} is already gripped by existing tests: the change is already pinned and there is no repair card to read; nothing to do. The agent policy {reason}."
+            ),
+            "none: the gap is closed; ripr_refresh only after further edits. Change the agent policy (`ripr agent brief --seam-id <seam> --json` shows it) only to list gripped seams anyway",
+        );
+    }
     agent_card_failure(AgentCardError::refusal(
         AgentCardRefusalKind::PolicyOmitted,
         format!(
@@ -418,7 +509,9 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
                 .and_then(|entry| {
                     policy.omission_reason_for_class(entry.class, Some(entry.seam.file()))
                 })
-                .map_or_else(unbound, |reason| policy_omitted_failure(&seam_id, &reason))
+                .map_or_else(unbound, |reason| {
+                    policy_omitted_failure(&seam_id, &reason, item.is_closed_gap())
+                })
         }
         RepairSubjectOutcome::Unknown => agent_card_failure(AgentCardError::refusal(
             AgentCardRefusalKind::SeamNotFound,
@@ -482,13 +575,8 @@ impl WorkspaceSession {
         root: Option<&Path>,
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let Some(item) = snapshot.item(canonical_id) else {
-            return Err(AttemptFailure::new(
-                CODE_ITEM_NOT_FOUND,
-                format!("no canonical item {canonical_id} exists in the current snapshot"),
-                "list the current canonical ids with ripr_list_gaps, then retry",
-            ));
-        };
+        // #14138: a withheld owner opt-out id refuses with `owner_opt_out`.
+        let item = snapshot.require_item(canonical_id)?;
         // A saved tracked-worktree snapshot serves a card only when its source
         // custody was established at refresh (#7357): the findings and the seam
         // inventory consumed the same Rust bytes. Anything else refuses with
@@ -560,7 +648,11 @@ impl WorkspaceSession {
         if let Some(reason) = AgentBriefPolicy::from_config(&producers.config)
             .omission_reason_for_class(entry.class, Some(entry.seam.file()))
         {
-            return Err(policy_omitted_failure(entry.seam.id().as_str(), &reason));
+            return Err(policy_omitted_failure(
+                entry.seam.id().as_str(),
+                &reason,
+                item.is_closed_gap(),
+            ));
         }
         // The bind-time join is re-verified against the committed findings on
         // every read by re-running the shared bind rule itself: the retained
@@ -586,28 +678,24 @@ impl WorkspaceSession {
                 "restart the server with `ripr mcp --stdio --root <repository>` and retry",
             ));
         };
-        // The refresh-time probe and custody are not re-run per read, so a
-        // source edit after the refresh (the server does not watch the
-        // worktree) would otherwise ride a card labeled current. Re-verify the
-        // captured digests of only the files this card's evidence is bound to
-        // (the shared custody owner decides; this adapter reads bytes only).
-        let evidence_paths = crate::app::repair_card_handoff::evidence_probe_paths(entry);
-        if let Some(drift) = producers
-            .consumed_sources
-            .first_drift(evidence_paths.iter().map(PathBuf::as_path), |relative| {
-                std::fs::read(root.join(relative)).ok()
-            })
-        {
-            return Err(AttemptFailure::new(
-                CODE_STALE_SNAPSHOT,
+        verify_consumed_source_custody(root, snapshot, item, producers, entry, "repair card")?;
+        // The shared per-item admission (`ripr_list_gaps` / `ripr_prepare_repair`)
+        // holds a start whose inline test target has uncommitted changes
+        // (#11397). The card reads that same verdict from the committed item,
+        // after the drift check, so it never claims `repair_ready` where the
+        // item is refused and list, prepare and card never disagree.
+        if let Some(file) = item.repair_readiness.held_file.as_deref() {
+            return Err(agent_card_failure(AgentCardError::refusal(
+                AgentCardRefusalKind::IncompleteInventory,
                 format!(
-                    "repair card for canonical item {} is unavailable: {}; the snapshot no longer describes the files on disk",
+                    "repair card for canonical item {} was refused: {}. Commit or stash `{file}`, then run ripr_refresh again",
                     item.canonical_id,
-                    drift.describe()
+                    item.repair_readiness
+                        .seam_detail
+                        .as_deref()
+                        .unwrap_or("the shared repair gate refuses this seam")
                 ),
-                "run ripr_refresh again to analyze the current source, then retry",
-            )
-            .with_data(json!({ "current_snapshot_id": snapshot.snapshot_id })));
+            )));
         }
         let readiness = repair_packet_eligibility(entry).readiness;
         let seam_id = entry.seam.id().as_str().to_string();
@@ -660,6 +748,13 @@ impl WorkspaceSession {
             witness: witness.as_ref(),
             finding_id: finding_id.as_deref(),
             finding_gap_id: finding_gap_id.as_deref(),
+            unreferenced_new_function:
+                crate::app::repair_card_handoff::bound_finding_is_unreferenced_new_function(
+                    &snapshot.findings,
+                    entry,
+                    readiness.canonical_gap_id.as_deref(),
+                    &producers.candidate_seams,
+                ),
             attempt: attempt.as_ref(),
             packet_json: &packet_json,
             repository_head: &producers.repository_head,
@@ -716,7 +811,7 @@ impl WorkspaceSession {
                 "the card binds the analyzed repository head and commit-time currentness of its snapshot; a HEAD move or edit after ripr_refresh changes what the CLI would bind live, so refresh again before comparing card identities across transports",
                 "the next-action display binds the portable root `.` and is presentation only; the host-local root path is intentionally not projected and the display is never execution authority",
                 "attempt state is re-read from the durable store at card-read time; in-memory session transactions never ride a card and stay reachable through ripr_prepare_repair / ripr_get_repair_attempt",
-                "the card's seam inventory and evidence facts ran with the same resolved workspace configuration as the snapshot's findings (#6825 review); compare cards across transports only at equal config identity",
+                "the card's seam inventory and evidence facts ran with the same resolved workspace configuration as the snapshot's findings; compare cards across transports only at equal config identity",
             ],
             "links": {
                 "snapshot": format!("ripr://snapshot/{snapshot_id}"),
@@ -782,6 +877,60 @@ fn mcp_detail_routes(card: &Value, canonical_id: &str) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// Closed gap: the card says "nothing to do" only when the caller's typed
+    /// `GapItem::is_closed_gap` holds; the pinned `policy_omitted` code never
+    /// changes and every other case keeps the policy wording.
+    #[test]
+    fn policy_omitted_says_nothing_to_do_only_for_a_closed_gap() {
+        let reason =
+            "is configured off for strongly_gripped seams and is not included in agent results";
+        let closed = policy_omitted_failure("seam-a", reason, true);
+        assert_eq!(closed.code, "policy_omitted");
+        assert!(
+            closed.detail.contains("already gripped"),
+            "{}",
+            closed.detail
+        );
+        assert!(closed.detail.contains("nothing to do"), "{}", closed.detail);
+        assert!(closed.recovery.starts_with("none: the gap is closed"));
+        // Negative control: the same strongly_gripped reason for an item that
+        // is not a closed gap (weaker class, or exposed but refused for
+        // another cause) keeps the policy wording.
+        let open = policy_omitted_failure("seam-a", reason, false);
+        assert_eq!(open.code, "policy_omitted");
+        assert!(!open.detail.contains("nothing to do"), "{}", open.detail);
+        assert!(
+            open.recovery.contains("inspect it with"),
+            "{}",
+            open.recovery
+        );
+    }
+
+    /// The card's gate is the list's gate: `exposed` AND already gripped.
+    #[test]
+    fn closed_gap_needs_exposed_and_seam_already_gripped() -> Result<(), String> {
+        let gap = |class: &str, code: Option<&'static str>| -> Result<bool, String> {
+            let mut item =
+                GapItem::from_finding(&crate::mcp::gaps::test_finding()?, Path::new("."))?;
+            item.class = class.to_string();
+            item.repair_readiness.ineligibility = code;
+            Ok(item.is_closed_gap())
+        };
+        let gripped = Some(crate::mcp::repair_admission::SEAM_ALREADY_GRIPPED);
+        assert!(gap("exposed", gripped)?);
+        assert!(!gap("weakly_exposed", gripped)?);
+        assert!(!gap(
+            "exposed",
+            Some(crate::mcp::repair_admission::SEAM_INVENTORY_TRUNCATED)
+        )?);
+        assert!(!gap(
+            "exposed",
+            Some(crate::mcp::repair_admission::SEAM_WORKTREE_SOURCE)
+        )?);
+        assert!(!gap("exposed", None)?);
+        Ok(())
+    }
+
     use super::*;
     use crate::analysis::seams::{
         ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
@@ -793,6 +942,7 @@ mod tests {
     use crate::domain::{
         Confidence, ExposureClass, FindingCanonicalGap, OracleKind, OracleStrength,
     };
+    use crate::mcp::workspace::CODE_ITEM_NOT_FOUND;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -824,6 +974,7 @@ mod tests {
             evidence: TestGripEvidence {
                 seam_id,
                 related_tests: vec![Arc::new(RelatedTestGrip {
+                    assertion_targets_non_function: None,
                     test_name: "discounted_total_boundary".to_string(),
                     file: PathBuf::from("tests/pricing.rs"),
                     line: 12,
@@ -839,6 +990,7 @@ mod tests {
                     relation_confidence: crate::domain::RelationConfidence::High,
                 })],
                 reach: stage(crate::domain::StageState::Yes),
+                unresolved_reach_limit: None,
                 activate: stage(crate::domain::StageState::Yes),
                 propagate: stage(crate::domain::StageState::Yes),
                 observe: stage(crate::domain::StageState::Yes),
@@ -883,8 +1035,11 @@ mod tests {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         })
     }
@@ -929,6 +1084,7 @@ mod tests {
             superseded_attempts: std::collections::BTreeMap::new(),
             desired_base: None,
             desired_source: Default::default(),
+            desired_source_defaulted: false,
             superseded_order: std::collections::VecDeque::new(),
         })
     }
@@ -958,6 +1114,7 @@ mod tests {
             superseded_attempts: std::collections::BTreeMap::new(),
             desired_base: None,
             desired_source: Default::default(),
+            desired_source_defaulted: false,
             superseded_order: std::collections::VecDeque::new(),
         })
     }
@@ -976,6 +1133,67 @@ mod tests {
             .map_err(|error| format!("clock: {error}"))?
             .as_nanos();
         Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-card-{nanos}")))
+    }
+
+    /// A committed repository whose one production file holds a boundary seam.
+    fn refresh_repo() -> Result<PathBuf, String> {
+        let root = temp_root()?;
+        std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join("src/foo.rs"),
+            "pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let git = crate::testing::fixture_git::fixture_git_ok;
+        git(&root, &["init", "-q"])?;
+        git(
+            &root,
+            &["config", "user.email", "ripr-test@example.invalid"],
+        )?;
+        git(&root, &["config", "user.name", "RIPR Test"])?;
+        git(&root, &["add", "."])?;
+        git(&root, &["commit", "-q", "--no-gpg-sign", "-m", "fixture"])?;
+        Ok(root)
+    }
+
+    fn refresh_completeness(
+        root: &Path,
+    ) -> Result<super::super::repair_admission::InventoryCompleteness, String> {
+        let mut finding = super::super::gaps::test_finding()?;
+        finding.probe.location.file = root.join("src/foo.rs");
+        let inventory = gather_seam_inventory(root, &RiprConfig::default(), &[finding])
+            .map_err(|failure| format!("refresh inventory failed: {}", failure.code))?;
+        Ok(inventory.completeness)
+    }
+
+    /// #13340: a refresh whose scoped evidence pass failed closed (the
+    /// shared-table warm panicked) must not report a complete inventory; the
+    /// healthy control on a separate root stays complete.
+    #[test]
+    fn failed_evidence_warm_makes_the_refresh_inventory_unverified() -> Result<(), String> {
+        use super::super::repair_admission::InventoryCompleteness;
+        use crate::analysis::test_grip_evidence::WarmPanicGuard;
+        let control = refresh_repo()?;
+        let healthy = refresh_completeness(&control);
+        let _ = std::fs::remove_dir_all(&control);
+        assert_eq!(healthy?, InventoryCompleteness::Complete);
+
+        for point in [1, 2] {
+            let root = refresh_repo()?;
+            let armed = {
+                let _armed = WarmPanicGuard::arm(point);
+                refresh_completeness(&root)
+            };
+            let _ = std::fs::remove_dir_all(&root);
+            match armed? {
+                InventoryCompleteness::Unverified(detail) => assert!(
+                    detail.contains("seam evidence pass failed"),
+                    "arm({point}): {detail}"
+                ),
+                other => return Err(format!("arm({point}) must be Unverified: {other:?}")),
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -1011,7 +1229,7 @@ mod tests {
         let mut finding = super::super::gaps::test_finding()?;
         finding.probe.location.file = root.join("pricing_%FF.rs");
         let item = GapItem::from_finding(&finding, &root)?;
-        if item.file != "./pricing_%25FF.rs" {
+        if item.file != "pricing_%25FF.rs" {
             return Err(format!("wire spelling must stay encoded: {}", item.file));
         }
         let changed = inventory_changed_files(&root, std::slice::from_ref(&finding));
@@ -1366,6 +1584,219 @@ mod tests {
         Ok(())
     }
 
+    /// #15240: the rendered recommendation is stable path text, so a selected
+    /// test named `tests/pric%ing.rs` renders as `tests/pric%25ing.rs`. The
+    /// custody list must hold the native spelling only: an edit to an
+    /// unrelated captured file literally named `tests/pric%25ing.rs` is not a
+    /// drift (control), while an edit to the selected test is.
+    #[test]
+    fn custody_paths_decode_a_percent_named_recommendation() -> Result<(), String> {
+        use crate::output::agent_seam_packets::{
+            TASK_WRITE_TARGETED_TEST, recommended_test_for, task_for,
+        };
+        let selected = "tests/pric%ing.rs";
+        let unrelated = "tests/pric%25ing.rs";
+        let mut entry = weakly_gripped_entry();
+        // Make the seam actionable, the shape the packet producer's own
+        // targeted-test fixture uses: a free owner call, a passing
+        // discriminate stage with an observed value, and one missing
+        // equality-boundary discriminator.
+        entry.seam = entry
+            .seam
+            .clone()
+            .with_owner_call(crate::analysis::seams::OwnerCallShape::Free);
+        entry.evidence.discriminate = stage(crate::domain::StageState::Yes);
+        entry.evidence.observed_values = vec![
+            crate::domain::ValueFact {
+                line: 12,
+                text: "discounted_total(50, 100)".to_string(),
+                value: "50".to_string(),
+                context: crate::domain::ValueContext::FunctionArgument,
+            }
+            .into(),
+        ];
+        entry.evidence.missing_discriminators = vec![crate::domain::MissingDiscriminatorFact {
+            value: "discount_threshold (equality boundary)".to_string(),
+            reason: "observed values do not include the equality-boundary case".to_string(),
+            flow_sink: None,
+            shape: crate::domain::DiscriminatorShape::Other,
+            drafted_boundary: None,
+        }];
+        let grip = entry
+            .evidence
+            .related_tests
+            .first_mut()
+            .and_then(Arc::get_mut)
+            .ok_or("fixture related test must be uniquely owned")?;
+        grip.file = PathBuf::from(selected);
+        grip.test_target = Some(TestTargetEvidence::fixture(
+            "discounted_total_boundary",
+            Path::new(selected),
+            12,
+        ));
+        // Preconditions: the recommendation branch runs and renders the
+        // encoded spelling, so the collision this test guards is real.
+        if task_for(&entry) != TASK_WRITE_TARGETED_TEST {
+            return Err(format!(
+                "fixture must route a targeted test, got {}",
+                task_for(&entry)
+            ));
+        }
+        let rendered = recommended_test_for(&entry).file;
+        if rendered != unrelated {
+            return Err(format!(
+                "fixture recommendation must render {unrelated}, got {rendered}"
+            ));
+        }
+        let paths = crate::app::repair_card_handoff::evidence_probe_paths(&entry);
+        let expected = vec![PathBuf::from("src/pricing.rs"), PathBuf::from(selected)];
+        if paths != expected {
+            return Err(format!(
+                "custody paths must keep native spellings, got {paths:?}"
+            ));
+        }
+        let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+        consumed.record(Path::new("src/pricing.rs"), Some(b"fn a() {}\n"));
+        consumed.record(Path::new(selected), Some(b"fn t() {}\n"));
+        consumed.record(Path::new(unrelated), Some(b"fn u() {}\n"));
+        fn read(edited: &'static str) -> impl FnMut(&Path) -> Option<Vec<u8>> {
+            move |path: &Path| {
+                let text = path.to_str()?;
+                Some(match text {
+                    "src/pricing.rs" => b"fn a() {}\n".to_vec(),
+                    _ if text == edited => b"edited\n".to_vec(),
+                    "tests/pric%ing.rs" => b"fn t() {}\n".to_vec(),
+                    "tests/pric%25ing.rs" => b"fn u() {}\n".to_vec(),
+                    _ => return None,
+                })
+            }
+        }
+        if let Some(drift) =
+            consumed.first_drift(paths.iter().map(PathBuf::as_path), read(unrelated))
+        {
+            return Err(format!(
+                "an edit to the unrelated file must not block the card: {}",
+                drift.describe()
+            ));
+        }
+        if consumed
+            .first_drift(paths.iter().map(PathBuf::as_path), read(selected))
+            .is_none()
+        {
+            return Err("an edit to the selected test must be a custody drift".to_string());
+        }
+        Ok(())
+    }
+
+    /// #15240: preparing a bound item also checks the item's own file and its
+    /// fix-site file, which the seam's evidence files need not include. Here
+    /// the fix site (`tests/checkout.rs`) is not one of the seam's evidence
+    /// files (`src/pricing.rs`, `tests/pricing.rs`); unchanged bytes prepare
+    /// the ready transaction (control), changed bytes are refused as stale.
+    #[test]
+    fn prepare_checks_a_bound_item_fix_site_outside_the_seam_evidence() -> Result<(), String> {
+        let dir = temp_root()?;
+        std::fs::create_dir_all(dir.join("src")).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(dir.join("tests")).map_err(|error| error.to_string())?;
+        std::fs::write(dir.join("src/lib.rs"), b"fn a() {}\n")
+            .map_err(|error| error.to_string())?;
+        let fix = dir.join("tests/checkout.rs");
+        std::fs::write(&fix, b"fn t() {}\n").map_err(|error| error.to_string())?;
+        let entry = weakly_gripped_entry();
+        if crate::app::repair_card_handoff::evidence_probe_paths(&entry)
+            .iter()
+            .any(|path| path == Path::new("tests/checkout.rs"))
+        {
+            return Err("fixture fix site must lie outside the seam evidence".to_string());
+        }
+        let mut session = crate::mcp::repair::tests::session_with(
+            &[super::super::gaps::test_finding()?],
+            "root:sha256:a",
+        )?;
+        let snapshot = session
+            .last_good
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .ok_or("fixture snapshot must be uniquely owned")?;
+        let fix_site = snapshot
+            .require_item("gap:test:1")
+            .map_err(|failure| failure.detail)?
+            .repair_readiness
+            .fix_site
+            .as_ref()
+            .map(|site| site.file.clone());
+        if fix_site.as_deref() != Some("tests/checkout.rs") {
+            return Err(format!("fixture fix site moved: {fix_site:?}"));
+        }
+        // The item file is captured too: a bound item's own file with no
+        // digest is refused as not verifiable, which would mask the control.
+        let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+        consumed.record(Path::new("src/lib.rs"), Some(b"fn a() {}\n"));
+        consumed.record(Path::new("tests/checkout.rs"), Some(b"fn t() {}\n"));
+        snapshot.card_producers = Some(SnapshotCardProducers {
+            config: RiprConfig::default(),
+            consumed_sources: consumed,
+            repository_head: "abc123".to_string(),
+            bindings: vec![binding_for(&entry, "gap:test:1")],
+            candidate_seams: vec![entry.clone()],
+            completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
+        });
+        let prepare = |session: &mut WorkspaceSession| {
+            session.prepare_repair("gap:test:1", None, Some("root:sha256:a"), Some(&dir))
+        };
+        // Control: the unchanged tree mints the ready transaction.
+        let control = prepare(&mut session)
+            .map_err(|failure| format!("unchanged bound item must prepare: {}", failure.detail))?;
+        if control.pointer("/repair_packet_ready") != Some(&serde_json::Value::Bool(true))
+            || control.pointer("/attempt/attempt_id").is_none()
+        {
+            return Err(format!("unchanged bound item must be ready: {control}"));
+        }
+        std::fs::write(&fix, b"fn changed() {}\n").map_err(|error| error.to_string())?;
+        let result = prepare(&mut session);
+        std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+        match result {
+            Err(failure)
+                if failure.code == CODE_STALE_SNAPSHOT
+                    && failure.detail.contains("tests/checkout.rs") =>
+            {
+                Ok(())
+            }
+            other => Err(format!("changed bound fix site must be stale: {other:?}")),
+        }
+    }
+
+    /// #15908/#15240: a rendered item or fix-site spelling converts to the
+    /// native digest key without folding a Unix file-name backslash into a
+    /// separator; `%5C` decodes to that byte, and a `./` prefix is dropped.
+    #[test]
+    fn native_item_path_keeps_a_unix_backslash_file_name_byte() -> Result<(), String> {
+        let cases: [(&str, &str); 3] = [
+            ("./src/lib.rs", "src/lib.rs"),
+            (
+                "src/a%5Cb.rs",
+                if cfg!(windows) {
+                    "src/a/b.rs"
+                } else {
+                    "src/a\\b.rs"
+                },
+            ),
+            ("src/discount%25.rs", "src/discount%.rs"),
+        ];
+        for (rendered, native) in cases {
+            if native_item_path(rendered) != Path::new(native) {
+                return Err(format!(
+                    "{rendered}: expected {native}, got {}",
+                    native_item_path(rendered).display()
+                ));
+            }
+        }
+        if cfg!(unix) && native_item_path("src\\lib.rs") == Path::new("src/lib.rs") {
+            return Err("a Unix backslash must stay a file-name byte".to_string());
+        }
+        Ok(())
+    }
+
     #[test]
     fn seam_binding_requires_the_gap_owner_match() -> Result<(), String> {
         let entry = weakly_gripped_entry();
@@ -1475,6 +1906,7 @@ mod tests {
             evidence: TestGripEvidence {
                 seam_id,
                 related_tests: vec![Arc::new(RelatedTestGrip {
+                    assertion_targets_non_function: None,
                     test_name: "discounted_total_boundary".to_string(),
                     file: PathBuf::from("tests/pricing.rs"),
                     line: 12,
@@ -1490,6 +1922,7 @@ mod tests {
                     relation_confidence: crate::domain::RelationConfidence::High,
                 })],
                 reach: stage(crate::domain::StageState::Yes),
+                unresolved_reach_limit: None,
                 activate: stage(crate::domain::StageState::Yes),
                 propagate: stage(crate::domain::StageState::Yes),
                 observe: stage(crate::domain::StageState::Yes),

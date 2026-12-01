@@ -10,7 +10,9 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
 pub(crate) const ANALYSIS_OUTCOME_SCHEMA_VERSION: &str = "0.1";
+/// The fixed claim boundary carried by every serialized analysis outcome.
 pub const ANALYSIS_OUTCOME_CLAIM_BOUNDARY: &str = "Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim.";
+/// Maximum character count of normalized limitation and recovery detail.
 pub const MAX_ANALYSIS_LIMITATION_DETAIL_CHARS: usize = 512;
 
 /// Recovery texts of the per-file "this file could not be parsed or read"
@@ -21,7 +23,16 @@ pub const MAX_ANALYSIS_LIMITATION_DETAIL_CHARS: usize = 512;
 /// parse failure (#11799).
 pub const RUST_PARSE_FAILURE_RECOVERY: &str =
     "Fix the file so it parses as Rust, then re-run the analysis.";
+/// Recovery text of the `rust_nesting_budget` static-limit decline. ripr
+/// declined to parse the file over a static limit, so it must not read as a
+/// syntax error; it does not certify the file as valid Rust either, because
+/// the nesting scan runs before parsing and a syntax error can coexist
+/// (#13660). The editor still marks the file (see
+/// `lsp::diagnostics::limitation_is_file_parse_failure`) with this text.
+pub const RUST_NESTING_BUDGET_RECOVERY: &str = "ripr declined to parse this file because it exceeds the nesting budget; split or flatten the deeply nested expression, long operator chain or `else if` chain, then re-run the analysis.";
+/// Recovery text for a Rust source file that is not valid UTF-8.
 pub const RUST_NOT_UTF8_RECOVERY: &str = "Save the file as UTF-8, then re-run the analysis.";
+/// Recovery text for a Python source file that could not be parsed.
 pub const PYTHON_PARSE_FAILURE_RECOVERY: &str =
     "Fix the file so it parses as Python, then re-run the analysis.";
 /// The TypeScript/JavaScript producer reports a parse failure as a
@@ -30,16 +41,25 @@ pub const PYTHON_PARSE_FAILURE_RECOVERY: &str =
 pub const TYPESCRIPT_PARSE_FAILURE_RECOVERY: &str =
     "Fix the TypeScript or JavaScript parse error, then re-run the analysis.";
 
+/// Closed completeness states established by an analysis producer.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisOutcomeKind {
+    /// The input contains no selected analysis scope.
     NoScope,
+    /// The selected scope contains no changed source lines.
     NoChangedLines,
+    /// Changed lines exist but produced no behavioral candidate or probe.
     NoBehavioralCandidates,
+    /// The behavioral scope was completely analyzed without findings.
     CompleteNoFindings,
+    /// The behavioral scope was completely analyzed with findings.
     CompleteWithFindings,
+    /// Only the disclosed partial scope was analyzed.
     PartialWithLimitations,
+    /// A typed input limitation prevented supported analysis.
     UnsupportedInput,
+    /// A producer failure prevented complete analysis.
     AnalysisFailed,
 }
 
@@ -56,6 +76,7 @@ pub enum EmptyScopeDiffAuthority {
 }
 
 impl AnalysisOutcomeKind {
+    /// Stable wire label for this contract value.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::NoScope => "no_scope",
@@ -84,6 +105,7 @@ impl AnalysisOutcomeKind {
         }
     }
 
+    /// Whether this kind claims a complete analysis with or without findings.
     pub const fn is_complete(self) -> bool {
         matches!(
             self,
@@ -128,7 +150,27 @@ impl AnalysisOutcomeKind {
     /// #12416: the MCP `ripr_refresh` base-widening retry route, verbatim.
     /// MCP-owned surface phrasing housed in the single wording owner so the
     /// hint cannot drift from the shared cause sentence above.
-    pub const EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE: &str = "retry ripr_refresh with `base` set to the revision your change branches from, for example {\"base\": \"origin/main\"}";
+    pub const EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE: &str = "retry ripr_refresh with `base` set to the revision your change branches from, for example {\"source\": \"committed\", \"base\": \"origin/main\"}";
+
+    /// #13096: concrete retry when the default base resolved to the analyzed
+    /// commit and the change under review is the last commit. Named, never
+    /// inferred: the server does not silently widen the base.
+    pub const EMPTY_SCOPE_MCP_LAST_COMMIT_RETRY_ROUTE: &str = "if the change under review is the last commit, retry ripr_refresh with {\"source\": \"committed\", \"base\": \"HEAD~1\"}; the server does not infer this base";
+
+    /// #13096 worktree leg: a saved worktree diff with changed lines but no
+    /// behavior candidate is most often a tests-only edit made after the
+    /// production change was committed onto the base. The route names the
+    /// base retry and keeps `source: "worktree"`: with `source` omitted, a
+    /// checkout with no tracked edits would select committed input and
+    /// change what the snapshot's repair cards are bound to. The server
+    /// never infers the base.
+    pub const EMPTY_SCOPE_MCP_WORKTREE_BASE_RETRY_ROUTE: &str = "if the base already includes the production change (for example only tests changed after it), retry ripr_refresh with the same worktree source and `base` set to a commit before that change, for example {\"source\": \"worktree\", \"base\": \"HEAD~1\"}; the server does not infer this base";
+
+    /// #13096: the default-base-resolved-to-analyzed-commit causes exclude
+    /// `no_behavioral_candidates`, whose diff was non-empty.
+    pub const fn is_no_behavioral_candidates(self) -> bool {
+        matches!(self, Self::NoBehavioralCandidates)
+    }
 
     /// #12416: the MCP `ripr_refresh` worktree-source retry route, verbatim.
     /// Same single-owner rationale as `EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE`.
@@ -152,9 +194,22 @@ impl AnalysisLimitationKind {
     /// `VerificationOnlyChange`). Every other kind marks the outcome
     /// incomplete.
     pub const fn is_advisory_disclosure(self) -> bool {
-        matches!(self, Self::EolOnlyChurn | Self::VerificationOnlyChange)
+        matches!(
+            self,
+            Self::EolOnlyChurn | Self::VerificationOnlyChange | Self::RequestedScopeExcluded
+        )
     }
 
+    /// #13894: files the operator left out on purpose (`--path`, `--exclude`,
+    /// a configured `generated_file_patterns` or preview `excluded_file_patterns`
+    /// entry). The requested scope was analyzed in full, so this is an
+    /// informational scope note, not a limitation: it rides on a complete
+    /// outcome and the quiet `missed-txt`/`github` streams do not repeat it.
+    pub const fn is_requested_scope_note(self) -> bool {
+        matches!(self, Self::RequestedScopeExcluded)
+    }
+
+    /// Stable wire label for this contract value.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::CombinedHunkUnsupported => "combined_hunk_unsupported",
@@ -169,6 +224,7 @@ impl AnalysisLimitationKind {
             Self::EolOnlyChurn => "eol_only_churn",
             Self::VerificationOnlyChange => "verification_only_change",
             Self::UnevaluatedCondition => "unevaluated_condition",
+            Self::RequestedScopeExcluded => "requested_scope_excluded",
         }
     }
 
@@ -180,7 +236,7 @@ impl AnalysisLimitationKind {
             Self::MalformedDiff => "the diff could not be parsed",
             Self::DiffScopeOversized => "the diff is larger than the configured limit",
             Self::LanguageAdapterUnavailable => "no analyzer is available for a changed language",
-            Self::LanguageScopeUnsupported => "some changed files were not analyzed",
+            Self::LanguageScopeUnsupported => "some files were not fully analyzed",
             Self::ChangedFileAbsentFromWorktree => "a changed file is absent from the working tree",
             Self::ProducerTimeout => "the analysis ran out of time",
             Self::ProducerFailure => "part of the analysis failed",
@@ -191,11 +247,13 @@ impl AnalysisLimitationKind {
             Self::UnevaluatedCondition => {
                 "a test or credited assertion sits under a condition static analysis cannot evaluate"
             }
+            Self::RequestedScopeExcluded => "files were left out of the analysis at your request",
         }
     }
 }
 
 impl AnalysisStage {
+    /// Stable wire label for this contract value.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DiffLoad => "diff_load",
@@ -221,6 +279,7 @@ impl AnalysisStage {
 }
 
 impl AnalysisRecoveryKind {
+    /// Stable wire label for this contract value.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::NarrowDiff => "narrow_diff",
@@ -253,28 +312,45 @@ impl AnalysisRecoveryKind {
     }
 }
 
+/// The producer stage at which a limitation arose.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisStage {
+    /// Loading the requested diff input.
     DiffLoad,
+    /// Parsing the diff structure and changed lines.
     DiffParse,
+    /// Reading language-specific source facts.
     LanguageAdapter,
+    /// Generating behavioral candidates and probes.
     ProbeGeneration,
+    /// Classifying the available probe evidence.
     FindingClassification,
+    /// Combining producer facts in the analysis pipeline.
     AnalysisPipeline,
 }
 
+/// Typed causes and scope disclosures attached to an analysis outcome.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisLimitationKind {
+    /// The diff contains a combined hunk the analyzer does not support.
     CombinedHunkUnsupported,
+    /// The source contains unresolved merge-conflict markers.
     UnresolvedConflictMarkers,
+    /// The diff cannot supply supported text hunks; detail identifies the cause.
     MalformedDiff,
+    /// The requested diff exceeded the supported analysis scope.
     DiffScopeOversized,
+    /// The required language adapter could not run.
     LanguageAdapterUnavailable,
+    /// A language adapter could not support part of the selected source.
     LanguageScopeUnsupported,
+    /// A changed file needed for analysis is absent from the worktree.
     ChangedFileAbsentFromWorktree,
+    /// A producer did not finish within its execution deadline.
     ProducerTimeout,
+    /// A producer failed while constructing analysis facts.
     ProducerFailure,
     /// #4952: a file's changed lines pair identical before/after text at the
     /// same positions, so the churn is line-ending-only. This is a
@@ -298,17 +374,33 @@ pub enum AnalysisLimitationKind {
     /// runs as partial (#8714 review). Letting it ride a complete outcome is
     /// a separate, consumer-visible design decision.
     UnevaluatedCondition,
+    /// #13894: the operator asked for a narrower scope (`--path`, `--exclude`,
+    /// configured `generated_file_patterns` or preview `excluded_file_patterns`)
+    /// and the files left out are named here. The requested scope was fully
+    /// analyzed, so like `EolOnlyChurn` this is an informational scope note
+    /// that rides on a complete outcome; it is never a limitation. Built-in,
+    /// non-configurable skips and unsupported or failed files keep their own
+    /// incomplete kinds.
+    RequestedScopeExcluded,
 }
 
+/// The next action associated with a producer-owned limitation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisRecoveryKind {
+    /// Select a smaller diff scope for analysis.
     NarrowDiff,
+    /// Supply a supported two-way diff.
     UseTwoWayDiff,
+    /// Resolve source conflicts before retrying.
     ResolveConflicts,
+    /// Enable the required language adapter.
     EnableLanguage,
+    /// Raise the named configured limit when appropriate.
     IncreaseConfiguredLimit,
+    /// Retry the producer using the accompanying recovery detail.
     Retry,
+    /// Inspect and repair the reported producer failure.
     InspectFailure,
     /// Admit an exact hand-written path past the built-in excluded-directory
     /// conventions through the language's `handwritten_files` list.
@@ -321,6 +413,7 @@ pub enum AnalysisRecoveryKind {
     RenameGeneratedMarkedSource,
 }
 
+/// Portable identities of the exact inputs an outcome describes.
 #[derive(Clone, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct AnalysisIdentity {
     /// Stable repository identity or commitment. Absolute checkout paths do
@@ -329,9 +422,13 @@ pub struct AnalysisIdentity {
     /// Stable root identity or commitment. Absolute checkout paths do not
     /// belong in this portable identity field.
     pub root_identity: Option<String>,
+    /// Identity of the effective analysis configuration, when available.
     pub config_identity: Option<String>,
+    /// The resolved analysis base, when the input has one.
     pub base_revision: Option<String>,
+    /// Identity of the analyzed input bytes, when available.
     pub input_identity: Option<String>,
+    /// Identity of the exact source snapshot, when available.
     pub snapshot_identity: Option<String>,
     /// #3237/#3278: the immutable Git candidate subject this run
     /// analyzed, when the input was a typed subject. Additive; ordinary
@@ -381,22 +478,32 @@ impl AnalysisIdentity {
     }
 }
 
+/// Counts supplied by the producer for the analyzed scope.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct AnalysisOutcomeCounts {
+    /// Changed files in the analyzed input.
     pub changed_file_count: u64,
+    /// Changed source lines in the analyzed input.
     pub changed_line_count: u64,
+    /// Changed lines for which a behavioral candidate was produced.
     pub candidate_line_count: u64,
+    /// Behavioral probes produced for the selected scope.
     pub probe_count: u64,
+    /// Findings retained by the analysis producer.
     pub finding_count: u64,
 }
 
+/// A typed next action with bounded, nonempty explanatory text.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct AnalysisRecovery {
+    /// The typed next action.
     pub kind: AnalysisRecoveryKind,
+    /// Normalized instructions explaining that action.
     pub detail: String,
 }
 
 impl AnalysisRecovery {
+    /// Validate and normalize a recovery action's explanatory text.
     pub fn new(kind: AnalysisRecoveryKind, detail: impl Into<String>) -> Result<Self, String> {
         let detail = bounded_nonempty_text("analysis recovery detail", detail.into())?;
         Ok(Self { kind, detail })
@@ -408,20 +515,35 @@ impl AnalysisRecovery {
     }
 }
 
+/// Limitation detail for a well-formed diff with only binary or file-mode
+/// changes. The schema token stays `malformed_diff`; this detail is what
+/// tells the plain-word label that the diff was parsed (#15862).
+pub const NON_TEXT_ONLY_DETAIL: &str = "The diff is well formed but contains only binary or file-mode changes, so no text hunk was analyzed.";
+
+/// Plain words for a well-formed diff with only binary or mode changes.
+pub(crate) const NON_TEXT_ONLY_LABEL: &str = "the diff has only binary or file-mode changes";
+
+/// A producer-owned scope limitation with its cause and recovery.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct AnalysisLimitation {
+    /// The typed cause or informational scope disclosure.
     pub kind: AnalysisLimitationKind,
+    /// The stage that established this limitation.
     pub producer_stage: AnalysisStage,
     /// Repository-relative portable path. Absolute paths and parent traversal
     /// are rejected before serialization. Whitespace belongs to the filename
     /// and is preserved, including at the beginning or end.
     pub path: Option<String>,
+    /// A positive measured item count, or an unmeasured value.
     pub affected_items: Option<u64>,
+    /// Normalized explanatory detail, when the producer supplied it.
     pub bounded_detail: Option<String>,
+    /// The producer's typed recovery action and instructions.
     pub recovery: AnalysisRecovery,
 }
 
 impl AnalysisLimitation {
+    /// Create a limitation with its typed producer stage and recovery.
     pub fn new(
         kind: AnalysisLimitationKind,
         producer_stage: AnalysisStage,
@@ -437,11 +559,30 @@ impl AnalysisLimitation {
         }
     }
 
+    /// Plain words for human surfaces. A well-formed binary- or mode-only
+    /// diff keeps the `malformed_diff` token for schema stability but must
+    /// not read "the diff could not be parsed" (#15862).
+    pub fn plain_label(&self) -> &'static str {
+        if self.is_non_text_only() {
+            return NON_TEXT_ONLY_LABEL;
+        }
+        self.kind.plain_label()
+    }
+
+    /// The one classification of a well-formed binary- or mode-only diff:
+    /// the stderr zero-findings hedge and the plain-word label both key on it.
+    pub fn is_non_text_only(&self) -> bool {
+        self.kind == AnalysisLimitationKind::MalformedDiff
+            && self.bounded_detail.as_deref() == Some(NON_TEXT_ONLY_DETAIL)
+    }
+
+    /// Attach a validated portable path without trimming filename whitespace.
     pub fn with_path(mut self, path: impl AsRef<str>) -> Result<Self, String> {
         self.path = Some(normalize_portable_analysis_path(path.as_ref())?);
         Ok(self)
     }
 
+    /// Attach a positive measured count of affected items.
     pub fn with_affected_items(mut self, affected_items: u64) -> Result<Self, String> {
         if affected_items == 0 {
             return Err("analysis limitation affected_items must be positive; regenerate the artifact with the current ripr, or report this as a ripr bug with the command that produced it".to_string());
@@ -450,6 +591,7 @@ impl AnalysisLimitation {
         Ok(self)
     }
 
+    /// Attach normalized, bounded detail that does not change the typed cause.
     pub fn with_detail(mut self, detail: impl Into<String>) -> Result<Self, String> {
         self.bounded_detail = Some(bounded_nonempty_text(
             "analysis limitation detail",
@@ -470,13 +612,20 @@ impl AnalysisLimitation {
     }
 }
 
+/// A validated outcome whose serialization carries only portable facts.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AnalysisOutcome {
+    /// The version validated before accepting a serialized outcome.
     pub schema_version: String,
+    /// The producer's validated completeness state.
     pub kind: AnalysisOutcomeKind,
+    /// Portable identities of the exact analyzed inputs.
     pub identity: AnalysisIdentity,
+    /// Counts that must agree with the completeness state.
     pub counts: AnalysisOutcomeCounts,
+    /// Sorted, deduplicated limitations and scope disclosures.
     pub limitations: Vec<AnalysisLimitation>,
+    /// The fixed statement limiting what this outcome proves.
     pub claim_boundary: String,
     /// Run-local producer inputs, never reconstructed from a serialized outcome.
     #[serde(skip)]
@@ -486,13 +635,60 @@ pub struct AnalysisOutcome {
     /// serialized outcome or its identity.
     #[serde(skip)]
     pub language_view: Option<crate::analysis::language_outcome::LanguageCompletenessView>,
+    /// Run-local index of the diff's changed new-side lines (#15039). Read
+    /// only by the `explain`/`context` location-miss diagnosis; never part of
+    /// the serialized outcome or its identity.
+    #[serde(skip)]
+    pub changed_lines: Option<ChangedLineIndex>,
 }
 
+/// Which new-side lines the analyzed diff added or modified, per changed
+/// file (#15039). Built by the diff pipeline from the same parsed diff the
+/// counts come from, so a consumer never re-derives it from Git. A file the
+/// diff only removed lines from is present with no lines. It also names the
+/// changed files the operator's own configuration left out of analysis, with
+/// the setting that matched (#16250).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ChangedLineIndex {
+    files: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    configured_exclusions: std::collections::BTreeMap<String, String>,
+}
+
+impl ChangedLineIndex {
+    /// Record one changed file by its stable root-relative path text.
+    pub fn record(&mut self, path: String, lines: impl IntoIterator<Item = usize>) {
+        self.files.entry(path).or_default().extend(lines);
+    }
+
+    /// The changed new-side lines of `path`, or `None` when the diff does
+    /// not touch that file.
+    pub fn lines_of(&self, path: &str) -> Option<&std::collections::BTreeSet<usize>> {
+        self.files.get(path)
+    }
+
+    /// Record that `setting` in the operator's configuration left the
+    /// changed file `path` out of this run's analysis.
+    pub fn record_configured_exclusion(&mut self, path: String, setting: String) {
+        self.configured_exclusions.insert(path, setting);
+    }
+
+    /// The configuration setting that left `path` out of this run's
+    /// analysis, or `None` when no configured exclusion matched it.
+    pub fn configured_exclusion_of(&self, path: &str) -> Option<&str> {
+        self.configured_exclusions.get(path).map(String::as_str)
+    }
+}
+
+/// Run-local inputs used to bind follow-up checks to the same analysis.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckFindingsInputs {
+    /// Identity of the effective configuration for the original run.
     pub config_identity: String,
+    /// Whether unchanged tests were included in the original analysis.
     pub include_unchanged_tests: bool,
+    /// The selected language set for the original run.
     pub languages: Vec<crate::domain::LanguageId>,
+    /// Whether the original run consumed Perl facts.
     pub perl_facts_used: bool,
 }
 
@@ -529,6 +725,7 @@ impl<'de> Deserialize<'de> for AnalysisOutcome {
 }
 
 impl AnalysisOutcome {
+    /// Normalize limitations and reject contradictory outcome claims.
     pub fn new(
         kind: AnalysisOutcomeKind,
         mut identity: AnalysisIdentity,
@@ -551,7 +748,17 @@ impl AnalysisOutcome {
             claim_boundary: ANALYSIS_OUTCOME_CLAIM_BOUNDARY.to_string(),
             check_findings_inputs: None,
             language_view: None,
+            changed_lines: None,
         })
+    }
+
+    /// Whether any limitation is more than the requested-scope note (#13894).
+    /// Quiet streams (`missed-txt`, `github`) repeat only these; the note
+    /// itself stays in the JSON and human reports.
+    pub fn has_advisory_limitations(&self) -> bool {
+        self.limitations
+            .iter()
+            .any(|limitation| !limitation.kind.is_requested_scope_note())
     }
 
     /// Stable semantic commitment over the versioned typed outcome. The DTO
@@ -568,8 +775,65 @@ impl AnalysisOutcome {
         }
         Ok(format!("sha256:{hex}"))
     }
+
+    /// The not-all-clear sentence for an incomplete outcome (`partial_with_limitations`,
+    /// `unsupported_input`, `analysis_failed`), `None` for a complete or
+    /// empty-scope one (#13562). It reuses the plain labels and the producer-owned
+    /// recovery text that the human `check` limitation lines print, so an editor
+    /// marker cannot drift from `ripr check`. At most
+    /// `MAX_INCOMPLETE_SENTENCE_LIMITATIONS` scoping limitations are named; an
+    /// advisory disclosure (`eol_only_churn`, `verification_only_change`) does not
+    /// scope the analysis down and is not named.
+    pub fn incomplete_scope_sentence(&self) -> Option<String> {
+        if self.kind.is_complete() {
+            return None;
+        }
+        let scoping = self
+            .limitations
+            .iter()
+            .filter(|limitation| !limitation.kind.is_advisory_disclosure())
+            .collect::<Vec<_>>();
+        let mut sentence = format!(
+            "the analysis is incomplete ({}), so having no findings here does not mean the changed behavior is clean.",
+            self.kind.plain_label()
+        );
+        for limitation in scoping.iter().take(MAX_INCOMPLETE_SENTENCE_LIMITATIONS) {
+            sentence.push_str(&format!(
+                " Limitation: {} during {}",
+                limitation.plain_label(),
+                limitation.producer_stage.plain_label()
+            ));
+            if let Some(path) = &limitation.path {
+                sentence.push_str(&format!("; file: {path}"));
+            }
+            if let Some(count) = limitation.affected_items {
+                sentence.push_str(&format!("; affected items: {count}"));
+            }
+            if let Some(detail) = &limitation.bounded_detail {
+                sentence.push_str(&format!("; {}", detail.trim_end_matches('.')));
+            }
+            sentence.push_str(&format!(
+                "; recovery: {} — {}.",
+                limitation.recovery.kind.plain_label(),
+                limitation.recovery.detail.trim_end_matches('.')
+            ));
+        }
+        let unnamed = scoping
+            .len()
+            .saturating_sub(MAX_INCOMPLETE_SENTENCE_LIMITATIONS);
+        if unnamed > 0 {
+            sentence.push_str(&format!(
+                " {unnamed} more limitation(s) are in the full analysis outcome."
+            ));
+        }
+        Some(sentence)
+    }
 }
 
+/// Bound on the limitations one editor marker names (#13562).
+pub(crate) const MAX_INCOMPLETE_SENTENCE_LIMITATIONS: usize = 3;
+
+/// Validate a relative portable path while preserving filename whitespace.
 pub fn normalize_portable_analysis_path(path: &str) -> Result<String, String> {
     // Paths are filesystem identities, not prose: trimming can name a different
     // existing file and disconnect a limitation from its admitted diff path.
@@ -823,7 +1087,11 @@ mod tests {
         assert!(!AnalysisOutcomeKind::CompleteWithFindings.is_empty_scope());
         assert_eq!(
             AnalysisOutcomeKind::EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE,
-            "retry ripr_refresh with `base` set to the revision your change branches from, for example {\"base\": \"origin/main\"}"
+            "retry ripr_refresh with `base` set to the revision your change branches from, for example {\"source\": \"committed\", \"base\": \"origin/main\"}"
+        );
+        assert_eq!(
+            AnalysisOutcomeKind::EMPTY_SCOPE_MCP_WORKTREE_BASE_RETRY_ROUTE,
+            "if the base already includes the production change (for example only tests changed after it), retry ripr_refresh with the same worktree source and `base` set to a commit before that change, for example {\"source\": \"worktree\", \"base\": \"HEAD~1\"}; the server does not infer this base"
         );
         assert_eq!(
             AnalysisOutcomeKind::EMPTY_SCOPE_MCP_SOURCE_RETRY_ROUTE,
@@ -961,10 +1229,11 @@ mod tests {
             AnalysisLimitationKind::EolOnlyChurn => "eol_only_churn",
             AnalysisLimitationKind::VerificationOnlyChange => "verification_only_change",
             AnalysisLimitationKind::UnevaluatedCondition => "unevaluated_condition",
+            AnalysisLimitationKind::RequestedScopeExcluded => "requested_scope_excluded",
         }
     }
 
-    const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 12] = [
+    const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 13] = [
         AnalysisLimitationKind::CombinedHunkUnsupported,
         AnalysisLimitationKind::UnresolvedConflictMarkers,
         AnalysisLimitationKind::MalformedDiff,
@@ -977,6 +1246,7 @@ mod tests {
         AnalysisLimitationKind::EolOnlyChurn,
         AnalysisLimitationKind::VerificationOnlyChange,
         AnalysisLimitationKind::UnevaluatedCondition,
+        AnalysisLimitationKind::RequestedScopeExcluded,
     ];
 
     fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
@@ -993,6 +1263,7 @@ mod tests {
             AnalysisLimitationKind::EolOnlyChurn => 9,
             AnalysisLimitationKind::VerificationOnlyChange => 10,
             AnalysisLimitationKind::UnevaluatedCondition => 11,
+            AnalysisLimitationKind::RequestedScopeExcluded => 12,
         }
     }
 
@@ -1000,7 +1271,7 @@ mod tests {
     fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
         use std::collections::BTreeSet;
 
-        const LIMITATION_KIND_COUNT: usize = 12;
+        const LIMITATION_KIND_COUNT: usize = 13;
         assert_eq!(ALL_ANALYSIS_LIMITATION_KINDS.len(), LIMITATION_KIND_COUNT);
         let ordinals: Vec<usize> = ALL_ANALYSIS_LIMITATION_KINDS
             .iter()
@@ -1068,6 +1339,7 @@ mod tests {
                 kind,
                 AnalysisLimitationKind::EolOnlyChurn
                     | AnalysisLimitationKind::VerificationOnlyChange
+                    | AnalysisLimitationKind::RequestedScopeExcluded
             );
             assert_eq!(kind.is_advisory_disclosure(), advisory, "{kind:?}");
         }

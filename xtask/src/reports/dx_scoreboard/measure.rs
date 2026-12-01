@@ -6,6 +6,7 @@
 //! and the warm check reuses that same cache.
 
 mod check_admission;
+mod diagnostics;
 pub(crate) use check_admission::typed_cause_of_static_limit;
 mod editor_refresh;
 
@@ -242,7 +243,10 @@ pub(super) fn measure_corpus_entry(
     }
     let _ = fs::remove_dir_all(checkout.join("target/ripr"));
     let cache_text = cache.display().to_string();
-    let envs = [(CACHE_ENV, cache_text.as_str())];
+    let mut envs = vec![(CACHE_ENV, cache_text.as_str())];
+    envs.extend(crate::repo_exposure_latency_envs(
+        crate::repo_exposure_receipt_token(),
+    ));
     let root = checkout.display().to_string();
 
     let pilot_args = vec![
@@ -260,25 +264,39 @@ pub(super) fn measure_corpus_entry(
     let mut contradictions: Option<(usize, Vec<String>)> = None;
     // Both documents must be scanned; one alone would undercount.
     let mut missing_sources: Vec<&str> = Vec::new();
-    match capture_output_measured(
+    // Hash only a bounded regular executable; an invalid --ripr-bin must
+    // not turn diagnostic identity into an unbounded FIFO/device read.
+    // This observation does not qualify concurrent filesystem mutation.
+    let binary_sha256 = fs::metadata(binary)
+        .ok()
+        .filter(|metadata| metadata.is_file() && metadata.len() <= 256 * 1024 * 1024)
+        .and_then(|_| crate::reports::release_server::sha256_file_io(binary).ok());
+    let mut invocations = Vec::new();
+    let pilot = capture_output_measured(
         &binary.display().to_string(),
         &pilot_args,
         None,
         &envs,
         timeout,
         "dx-scoreboard cold pilot",
-    ) {
+    );
+    let summary = read_json_file(&out.join("pilot-summary.json"));
+    invocations.push(diagnostics::record("pilot", &pilot, summary.as_ref(), None));
+    match pilot {
         Ok(measured) => {
-            let summary = read_json_file(&out.join("pilot-summary.json"));
-            let status = summary
-                .as_ref()
-                .and_then(|summary| summary["status"].as_str().map(str::to_string))
-                .unwrap_or_else(|| "missing".to_string());
+            let status = diagnostics::pilot_status(summary.as_ref());
             let complete = exited_zero(&measured) && status == "complete";
             let ms = duration_ms(&measured);
+            // Only the bounded vocabulary reaches the retained detail; an
+            // arbitrary producer string is never copied into the report.
+            let reason = match diagnostics::pilot_reason(summary.as_ref()) {
+                "not_reported" => None,
+                reason => Some(reason),
+            };
             let detail = format!(
-                "exit {}, pilot status `{status}`{}",
+                "exit {}, pilot status `{status}`{}{}",
                 exit_label(&measured),
+                pilot_reason_suffix(reason),
                 if measured.output.timed_out {
                     ", harness deadline reached"
                 } else {
@@ -322,6 +340,7 @@ pub(super) fn measure_corpus_entry(
         }
     }
 
+    drop(summary);
     let base = entry
         .base_sha
         .clone()
@@ -338,7 +357,10 @@ pub(super) fn measure_corpus_entry(
     // The contradiction scan reads every finding, so the measured check
     // renders the full set instead of the byte-bounded prefix that a large
     // diff (131 findings on `ripr-swarm-2026-10`) is otherwise cut to.
-    let check_envs = warm_check_envs(&cache_text);
+    let mut check_envs = warm_check_envs(&cache_text).to_vec();
+    check_envs.extend(crate::repo_exposure_latency_envs(
+        crate::repo_exposure_receipt_token(),
+    ));
     // The first run warms the cache for this exact diff; the second is the
     // edit-check loop a developer repeats. Warm-up success is required
     // before the measured population may be described as warm.
@@ -353,18 +375,33 @@ pub(super) fn measure_corpus_entry(
     // N measured runs follow the warm-up. The first run that is not an
     // admitted success ends the series: the rest would only repeat a failure,
     // and `record_warm_check` reports the series as incomplete.
+    invocations.push(diagnostics::record(
+        "check_warmup",
+        &warmup,
+        None,
+        Some(&subject),
+    ));
     let mut measured_runs = Vec::new();
+    let mut attempted = 0;
     let mut measured_error = None;
     if matches!(&warmup, Ok(warmup) if !warmup.output.timed_out) {
         for _ in 0..options.samples.max(1) {
-            match capture_output_measured(
+            let captured = capture_output_measured(
                 &binary.display().to_string(),
                 &check_args,
                 None,
                 &check_envs,
                 timeout,
                 "dx-scoreboard warm check",
-            ) {
+            );
+            invocations.push(diagnostics::record(
+                "check_measured",
+                &captured,
+                None,
+                Some(&subject),
+            ));
+            attempted += 1;
+            match captured {
                 Ok(run) => {
                     let stop = run.output.timed_out || !exited_zero(&run);
                     measured_runs.push(run);
@@ -378,6 +415,9 @@ pub(super) fn measure_corpus_entry(
                 }
             }
         }
+    }
+    for _ in attempted..options.samples.max(1) {
+        invocations.push(diagnostics::not_run("check_measured"));
     }
     let measured = match measured_error {
         Some(err) => Err(err),
@@ -508,12 +548,32 @@ pub(super) fn measure_corpus_entry(
 
     let (outcome, detail) = contradiction_outcome(contradictions, &missing_sources);
     samples.push(sample("trust.self_contradictions", outcome, detail));
+    let mut row = measured_corpus_entry(entry, &editor_base);
+    row["terminal_evidence"] = json!({
+        "schema_version": "1",
+        "commands": ["pilot", "check"],
+        "binary_identity_limitation": binary_sha256.is_none().then_some("binary_sha256_unavailable"),
+        "binary_sha256_before_pilot": binary_sha256,
+        "root_identity_sha256": crate::blind_journey::sha256_hex(subject.root.as_bytes()),
+        "base": subject.base,
+        "pilot_mode": "ready",
+        "check_mode": WARM_CHECK_MODE,
+        "invocations": invocations,
+    });
+    row
+}
+
+/// Retain the workload actually selected by the corpus producer. The effective
+/// base is shared with the check/editor argv, not recovered from a later config.
+pub(super) fn measured_corpus_entry(entry: &CorpusEntry, base: &str) -> Value {
     json!({
         "id": entry.id,
         "sha": entry.sha,
         "url": entry.url,
         "language": entry.language(),
-                "size_tier": entry.size_tier,
+        "base": base,
+        "expected_partial": entry.expected_partial,
+        "size_tier": entry.size_tier,
         "status": "measured",
     })
 }
@@ -578,6 +638,12 @@ const WARM_MS_METRICS: [&str; 3] = [
 const WARM_RSS_METRIC: &str = "speed.warm_check_peak_rss_mb";
 /// Below this many samples the nearest-rank p95 is the maximum.
 pub(crate) const P95_DISTINCT_FROM_MAX_AT: usize = 20;
+
+/// The warm document of a row's declared expected partial outcome. It is
+/// deliberately never contradiction-scanned, which is a declared scope, not a
+/// measurement that stopped short (#12052, #10809).
+pub(crate) const DECLARED_PARTIAL_WARM_JSON: &str =
+    "warm check JSON (declared expected partial outcome)";
 
 /// Nearest-rank percentile of an ascending series: the value at 1-based rank
 /// `ceil(pct / 100 * n)`. With fewer than 20 samples the p95 rank is `n`, so
@@ -758,7 +824,9 @@ pub(crate) fn record_warm_check(
             samples.push(rss);
             // Trust may scan only an admitted complete document. A rejected
             // subject, an incomplete analysis or an expected partial outcome
-            // cannot contribute a clean zero.
+            // cannot contribute a clean zero. A fully admitted declared
+            // partial series is named apart from a missing document, so the
+            // contradiction sample can say it was out of scope.
             if admission.is_complete() {
                 match serde_json::from_str::<Value>(&first.output.stdout) {
                     Ok(json) => match check_contradictions(&json) {
@@ -770,6 +838,8 @@ pub(crate) fn record_warm_check(
                     },
                     Err(_) => missing_sources.push("warm check JSON"),
                 }
+            } else if complete && matches!(admission, CheckAdmission::ExpectedPartial { .. }) {
+                missing_sources.push(DECLARED_PARTIAL_WARM_JSON);
             } else {
                 missing_sources.push("warm check JSON");
             }
@@ -801,11 +871,30 @@ pub(crate) fn linked_target(checkout: &Path) -> Option<String> {
 
 /// The contradiction sample. Both documents must be scanned; a count from
 /// one alone would undercount, so it is incomplete rather than a value.
+///
+/// One exception: when the only unscanned document is the warm check of a
+/// row's declared expected partial outcome and the pilot scan found nothing,
+/// the scan is out of the row's declared scope rather than stopped short, so
+/// the sample is `not_measured` with that reason. Read as `incomplete`, every
+/// new expected-partial row would fail the gate as a lost completion until a
+/// baseline recorded it incomplete too (#10809). A contradiction the pilot
+/// scan did find, or a pilot document that was not scanned, keeps the sample
+/// incomplete, so it still fails closed.
 pub(crate) fn contradiction_outcome(
     contradictions: Option<(usize, Vec<String>)>,
     missing_sources: &[&str],
 ) -> (SampleOutcome, String) {
+    let declared_scope_only = !missing_sources.is_empty()
+        && missing_sources
+            .iter()
+            .all(|source| *source == DECLARED_PARTIAL_WARM_JSON);
     match contradictions {
+        Some((0, _)) if declared_scope_only => (
+            SampleOutcome::NotMeasured,
+            "not measured: the row's declared expected partial outcome is never \
+             contradiction-scanned; pilot repo-exposure scanned, none found"
+                .to_string(),
+        ),
         Some((count, _)) if !missing_sources.is_empty() => (
             SampleOutcome::Incomplete(count as f64),
             format!("not scanned: {}", missing_sources.join(", ")),
@@ -817,6 +906,13 @@ pub(crate) fn contradiction_outcome(
             } else {
                 format!("e.g. {}", examples.join("; "))
             },
+        ),
+        // A declared partial row never scans its warm document, so no count
+        // means the pilot document itself was not scanned: that is stopped
+        // short, not out of scope, and stays incomplete.
+        None if missing_sources.contains(&DECLARED_PARTIAL_WARM_JSON) => (
+            SampleOutcome::Incomplete(0.0),
+            format!("not scanned: {}", missing_sources.join(", ")),
         ),
         None => (
             SampleOutcome::NotMeasured,
@@ -966,6 +1062,13 @@ fn isolated_checkout(
         &[
             "clone",
             "--quiet",
+            // The pin is verified byte-for-byte; a host `core.autocrlf=true`
+            // would materialize CRLF working files, and so would a corpus
+            // `text=auto` attribute under the native `core.eol` on Windows.
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.eol=lf",
             "--no-checkout",
             "--dissociate",
             "--",
@@ -1133,6 +1236,10 @@ fn measure_ci(binary: &Path, scratch: &Path) -> Vec<Sample> {
     let root = scratch.join("ci-init");
     let result = (|| -> Result<(usize, bool), String> {
         write_tiny_crate(&root)?;
+        // `init --ci` refuses a root below a Git top level (#15389), and the
+        // scratch dir lives under this checkout's `target/`, so the fixture is
+        // its own repository, as a real adopter's checkout root would be.
+        git(Some(&root), &["init", "-q"])?;
         let args = vec![
             "init".to_string(),
             "--root".to_string(),
@@ -1966,4 +2073,14 @@ pub(crate) fn cpu_model_slug(cpuinfo: &str) -> Option<String> {
         .collect::<Vec<_>>()
         .join("-");
     (!slug.is_empty()).then_some(slug)
+}
+
+/// A partial pilot summary names why it stopped (`reason`, for example
+/// `timeout`); carrying it in the sample detail keeps a budget cut apart from
+/// a failure in the row.
+pub(super) fn pilot_reason_suffix(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) if !reason.is_empty() => format!(" (reason `{reason}`)"),
+        _ => String::new(),
+    }
 }

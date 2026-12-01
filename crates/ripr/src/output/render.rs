@@ -10,6 +10,7 @@ use crate::app::{
     repo_inventory_with_progress,
 };
 use crate::config::RiprConfig;
+use crate::output::path::CheckoutAnchor;
 use crate::output::repo_exposure::TsFullRepoGuidance;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -93,7 +94,14 @@ pub(crate) fn render_check_with_config_and_progress(
             )?;
             super::check_findings::render_check_findings_json_with_context(output, config, &context)
         }
-        OutputFormat::Github => Ok(github::render_with_config(output, config)),
+        // GitHub resolves `file=` and code scanning resolves SARIF uris from
+        // the checkout top level, so both anchor paths there.
+        OutputFormat::Github => Ok(github::render_with_config_anchored(
+            output,
+            config,
+            &CheckoutAnchor::discover(&output.root),
+        )),
+        OutputFormat::MissedTxt => Ok(super::missed_txt::render_with_config(output, config)),
         OutputFormat::Agent => Ok(human::terminal_safe(
             human::render_agent_with_config_and_navigation(
                 output,
@@ -106,17 +114,25 @@ pub(crate) fn render_check_with_config_and_progress(
             // Fail-closed budget resolution: an unparseable
             // `RIPR_SARIF_RESULTS_BYTES` aborts the run, never rendering.
             let results_budget = sarif::sarif_results_byte_budget()?;
-            let suppressions = load_suppressions(output, config)?;
-            Ok(sarif::render_findings_sarif_with_budget(
+            let suppressions = sarif_suppressions(output, config)?;
+            Ok(sarif::render_findings_sarif_anchored(
                 output,
                 config,
                 &suppressions,
                 results_budget,
+                &CheckoutAnchor::discover(&output.root),
             ))
         }
         OutputFormat::SarifCompact => {
-            let suppressions = load_suppressions(output, config)?;
-            sarif::render_findings_sarif_compact(output, config, &suppressions)
+            let results_budget = sarif::sarif_results_byte_budget()?;
+            let suppressions = sarif_suppressions(output, config)?;
+            Ok(sarif::render_findings_sarif_compact_anchored(
+                output,
+                config,
+                &suppressions,
+                results_budget,
+                &CheckoutAnchor::discover(&output.root),
+            ))
         }
         OutputFormat::BadgeJson => {
             let summary = ripr_summary_with_suppressions(output, config)?;
@@ -185,25 +201,38 @@ pub(crate) fn render_check_with_config_and_progress(
         OutputFormat::RepoSeamsJson => repo_inventory_with_progress(
             progress,
             || analysis::inventory_seams_at_with_config(&output.root, config),
-            |seams| {
+            |mut seams| {
+                let owner_opt_outs = withhold_repo_seam_owner_opt_outs(&mut seams);
                 let context = crate::agent::artifact::RepoExposureArtifactContext::for_repo_seams(
                     output.root.clone(),
                     output.mode.as_str().to_string(),
                     output.base.clone(),
                     config,
                 )?;
-                repo_seams::render_repo_seams_json_with_context(&seams, &context)
+                repo_seams::render_repo_seams_json_with_owner_opt_outs(
+                    &seams,
+                    owner_opt_outs,
+                    &context,
+                )
             },
         ),
         OutputFormat::RepoSeamsMd => repo_inventory_with_progress(
             progress,
             || analysis::inventory_seams_at_with_config(&output.root, config),
-            |seams| Ok(repo_seams::render_repo_seams_md(&seams)),
+            |mut seams| {
+                let owner_opt_outs = withhold_repo_seam_owner_opt_outs(&mut seams);
+                Ok(repo_seams::render_repo_seams_md_with_owner_opt_outs(
+                    &seams,
+                    owner_opt_outs,
+                ))
+            },
         ),
         OutputFormat::RepoExposureJson => repo_inventory_with_progress(
             progress,
             || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
-            |report| {
+            |mut report| {
+                let owner_opt_outs =
+                    withhold_repo_classified_owner_opt_outs(&mut report.classified);
                 let ts_guidance = detect_ts_full_repo_guidance(&output.root, &report.classified);
                 let python_guidance =
                     detect_python_repo_exposure_guidance(&output.root, &report.classified);
@@ -229,6 +258,8 @@ pub(crate) fn render_check_with_config_and_progress(
                     ts_guidance.as_ref(),
                     python_guidance.as_ref(),
                     generated_skip.as_ref(),
+                    &report.evidence_limitations,
+                    owner_opt_outs,
                     &artifact_context,
                 )
             },
@@ -236,19 +267,25 @@ pub(crate) fn render_check_with_config_and_progress(
         OutputFormat::RepoExposureSummaryJson => repo_inventory_with_progress(
             progress,
             || analysis::inventory_compact_classified_seams_at_with_config(&output.root, config),
-            |classified| {
-                Ok(repo_exposure::render_repo_exposure_summary_json(
-                    &classified,
-                    &output.root,
-                    output.base.as_deref(),
-                    output.mode.as_str(),
-                ))
+            |mut classified| {
+                let owner_opt_outs = withhold_repo_classified_owner_opt_outs(&mut classified);
+                Ok(
+                    repo_exposure::render_repo_exposure_summary_json_with_owner_opt_outs(
+                        &classified,
+                        &output.root,
+                        output.base.as_deref(),
+                        output.mode.as_str(),
+                        owner_opt_outs,
+                    ),
+                )
             },
         ),
         OutputFormat::RepoExposureMd => repo_inventory_with_progress(
             progress,
             || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
-            |report| {
+            |mut report| {
+                let owner_opt_outs =
+                    withhold_repo_classified_owner_opt_outs(&mut report.classified);
                 let ts_guidance = detect_ts_full_repo_guidance(&output.root, &report.classified);
                 let python_guidance =
                     detect_python_repo_exposure_guidance(&output.root, &report.classified);
@@ -257,33 +294,46 @@ pub(crate) fn render_check_with_config_and_progress(
                     report.naming_only_skips,
                     report.declined_rust_files,
                 );
-                Ok(repo_exposure::render_repo_exposure_md_with_generated_skip(
+                Ok(repo_exposure::render_repo_exposure_md_with_owner_opt_outs(
                     &report.classified,
-                    report.limit_info.as_ref(),
+                    report
+                        .limit_info
+                        .as_ref()
+                        .map(repo_exposure::RepoExposureLimit::Inventory),
                     ts_guidance.as_ref(),
                     python_guidance.as_ref(),
                     generated_skip.as_ref(),
+                    &report.evidence_limitations,
+                    owner_opt_outs,
                 ))
             },
         ),
         OutputFormat::RepoSarif => repo_inventory_with_progress(
             progress,
-            || analysis::inventory_classified_seams_at_with_config(&output.root, config),
-            |(classified, limit_info)| {
+            || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
+            |report| {
                 let results_budget = sarif::sarif_results_byte_budget()?;
                 Ok(sarif::render_repo_seams_sarif_with_budget(
-                    &classified,
-                    limit_info.as_ref(),
+                    &report.classified,
+                    report.limit_info.as_ref(),
+                    &report.evidence_limitations,
                     config,
                     results_budget,
+                    &CheckoutAnchor::discover(&output.root),
                 ))
             },
         ),
         OutputFormat::RepoSarifCompact => repo_inventory_with_progress(
             progress,
-            || analysis::inventory_classified_seams_at_with_config(&output.root, config),
-            |(classified, limit_info)| {
-                sarif::render_repo_seams_sarif_compact(&classified, limit_info.as_ref(), config)
+            || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
+            |report| {
+                sarif::render_repo_seams_sarif_compact(
+                    &report.classified,
+                    report.limit_info.as_ref(),
+                    &report.evidence_limitations,
+                    config,
+                    &CheckoutAnchor::discover(&output.root),
+                )
             },
         ),
         OutputFormat::AgentSeamPacketsJson => repo_inventory_with_progress(
@@ -504,8 +554,7 @@ fn detect_ts_full_repo_guidance(
     // Guard: if there are Rust files, the empty-seam result is a legitimate
     // Rust analysis outcome (e.g. a workspace with no production shapes), not
     // a TS-first scan gap. Only fire when Rust is absent.
-    let rust_files = analysis::workspace_rust_files(root);
-    if !rust_files.is_empty() {
+    if analysis::workspace_has_rust_source(root) {
         return None;
     }
 
@@ -540,11 +589,34 @@ fn detect_python_repo_exposure_guidance(
     if python_file_count == 0 {
         return None;
     }
-    if !analysis::workspace_rust_files(root).is_empty() {
+    if analysis::workspace_has_rust_source(root) {
         return None;
     }
 
     Some(repo_exposure::PythonRepoExposureGuidance { python_file_count })
+}
+
+/// The entries SARIF marks results with (#15377). An explicit
+/// `--suppression-policy` file replaces the implicit `[suppressions] path`
+/// manifest for the run, so a workflow passing the same flag to its findings
+/// and SARIF runs gets one decision; it was already loaded fail-closed when
+/// the check applied it, and a read failure here still refuses the render.
+fn sarif_suppressions(
+    output: &CheckOutput,
+    config: &RiprConfig,
+) -> Result<Vec<suppressions::SuppressionEntry>, String> {
+    match &output.suppression {
+        Some(applied) => {
+            let policy = std::path::Path::new(&applied.policy_path);
+            let resolved = if policy.is_absolute() {
+                policy.to_path_buf()
+            } else {
+                output.root.join(policy)
+            };
+            suppressions::load_check_suppression_policy(&resolved)
+        }
+        None => load_suppressions(output, config),
+    }
 }
 
 fn load_suppressions(
@@ -650,7 +722,14 @@ fn ripr_repo_canonical_actionable_summary(
     output: &CheckOutput,
     config: &RiprConfig,
 ) -> Result<(badge::BadgeSummary, Option<analysis::SeamLimitInfo>), String> {
-    let report = analysis::inventory_classified_seams_report_at_with_config(&output.root, config)?;
+    let mut report =
+        analysis::inventory_classified_seams_report_at_with_config(&output.root, config)?;
+    // #13340: a failed seam-evidence warm leaves every seam an opaque
+    // stand-in; refuse rather than project a clean-looking zero badge.
+    report.require_complete_evidence("repo badge")?;
+    // #14139: an opted-out owner's seams are not unsuppressed gaps, exactly
+    // as `repo-exposure-json` withholds them; the badge carries no count.
+    let _withheld = withhold_repo_classified_owner_opt_outs(&mut report.classified);
     let policy = badge::BadgePolicy {
         suppressions_path: config.suppressions().display_path(),
         ..badge::BadgePolicy::default()
@@ -660,6 +739,24 @@ fn ripr_repo_canonical_actionable_summary(
     // full-run badge (review round 1, #5261): the limit travels with the
     // summary so the public projection resolves to the limited state.
     Ok((summary, report.limit_info))
+}
+
+/// The repo-scope owner opt-out withholding for a classified inventory
+/// (#14139): the repo-exposure (json, summary, md) and repo badge arms run
+/// their owned inventory through this one call. `repo-sarif`,
+/// `repo-sarif-compact` and `agent-seam-packets-json` do not, and keep every
+/// seam (documented in `docs/OUTPUT_SCHEMA.md`).
+pub(crate) fn withhold_repo_classified_owner_opt_outs(
+    classified: &mut Vec<analysis::ClassifiedSeam>,
+) -> crate::analysis::owner_opt_out::RepoOwnerOptOuts {
+    crate::analysis::owner_opt_out::withhold_repo_owner_opt_outs(classified, |entry| &entry.seam)
+}
+
+/// The same withholding for the raw `repo-seams-*` inventory.
+fn withhold_repo_seam_owner_opt_outs(
+    seams: &mut Vec<analysis::RepoSeam>,
+) -> crate::analysis::owner_opt_out::RepoOwnerOptOuts {
+    crate::analysis::owner_opt_out::withhold_repo_owner_opt_outs(seams, |seam| seam)
 }
 
 /// The seam-native repo badge's public projection, honoring the producing
@@ -1154,6 +1251,7 @@ mod tests {
             finding_id: finding.id.clone(),
             seam_id: "seam-abc".to_string(),
             uncommitted_target: uncommitted.map(str::to_string),
+            uncommitted_files: Vec::new(),
         })
     }
 
@@ -1273,6 +1371,26 @@ mod tests {
         {
             return Err(format!(
                 "blocked seam repair must carry no command: {repair}"
+            ));
+        }
+        // #13636: a held inline target and a dirty production premise
+        // together name both blockers and still carry no command.
+        let both = crate::app::CheckRepairRoute::Route(crate::app::RepairRoute {
+            finding_id: finding.id.clone(),
+            seam_id: "seam-abc".to_string(),
+            uncommitted_target: Some("src/lib.rs".to_string()),
+            uncommitted_files: vec!["src/other.rs".to_string(), "../shared.rs".to_string()],
+        });
+        let seam = FindingNavigation::legacy().with_repair_route_outcome(both);
+        let (routes, _) = routes_for(vec![finding.clone()], seam)?;
+        let repair = &routes[0]["repair"];
+        if repair["status"] != "blocked_uncommitted"
+            || repair["uncommitted_file"] != "src/lib.rs"
+            || repair["uncommitted_files"] != serde_json::json!(["src/other.rs", "../shared.rs"])
+            || repair.get("command").is_some()
+        {
+            return Err(format!(
+                "a seam repair blocked twice must name both blockers: {repair}"
             ));
         }
         let gap = FindingNavigation::legacy()
@@ -2390,9 +2508,12 @@ fn happy_path_passes() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
             partial_scope: None,
+            file_fact_cache: None,
+
             analyzed_revisions: None,
         }
     }
@@ -2405,6 +2526,241 @@ fn happy_path_passes() {
         let mut output = check_output_with(findings);
         output.root = root;
         Ok(output)
+    }
+
+    /// #13340: a repo-exposure render whose seam-evidence warm failed reports
+    /// `limited_seam_evidence` with one pass-wide `producer_failure`
+    /// limitation instead of a complete inventory of opaque stand-ins; a
+    /// healthy render stays `complete` with no limitation.
+    #[test]
+    fn repo_exposure_json_discloses_a_failed_evidence_warm() -> Result<(), String> {
+        use crate::analysis::test_grip_evidence::WarmPanicGuard;
+        let render = |output: &CheckOutput| -> Result<serde_json::Value, String> {
+            let rendered = render_check_with_config(
+                output,
+                &OutputFormat::RepoExposureJson,
+                &RiprConfig::default(),
+            )?;
+            serde_json::from_str(&rendered).map_err(|err| format!("parse repo exposure: {err}"))
+        };
+
+        // Unarmed control on its own root: its cached healthy walk cannot
+        // answer the armed runs.
+        let control_output = check_output_with_temp_seam_workspace(Vec::new())?;
+        let control = render(&control_output)?;
+        assert_eq!(control["run_status"], "complete");
+        assert!(control.get("limitations").is_none(), "{control}");
+        let control_seams = control["seams"].as_array().map_or(0, Vec::len);
+        assert!(control_seams > 0, "fixture must classify seams: {control}");
+        remove_temp_root(&control_output.root)?;
+
+        for point in [1u8, 2u8] {
+            let output = check_output_with_temp_seam_workspace(Vec::new())?;
+            let document = {
+                let _armed = WarmPanicGuard::arm(point);
+                render(&output)?
+            };
+            assert_eq!(
+                document["run_status"], "limited_seam_evidence",
+                "point {point}: {document}"
+            );
+            let limitations = document["limitations"]
+                .as_array()
+                .ok_or_else(|| format!("point {point}: limitations missing: {document}"))?;
+            assert_eq!(limitations.len(), 1, "point {point}: {document}");
+            assert_eq!(limitations[0]["category"], "producer_failure");
+            assert_eq!(limitations[0]["scope"], "pass_wide");
+            assert!(limitations[0].get("path").is_none(), "{document}");
+            assert!(
+                limitations[0]["repair_route"]
+                    .as_str()
+                    .is_some_and(|route| !route.is_empty()),
+                "point {point}: {document}"
+            );
+            remove_temp_root(&output.root)?;
+        }
+        Ok(())
+    }
+
+    /// #13340: the repo badge entry points refuse a failed seam-evidence warm
+    /// instead of projecting a clean-looking zero badge; the healthy control
+    /// still renders.
+    #[test]
+    fn repo_badge_refuses_a_failed_evidence_warm() -> Result<(), String> {
+        use crate::analysis::test_grip_evidence::WarmPanicGuard;
+        let render = |output: &CheckOutput, format: &OutputFormat| {
+            render_check_with_config(output, format, &RiprConfig::default())
+        };
+
+        let control_output = TempRootGuard(check_output_with_temp_seam_workspace(Vec::new())?);
+        let control = render(&control_output.0, &OutputFormat::RepoBadgeJson)?;
+        let control_value: serde_json::Value = serde_json::from_str(&control)
+            .map_err(|err| format!("parse repo badge control: {err}"))?;
+        let analyzed = control_value["counts"]["analyzed_seams"].as_u64();
+        assert!(
+            analyzed.is_some_and(|count| count > 0),
+            "fixture must classify seams: {control}"
+        );
+        drop(control_output);
+
+        let plus_control = TempRootGuard(check_output_with_temp_seam_workspace(Vec::new())?);
+        write_test_efficiency_report(&plus_control.0.root)?;
+        let plus = render(&plus_control.0, &OutputFormat::RepoBadgePlusJson)?;
+        assert!(!plus.is_empty());
+        drop(plus_control);
+
+        for (point, format, with_report) in [
+            (1u8, OutputFormat::RepoBadgeJson, false),
+            (2u8, OutputFormat::RepoBadgeShields, false),
+            (1u8, OutputFormat::RepoBadgePlusJson, true),
+            (2u8, OutputFormat::RepoBadgePlusShields, true),
+        ] {
+            let output = TempRootGuard(check_output_with_temp_seam_workspace(Vec::new())?);
+            if with_report {
+                write_test_efficiency_report(&output.0.root)?;
+            }
+            let result = {
+                let _armed = WarmPanicGuard::arm(point);
+                render(&output.0, &format)
+            };
+            match result {
+                Ok(rendered) => {
+                    return Err(format!("point {point}: badge rendered: {rendered}"));
+                }
+                Err(error) => {
+                    assert!(error.contains("producer_failure"), "point {point}: {error}");
+                    assert!(error.contains("pass-wide"), "point {point}: {error}");
+                    assert!(error.contains("repo badge"), "point {point}: {error}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes the temp workspace root on drop so an early return or failed
+    /// assertion does not leak the directory.
+    struct TempRootGuard(CheckOutput);
+
+    impl Drop for TempRootGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0.root);
+        }
+    }
+
+    /// #13340: a repo-sarif render whose seam-evidence warm failed reports
+    /// `limited_seam_evidence`, one pass-wide `producer_failure` limitation
+    /// and a warning invocation notification; the healthy control stays
+    /// `complete` with no invocations.
+    #[test]
+    fn repo_sarif_discloses_a_failed_evidence_warm() -> Result<(), String> {
+        use crate::analysis::test_grip_evidence::WarmPanicGuard;
+        let render =
+            |output: &CheckOutput, format: &OutputFormat| -> Result<serde_json::Value, String> {
+                let rendered = render_check_with_config(output, format, &RiprConfig::default())?;
+                serde_json::from_str(&rendered).map_err(|err| format!("parse repo sarif: {err}"))
+            };
+
+        let control_output = check_output_with_temp_seam_workspace(Vec::new())?;
+        let control = render(&control_output, &OutputFormat::RepoSarif)?;
+        let run = &control["runs"][0];
+        assert_eq!(run["properties"]["run_status"], "complete", "{control}");
+        assert!(run["properties"].get("limitations").is_none(), "{control}");
+        assert!(run.get("invocations").is_none(), "{control}");
+        assert!(
+            run["results"].as_array().is_some_and(|r| !r.is_empty()),
+            "fixture must classify seams: {control}"
+        );
+        remove_temp_root(&control_output.root)?;
+
+        for (point, format) in [
+            (1u8, OutputFormat::RepoSarif),
+            (2u8, OutputFormat::RepoSarifCompact),
+        ] {
+            let output = check_output_with_temp_seam_workspace(Vec::new())?;
+            let document = {
+                let _armed = WarmPanicGuard::arm(point);
+                render(&output, &format)?
+            };
+            let run = &document["runs"][0];
+            assert_eq!(
+                run["properties"]["run_status"], "limited_seam_evidence",
+                "point {point}: {document}"
+            );
+            let limitations = run["properties"]["limitations"]
+                .as_array()
+                .ok_or_else(|| format!("point {point}: limitations missing: {document}"))?;
+            assert_eq!(limitations.len(), 1, "point {point}: {document}");
+            assert_eq!(limitations[0]["category"], "producer_failure");
+            assert_eq!(limitations[0]["scope"], "pass_wide");
+            assert!(limitations[0].get("path").is_none(), "{document}");
+            assert!(
+                limitations[0]["repair_route"]
+                    .as_str()
+                    .is_some_and(|route| !route.is_empty()),
+                "point {point}: {document}"
+            );
+            let invocation = &run["invocations"][0];
+            assert_eq!(invocation["executionSuccessful"], true, "{document}");
+            let notifications = invocation["toolExecutionNotifications"]
+                .as_array()
+                .ok_or_else(|| format!("point {point}: notifications missing: {document}"))?;
+            assert_eq!(notifications.len(), 1, "{document}");
+            assert_eq!(notifications[0]["level"], "warning");
+            assert_eq!(
+                notifications[0]["descriptor"]["id"],
+                run["tool"]["driver"]["notifications"][0]["id"],
+                "{document}"
+            );
+            assert_eq!(
+                notifications[0]["properties"]["category"],
+                "producer_failure"
+            );
+            remove_temp_root(&output.root)?;
+        }
+        Ok(())
+    }
+
+    /// #13340: the repo-exposure Markdown discloses a failed seam-evidence
+    /// warm in its Limitations section; the healthy control has no note.
+    #[test]
+    fn repo_exposure_md_discloses_a_failed_evidence_warm() -> Result<(), String> {
+        use crate::analysis::test_grip_evidence::WarmPanicGuard;
+        let render = |output: &CheckOutput| -> Result<String, String> {
+            render_check_with_config(
+                output,
+                &OutputFormat::RepoExposureMd,
+                &RiprConfig::default(),
+            )
+        };
+
+        // Unarmed control on its own root: its cached healthy walk cannot
+        // answer the armed runs.
+        let control_output = check_output_with_temp_seam_workspace(Vec::new())?;
+        let control = render(&control_output)?;
+        assert!(control.contains("| seams_total |"), "{control}");
+        assert!(!control.contains("Seam evidence unavailable"), "{control}");
+        assert!(!control.contains("producer_failure"), "{control}");
+        remove_temp_root(&control_output.root)?;
+
+        for point in [1u8, 2u8] {
+            let output = check_output_with_temp_seam_workspace(Vec::new())?;
+            let md = {
+                let _armed = WarmPanicGuard::arm(point);
+                render(&output)?
+            };
+            assert!(md.contains("## Limitations"), "point {point}: {md}");
+            assert!(
+                md.contains("> Seam evidence unavailable (producer_failure;"),
+                "point {point}: {md}"
+            );
+            assert!(md.contains("scope: pass_wide"), "point {point}: {md}");
+            assert!(
+                md.contains("not a complete inventory result"),
+                "point {point}: {md}"
+            );
+            remove_temp_root(&output.root)?;
+        }
+        Ok(())
     }
 
     fn check_output_with_temp_seam_workspace(
@@ -2480,6 +2836,7 @@ fn happy_path_passes() {
             id: "probe:src_lib_rs:42:error_path".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:src_lib_rs:42:error_path".to_string()),
                 family: ProbeFamily::ErrorPath,
                 location: SourceLocation::new(file, line, 1),
@@ -2535,6 +2892,7 @@ fn happy_path_passes() {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 }

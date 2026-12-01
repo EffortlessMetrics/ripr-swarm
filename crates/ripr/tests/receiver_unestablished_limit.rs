@@ -156,7 +156,17 @@ impl Workspace {
         )?;
         write(
             "a/Cargo.toml",
-            &package("a", "\n[lib]\ntest = false\ndoctest = false\n"),
+            // #14962: with `[lib] test = false` only `b`'s mount of
+            // `shared.rs` runs its tests. `PlainStd` has no `b`, so there
+            // `cargo test` would run 0 tests; it leaves `test` on instead.
+            &package(
+                "a",
+                if placement == Placement::PlainStd {
+                    "\n[lib]\ndoctest = false\n"
+                } else {
+                    "\n[lib]\ntest = false\ndoctest = false\n"
+                },
+            ),
         )?;
         write("a/src/lib.rs", "mod shared;\n")?;
         let before = shared_source(shape, test_statement, "4");
@@ -462,6 +472,22 @@ fn draft_mode_withholds_the_unplaced_generated_mount_control() -> Result<(), Str
     Ok(())
 }
 
+/// Draft mode leaves `b` unindexed. Its literal `#[path]` mount of
+/// `shared.rs` withholds placement from that one file (#14116), so the
+/// mounted test's receiver still reads the named limitation, not a gap.
+#[test]
+fn draft_mode_names_the_limit_for_a_test_an_unindexed_member_mounts() -> Result<(), String> {
+    let workspace = Workspace::create(Placement::Resolved, CONTROL)?;
+    let finding = workspace.finding_from(&workspace.run_with_mode(true, "draft")?)?;
+    assert_eq!(
+        text(&finding, "/classification")?,
+        "static_unknown",
+        "{finding}"
+    );
+    assert_eq!(limit(&finding), Some(LIMIT), "{finding}");
+    Ok(())
+}
+
 /// Draft indexes the owner package and its dependent test crate. A namesake
 /// sibling with no `include!` / `#[path]` stays unindexed and must not
 /// withhold placement of the indexed members (#10149 narrowing).
@@ -627,11 +653,17 @@ fn an_unauthoritative_inherent_factory_declaration_keeps_the_gap() -> Result<(),
 }
 
 /// With placement available a rebound root keeps its gap; a plain macro is credited.
+/// The resolved placement mounts the owner's file into `b` by `#[path]`,
+/// so the shared base-owner gate decision also withholds the integer tail's
+/// propagation (#15104): the rebound finding may read `propagation_unknown`
+/// for that reason, and never stronger than a gap.
 #[test]
 fn available_placement_keeps_the_rebound_root_gap_and_the_plain_credit() -> Result<(), String> {
     let rebound = Workspace::create(Placement::Resolved, CONTROL)?.finding()?;
     assert_ne!(limit(&rebound), Some(LIMIT), "{rebound}");
-    assert!(is_gap(&rebound)?, "{rebound}");
+    let mount_gated = text(&rebound, "/classification")? == "propagation_unknown"
+        && text(&rebound, "/ripr/propagate/summary")?.contains("(cfg_gated_owner)");
+    assert!(is_gap(&rebound)? || mount_gated, "{rebound}");
     let plain = Workspace::create(Placement::PlainStd, CONTROL)?.finding()?;
     assert_ne!(limit(&plain), Some(LIMIT), "{plain}");
     assert_eq!(
@@ -1031,6 +1063,47 @@ fn a_placed_assert_matches_keeps_the_receiver_and_binding_boundaries() -> Result
             Some("rust_macro_wrapped_assertion_unresolved"),
             "{label}: {finding}"
         );
+        assert_keeps_gap(label, &finding)?;
+    }
+    Ok(())
+}
+
+/// The placed widening also keeps the remaining boundaries the unplaced withhold
+/// already pins: an ignored test, a local macro spelled with whitespace around
+/// the bang, and both qualified spellings (which are not a bare binding) keep
+/// their gap and never read the named limit (#12885).
+#[test]
+fn a_placed_assert_matches_keeps_the_ignored_spacing_and_qualified_boundaries() -> Result<(), String>
+{
+    let spaced = "macro_rules ! assert_matches { ($($t:tt)*) => {}; }\n";
+    let ignored = Shape {
+        attrs: "#[ignore]\n    ",
+        ..Shape::default()
+    };
+    let rows: [(&str, Shape<'_>, &str); 4] = [
+        (
+            "ignored test",
+            ignored,
+            "assert_matches!(Widget::new().read(), Ok(Ready));",
+        ),
+        (
+            "local macro spelled with whitespace around the bang",
+            Shape::prelude(spaced),
+            "assert_matches!(Widget::new().read(), Ok(Ready));",
+        ),
+        (
+            "qualified spelling is not a bare binding",
+            Shape::default(),
+            "std::assert_matches::assert_matches!(Widget::new().read(), Ok(Ready));",
+        ),
+        (
+            "crate-qualified spelling is not a bare binding",
+            Shape::default(),
+            "assert_matches::assert_matches!(Widget::new().read(), Ok(Ready));",
+        ),
+    ];
+    for (label, shape, statement) in rows {
+        let finding = Workspace::create_shaped(Placement::PlainStd, shape, statement)?.finding()?;
         assert_keeps_gap(label, &finding)?;
     }
     Ok(())

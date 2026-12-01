@@ -6,6 +6,179 @@ traceability without reconstructing intent from chat history.
 
 ## Local Setup
 
+### Codex Cloud Install script
+
+For a Rust development task, choose a glibc Linux x64 or arm64 image with
+mise, Bash, Git, curl, tar, gzip, GNU timeout, a C compiler, make and pkg-config.
+Nextest extraction uses `tar --gzip`. Official Node.js 25 and later Linux
+binaries also require the libatomic runtime (`libatomic1` on Debian/Ubuntu).
+See the [Node.js binary requirements](https://github.com/nodejs/node/blob/main/BUILDING.md#official-binary-platforms-and-toolchains).
+Select the Node major required by the [editor workflow](.github/workflows/vscode-e2e.yml)
+in the image (currently 24). Keep writable Cargo, Rustup and mise homes
+available at the same paths during setup and in new tasks.
+
+In **Settings → Codex Cloud → Environments → Edit**, paste this line into
+**Install script**. It runs from the repository root.
+
+```bash
+mise install core:node@latest aqua:astral-sh/uv@latest && mise exec core:node@latest aqua:astral-sh/uv@latest -- sh -c 'node --version && uv --version' && node tools/provision-dev.cjs --rust-only
+```
+
+Mise installs the latest official Node.js final release (its label may be
+Current or LTS) and Astral's latest uv. The `mise exec` child prints both
+executables' versions to the setup log. Keep those two lines for the fresh-task
+check. The provisioner runs under the image's selected Node. It bootstraps
+Rustup if needed, refreshes Rust `stable` for general tooling, and installs
+the checkout's Rust pin, matching components, Nextest and locked Cargo dependencies.
+The pin comes from [rust-toolchain.toml](rust-toolchain.toml) (currently
+1.95.0). The workspace declares its MSRV in [Cargo.toml](Cargo.toml) (1.95).
+Editor checks use the workflow's Node major. Wheel qualification uses its own
+[`UV_VERSION`](.github/workflows/python-wheel-qualification.yml).
+
+During online setup, use the image's approved routes for mise registry data,
+the official Node.js and Rust distributions, and the Cargo registry. Nextest
+reads its [release manifest](https://raw.githubusercontent.com/nextest-rs/release-meta/main/releases.json)
+from `raw.githubusercontent.com`. Nextest and uv also need GitHub release
+assets and their redirects. The aqua backend for `astral-sh/uv` can require
+the GitHub attestations API and Sigstore TUF trust metadata at
+`tuf-repo-cdn.sigstore.dev`. Keep TLS, proxy and artifact verification in
+effect. The prepared task can keep agent internet off.
+
+After rebuilding, run this smoke in a fresh Bash shell at the checkout root.
+It prints the installed versions and resolves the locked workspace graph using
+the pinned Cargo and local cache, without compiling.
+
+```bash
+(
+  set -e
+  export MISE_OFFLINE=1 RUSTUP_AUTO_INSTALL=0
+  node_version=$(mise latest --installed core:node)
+  uv_version=$(mise latest --installed aqua:astral-sh/uv)
+  general_node=$(mise which node --tool="core:node@${node_version:?Node missing from mise}")
+  general_uv=$(mise which uv --tool="aqua:astral-sh/uv@${uv_version:?uv missing from mise}")
+  printf '%s\n' "$general_node" "$general_uv"
+  "$general_node" --version
+  "$general_uv" --version
+  (source tools/activate-rust.sh stable && rustc -V)
+  source tools/activate-rust.sh --pinned
+  rustc -V
+  cargo -V
+  cargo nextest --version
+  cargo metadata --locked --offline --format-version 1 >/dev/null
+)
+```
+
+Compare the Node and uv version lines with the same two lines from this
+environment's setup log. Compare the pinned and stable release/host names
+printed by activation and the Nextest version with the provisioner's
+`Provisioned Rust` summary from that same run. A missing or different
+version indicates an incomplete restore. Use the printed executable paths for
+general tooling and keep the editor's Node on PATH. Rust activation checks
+the installed compiler with `rustup which` before running it and checks that
+Cargo comes from the same sysroot.
+If the pin or dependency cache is missing, reconcile it in online setup with
+`node tools/provision-dev.cjs --ensure --rust-only`. That mode reuses installed
+stable and tries locked Cargo fetch offline before fetching a missing dependency.
+For editor development, use the [full image recipe](#provision-a-linux-cloud-image).
+Workspace builds and release gates have separate disk, memory and host requirements.
+[Issue #14216](https://github.com/EffortlessMetrics/ripr-swarm/issues/14216)
+tracks publication and fresh-task qualification of the full environment.
+
+### Provision a Linux cloud image
+
+Use the Node major selected by `.github/workflows/vscode-e2e.yml` in the base
+image, with Bash, Git, curl, tar and GNU timeout. Full editor provisioning also
+needs npm. The supported bootstrap hosts are glibc Linux x64 and arm64; this
+command does not install Node or replace the operating system. From a complete
+checkout, run the explicit provisioner:
+
+```bash
+node tools/provision-dev.cjs --install-system-deps
+```
+
+This command reads the current checkout's requirements through the existing
+setup report. It prepares the repository's pinned Rust SDK and stable, including
+`rustfmt`, Clippy, `rust-src`, and compiler-matched `llvm-tools-preview`; stable
+also gets an exact release/host installation for the activation helper. It
+prepares Nextest and locked Cargo dependencies, installs the editor's locked npm
+graph, and delegates one real editor-host smoke to `setup:verify-editor`.
+The delegated host download disables archive ownership restoration in its
+child environment so a container does not need to recreate the archive's user
+and group IDs. The parent shell's tar configuration is unchanged.
+The Rust pin and MSRV remain repository decisions; installing stable does not
+change either or update independently pinned CI workflows.
+
+The native-package option supports Debian/Ubuntu through root or noninteractive
+`sudo -n`. It installs the build and editor runtime prerequisites, including
+Xvfb and xauth. Omit the option when the base image already supplies them.
+Sudo policy must permit the APT command and its
+`DEBIAN_FRONTEND=noninteractive` assignment; a denial remains a native failure.
+A rootless image missing native dependencies must be rebuilt with those
+packages; the provisioner stops before expensive tool downloads and prints the
+recovery command. It never waits for an interactive sudo prompt or substitutes
+an unverified directory of extracted system libraries. A package-manager
+failure retains its native status even when the process reports UID 0.
+The native editor smoke also requires the environment to allow local display
+sockets. Installing Xvfb cannot establish editor readiness when the executor
+denies those sockets; retain the host failure and use an environment that
+supports the editor host.
+
+Rustup is bootstrapped from its official HTTPS distribution with a checked
+SHA-256 when absent. Existing absolute `CARGO_HOME` and `RUSTUP_HOME` selections
+are preserved. No shell profile, existing Rust default, repository pin, or cloud
+setting is changed. On a new Rustup home, Rustup may establish the first
+installed SDK as its initial default; task activation still selects the current
+checkout explicitly. Nextest selection uses its official stable release metadata
+and verifies the versioned archive's SHA-256 before installing it. Provisioning
+requires online access to the Rust distribution, Nextest's GitHub metadata and
+release assets, Cargo registry, npm registry, and the existing VS Code
+downloader's destinations; APT additionally needs the base image's configured
+repositories. Use the image's normal proxy and certificate configuration.
+
+For an explicitly limited Rust workflow, use `--rust-only`. For a fixed Nextest
+release, pass `--nextest-version X.Y.Z`; otherwise the provisioner records the
+version it actually executes. Rust-only completion does not establish editor
+readiness.
+
+### Cloud install and restored-task recipes
+
+For an online task that must reconcile changed dependencies after restoration,
+use this explicit provisioning step before activating Rust in the task's shell:
+
+```bash
+node tools/provision-dev.cjs --ensure &&
+source tools/activate-rust.sh --pinned &&
+mkdir -p target
+```
+
+`--ensure` reads the pin again, repairs missing SDK components and a changed
+pin, and reuses installed stable instead of refreshing the rolling channel.
+Before editor provisioning, the selected npm executable reports the effective
+cache for `editors/vscode`. Provisioning requires an absolute path outside the
+checkout and checks that a new private file can be written, read and removed.
+To choose a different cache for one invocation, set `npm_config_cache` to its
+absolute path in that command's environment. The [cache preflight contract](.allow/spec-system/slices/provision-dev-npm-cache.v1.toml)
+maps this behavior to the implementation and its offline controls.
+
+Provisioning reuses the npm graph only when the recorded lock input and required compiler
+and downloader files still match. A changed lockfile or incomplete installation
+requires `npm ci` again. Ordinary explicit provisioning refreshes stable;
+`--ensure` does not silently turn every new task into a stable upgrade.
+Run in a fresh shell when deliberately changing compiler selection; conflicting
+explicit compiler overrides remain visible and must be resolved deliberately.
+
+This online recipe can install missing dependencies. For a prepared offline
+task, use only the non-installing activation and diagnostic path below; a new
+pin absent from the saved image then requires online provisioning. Keep the
+same persistent Cargo/Rustup homes in image preparation and restored tasks.
+After changing the managed draft, save/publish it through the environment
+settings and verify a genuinely fresh task there. A successful install or fresh
+shell here does not establish that managed restoration occurred.
+
+Provisioning and its editor smoke do not run full CI, the full editor suite,
+coverage qualification, or a complete `setup:verify-full` attempt. Use the
+explicit verification sections below for those separate outcomes.
+
 ### Supported developer setup path
 
 Use one selected compiler and one checkout throughout setup. In Bash, ordinary
@@ -169,11 +342,14 @@ blockers when performing that explicit verification.
 
 ### Focused setup reference
 
-1. Install [`rustup`](https://rustup.rs/) if you don't already have it.
-   `rust-toolchain.toml` pins the exact toolchain version and its
+1. Install [`rustup`](https://rustup.rs/) if you don't already have it, then select
+   stable as your default toolchain (`rustup default stable`); use
+   `rustup update stable` to refresh it later. You do not need to install the
+   MSRV by hand. `rust-toolchain.toml` pins the exact build toolchain and its
    `rustfmt` and `clippy` components with the minimal installation profile;
    `rustup` picks it up automatically the first time you run a `cargo` command
-   in this repo. The optional prebuilt Rust HTML documentation is not installed.
+   in this repo, so a stable default and the pinned build toolchain coexist.
+   The optional prebuilt Rust HTML documentation is not installed.
    `cargo doc` still generates package documentation. For offline standard-library
    documentation, run `rustup component add rust-docs` from this repo while online.
 2. Clone the repo:
@@ -658,8 +834,10 @@ For behavior changes, update:
 For decisions, add or update an ADR.
 
 For repo knowledge, update [Learnings](docs/LEARNINGS.md).
-## Optional Linux LLD builds
+## Linkers
 
-The normal workspace build uses the platform default linker and does not
-require LLVM. In a controlled Linux environment with `clang` and `ld.lld`
+On Windows, MSVC-target builds link with `rust-lld.exe`, the LLD bundled
+with the Rust toolchain (configured in `.cargo/config.toml`); no separate
+LLVM install is needed, and other targets keep their platform default
+linker. In a controlled Linux environment with `clang` and `ld.lld`
 installed, use `cargo build-lld --release` to opt into the faster linker path.
