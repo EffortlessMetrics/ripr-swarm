@@ -52,6 +52,10 @@ errors are incomplete observations. These diagnostics do not replace native
 test evidence or establish a saving. The eight-minute threshold and wrapper
 overhead still require observation on the pinned hosted route.
 
+Evidence-publication errors return nonzero and attempt to retain the report path
+and I/O error on stderr. That best-effort diagnostic relay has its own five-second
+limit, so a failed report can add five seconds after normal forwarding.
+
 ## Python wheel applicability (#4987)
 
 The Python wheel workflow retains its callable and explicit manual
