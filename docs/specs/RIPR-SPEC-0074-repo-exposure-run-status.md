@@ -297,12 +297,18 @@ second tuple element via `let (classified, _) = ...`.
 
 **Slice B**:
 
+- The unit test `apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap` in
+  `crates/ripr/src/analysis/seam_inventory/tests.rs` checks the retained seams and optional
+  limit metadata below, at and above a small default-source cap.
+- The three CLI tests in `crates/ripr/tests/cli_smoke/repo_exposure_default_cap.rs`
+  exercise the documented default with the override unset. On a confirmed
+  cold computation and cache hit, 9,999 and 10,000 seams give `complete`
+  with no limitations. At 10,001, both report 10,000 analyzed and 10,001
+  total with `limit_source: "default"`.
 - Unit tests in `crates/ripr/src/analysis/seam_inventory.rs`:
   - `apply_repo_exposure_seam_limit_default_applies_when_above_cap`
-  - `apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap`
   - `apply_repo_exposure_seam_limit_configured_source_when_env_set`
   - `apply_repo_exposure_seam_limit_opt_out_none_returns_none_for_any_size`
-  - `apply_repo_exposure_seam_limit_default_source_below_cap_returns_none`
   - `apply_repo_exposure_seam_limit_below_default_cap_is_complete`
 - Unit tests in `crates/ripr/src/analysis/seam_cache.rs`:
   - `cache_envelope_with_limit_info_round_trips`
@@ -428,10 +434,12 @@ truncated scan.
 **Slice B**:
 
 - `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_default_applies_when_above_cap`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap`
 - `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_configured_source_when_env_set`
 - `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_opt_out_none_returns_none_for_any_size`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_default_source_below_cap_returns_none`
+- `crates/ripr/tests/cli_smoke/repo_exposure_default_cap.rs::below_default_cap_is_complete_cold_and_warm`
+- `crates/ripr/tests/cli_smoke/repo_exposure_default_cap.rs::at_default_cap_is_complete_cold_and_warm`
+- `crates/ripr/tests/cli_smoke/repo_exposure_default_cap.rs::above_default_cap_is_bounded_cold_and_warm`
 - `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_below_default_cap_is_complete`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_with_limit_info_round_trips`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_missing_limit_info_field_deserializes_as_none`
