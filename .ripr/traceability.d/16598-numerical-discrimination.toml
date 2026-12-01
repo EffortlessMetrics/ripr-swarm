@@ -1,0 +1,9 @@
+[[behavior]]
+id = "RIPR-SPEC-0457"
+name = "Tolerance-aware numerical discrimination in R and Julia"
+spec = "docs/specs/RIPR-SPEC-0457-tolerance-aware-numerical-discrimination.md"
+tests = []
+fixtures = []
+code = []
+outputs = ["docs/specs/RIPR-SPEC-0457-tolerance-aware-numerical-discrimination.md"]
+metrics = []
