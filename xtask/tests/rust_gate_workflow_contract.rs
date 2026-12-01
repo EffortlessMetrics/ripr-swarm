@@ -1447,11 +1447,9 @@ fn discovery_hook_is_closed(shards: &str) -> bool {
 }
 
 fn replace_command_line(workflow: &str, command: &str, replacement: &str) -> String {
+    let matching_lines = workflow.lines().filter(|line| line.trim() == command);
     assert_eq!(
-        workflow
-            .lines()
-            .filter(|line| line.trim() == command)
-            .count(),
+        matching_lines.count(),
         1,
         "control must select exactly one complete command line"
     );
@@ -1711,11 +1709,9 @@ fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transpor
     let recorded_run = format!(
         "printf '%s\\0' {SHARDED_TEST_COMMAND} > target/nextest/ci/native-argv-run.bin"
     );
+    let run_records = moved.lines().filter(|line| line.trim() == recorded_run);
     assert_eq!(
-        moved
-            .lines()
-            .filter(|line| line.trim() == recorded_run)
-            .count(),
+        run_records.count(),
         1,
         "moving the native command must preserve its argv receipt"
     );
