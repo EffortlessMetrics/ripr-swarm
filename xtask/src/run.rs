@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 mod cargo_output;
 mod command_diagnostic;
+#[cfg(target_os = "linux")]
+pub(crate) mod nextest_list;
 #[cfg(all(test, target_os = "linux"))]
 mod test_session;
 pub(crate) use cargo_output::private_cargo_output_dir;

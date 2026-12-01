@@ -7,6 +7,51 @@ configuration are mature enough to support opt-in failure policies.
 New to RIPR in CI? Start with the short ordered path in
 [Adopting RIPR in CI](ADOPTING_IN_CI.md); this page is the long reference.
 
+
+## Required shard discovery supervision
+
+The required Linux shard calls opt into `native-list-v1` for Nextest 0.9.149.
+The workflow writes a unique tool configuration under `RUNNER_TEMP`; the
+authenticated shard-workflow blob supplies its literal bytes. The repository
+configuration enables the wrapper capability but selects no wrapper itself.
+Other profiles, Windows and the unsharded gate keep their existing invocations.
+
+The hook uses the already prepared normal `xtask` to supervise both native
+libtest listing variants (`--list --format terse`, with and without
+`--ignored`). It does not wrap actual tests or start another build. Each child
+has an eight-minute deadline, 16 MiB per raw output stream, owned process-group
+settlement, up to five seconds for final pipe closure and up to five seconds for
+output forwarding. Deadline, overflow, incomplete output, cancellation or
+unconfirmed cleanup returns nonzero. No truncated output becomes a successful
+inventory; the existing full-list, partition, JUnit and zero-exit checks remain
+required. `pipefail` preserves a listing failure through the sorting pipeline.
+
+The owner observes TERM, INT and loss of its observed parent. It cannot handle
+SIGKILL or establish an upstream Nextest failure after a wrapper has already
+exited. This boundary addresses a live listing child, not every possible
+Nextest startup failure. The outer 40-minute step cap remains unchanged; there
+is no retry. A configured target runner is not silently discarded: the scoped
+native-only hook refuses an unsupported command shape.
+
+Opted-in `run-context.txt` declares
+`command_semantics=normalized-test-selection` and
+`native_list_supervision=native-list-v1`. Its `command` is the selected test
+set, not the full argv. The verifier requires the exact scoped configuration
+and NUL-delimited actual argv for the partition list, full list on shard 1, and
+run. Ephemeral configuration paths may differ between shards; each shard must
+use one path consistently. The same four commit-bound input blobs remain
+mandatory. The required verifier caller supplies
+`--require-native-list-supervision`, so removing both mode fields cannot select
+the legacy contract. Unchanged legacy callers keep their original options and
+command contract.
+
+The shard artifact also retains bounded per-Nextest-run JSONL start/finish
+frames under `discovery/`, including executable/argv, native exit or signal,
+stream completion and cleanup outcome. Missing terminal frames or publication
+errors are incomplete observations. These diagnostics do not replace native
+test evidence or establish a saving. The eight-minute threshold and wrapper
+overhead still require observation on the pinned hosted route.
+
 ## Python wheel applicability (#4987)
 
 The Python wheel workflow retains its callable and explicit manual
