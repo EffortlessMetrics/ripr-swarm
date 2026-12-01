@@ -10,8 +10,19 @@
 //! aggregate-only disposition by design (#6468), with no top-level limitation.
 
 use super::{LanguageAggregate, LanguageOutcomeStatus, OutcomeMode};
-use crate::analysis_outcome::{AnalysisLimitationKind, AnalysisOutcome};
 use crate::domain::{Finding, LanguageId};
+
+/// The existing top-level reconciliation inputs, projected without policy.
+pub struct OutcomeReconciliationInput<'a> {
+    /// The top-level count of findings retained for the run.
+    pub finding_count: u64,
+    /// The top-level outcome's stable kind label.
+    pub kind: &'a str,
+    /// Whether that outcome claims complete analysis.
+    pub complete: bool,
+    /// Whether the top-level limitations disclose unsupported input.
+    pub has_unsupported_limitation: bool,
+}
 
 /// Statuses whose denominator the run could not establish and which the diff
 /// pipeline always pairs with a typed top-level limitation.
@@ -26,11 +37,12 @@ const fn is_hard_blocker(status: LanguageOutcomeStatus) -> bool {
     )
 }
 
-pub(crate) fn reconcile(
+/// Refuse disagreement between child outcomes, retained findings and top-level facts.
+pub fn reconcile(
     aggregate: &LanguageAggregate,
     selected: &[LanguageId],
     findings: &[Finding],
-    outcome: Option<&AnalysisOutcome>,
+    outcome: Option<OutcomeReconciliationInput<'_>>,
 ) -> Result<(), String> {
     aggregate.validate()?;
     aggregate.validate_selected(selected)?;
@@ -77,10 +89,10 @@ pub(crate) fn reconcile(
     let Some(outcome) = outcome else {
         return Ok(());
     };
-    if outcome.counts.finding_count != findings.len() as u64 {
+    if outcome.finding_count != findings.len() as u64 {
         return Err(format!(
             "language reconcile: outcome counts {} finding(s), retained findings are {}",
-            outcome.counts.finding_count,
+            outcome.finding_count,
             findings.len()
         ));
     }
@@ -88,24 +100,19 @@ pub(crate) fn reconcile(
         .outcomes
         .iter()
         .find(|(_, child)| is_hard_blocker(child.status))
-        && outcome.kind.is_complete()
+        && outcome.complete
     {
         return Err(format!(
             "language reconcile: {label} is {} but outcome kind is {}",
             child.status.as_str(),
-            outcome.kind.as_str()
+            outcome.kind
         ));
     }
     let unsupported = aggregate
         .outcomes
         .values()
         .any(|child| child.status == LanguageOutcomeStatus::Unsupported);
-    if unsupported
-        && !outcome
-            .limitations
-            .iter()
-            .any(|limitation| limitation.kind == AnalysisLimitationKind::LanguageScopeUnsupported)
-    {
+    if unsupported && !outcome.has_unsupported_limitation {
         return Err(
             "language reconcile: unsupported changed source has no top-level limitation; report this as a ripr bug with the command and workspace shape"
                 .to_string(),
