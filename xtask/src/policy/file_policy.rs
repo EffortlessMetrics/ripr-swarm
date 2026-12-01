@@ -1431,7 +1431,7 @@ mod tests {
     }
 
     #[test]
-    fn artifact_observation_preserves_combined_and_native_selector_authority() -> Result<(), String> {
+    fn observation_preserves_native_selector_authority() -> Result<(), String> {
         let commands = [
             common(1, "cargo test -p xtask --test alpha"),
             common(2, "cargo test -p xtask --test beta"),

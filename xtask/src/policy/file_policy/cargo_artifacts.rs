@@ -416,8 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn ordered_artifacts_keep_feature_profile_and_output_identity()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn ordered_artifacts_keep_identity() -> Result<(), Box<dyn std::error::Error>> {
         let mut changed = artifact();
         changed["features"] = serde_json::json!(["other"]);
         changed["profile"]["test"] = serde_json::json!(true);
@@ -457,8 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn successful_primary_exit_cannot_hide_either_incomplete_pipe_or_lossy_text()
-    -> Result<(), String> {
+    fn incomplete_capture_refuses_success() -> Result<(), String> {
         let marker = "[ripr-xtask: stderr drain exceeded post-kill grace (5s) for test-valued covered_by combined build; a descendant process escaped group-kill and kept the pipe open — output truncated]";
         for stdout in [false, true] {
             for (text, expected) in [
@@ -482,8 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn native_failure_and_capture_errors_never_become_complete_observations() -> Result<(), String>
-    {
+    fn native_failure_refuses_observation() -> Result<(), String> {
         assert_eq!(
             reason(&Err("private capture error".to_string())),
             Some("capture_unavailable")
@@ -581,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn observer_limits_refuse_without_publishing_a_partial_success() -> Result<(), String> {
+    fn observer_limits_refuse_partial_success() {
         assert_eq!(
             reason(&captured("x".repeat(MAX_INPUT_BYTES + 1))),
             Some("observation_input_limit")
@@ -605,7 +602,6 @@ mod tests {
             log_frames(&"x\n".repeat(MAX_LOG_BYTES / 2)).err(),
             Some("observation_log_limit")
         );
-        Ok(())
     }
 
     #[test]
@@ -669,9 +665,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_duplicate_changed_or_foreign_frames_cannot_be_complete()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let body = report("fixture-1", &arguments(&["test".to_string()]), &captured(complete()))?;
+    fn incomplete_or_changed_frames_refuse() -> Result<(), Box<dyn std::error::Error>> {
+        let body = report(
+            "fixture-1",
+            &arguments(&["test".to_string()]),
+            &captured(complete()),
+        )?;
         assert!(complete_frames(&body)?);
         let lines = body.lines().collect::<Vec<_>>();
         assert!(!complete_frames(&lines[..lines.len() - 1].join("\n"))?);
@@ -695,8 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_publication_is_unavailable_and_never_changes_the_captured_child()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn publication_failure_preserves_child() -> Result<(), Box<dyn std::error::Error>> {
         let input = captured(complete());
         let mut log = Vec::new();
         let mut writes = 0;
