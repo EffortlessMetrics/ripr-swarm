@@ -1978,11 +1978,10 @@ establish queue activation, installed runner capacity, or execution within a
 | `security.yml` `dependency-review` | `ubuntu-latest` | Manual dispatch with explicit base/head commit IDs; no PR subscription |
 | `source-of-truth.yml` both jobs | `ubuntu-latest` | Retained schedule or manual dispatch |
 | `badge-endpoints.yml` | `ubuntu-latest` | Manual dispatch only |
-| `droid-security-scan.yml` | Group `em-ci-review`, tier `droid-review` | Retained schedule or manual dispatch |
+| `droid-security-scan.yml` | `ubuntu-latest` | Weekly schedule or manual dispatch |
 
-The separate automatic `droid.yml` reviewer is retired. The retained security
-scan declares `self-hosted`, `Linux`, `X64`, `em-ci`, `trusted-pr` and
-`droid-review` labels; that declaration is not a runtime readiness observation.
+Automatic Droid PR review was retired in #8052. The separate `@droid`
+comment listener was retired in #12973.
 The auxiliary jobs retain their own cache and runner contracts. See the current
 [workflow declarations](../.github/workflows/) for exact job guards and timeouts.
 
