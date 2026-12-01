@@ -761,6 +761,10 @@ and single-platform CI was the root cause enabling both.
   observed lease selections; absent rows remain unavailable and the native
   list/JUnit verifier remains the complete execution authority. Measure all
   preparation, validation, fallback and test allocation before claiming savings.
+  Both lease preparation and selection reporting explicitly continue on error,
+  including their two-minute and one-minute step limits. Only these named
+  advisory steps gain that allowance; compilation, tests and verification remain
+  required. Absent or incomplete optional preparation retains the normal fallback.
 
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical

@@ -1181,6 +1181,7 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
         .iter()
         .copied()
         .chain(std::iter::once(GUIDE_REPORT_STEP))
+        .chain(SCOREBOARD_PRODUCT_STEPS.iter().copied())
     {
         let source = format!("- {}\n", body.replace("\n        ", "\n  "));
         let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
@@ -1540,10 +1541,12 @@ fn optional_guide_report_cannot_become_proof_or_move_before_tests() {
 
 const SCOREBOARD_PRODUCT_STEPS: &[&str] = &[
     r#"name: Authorize native product for scoreboard and debug pilot fixtures
+        continue-on-error: true
         timeout-minutes: 2
         run: python3 -I tools/ci/scoreboard-product.py freeze || echo "::notice::optional scoreboard product unavailable""#,
     r#"name: Report scoreboard and debug pilot product selections
         if: ${{ !cancelled() }}
+        continue-on-error: true
         timeout-minutes: 1
         run: python3 -I tools/ci/scoreboard-product.py report || echo "::notice::scoreboard selection observations unavailable""#,
 ];
@@ -1608,11 +1611,30 @@ fn scoreboard_product_handoff_is_closed(shards: &str) -> bool {
 #[test]
 fn scoreboard_lease_cannot_change_its_native_owner_or_optional_order() {
     assert!(scoreboard_product_handoff_is_closed(SHARDS));
+    assert!(dependency_seed_error_scope_is_closed(SHARDS));
     for step in SCOREBOARD_PRODUCT_STEPS {
-        let changed = SHARDS.replacen(step, "name: absent scoreboard handoff", 1);
-        assert!(!scoreboard_product_handoff_is_closed(&changed));
-        let changed = SHARDS.replacen(step, &step.replace("|| echo", "; echo"), 1);
-        assert!(!scoreboard_product_handoff_is_closed(&changed));
+        for changed in [
+            SHARDS.replacen(step, "name: absent scoreboard handoff", 1),
+            SHARDS.replacen(step, &step.replace("|| echo", "; echo"), 1),
+            SHARDS.replacen(step, &step.replace("continue-on-error: true", ""), 1),
+            SHARDS.replacen(
+                step,
+                &step.replace("continue-on-error: true", "continue-on-error: false"),
+                1,
+            ),
+            SHARDS.replacen(step, &step.replace("run: python3", "run: true # python3"), 1),
+            SHARDS.replacen(step, &format!("{step}\n      - {step}"), 1),
+        ] {
+            assert_ne!(changed, SHARDS, "control must change the scoreboard step");
+            assert!(!scoreboard_product_handoff_is_closed(&changed));
+            assert!(!dependency_seed_error_scope_is_closed(&changed));
+        }
+        let original = format!("      - {step}\n");
+        assert_eq!(SHARDS.matches(&original).count(), 1);
+        let removed = SHARDS.replacen(&original, "", 1);
+        let moved_to_verifier = format!("{removed}\n{original}");
+        assert!(!scoreboard_product_handoff_is_closed(&moved_to_verifier));
+        assert!(!dependency_seed_error_scope_is_closed(&moved_to_verifier));
     }
     let changed = SHARDS.replace(
         "RIPR_SCOREBOARD_PREPARED_PRODUCT: \"1\"",
