@@ -593,16 +593,45 @@ fn classify_change_for_owner_inner<'a>(
     // `f(g(x)) == g(x)` pins `f` but not `g` (#9814): the exact reading is
     // per finding, so a test with such an assertion is replaced by its
     // owner-resolved copy for this finding only.
+    // The predicate reader retains partial argument spellings for its own
+    // diagnostics. Other probes select eligible assertions before reading
+    // guards and returned terms, so an unread call cannot supply their oracle.
+    let call_constants = (family != ProbeFamily::Predicate && owner.parameters.len() > 1)
+        .then(|| super::boundary::unrebound_constants(owner, &related_candidates));
     let owner_exact: Vec<Option<PythonTest>> = related_candidates
         .iter()
-        .map(|candidate| super::owner_exact::owner_exact_test(candidate.test, owner))
+        .map(|candidate| {
+            let mut resolved = super::owner_exact::owner_exact_test(candidate.test, owner);
+            if call_constants.as_ref().is_some_and(|constants| {
+                super::boundary::unread_direct_sibling(owner, constants, candidate)
+            }) {
+                resolved
+                    .get_or_insert_with(|| candidate.test.clone())
+                    .activation_controls
+                    .push(super::test_activation::collection_control(
+                        &format!(
+                            "arguments to `{}` not established before the call",
+                            owner.name
+                        ),
+                        super::test_activation::DeclarationSite::Function,
+                    ));
+            }
+            resolved
+        })
         .collect();
     let mut related_candidates: Vec<PythonRelatedCandidate<'_>> = related_candidates
         .into_iter()
         .zip(&owner_exact)
-        .map(|(candidate, resolved)| PythonRelatedCandidate {
-            test: resolved.as_ref().unwrap_or(candidate.test),
-            relation: candidate.relation,
+        .map(|(candidate, resolved)| {
+            let test = resolved.as_ref().unwrap_or(candidate.test);
+            PythonRelatedCandidate {
+                test,
+                relation: if super::test_activation::has_activation_control(test) {
+                    PythonRelationKind::ActivationLimited
+                } else {
+                    candidate.relation
+                },
+            }
         })
         .collect();
     if let Some(dropped) = set_aside_mock_siblings {
@@ -1689,17 +1718,6 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         static_limit
     };
-    let static_limit = static_limit.or_else(|| {
-        (boundary_gap.is_none()
-            && strongest_strength >= OracleStrength::Strong.rank()
-            && alignment.observes()
-            && super::boundary::only_unread_sibling_calls(owner, &related_candidates, &focus))
-        .then(|| PythonStaticLimit {
-            kind: StaticLimitKind::UnsupportedSyntax,
-            evidence: format!("static_limit unsupported_syntax: arguments to `{}` are not established before the call", owner.name),
-            missing: "The exact assertion names the owner, but no strong test establishes that its call arguments evaluate and bind.".to_string(),
-        })
-    });
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.
     let unproven_list_equality = !alignment.observes()

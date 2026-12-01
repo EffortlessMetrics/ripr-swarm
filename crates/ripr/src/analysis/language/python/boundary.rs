@@ -2007,37 +2007,22 @@ fn strong_owner_call_rows_detail(
     }
 }
 
-/// A generic exact-value fallback cannot credit a direct call when every
-/// strong candidate supplies a sibling argument that the call reader rejects.
-/// Other relation kinds have their own evidence (for example property reads).
-pub(super) fn only_unread_sibling_calls(
+/// Whether a direct test calls a function with an unread sibling argument.
+/// Generic assertion selection must exclude that test even if a different
+/// test in the module has a readable call.
+pub(super) fn unread_direct_sibling(
     owner: &PythonOwner,
-    candidates: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
+    constants: &[PythonModuleConstant],
+    candidate: &PythonRelatedCandidate<'_>,
 ) -> bool {
     use super::related_tests::PythonRelationKind;
-    if owner.owner_kind != Some(OwnerKind::Function) || owner.parameters.len() < 2 {
-        return false;
-    }
-    let constants = unrebound_constants(owner, candidates);
-    let mut strong = candidates
-        .iter()
-        .filter(|candidate| {
-            candidate.relation.uses_oracle()
-                && select_relevant_assertion(&candidate.test.assertions, Some(focus))
-                    .assertion()
-                    .is_some_and(|assertion| {
-                        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                    })
-        })
-        .peekable();
-    strong.peek().is_some()
-        && strong.all(|candidate| {
-            matches!(
-                candidate.relation,
-                PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
-            ) && candidate_call_rows(owner, &constants, candidate, false, 0).unread_sibling
-        })
+    owner.owner_kind == Some(OwnerKind::Function)
+        && owner.parameters.len() > 1
+        && matches!(
+            candidate.relation,
+            PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+        )
+        && candidate_call_rows(owner, constants, candidate, false, 0).unread_sibling
 }
 
 /// The analyzable owner calls of one related test regardless of how strong
