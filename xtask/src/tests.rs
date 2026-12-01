@@ -6692,6 +6692,14 @@ fn non_rust_programming_policy_requires_retention_rule() {
             .is_some()
     );
     assert!(non_rust_programming_retention_reason("scripts/check.py").is_none());
+    for path in ["tools/ci/guide-help.py", "tools/ci/test_guide_help.py"] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path);
+        assert!(
+            reason.is_some_and(|reason| reason.contains("#13906")),
+            "{path}"
+        );
+    }
     assert!(non_rust_programming_retention_reason(".ci/contabo-product.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/contabo-result.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/arbitrary.sh").is_none());
@@ -7014,6 +7022,8 @@ fn rust_conversion_candidates_derive_retention_from_the_enforced_owner() -> Resu
         "tools/ci/dependency-seed.py",
         "tools/ci/test_dependency_seed.py",
         "tools/ci/test_queue_group_current.py",
+        "tools/ci/guide-help.py",
+        "tools/ci/test_guide_help.py",
     ] {
         let enforced_reason = non_rust_programming_retention_reason(path)
             .ok_or_else(|| format!("approved boundary must be enforced-retained: {path}"))?;
@@ -7077,6 +7087,10 @@ fn rust_conversion_candidates_keep_neighboring_unapproved_paths_actionable() -> 
         "tools/ci/nested/test_queue_group_current.py",
         "tools/ci/test_queue_group_current.py.extra.py",
         "tools/ci/test_queue_group_current.sh",
+        "tools/ci/guide-help-extra.py",
+        "tools/ci/test_guide_help_extra.py",
+        "tools/ci/nested/guide-help.py",
+        "tools/ci/guide-help.py.extra.py",
         "benchmarks/muse-plugin/fixtures/typescript-weak-assertion/src/other.rb",
         "scripts/check.py",
     ] {

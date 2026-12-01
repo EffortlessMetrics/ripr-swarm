@@ -22881,6 +22881,14 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     }
     if matches!(
         path,
+        "tools/ci/guide-help.py" | "tools/ci/test_guide_help.py"
+    ) {
+        return Some(
+            "#13906: runner-provided stdlib Python freezes the existing native CLI and validates current source, Cargo artifact identity and private bytes for closed guide-help probes without another Cargo producer. The Rust-owned ripr_help_process_contract target executes the isolated Git/Cargo controls; package and portable proof retain normal Cargo.",
+        );
+    }
+    if matches!(
+        path,
         "tools/ci/dependency-seed.py" | "tools/ci/test_dependency_seed.py"
     ) {
         return Some(

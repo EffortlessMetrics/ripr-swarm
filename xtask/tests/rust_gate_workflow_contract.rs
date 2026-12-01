@@ -1249,6 +1249,105 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
     true
 }
 
+const GUIDE_HELP_STEPS: &[&str] = &[
+    r#"name: Bind source inputs for optional guide help
+        run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable""#,
+    r#"name: Prepare the existing CLI for guide help
+        env:
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
+        run: python3 -I tools/ci/guide-help.py freeze --captures "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE" || echo "::notice::optional guide help handoff unavailable""#,
+];
+
+fn guide_help_handoff_is_closed(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let job = &document["jobs"]["rust-test-shard"];
+    if job["env"]["RIPR_GUIDE_PREPARED_HELP"].as_str() != Some("1")
+        || count(shards, "tools/ci/guide-help.py") != 2
+    {
+        return false;
+    }
+    let Some(steps) = job["steps"].as_vec() else {
+        return false;
+    };
+    let mut positions = Vec::new();
+    for expected in GUIDE_HELP_STEPS {
+        let source = format!("- {}\n", expected.replace("\n        ", "\n  "));
+        let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
+            return false;
+        };
+        let matching: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step == &parsed[0][0]).then_some(index))
+            .collect();
+        let [position] = matching.as_slice() else {
+            return false;
+        };
+        positions.push(*position);
+    }
+    let location = |name| {
+        let found: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step["name"].as_str() == Some(name)).then_some(index))
+            .collect();
+        match found.as_slice() {
+            [position] => Some(*position),
+            _ => None,
+        }
+    };
+    matches!(
+        (
+            location("Build the test binaries one memory-heavy crate at a time"),
+            location("Required Rust tests (shard ${{ matrix.shard }} of 2)")
+        ),
+        (Some(build), Some(tests))
+            if positions[0] < build && build < positions[1] && positions[1] < tests
+    )
+}
+
+#[test]
+fn prepared_guide_help_cannot_cover_native_commands_or_change_owner_and_order() {
+    assert!(guide_help_handoff_is_closed(SHARDS));
+    for step in GUIDE_HELP_STEPS {
+        for changed in [
+            SHARDS.replacen(step, "name: missing optional guide help", 1),
+            SHARDS.replacen(step, &format!("{step}\n        continue-on-error: true"), 1),
+            SHARDS.replacen(step, &step.replace("guide-help.py", "other.py"), 1),
+        ] {
+            assert_ne!(changed, SHARDS, "control must change the guide step");
+            assert!(!guide_help_handoff_is_closed(&changed));
+        }
+    }
+    let prepare = format!("      - {}\n", GUIDE_HELP_STEPS[0]);
+    let freeze = format!("      - {}\n", GUIDE_HELP_STEPS[1]);
+    let removed = SHARDS.replacen(&freeze, "", 1);
+    let early = removed.replacen(&prepare, &format!("{freeze}{prepare}"), 1);
+    assert_ne!(early, SHARDS);
+    assert!(!guide_help_handoff_is_closed(&early));
+    let other_owner = format!("{removed}\n{freeze}");
+    assert!(!guide_help_handoff_is_closed(&other_owner));
+    let changed = SHARDS.replacen(
+        "steps.dependency-build.outputs.capture_workspace",
+        "github.event.head_commit.message",
+        1,
+    );
+    assert_ne!(changed, SHARDS);
+    assert!(!guide_help_handoff_is_closed(&changed));
+    let changed = SHARDS.replacen(
+        "RIPR_GUIDE_PREPARED_HELP: \"1\"",
+        "RIPR_GUIDE_PREPARED_HELP: \"0\"",
+        1,
+    );
+    assert!(!guide_help_handoff_is_closed(&changed));
+}
+
 fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     let mut findings = Vec::new();
     for (label, command) in [
@@ -1279,6 +1378,10 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     }
     if !dependency_seed_error_scope_is_closed(shards) {
         findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
+    }
+    if !guide_help_handoff_is_closed(shards) {
+        findings
+            .push("shards: guide help must remain optional and bound to native preparation".into());
     }
     if !shards.contains("        shard: [1, 2]\n") {
         findings.push("shards: the matrix must stay shards 1 to 2".to_owned());
