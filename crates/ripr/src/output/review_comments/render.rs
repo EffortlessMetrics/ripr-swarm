@@ -34,6 +34,7 @@ pub(super) fn render_review_comments_markdown_value(
     head: &str,
     mode: &Mode,
     value: &Value,
+    python_changed: bool,
 ) -> String {
     let summary = value.get("summary").and_then(Value::as_object);
     let comments = summary
@@ -60,7 +61,11 @@ pub(super) fn render_review_comments_markdown_value(
         format!("- summary-only recommendations: {summary_only}"),
         format!("- suppressed recommendations: {suppressed}"),
     ];
-    push_analysis_scope_summary(&mut lines, value.get("analysis_scope"));
+    push_analysis_scope_summary(
+        &mut lines,
+        value.get("analysis_scope"),
+        python_changed.then_some(base),
+    );
     push_analysis_outcome_summary(&mut lines, value.get("analysis_outcome"));
     lines.push(String::new());
     lines.push(
@@ -1034,7 +1039,11 @@ pub(super) fn push_navigation_only_target_markdown(lines: &mut Vec<String>, targ
     }
 }
 
-pub(super) fn push_analysis_scope_summary(lines: &mut Vec<String>, value: Option<&Value>) {
+pub(super) fn push_analysis_scope_summary(
+    lines: &mut Vec<String>,
+    value: Option<&Value>,
+    python_base: Option<&str>,
+) {
     let Some(scope) = value.and_then(Value::as_object) else {
         return;
     };
@@ -1107,6 +1116,20 @@ pub(super) fn push_analysis_scope_summary(lines: &mut Vec<String>, value: Option
             "- repair: split the file below the Rust parse budget, fix the parse error or save it as UTF-8, then re-run"
                 .to_string(),
         );
+    }
+    if let Some(base) = python_base {
+        lines.push(
+            "- Python changes receive no line annotations because base/head review annotates Rust seams only. For advisory Python analysis, run the following command from the reviewed workspace root with the head revision checked out and Python preview enabled."
+                .to_string(),
+        );
+        push_markdown_command(
+            lines,
+            "Python preview",
+            &format!("ripr check --root . --base {} --committed", shell_arg(base)),
+        );
+        if considered == 0 {
+            return;
+        }
     }
     if let (Some(limitation), Some(route)) = (
         scope.get("limitation").and_then(Value::as_str),

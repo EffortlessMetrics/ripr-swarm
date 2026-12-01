@@ -463,6 +463,7 @@ pub(crate) fn render_review_comments_markdown(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn render_review_comments_markdown_with_scope(
     context: &ReviewCommentsRenderContext<'_>,
     working_set: &AgentBriefResolvedWorkingSet,
@@ -479,7 +480,15 @@ pub(crate) fn render_review_comments_markdown_with_scope(
     ) else {
         return "# RIPR PR Guidance\n\nUnable to render PR guidance.\n".to_string();
     };
-    let Ok(value) = serde_json::from_str::<Value>(&rendered) else {
+    render_review_comments_markdown_from_json(context, &rendered, false)
+}
+
+pub(crate) fn render_review_comments_markdown_from_json(
+    context: &ReviewCommentsRenderContext<'_>,
+    rendered: &str,
+    python_changed: bool,
+) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(rendered) else {
         return "# RIPR PR Guidance\n\nUnable to parse rendered PR guidance.\n".to_string();
     };
 
@@ -489,6 +498,7 @@ pub(crate) fn render_review_comments_markdown_with_scope(
         context.head,
         context.mode,
         &value,
+        python_changed,
     )
 }
 
@@ -509,7 +519,7 @@ pub(crate) fn render_gap_record_review_comments_markdown(
         return "# RIPR PR Guidance\n\nUnable to parse rendered gap-ledger PR guidance.\n"
             .to_string();
     };
-    render_review_comments_markdown_value(root, base, head, mode, &value)
+    render_review_comments_markdown_value(root, base, head, mode, &value, false)
 }
 
 pub(crate) fn gap_ledger_analysis_scope_json(
@@ -641,7 +651,7 @@ mod tests {
             "absent_changed_files": ["src/@octocat/`tick`.rs"]
         });
         let mut lines = Vec::new();
-        push_analysis_scope_summary(&mut lines, Some(&scope));
+        push_analysis_scope_summary(&mut lines, Some(&scope), None);
         let rendered = lines.join("\n");
         assert!(
             rendered.contains(&format!(
@@ -669,7 +679,7 @@ mod tests {
             "parser_declined_files": ["src/@octocat/`deep`.rs", "src/b.rs"]
         });
         let mut lines = Vec::new();
-        push_analysis_scope_summary(&mut lines, Some(&scope));
+        push_analysis_scope_summary(&mut lines, Some(&scope), None);
         let rendered = lines.join("\n");
         assert!(
             rendered.contains(&format!(
@@ -689,7 +699,7 @@ mod tests {
             let mut scope = scope.clone();
             scope["parser_declined_files"] = empty;
             none.clear();
-            push_analysis_scope_summary(&mut none, Some(&scope));
+            push_analysis_scope_summary(&mut none, Some(&scope), None);
             assert!(
                 !none.join("\n").contains("parser_declined_files"),
                 "{none:?}"
@@ -2747,6 +2757,7 @@ mod tests {
             "HEAD",
             &Mode::Draft,
             &value,
+            false,
         );
 
         assert!(rendered.contains("`seam:unknown` @ `unknown:unknown`"));
