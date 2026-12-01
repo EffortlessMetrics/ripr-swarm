@@ -121,6 +121,27 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
                 .split_once(':')
                 .ok_or("malformed step environment")?;
             let value = value.trim().trim_matches('"');
+            let formatting_projection = match key {
+                "NATIVE_FORMATTING_RECEIPT" => {
+                    Some(("${{ inputs.native-formatting-receipt }}", ""))
+                }
+                "USE_SCRATCH" => Some(("${{ inputs.use-scratch }}", "true")),
+                "TEST_SHARDS" => Some(("${{ inputs.test-shards }}", "1")),
+                _ => None,
+            };
+            if let Some((expected, projected)) = formatting_projection {
+                if *name != "Formatting preflight"
+                    || value != expected
+                    || environment.iter().any(|(existing, _)| existing == key)
+                {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // The detached owned/unpartitioned route has no native receipt.
+                // Explicit values preserve its ordinary formatter and prevent
+                // ambient hosted inputs from supplying qualification authority.
+                environment.push((key.to_owned(), projected.to_owned()));
+                continue;
+            }
             if key == "FRESH_TREE" {
                 if *name != "Golden and fixture contracts"
                     || value != "${{ steps.goldens_fresh_merge.outputs.worktree }}"
@@ -199,6 +220,13 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
                 return Err(format!("unsupported event projection: {key}"));
             } else {
                 environment.push((key.to_owned(), value.to_owned()));
+            }
+        }
+        if *name == "Formatting preflight" {
+            for key in ["NATIVE_FORMATTING_RECEIPT", "USE_SCRATCH", "TEST_SHARDS"] {
+                if !environment.iter().any(|(existing, _)| existing == key) {
+                    return Err(format!("missing detached formatting projection: {key}"));
+                }
             }
         }
         if *name == "Golden and fixture contracts"
@@ -857,6 +885,77 @@ mod tests {
         ] {
             assert_ne!(changed, source);
             assert_eq!(portfolio(&changed, jobs).err().as_deref(), Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_formatting_runs_native_check_and_keeps_failure() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for native_exit in [0, 37] {
+            let mut formatting = portfolio(&source, jobs)?
+                .into_iter()
+                .find(|step| step.name == "Formatting preflight")
+                .ok_or("missing formatting step")?;
+            for (key, value) in [
+                ("NATIVE_FORMATTING_RECEIPT", ""),
+                ("USE_SCRATCH", "true"),
+                ("TEST_SHARDS", "1"),
+            ] {
+                assert!(formatting.environment.contains(&(key.into(), value.into())));
+            }
+            formatting.script = format!(
+                "format_calls=0\ncargo() {{ test \"$*\" = 'fmt --check' || return 98; format_calls=$((format_calls + 1)); return {native_exit}; }}\n{}\ntest \"$format_calls\" = 1",
+                formatting.script
+            );
+            assert_eq!(execute(&formatting, "base", "head")?, native_exit);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_formatting_projections_refuse_changed_ownership() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let golden_field = "          FRESH_TREE: ${{ steps.goldens_fresh_merge.outputs.worktree }}";
+        assert_eq!(source.matches(golden_field).count(), 1);
+        for (key, expression, projected) in [
+            (
+                "NATIVE_FORMATTING_RECEIPT",
+                "${{ inputs.native-formatting-receipt }}",
+                "",
+            ),
+            ("USE_SCRATCH", "${{ inputs.use-scratch }}", "true"),
+            ("TEST_SHARDS", "${{ inputs.test-shards }}", "1"),
+        ] {
+            let field = format!("          {key}: {expression}");
+            assert_eq!(source.matches(&field).count(), 1);
+            let unsupported = format!("unsupported event projection: {key}");
+            for value in ["${{ inputs.unknown }}", "forged", projected] {
+                let changed = source.replacen(&field, &format!("          {key}: {value}"), 1);
+                assert_ne!(changed, source);
+                assert_eq!(portfolio(&changed, jobs).err(), Some(unsupported.clone()));
+            }
+            for (changed, expected) in [
+                (
+                    source.replacen(&field, "", 1),
+                    format!("missing detached formatting projection: {key}"),
+                ),
+                (
+                    source.replacen(&field, &format!("{field}\n{field}"), 1),
+                    unsupported.clone(),
+                ),
+                (
+                    source.replacen(golden_field, &format!("{field}\n{golden_field}"), 1),
+                    unsupported.clone(),
+                ),
+            ] {
+                assert_ne!(changed, source);
+                assert_eq!(portfolio(&changed, jobs).err(), Some(expected));
+            }
         }
         Ok(())
     }
