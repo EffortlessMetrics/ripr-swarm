@@ -4,6 +4,7 @@
 
 mod receiver_reach {
     mod crate_qualified_receiver;
+    mod inventory;
     mod local_receiver_helper_reach;
     mod method_helper_reach;
 }
