@@ -1,5 +1,3 @@
-mod cargo_artifacts;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -530,12 +528,27 @@ fn validate_test_covered_by_recorded(
         Some(_) => crate::cargo_job_cap::local_precommit_envs(),
         None => &[],
     };
-    let mut observations = validate_test_covered_by_prepared_with(
-        path,
-        commands,
-        host,
-        diagnostics,
-        |spawn| {
+    // Cargo serializes builds on the target-dir lock, so the per-selector
+    // preparations below compile one package at a time. One combined build
+    // per package set lets Cargo schedule each set's targets together; it
+    // only pre-fills the cache.
+    for args in combined_preparation_builds(commands, host) {
+        let captured = announce_cargo_child(
+            &cargo_child_label("test-valued covered_by combined build", &args),
+            || {
+                capture_output_with_timeout(
+                    "cargo",
+                    &args,
+                    envs,
+                    TEST_COVERED_BY_BUILD_TIMEOUT,
+                    "test-valued covered_by combined build",
+                )
+            },
+        );
+        diagnostics.push(CommandDiagnostic::captured("cargo", &args, &captured));
+    }
+    let mut observations =
+        validate_test_covered_by_recorded_with(path, commands, host, diagnostics, |spawn| {
             announce_cargo_child(&cargo_child_label(spawn.description, &spawn.args), || {
                 capture_output_with_timeout(
                     "cargo",
@@ -545,39 +558,11 @@ fn validate_test_covered_by_recorded(
                     spawn.description,
                 )
             })
-        },
-        cargo_artifacts::record,
-    )?;
+        })?;
     observations.extend(resolved);
     // Keep declaration order, as when every selector is listed.
     observations.sort_by_key(|row| row.selector.line);
     Ok(observations)
-}
-
-/// Preserve the best-effort combined fill and authoritative selector phases.
-/// The observer borrows each completed capture and cannot replace its result.
-fn validate_test_covered_by_prepared_with(
-    path: &str,
-    commands: &[FilePolicyTestCommand],
-    host: FilePolicyHost,
-    diagnostics: &mut Vec<CommandDiagnostic>,
-    mut capture: impl FnMut(&CoveredBySpawn) -> Result<TimedOutput, String>,
-    mut observe: impl FnMut(&[String], &Result<TimedOutput, String>),
-) -> Result<Vec<TestCoverageObservation>, String> {
-    // Cargo serializes builds on the target-dir lock. Keep each package set
-    // separate and retain every later native build/listing as before.
-    for args in combined_preparation_builds(commands, host) {
-        let spawn = CoveredBySpawn {
-            args: cargo_artifacts::arguments(&args),
-            timeout: TEST_COVERED_BY_BUILD_TIMEOUT,
-            description: "test-valued covered_by combined build",
-        };
-        let captured = capture(&spawn);
-        diagnostics.push(CommandDiagnostic::captured("cargo", &spawn.args, &captured));
-        observe(&spawn.args, &captured);
-        // Combined preparation is only a cache fill, including on failure.
-    }
-    validate_test_covered_by_recorded_with(path, commands, host, diagnostics, capture)
 }
 
 fn validate_test_covered_by_recorded_with(
@@ -1428,87 +1413,6 @@ mod tests {
                 assert_eq!(super::preparation_args_identity(&argv(&command)), expected);
             }
         }
-    }
-
-    #[test]
-    fn observation_preserves_native_selector_authority() -> Result<(), String> {
-        let commands = [
-            common(1, "cargo test -p xtask --test alpha"),
-            common(2, "cargo test -p xtask --test beta"),
-        ];
-        for combined_fails in [false, true] {
-            for listing_fails in [false, true] {
-                let mut calls = Vec::new();
-                let mut diagnostics = Vec::new();
-                let mut observed = Vec::new();
-                let result = super::validate_test_covered_by_prepared_with(
-                    "policy.toml",
-                    &commands,
-                    FilePolicyHost::Unix,
-                    &mut diagnostics,
-                    |spawn| {
-                        calls.push((spawn.args.clone(), spawn.timeout));
-                        if spawn.description == "test-valued covered_by combined build" {
-                            if combined_fails {
-                                return Err("capture size limit".to_string());
-                            }
-                            return Ok(timed_output(Some(status(0)), "", "", false));
-                        }
-                        let listing = spawn.args.iter().any(|arg| arg == "--list");
-                        Ok(timed_output(
-                            Some(status(if listing && listing_fails { 1 } else { 0 })),
-                            "selected: test\n",
-                            "native selector diagnostic",
-                            false,
-                        ))
-                    },
-                    |args, captured| observed.push((args.to_vec(), captured.is_err())),
-                );
-                let mut expected = vec![
-                    argv(concat!(
-                        "test --no-run -p xtask --test alpha --test beta ",
-                        "--message-format=json-render-diagnostics",
-                    )),
-                    argv("test -p xtask --test alpha --no-run"),
-                    argv("test -p xtask --test alpha -- --list --format terse"),
-                ];
-                if !listing_fails {
-                    expected.extend([
-                        argv("test -p xtask --test beta --no-run"),
-                        argv("test -p xtask --test beta -- --list --format terse"),
-                    ]);
-                }
-                assert_eq!(
-                    calls.iter().map(|(args, _)| args).collect::<Vec<_>>(),
-                    expected.iter().collect::<Vec<_>>()
-                );
-                assert_eq!(diagnostics.len(), expected.len());
-                assert_eq!(observed, [(expected[0].clone(), combined_fails)]);
-                for (args, timeout) in &calls {
-                    assert_eq!(
-                        *timeout,
-                        if args.iter().any(|arg| arg == "--list") {
-                            super::TEST_COVERED_BY_LIST_TIMEOUT
-                        } else {
-                            super::TEST_COVERED_BY_BUILD_TIMEOUT
-                        }
-                    );
-                }
-                if listing_fails {
-                    assert!(result.is_err_and(|error| {
-                        error.contains("could not be enumerated")
-                            && error.contains("native selector diagnostic")
-                    }));
-                } else {
-                    let rows = result?;
-                    assert_eq!(rows.len(), 2);
-                    assert!(rows.iter().all(|row| {
-                        row.selected.as_deref() == Some(["selected".to_string()].as_slice())
-                    }));
-                }
-            }
-        }
-        Ok(())
     }
 
     #[test]
