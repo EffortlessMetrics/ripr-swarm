@@ -662,7 +662,7 @@ fn rust_gate_workflow_rejects_duplicate_required_command() {
 #[test]
 fn hosted_formatting_cannot_disappear_when_ci_policy_omits_its_duplicate() {
     for changed in [
-        WORKFLOW.replace("        run: cargo fmt --check", "        run: true"),
+        WORKFLOW.replace("            cargo fmt --check", "            true"),
         WORKFLOW.replace(
             "        id: formatting",
             "        id: formatting\n        if: false",
@@ -671,7 +671,7 @@ fn hosted_formatting_cannot_disappear_when_ci_policy_omits_its_duplicate() {
             "        id: formatting",
             "        id: formatting\n        continue-on-error: true",
         ),
-        WORKFLOW.replace("run: cargo fmt --check", "run: cargo fmt --check || true"),
+        WORKFLOW.replace("cargo fmt --check", "cargo fmt --check || true"),
         format!("{WORKFLOW}\n      - name: Duplicate formatter\n        run: cargo fmt --check\n"),
         WORKFLOW.replace(
             "FORMATTING_RESULT: ${{ steps.formatting.outcome }}",
