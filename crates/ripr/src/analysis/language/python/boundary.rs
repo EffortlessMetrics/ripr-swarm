@@ -2108,7 +2108,7 @@ fn candidate_call_rows(
                     // Another call in the same test cannot rescue a row whose
                     // arguments may raise on both versions. Other tests are independent.
                     return CandidateCallRows {
-                        rows: Vec::new(),
+                        rows: calls.rows,
                         gaps: true,
                         unread_input: true,
                         unread_sibling: has_literal_sibling(arglist),
@@ -2135,7 +2135,7 @@ fn candidate_call_rows(
                             })
                         }) {
                             return CandidateCallRows {
-                                rows: Vec::new(),
+                                rows: calls.rows,
                                 gaps: true,
                                 unread_input: true,
                                 unread_sibling: has_literal_sibling(arglist),

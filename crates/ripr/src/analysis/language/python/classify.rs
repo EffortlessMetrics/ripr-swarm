@@ -593,7 +593,12 @@ fn classify_change_for_owner_inner<'a>(
     // The predicate reader retains partial argument spellings for diagnostics.
     // Other probes must exclude a rejected call before selecting an oracle or
     // checking the guard and term inputs of the remaining tests.
-    if family != ProbeFamily::Predicate && owner.parameters.len() > 1 {
+    // A dynamic-dispatch edit already has an unconditional static limit.
+    // Keep its existing description of the test and its unresolved callee.
+    if family != ProbeFamily::Predicate
+        && owner.parameters.len() > 1
+        && !super::static_limits::contains_dynamic_dispatch(line_text)
+    {
         let constants = super::boundary::unrebound_constants(owner, &related_candidates);
         for candidate in &mut related_candidates {
             if super::boundary::unread_direct_sibling(owner, &constants, candidate) {
