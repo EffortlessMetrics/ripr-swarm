@@ -1,5 +1,8 @@
 //! Native controls for the bounded help-proof adapter, separate from guide counts.
 
+#[path = "ripr_help_process_contract/editor_test_harness.rs"]
+mod editor_test_harness;
+
 #[path = "common/ripr_help.rs"]
 pub mod ripr_help;
 

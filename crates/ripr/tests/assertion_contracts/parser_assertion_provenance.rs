@@ -21,14 +21,14 @@ fn finding(source: &str) -> Result<Value, String> {
     std::fs::create_dir_all(scratch.0.join("src")).map_err(|e| e.to_string())?;
     std::fs::write(
         scratch.0.join("Cargo.toml"),
-        include_str!("../../../fixtures/parser_formatted_input_provenance/input/Cargo.toml"),
+        include_str!("../../../../fixtures/parser_formatted_input_provenance/input/Cargo.toml"),
     )
     .map_err(|e| e.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
     let diff = scratch.0.join("change.diff");
     std::fs::write(
         &diff,
-        include_str!("../../../fixtures/parser_formatted_input_provenance/diff.patch"),
+        include_str!("../../../../fixtures/parser_formatted_input_provenance/diff.patch"),
     )
     .map_err(|e| e.to_string())?;
     let report = check_workspace(CheckInput {
@@ -53,7 +53,7 @@ fn finding(source: &str) -> Result<Value, String> {
 #[test]
 fn unrelated_reason_literal_cannot_supply_parser_discrimination() -> Result<(), String> {
     let source =
-        include_str!("../../../fixtures/parser_formatted_input_provenance/input/src/lib.rs");
+        include_str!("../../../../fixtures/parser_formatted_input_provenance/input/src/lib.rs");
     let actual = finding(source)?;
     let without_decoy = finding(
         &source
@@ -115,7 +115,7 @@ fn unrelated_reason_literal_cannot_supply_parser_discrimination() -> Result<(), 
 #[test]
 fn direct_reason_oracle_keeps_credit_beside_the_decoy() -> Result<(), String> {
     let source =
-        include_str!("../../../fixtures/parser_formatted_input_provenance/input/src/lib.rs");
+        include_str!("../../../../fixtures/parser_formatted_input_provenance/input/src/lib.rs");
     let parser = source
         .split("\n#[cfg(test)]")
         .next()

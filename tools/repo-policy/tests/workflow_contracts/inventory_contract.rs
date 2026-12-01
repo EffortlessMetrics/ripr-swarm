@@ -1,7 +1,7 @@
 //! Frozen native baseline identities prevent silent omission during consolidation.
 //! #14500 explicitly replaces the temporary main-writer hold with seven current
 //! cache-lifecycle controls. #14200 replaces the retired inventory route with
-//! four hosted-routing controls. Every historical identity remains accounted for.
+//! five hosted-routing controls. Every historical identity remains accounted for.
 
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -70,6 +70,7 @@ const CURRENT_RUNNER: &[&str] = &[
     "retired_inventory_authority_cannot_return",
     "hosted_execution_cannot_be_disabled_or_rebound",
     "hosted_jobs_require_admission_docs_and_cancellation_guards",
+    "hosted_jobs_keep_their_exact_admission_and_editor_dependencies",
 ];
 
 fn mapping() -> Result<Mapping, String> {
