@@ -3,36 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/cli/parse.rs|1
-crates/ripr/src/cli/parse/value.rs|1
-crates/ripr/src/cli/progress.rs|1
-crates/ripr/src/cli/rerun.rs|1
-crates/ripr/src/cli/suggest.rs|1
-crates/ripr/src/cli/usage_refusal.rs|1
-crates/ripr/src/cli/workflow_catalog.rs|1
-crates/ripr/src/config/language_detection.rs|1
-crates/ripr/src/config/preview_excluded.rs|1
-crates/ripr/src/config/python.rs|1
-crates/ripr/src/config/toolchain_file.rs|1
-crates/ripr/src/config/verification_contract/compiler.rs|1
-crates/ripr/src/config/verification_contract/inventory.rs|1
-crates/ripr/src/domain/context_packet.rs|1
-crates/ripr/src/domain/diagnostic_witness.rs|1
-crates/ripr/src/domain/fix_instruction.rs|1
-crates/ripr/src/domain/language_availability.rs|1
-crates/ripr/src/domain/python_owner_result_field.rs|1
-crates/ripr/src/domain/repair_card.rs|1
-crates/ripr/src/domain/verification_result.rs|1
-crates/ripr/src/lsp/action_contract.rs|1
-crates/ripr/src/lsp/actions.rs|2
-crates/ripr/src/lsp/analysis_thread.rs|1
-crates/ripr/src/lsp/capabilities.rs|1
-crates/ripr/src/lsp/client_features.rs|1
-crates/ripr/src/lsp/component_outcome.rs|1
-crates/ripr/src/lsp/config.rs|1
-crates/ripr/src/lsp/diagnostic_budget.rs|1
-crates/ripr/src/lsp/diagnostic_catalog.rs|1
-crates/ripr/src/lsp/fix_instruction_authority.rs|1
 crates/ripr/src/lsp/gap_artifacts.rs|1
 crates/ripr/src/lsp/git_inputs.rs|1
 crates/ripr/src/lsp/hover.rs|5
