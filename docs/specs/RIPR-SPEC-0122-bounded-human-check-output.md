@@ -1577,7 +1577,7 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human.rs::tests::digest_keeps_missing_discriminator_label_for_non_exposed_classes`
 - `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_terminal_manual_step_for_closed_packet`
 - `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_says_no_repair_for_exposed_typescript`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_closed_packet_unknown_class_asks_for_manual_check`
+- `crates/ripr/src/output/human.rs::tests::preview_limited_closed_packet_missing_path_or_unknown_class_asks_for_manual_check`
 - `crates/ripr/src/output/human.rs::tests::preview_limited_closed_packet_shows_validator_cause_over_preamble`
 - `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_complete_but_advisory_packet`
 - `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_limitation_block_when_no_fields_missing`
@@ -1588,9 +1588,9 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human.rs::tests::human_full_preserves_legacy_all_findings_output`
 - `crates/ripr/src/output/format.rs::tests::parses_human_full_aliases`
 - `crates/ripr/src/output/format.rs::tests::human_full_is_not_repo_scope`
-- `crates/ripr/src/cli/commands.rs::tests::repo_scope_format_with_base_emits_scope_warning`
-- `crates/ripr/src/cli/commands.rs::tests::repo_scope_format_with_diff_emits_scope_warning`
-- `crates/ripr/src/cli/commands.rs::tests::diff_json_with_base_does_not_emit_repo_scope_warning`
+- `crates/ripr/src/cli/commands/check.rs::tests::repo_scope_format_with_base_emits_scope_warning`
+- `crates/ripr/src/cli/commands/check.rs::tests::repo_scope_format_with_diff_emits_scope_warning`
+- `crates/ripr/src/cli/commands/check.rs::tests::diff_json_with_base_does_not_emit_repo_scope_warning`
 - `crates/ripr/src/output/first_pr.rs::tests::first_pr_check_missing_packet_error_explains_validate_only_mode`
 - `crates/ripr/src/output/first_pr.rs::tests::first_pr_write_command_preserves_explicit_gap_ledger_only`
 - `crates/ripr/src/output/first_pr.rs::tests::first_pr_write_command_renders_only_an_explicit_base`

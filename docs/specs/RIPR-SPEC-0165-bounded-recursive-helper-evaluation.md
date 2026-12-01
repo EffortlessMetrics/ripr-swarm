@@ -94,9 +94,9 @@ recursion unrolls trivially on distinct inputs.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/match_transfer.rs::tests` —
+- `crates/ripr/src/analysis/classify/match_transfer/tests.rs` —
   nested resolution, repeated state, at-bound and beyond-bound chains.
-- `crates/ripr/src/analysis/classify/helper_transfer.rs::tests` — the
+- `crates/ripr/src/analysis/classify/helper_transfer/tests.rs` — the
   context threads the existing evaluator bodies unchanged.
 - `fixtures/recursive_positive` / `fixtures/recursive_controls` — the
   flip and the four fail-closed variants.

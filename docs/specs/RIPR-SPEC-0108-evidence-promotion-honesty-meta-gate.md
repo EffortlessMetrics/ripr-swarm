@@ -937,10 +937,10 @@ private-member extraction without accepting a complete empty re-bless.
 | Pre-label composition and report checks | `xtask/src/evidence_promotion/pre_label.rs::check` |
 | Corpus manifest | `fixtures/evidence-promotion-honesty-corpus/corpus.json` |
 | First external patch | `fixtures/evidence-promotion-honesty-corpus/patches/semver-matches-greater.diff` |
-| Gate implementation | `xtask/src/main.rs::check_evidence_promotion_honesty` |
+| Gate implementation | `xtask/src/evidence_promotion.rs::check_evidence_promotion_honesty` |
 | Corpus summary writer | `xtask/src/main.rs::write_evidence_promotion_corpus_summary_report` |
 | Pinned external runner | `xtask/src/main.rs::run_evidence_promotion_pinned_external_cases` |
-| Corpus validator | `xtask/src/main.rs::validate_evidence_promotion_honesty_corpus_at` |
+| Corpus validator | `xtask/src/evidence_promotion.rs::validate_evidence_promotion_honesty_corpus_at` |
 | Manifest-only denylist | `xtask/src/main.rs::is_manifest_only_fixture_dir` |
 | Command enum | `xtask/src/command.rs::XtaskCommand::CheckEvidencePromotionHonesty` |
 | Command catalog | `xtask/src/command.rs::command_catalog` |

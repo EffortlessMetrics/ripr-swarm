@@ -1,9 +1,9 @@
 [[extend]]
 id = "RIPR-SPEC-0135"
 tests = [
-  "crates/ripr/src/app/kani_import.rs::tests",
-  "crates/ripr/src/app/kani_import/native.rs::tests",
-  "crates/ripr/src/cli/commands/kani_report.rs::tests",
+  "crates/ripr/src/app/kani_import/tests.rs",
+  "crates/ripr/src/app/kani_import/native/tests.rs",
+  "crates/ripr/src/cli/commands/kani_report.rs::tests::native_failure_import_writes_reports_without_promoting_provenance",
   "crates/ripr/src/output/kani_report.rs::tests::honesty_corpus_matches_real_import_projection",
 ]
 code = [

@@ -136,6 +136,7 @@ mod rust_judged_panel;
 mod rust_region_scan;
 mod schema_cut_replay;
 mod schema_producer_sweep;
+mod trace_test_symbols;
 mod verification_allocation_adapter;
 mod verification_allocation_policy;
 mod verification_contracts;
@@ -7170,10 +7171,12 @@ fn check_traceability() -> Result<(), String> {
 
     let specs = collect_spec_statuses()?;
     let mut behavior_ids = BTreeSet::new();
+    let mut symbols = trace_test_symbols::TestSymbols::default();
     for behavior in &behaviors {
         validate_trace_behavior(
             behavior,
             &mut behavior_ids,
+            &mut symbols,
             &mut violations,
             &mut advisories,
         )?;
@@ -7209,8 +7212,8 @@ fn finish_traceability_report(violations: &[String], advisories: &[String]) -> R
         "A pass checks the authored `[[behavior]]` entries, spec coverage, fixture spec IDs, \
          and the file paths named by registered references. It does not enumerate Rust tests. \
          It does not require every newly added test to appear in `.ripr/traceability.toml`. \
-         A `::symbol` suffix remains advisory and is not proof that the symbol exists, has \
-         a test role, ran, or establishes the behavior (see #2345). \
+         Rust file-qualified test references must resolve to function declarations. Other symbol \
+         suffixes remain advisory. A declaration does not establish a test role, execution, or oracle strength (see #2345). \
          An explicit planned test mapping may satisfy an accepted contract's mapping obligation; \
          it is not an existing evidence reference, implementation, executed proof, or support promotion.\n\n",
     );
@@ -7285,6 +7288,7 @@ fn traceability_recommended_fixes() -> &'static [&'static str] {
 fn validate_trace_behavior(
     behavior: &TraceBehavior,
     behavior_ids: &mut BTreeSet<String>,
+    symbols: &mut trace_test_symbols::TestSymbols,
     violations: &mut Vec<String>,
     advisories: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -7320,10 +7324,14 @@ fn validate_trace_behavior(
         }
     };
 
-    validate_trace_paths(id, "tests", &behavior.tests, violations, advisories);
-    validate_trace_paths(id, "fixtures", &behavior.fixtures, violations, advisories);
-    validate_trace_paths(id, "code", &behavior.code, violations, advisories);
-    validate_trace_paths(id, "outputs", &behavior.outputs, violations, advisories);
+    for (field, paths) in [
+        ("tests", &behavior.tests),
+        ("fixtures", &behavior.fixtures),
+        ("code", &behavior.code),
+        ("outputs", &behavior.outputs),
+    ] {
+        validate_trace_paths(id, field, paths, symbols, violations, advisories)?;
+    }
 
     if behavior.metrics.is_empty() && spec_status.as_deref() != Some("deprecated") {
         violations.push(format!("{id} has no metrics"));
@@ -7514,9 +7522,10 @@ fn validate_trace_paths(
     id: &str,
     field: &str,
     values: &[String],
+    symbols: &mut trace_test_symbols::TestSymbols,
     violations: &mut Vec<String>,
     advisories: &mut Vec<String>,
-) {
+) -> Result<(), String> {
     for value in values {
         let (path_text, suffix) = split_trace_reference(value);
         if path_text.trim().is_empty() {
@@ -7527,21 +7536,22 @@ fn validate_trace_paths(
             violations.push(format!("{id} `{field}` path does not exist: {path_text}"));
             continue;
         }
-        // #2345 Phase 1: if the reference carries a `::symbol` suffix, emit an
-        // advisory that the suffix is not structurally verified. This replaces
-        // the previous silent truncation (the suffix was discarded without
-        // any signal). The advisory does NOT fail the gate — it surfaces the
-        // unverified symbol so a human or agent knows the reference is
-        // file-existence-verified only, not symbol-resolved (#2549).
-        if let Some(suffix) = suffix
-            && !suffix.trim().is_empty()
-        {
+        let Some(suffix) = suffix else { continue };
+        let path = Path::new(path_text);
+        if field == "tests" && path.extension().is_some_and(|ext| ext == "rs") {
+            if !symbols.contains(path, suffix)? {
+                violations.push(format!(
+                    "{id} `tests` reference has no matching Rust function declaration: {value}"
+                ));
+            }
+        } else if !suffix.trim().is_empty() {
             advisories.push(format!(
                 "{id} `{field}` symbol suffix `{suffix}` is not verified by the structural checker \
                  (file `{path_text}` exists; symbol resolution is a planned cargo-proof provider, see #2345)"
             ));
         }
     }
+    Ok(())
 }
 
 /// Split a trace reference into (path, optional_symbol_suffix).
@@ -7722,145 +7732,31 @@ fn load_traceability_behaviors(
 
 fn parse_traceability_manifest(path: &Path) -> Result<(Vec<TraceBehavior>, Vec<String>), String> {
     let text = read_text_lossy(path)?;
-    let mut behaviors = Vec::new();
-    let mut violations = Vec::new();
-    let mut current: Option<TraceBehavior> = None;
-    let mut active_array: Option<(String, Vec<String>, usize)> = None;
-
-    for (index, line) in text.lines().enumerate() {
-        let line_number = index + 1;
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((key, values, start_line)) = active_array.as_mut() {
-            if trimmed.starts_with(']') {
-                let Some(mut behavior) = current.take() else {
-                    violations.push(format!(
-                        "{}:{} array `{key}` is outside a behavior entry",
-                        normalize_path(path),
-                        start_line
-                    ));
-                    active_array = None;
-                    continue;
-                };
-                assign_trace_array(
-                    &mut behavior,
-                    key,
-                    values.clone(),
-                    *start_line,
-                    &mut violations,
-                );
-                current = Some(behavior);
-                active_array = None;
-                continue;
-            }
-            match parse_array_item(trimmed) {
-                Ok(Some(value)) => values.push(value),
-                Ok(None) => {}
-                Err(message) => {
-                    violations.push(format!("{}:{line_number} {message}", normalize_path(path)))
-                }
-            }
-            continue;
-        }
-        if trimmed == "[[behavior]]" || trimmed == "[[extend]]" {
-            if let Some(behavior) = current.take() {
-                behaviors.push(behavior);
-            }
-            current = Some(TraceBehavior {
-                line: line_number,
-                extends: trimmed == "[[extend]]",
-                source: normalize_path(path),
-                ..TraceBehavior::default()
-            });
-            continue;
-        }
-        let Some((key, value)) = trimmed.split_once('=') else {
-            violations.push(format!(
-                "{}:{line_number} expected `key = value`",
-                normalize_path(path)
-            ));
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim();
-        let Some(behavior) = current.as_mut() else {
-            violations.push(format!(
-                "{}:{line_number} `{key}` appears outside a [[behavior]] entry",
-                normalize_path(path)
-            ));
-            continue;
-        };
-        if value == "[" {
-            active_array = Some((key.to_string(), Vec::new(), line_number));
-            continue;
-        }
-        if value.starts_with('[') {
-            match parse_inline_array(value) {
-                Ok(values) => {
-                    assign_trace_array(behavior, key, values, line_number, &mut violations)
-                }
-                Err(message) => {
-                    violations.push(format!("{}:{line_number} {message}", normalize_path(path)))
-                }
-            }
-            continue;
-        }
-        match parse_quoted_value(value) {
-            Ok(parsed) => assign_trace_string(behavior, key, parsed, line_number, &mut violations),
-            Err(message) => {
-                violations.push(format!("{}:{line_number} {message}", normalize_path(path)))
-            }
-        }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Manifest {
+        behavior: Vec<toml::Spanned<TraceBehavior>>,
+        extend: Vec<toml::Spanned<TraceBehavior>>,
     }
-
-    if let Some((key, _, start_line)) = active_array {
-        violations.push(format!(
-            "{}:{start_line} array `{key}` is missing closing `]`",
-            normalize_path(path)
-        ));
-    }
-    if let Some(behavior) = current {
-        behaviors.push(behavior);
-    }
-    Ok((behaviors, violations))
-}
-
-fn assign_trace_string(
-    behavior: &mut TraceBehavior,
-    key: &str,
-    value: String,
-    line_number: usize,
-    violations: &mut Vec<String>,
-) {
-    match key {
-        "id" => behavior.id = Some(value),
-        "name" => behavior.name = Some(value),
-        "spec" => behavior.spec = Some(value),
-        _ => violations.push(format!(
-            "traceability line {line_number} uses unsupported string field `{key}`"
-        )),
-    }
-}
-
-fn assign_trace_array(
-    behavior: &mut TraceBehavior,
-    key: &str,
-    values: Vec<String>,
-    line_number: usize,
-    violations: &mut Vec<String>,
-) {
-    match key {
-        "tests" => behavior.tests = values,
-        "fixtures" => behavior.fixtures = values,
-        "code" => behavior.code = values,
-        "outputs" => behavior.outputs = values,
-        "metrics" => behavior.metrics = values,
-        _ => violations.push(format!(
-            "traceability line {line_number} uses unsupported array field `{key}`"
-        )),
-    }
+    let source = normalize_path(path);
+    let manifest: Manifest = match toml::from_str(&text) {
+        Ok(manifest) => manifest,
+        Err(err) => return Ok((Vec::new(), vec![format!("{source}: {err}")])),
+    };
+    let starts = test_oracle_line_starts(&text);
+    let entries = manifest
+        .behavior
+        .into_iter()
+        .map(|row| (false, row))
+        .chain(manifest.extend.into_iter().map(|row| (true, row)))
+        .map(|(extends, row)| TraceBehavior {
+            line: starts.partition_point(|start| *start <= row.span().start),
+            source: source.clone(),
+            extends,
+            ..row.into_inner()
+        })
+        .collect();
+    Ok((entries, Vec::new()))
 }
 
 fn parse_inline_array(value: &str) -> Result<Vec<String>, String> {

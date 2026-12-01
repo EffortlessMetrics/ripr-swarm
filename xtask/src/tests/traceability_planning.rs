@@ -196,11 +196,10 @@ fn planned_prose_does_not_excuse_broken_current_references() -> Result<(), Strin
 }
 
 #[test]
-fn current_test_fixture_and_advisory_symbol_mappings_keep_their_contract() -> Result<(), String> {
-    for (tests, fixtures, symbol) in [
-        ("[\"tests/current.rs\"]", "[]", false),
-        ("[]", "[\"fixtures/current.txt\"]", false),
-        ("[\"tests/current.rs::nonexistent_symbol\"]", "[]", true),
+fn current_file_and_fixture_mappings_keep_their_contract() -> Result<(), String> {
+    for (tests, fixtures) in [
+        ("[\"tests/current.rs\"]", "[]"),
+        ("[]", "[\"fixtures/current.txt\"]"),
     ] {
         with_temp_cwd("trace-current-mapping", |root| -> Result<(), String> {
             fixture(
@@ -214,10 +213,6 @@ fn current_test_fixture_and_advisory_symbol_mappings_keep_their_contract() -> Re
             check_traceability()?;
             let report = fs::read_to_string("target/ripr/reports/traceability.md")
                 .map_err(|error| error.to_string())?;
-            assert_eq!(
-                report.contains("symbol suffix `nonexistent_symbol`"),
-                symbol
-            );
             assert!(!report.contains("accepted with an explicit planned test mapping"));
             Ok(())
         })?;
@@ -312,6 +307,90 @@ fn planned_deprecated_and_invalid_lifecycle_keep_existing_owners() -> Result<(),
             check_spec_format().is_err(),
             "format owner must reject invalid lifecycle"
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String> {
+    with_temp_cwd("trace-function", |root| {
+        let owner = "tests/current.rs";
+        fixture(root, "accepted", "", "[]", "[]")?;
+        fs::create_dir(root.join("tests/current")).map_err(|e| e.to_string())?;
+        fs::write(
+            owner,
+            r##"
+            mod tests;
+            #[path = "sibling.rs"] mod other;
+            #[cfg(unix)] #[path = "unix.rs"] mod platform;
+            #[cfg(not(unix))] #[path = "other.rs"] mod platform;
+            mod inline { #[test] fn shared() {} }
+            proptest::proptest! {
+                #![proptest_config({
+                    #[test] fn config_helper() {}
+                    ProptestConfig::default()
+                })]
+                #[test] #[doc = "property"] fn property(n in 0u8..10) { prop_assert!(n < 10); }
+            }
+            // fn decoy() {}
+            const SAMPLE: &str = r#"fn decoy() {}"#;
+        "##,
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            "tests/current/tests.rs",
+            "#[test] fn shared() {}\n#[test] fn relocated() {}",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            "tests/sibling.rs",
+            "#[test] fn shared() {}\n#[test] fn sibling_only() {}",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write("tests/unix.rs", "#[test] fn unix_only() {}").map_err(|e| e.to_string())?;
+        fs::write("tests/other.rs", "#[test] fn other_only() {}").map_err(|e| e.to_string())?;
+        let manifest = ".ripr/traceability.toml";
+        let template = fs::read_to_string(manifest).map_err(|e| e.to_string())?;
+        let valid = [
+            "inline::shared",
+            "shared",
+            "tests::shared",
+            "other::shared",
+            "tests::relocated",
+            "other::sibling_only",
+            "platform::unix_only",
+            "platform::other_only",
+            "property",
+        ];
+        let keys = valid
+            .map(|suffix| format!("\"{owner}::{suffix}\""))
+            .join(", ");
+        let accepted = format!("tests = [\n{keys},\n]");
+        fs::write(manifest, template.replace("tests = []", &accepted))
+            .map_err(|e| e.to_string())?;
+        check_traceability()?;
+        for suffix in [
+            "missing",
+            "decoy",
+            "config_helper",
+            "tests::share",
+            "inline::relocated",
+            "tests::sibling_only",
+            "other::relocated",
+            "platform::sibling_only",
+            "tests::typo::shared",
+            "sibling_only",
+            "",
+        ] {
+            let key = format!("{owner}::{suffix}");
+            let invalid = format!("tests = [\n{keys}, \"{key}\",\n]");
+            fs::write(manifest, template.replace("tests = []", &invalid))
+                .map_err(|e| e.to_string())?;
+            let Err(error) = check_traceability() else {
+                return Err(format!("missing declaration accepted: {key}"));
+            };
+            assert!(error.contains(&key), "{error}");
+        }
         Ok(())
     })
 }

@@ -252,10 +252,10 @@ already-extracted oracle metadata; no JSON schema changes).
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_swallowed_console_log_exposed_downgrade`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_returnvalue_genuinely_observed_control`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_sibling_assertion_non_owner_prevents_downgrade`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_field_construction_observed_control`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::ts_swallowed_console_log_exposed_downgrade`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::ts_returnvalue_genuinely_observed_control`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::ts_sibling_assertion_non_owner_prevents_downgrade`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::ts_field_construction_observed_control`
 
 ## Implementation Mapping
 

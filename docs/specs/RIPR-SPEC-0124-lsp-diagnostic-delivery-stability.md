@@ -114,13 +114,13 @@ continues to count per-refresh plan clears only.
   pull client (#5202).
 - `crates/ripr/tests/lsp_lifecycle.rs::shutdown_with_zero_tracked_uris_sends_no_publishes`
   — shutdown with nothing tracked stays silent (#5202).
-- `crates/ripr/src/lsp/tests.rs::shutdown_clear_tests::shutdown_during_refresh_publication_clears_last`
+- `crates/ripr/src/lsp/tests/shutdown_clear_tests.rs::shutdown_during_refresh_publication_clears_last`
   — shutdown serializes behind an in-flight refresh publication, so the
   empties are terminal (#5202).
-- `crates/ripr/src/lsp/tests.rs::shutdown_clear_tests::shutdown_before_refresh_publication_suppresses_rollback`
+- `crates/ripr/src/lsp/tests/shutdown_clear_tests.rs::shutdown_before_refresh_publication_suppresses_rollback`
   — a refresh cancelled before publication does not roll back previous
   diagnostics after the shutdown clear (#5202).
-- `crates/ripr/src/lsp/tests.rs::shutdown_clear_tests::shutdown_after_root_change_publishes_no_duplicates`
+- `crates/ripr/src/lsp/tests/shutdown_clear_tests.rs::shutdown_after_root_change_publishes_no_duplicates`
   — a root change drains tracking, so a later shutdown republishes
   nothing (#5202).
 - `crates/ripr/src/lsp/tests.rs::framed_pull_client_queued_refresh_answers_without_answering_diagnostic_refresh`
