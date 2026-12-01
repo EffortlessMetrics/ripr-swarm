@@ -1,3 +1,6 @@
+#[path = "default_cap_tests.rs"]
+mod default_cap;
+
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 
