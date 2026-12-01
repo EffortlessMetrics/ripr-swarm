@@ -8,6 +8,7 @@ use ripr::process_owner::OwnedProcess;
 use serde_json::{Value, json};
 use std::fs::{self, File, TryLockError};
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -188,6 +189,31 @@ fn receive(rx: &Receiver<StreamResult>, result: &mut Option<StreamResult>) {
     }
 }
 
+fn drain_streams(
+    stdout_rx: &Receiver<StreamResult>,
+    stderr_rx: &Receiver<StreamResult>,
+    stdout: &mut Option<StreamResult>,
+    stderr: &mut Option<StreamResult>,
+    reason: &mut Option<String>,
+    elapsed: impl Fn() -> Duration,
+) {
+    while stdout.is_none() || stderr.is_none() {
+        receive(stdout_rx, stdout);
+        receive(stderr_rx, stderr);
+        // Observation can cross the deadline even when both EOFs are now ready.
+        if elapsed() >= DRAIN_LIMIT {
+            if reason.is_none() {
+                *reason = Some("listing_drain_deadline".to_string());
+            }
+            break;
+        }
+        if stdout.is_some() && stderr.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn capture(
     mut command: Command,
     timeout: Duration,
@@ -256,17 +282,14 @@ fn capture(
         }
     }
     let draining = Instant::now();
-    while stdout.is_none() || stderr.is_none() {
-        receive(&stdout_rx, &mut stdout);
-        receive(&stderr_rx, &mut stderr);
-        if stdout.is_some() && stderr.is_some() {
-            break;
-        }
-        if draining.elapsed() >= DRAIN_LIMIT {
-            break;
-        }
-        thread::sleep(Duration::from_millis(1));
-    }
+    drain_streams(
+        &stdout_rx,
+        &stderr_rx,
+        &mut stdout,
+        &mut stderr,
+        &mut reason,
+        || draining.elapsed(),
+    );
     let stdout = stdout.unwrap_or_else(|| Err("listing stdout did not close".to_string()));
     let stderr = stderr.unwrap_or_else(|| Err("listing stderr did not close".to_string()));
     if reason.is_none() && (stdout.is_err() || stderr.is_err()) {
@@ -282,6 +305,16 @@ fn capture(
     })
 }
 
+/// Never involve the process-global line buffer in the bounded relay. A refused
+/// relay may leave a worker blocked; the exit path must not flush its tail.
+fn stdout_file() -> Result<File, String> {
+    std::io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(File::from)
+        .map_err(|error| format!("duplicate listing stdout: {error}"))
+}
+
 fn writer<W: Write + Send + 'static>(
     mut output: W,
     bytes: Vec<u8>,
@@ -290,7 +323,11 @@ fn writer<W: Write + Send + 'static>(
     let _worker = thread::spawn(move || {
         let result = output
             .write_all(&bytes)
-            .and_then(|()| output.flush())
+            .and_then(|()| {
+                #[cfg(test)]
+                tests::after_write_control(&bytes)?;
+                output.flush()
+            })
             .map_err(|error| format!("forward listing output: {error}"));
         let _ = tx.send(result);
     });
@@ -380,8 +417,7 @@ fn append_frame(path: &Path, value: &Value) -> Result<(), String> {
     file.write_all(&bytes).map_err(|error| error.to_string())
 }
 
-fn evidence_failure<W: Write + Send + 'static>(report: &Path, error: &str, output: W) -> i32 {
-    let message = format!("listing evidence {}: {error}\n", report.display());
+fn diagnostic_failure<W: Write + Send + 'static>(message: String, output: W) -> i32 {
     let _ = relay(
         (std::io::sink(), output),
         (Vec::new(), message.into_bytes()),
@@ -389,6 +425,13 @@ fn evidence_failure<W: Write + Send + 'static>(report: &Path, error: &str, outpu
         || None,
     );
     125
+}
+
+fn evidence_failure<W: Write + Send + 'static>(report: &Path, error: &str, output: W) -> i32 {
+    diagnostic_failure(
+        format!("listing evidence {}: {error}\n", report.display()),
+        output,
+    )
 }
 
 fn exit_code(status: Option<ExitStatus>, reason: Option<&str>) -> i32 {
@@ -410,7 +453,13 @@ fn exit_code(status: Option<ExitStatus>, reason: Option<&str>) -> i32 {
 pub(crate) fn run(args: &[String]) -> i32 {
     let context = match Context::parse(args, |name| std::env::var(name).ok()) {
         Ok(context) => context,
-        Err(_) => return 125,
+        Err(error) => {
+            return diagnostic_failure(format!("listing context: {error}\n"), std::io::stderr());
+        }
+    };
+    let output = match stdout_file() {
+        Ok(output) => output,
+        Err(error) => return diagnostic_failure(format!("{error}\n"), std::io::stderr()),
     };
     let cancellation = match Cancellation::install() {
         Ok(cancellation) => cancellation,
@@ -436,7 +485,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
             let mut forwarded = false;
             if let (Ok(stdout), Ok(stderr)) = (captured.stdout, captured.stderr) {
                 match relay(
-                    (std::io::stdout(), std::io::stderr()),
+                    (output, std::io::stderr()),
                     (stdout, stderr),
                     RELAY_LIMIT,
                     || cancellation.reason(),

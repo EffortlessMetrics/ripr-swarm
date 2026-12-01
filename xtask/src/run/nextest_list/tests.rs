@@ -2,6 +2,8 @@
 
 use super::*;
 use std::collections::BTreeMap;
+use std::io::Read as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 
@@ -89,6 +91,8 @@ fn context_accepts_only_the_two_native_listing_variants() -> Result<(), String> 
             .ok_or("changed native listing argv was accepted")?;
         assert!(error.contains("listing arguments"));
     }
+    production_path_control("invalid-context")?;
+    production_path_control("descriptor-refused")?;
     Ok(())
 }
 
@@ -127,6 +131,36 @@ fn native_self_listing_preserves_both_byte_streams() -> Result<(), String> {
         assert!(observed.tree_settled);
         assert_eq!(observed.stdout?, baseline.stdout);
         assert_eq!(observed.stderr?, baseline.stderr);
+    }
+    for elapsed in [
+        Duration::ZERO,
+        DRAIN_LIMIT,
+        DRAIN_LIMIT + Duration::from_nanos(1),
+    ] {
+        for earlier_reason in [None, Some("terminated"), Some("incomplete_output")] {
+            let ready = |bytes: &[u8]| -> Result<Receiver<StreamResult>, String> {
+                let (tx, rx) = mpsc::channel();
+                tx.send(Ok(bytes.to_vec())).map_err(|error| error.to_string())?;
+                Ok(rx)
+            };
+            let mut stdout = None;
+            let mut stderr = None;
+            let mut reason = earlier_reason.map(str::to_string);
+            drain_streams(
+                &ready(b"out")?,
+                &ready(b"err")?,
+                &mut stdout,
+                &mut stderr,
+                &mut reason,
+                || elapsed,
+            );
+            assert_eq!(stdout, Some(Ok(b"out".to_vec())));
+            assert_eq!(stderr, Some(Ok(b"err".to_vec())));
+            let expected = earlier_reason.map(str::to_string).or_else(|| {
+                (elapsed >= DRAIN_LIMIT).then(|| "listing_drain_deadline".to_string())
+            });
+            assert_eq!(reason, expected, "late EOF cannot bypass the drain refusal");
+        }
     }
     Ok(())
 }
@@ -200,6 +234,9 @@ impl Write for Bytes {
 
 #[test]
 fn forwarding_keeps_bytes_and_refuses_a_blocked_reader() -> Result<(), String> {
+    if let Some(role) = std::env::var_os(ROLE) {
+        return production_control_child(role.to_str().ok_or("invalid control role")?);
+    }
     let stdout = Bytes(Arc::new(Mutex::new(Vec::new())));
     let stderr = Bytes(Arc::new(Mutex::new(Vec::new())));
     let out = vec![b'x'; 128 * 1024];
@@ -240,7 +277,340 @@ fn forwarding_keeps_bytes_and_refuses_a_blocked_reader() -> Result<(), String> {
             .ok_or("completed output bypassed a pending relay refusal")?;
         assert_eq!(error, expected);
     }
+    production_path_control("draining")?;
+    production_path_control("blocked")?;
+    pending_tail_exit_control()?;
     Ok(())
+}
+
+const OUTPUT_MARKER: &[u8] = b"--listing-control-output--\n";
+
+fn production_control_child(role: &str) -> Result<(), String> {
+    let root = PathBuf::from(std::env::var_os(ROOT).ok_or("missing control root")?);
+    let executable = root.join("native-list");
+    let mut args = vec!["nextest-list".to_string()];
+    let mut native = native_args()?;
+    native[1] = executable
+        .to_str()
+        .ok_or("invalid native control path")?
+        .to_string();
+    args.extend(native);
+    // The parent drains the libtest prelude through this marker before it may
+    // withhold output. No harness startup write can become the blocked witness.
+    std::io::stdout().flush().map_err(|error| error.to_string())?;
+    stdout_file()?
+        .write_all(OUTPUT_MARKER)
+        .map_err(|error| error.to_string())?;
+    if role == "descriptor-refused" {
+        let resource = rustix::process::Resource::Nofile;
+        let mut limit = rustix::process::getrlimit(resource);
+        limit.current = Some(3);
+        rustix::process::setrlimit(resource, limit).map_err(|error| error.to_string())?;
+    }
+    crate::native_libtest::run(&args)?;
+    Err("the dedicated listing entry returned instead of exiting".to_string())
+}
+
+fn output_after_entry<R: std::io::Read + Send + 'static>(mut stdout: R) -> Result<R, String> {
+    let (tx, rx) = mpsc::channel();
+    let _reader = thread::spawn(move || {
+        let result = (|| {
+            let mut prelude = Vec::new();
+            loop {
+                let mut byte = [0];
+                stdout
+                    .read_exact(&mut byte)
+                    .map_err(|error| format!("read production entry: {error}"))?;
+                prelude.push(byte[0]);
+                if prelude.ends_with(OUTPUT_MARKER) {
+                    return Ok(stdout);
+                }
+                if prelude.len() >= FRAME_LIMIT {
+                    return Err("production entry exceeded the prelude bound".to_string());
+                }
+            }
+        })();
+        let _ = tx.send(result);
+    });
+    rx.recv_timeout(Duration::from_secs(3))
+        .map_err(|error| format!("production entry was not observed: {error}"))?
+}
+
+fn production_path_control(role: &str) -> Result<(), String> {
+    let root = crate::tests::temp_dir(&format!("listing-output-{role}"));
+    let executable = root.join("native-list");
+    let mut expected = b"stdout-line\n".repeat(256 * 1024);
+    expected.extend_from_slice(b"tail-without-newline");
+    fs::write(root.join("native-stdout"), &expected).map_err(|error| error.to_string())?;
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf started > \"$NEXTEST_WORKSPACE_ROOT/child-ran\"\n\
+         /bin/cat \"$NEXTEST_WORKSPACE_ROOT/native-stdout\"\n\
+         printf 'stderr-without-newline' >&2\n",
+    )
+    .map_err(|error| error.to_string())?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))
+        .map_err(|error| error.to_string())?;
+    let current = std::env::current_exe().map_err(|error| error.to_string())?;
+    let test = concat!(
+        module_path!(),
+        "::forwarding_keeps_bytes_and_refuses_a_blocked_reader"
+    )
+    .split_once("::")
+    .ok_or("missing test module prefix")?
+    .1;
+    let mut command = shell(
+        "exec \"$@\"",
+        &[
+            current.to_str().ok_or("invalid test executable path")?,
+            test,
+            "--exact",
+            "--nocapture",
+        ],
+    );
+    command
+        .envs(context_env())
+        .env(ROLE, role)
+        .env(ROOT, &root)
+        .env("NEXTEST_WORKSPACE_ROOT", &root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if role == "invalid-context" {
+        command.env("NEXTEST_PROFILE", "default");
+    }
+    let mut child = OwnedProcess::spawn_isolated(command).map_err(|error| error.to_string())?;
+    let (_, stderr_rx) = super::super::spawn_byte_reader_channel(
+        child.stderr_pipe().take().ok_or("missing control stderr")?,
+        Some(("stderr", STREAM_LIMIT)),
+    );
+    let stdout = output_after_entry(child.stdout_pipe().take().ok_or("missing control stdout")?)?;
+    let mut held_stdout = Some(stdout);
+    let stdout_rx = if role == "blocked" {
+        None
+    } else {
+        Some(
+            super::super::spawn_byte_reader_channel(
+                held_stdout.take().ok_or("missing control stdout")?,
+                Some(("stdout", STREAM_LIMIT)),
+            )
+            .1,
+        )
+    };
+    let started = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        if started.elapsed() >= Duration::from_secs(12) {
+            timed_out = true;
+            child.terminate_tree()?;
+            break child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .ok_or("control primary was not reaped after cleanup")?;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!timed_out, "production listing exit stalled for {role}");
+    let stdout = if let Some(rx) = stdout_rx {
+        rx.recv_timeout(Duration::from_secs(3))
+            .map_err(|error| error.to_string())??
+    } else {
+        // Only drain after observing the production wrapper's terminal status.
+        // Its owned group is settled, so no descendant can retain this pipe.
+        let mut bytes = Vec::new();
+        held_stdout
+            .take()
+            .ok_or("missing held control stdout")?
+            .take(u64::try_from(STREAM_LIMIT + 1).map_err(|error| error.to_string())?)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        assert!(bytes.len() <= STREAM_LIMIT);
+        bytes
+    };
+    let stderr = stderr_rx
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|error| error.to_string())??;
+    match role {
+        "draining" => {
+            assert_eq!(status.code(), Some(0));
+            assert_eq!(stdout, expected);
+            assert_eq!(stderr, b"stderr-without-newline");
+        }
+        "blocked" => {
+            assert_eq!(status.code(), Some(124));
+            assert_eq!(
+                fs::read_to_string(root.join("child-ran")).map_err(|error| error.to_string())?,
+                "started"
+            );
+            let context = Context::parse(&native_args()?, |name| {
+                let mut env = context_env();
+                env.insert(
+                    "NEXTEST_WORKSPACE_ROOT".to_string(),
+                    root.to_string_lossy().into_owned(),
+                );
+                env.get(name).cloned()
+            })?;
+            let report = fs::read_to_string(context.report_path())
+                .map_err(|error| error.to_string())?;
+            let frames: Vec<Value> = report
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<Result<_, _>>()
+                .map_err(|error| error.to_string())?;
+            let terminal = frames.last().ok_or("missing production terminal frame")?;
+            assert_eq!(frames.len(), 2);
+            assert_eq!(terminal["event"], "finished");
+            assert_eq!(terminal["child_exit"], 0);
+            assert_eq!(terminal["tree_settled"], true);
+            assert_eq!(terminal["stdout_bytes"], expected.len());
+            assert!(expected.starts_with(&stdout));
+            assert!(stdout.len() < expected.len());
+            assert_eq!(terminal["reason"], "listing_output_deadline");
+            assert_eq!(terminal["output_complete"], false);
+            assert_eq!(terminal["wrapper_exit"], 124);
+        }
+        "invalid-context" | "descriptor-refused" => {
+            assert_eq!(status.code(), Some(125));
+            assert!(stdout.is_empty(), "refusal wrote child stdout");
+            assert!(!root.join("child-ran").exists());
+            let diagnostic = std::str::from_utf8(&stderr).map_err(|error| error.to_string())?;
+            let expected = if role == "invalid-context" {
+                "listing context requires NEXTEST_PROFILE=ci"
+            } else {
+                "duplicate listing stdout:"
+            };
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+            assert!(stderr.len() < FRAME_LIMIT);
+        }
+        _ => return Err("unknown production output control".to_string()),
+    }
+    // All status, output and refusal checks precede fixture deletion.
+    fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+const PENDING_TAIL: &[u8] = b"pending-tail";
+
+pub(super) fn after_write_control(bytes: &[u8]) -> std::io::Result<()> {
+    if std::env::var(ROLE).as_deref() != Ok("pending-tail") || bytes != PENDING_TAIL {
+        return Ok(());
+    }
+    let root = std::env::var_os(ROOT).ok_or_else(|| std::io::Error::other("missing control root"))?;
+    fs::write(PathBuf::from(root).join("write-complete"), b"ready")?;
+    // The relay must refuse without waiting for this worker. For global Stdout,
+    // this is the precise unlocked interval in which the tail remains buffered.
+    loop {
+        thread::park();
+    }
+}
+
+fn pending_tail_exit_control() -> Result<(), String> {
+    let root = crate::tests::temp_dir("listing-pending-tail");
+    let executable = root.join("native-list");
+    fs::write(&executable, "#!/bin/sh\nprintf pending-tail\n")
+        .map_err(|error| error.to_string())?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))
+        .map_err(|error| error.to_string())?;
+    let current = std::env::current_exe().map_err(|error| error.to_string())?;
+    let test = concat!(
+        module_path!(),
+        "::forwarding_keeps_bytes_and_refuses_a_blocked_reader"
+    )
+    .split_once("::")
+    .ok_or("missing test module prefix")?
+    .1;
+    let (reader, mut filler) = UnixStream::pair().map_err(|error| error.to_string())?;
+    let output = std::os::fd::OwnedFd::from(filler.try_clone().map_err(|error| error.to_string())?);
+    let mut command = shell(
+        "exec \"$@\"",
+        &[
+            current.to_str().ok_or("invalid test executable path")?,
+            test,
+            "--exact",
+            "--nocapture",
+        ],
+    );
+    command
+        .envs(context_env())
+        .env(ROLE, "pending-tail")
+        .env(ROOT, &root)
+        .env("NEXTEST_WORKSPACE_ROOT", &root)
+        .stdout(Stdio::from(output))
+        .stderr(Stdio::piped());
+    let mut child = OwnedProcess::spawn_isolated(command).map_err(|error| error.to_string())?;
+    let (_, stderr_rx) = super::super::spawn_byte_reader_channel(
+        child.stderr_pipe().take().ok_or("missing control stderr")?,
+        Some(("stderr", STREAM_LIMIT)),
+    );
+    let reader = output_after_entry(reader)?;
+    assert_eq!(wait_file(&root.join("write-complete"))?, "ready");
+    // The selected worker has returned from write_all and cannot enter flush.
+    // Fill the same open socket description, then restore blocking mode before
+    // asking the real wrapper to leave through its dedicated process exit.
+    filler.set_nonblocking(true).map_err(|error| error.to_string())?;
+    let filled = (|| -> Result<usize, String> {
+        let block = [b'f'; 4096];
+        let mut count = 0;
+        loop {
+            match filler.write(&block) {
+                Ok(0) => return Err("control filler made no progress".to_string()),
+                Ok(written) => count += written,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(count),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+            if count >= STREAM_LIMIT {
+                return Err("control output did not reach backpressure".to_string());
+            }
+        }
+    })();
+    filler.set_nonblocking(false).map_err(|error| error.to_string())?;
+    let filled = filled?;
+    assert!(filled > 0);
+    let pid = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or("invalid wrapper PID")?;
+    let handle = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
+        .map_err(|error| error.to_string())?;
+    rustix::process::pidfd_send_signal(&handle, rustix::process::Signal::TERM)
+        .map_err(|error| error.to_string())?;
+    let waiting = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        if waiting.elapsed() >= Duration::from_secs(8) {
+            timed_out = true;
+            child.terminate_tree()?;
+            break child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .ok_or("pending-tail primary was not reaped")?;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!timed_out, "process exit tried to flush a buffered stdout tail");
+    assert_eq!(status.code(), Some(143));
+    // No flush-blocked worker or writer endpoint may survive the observed exit.
+    drop(filler);
+    let mut stdout = Vec::new();
+    reader
+        .take(u64::try_from(STREAM_LIMIT + 1).map_err(|error| error.to_string())?)
+        .read_to_end(&mut stdout)
+        .map_err(|error| error.to_string())?;
+    let mut expected = PENDING_TAIL.to_vec();
+    expected.extend(std::iter::repeat_n(b'f', filled));
+    assert_eq!(stdout, expected);
+    assert_eq!(
+        stderr_rx
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|error| error.to_string())??,
+        Vec::<u8>::new()
+    );
+    fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
 
 fn wait_file(path: &Path) -> Result<String, String> {
@@ -340,6 +710,10 @@ fn cancellation_child(role: &str, root: &Path) -> Result<(), String> {
     };
     assert_eq!(result.reason.as_deref(), Some(expected));
     assert!(result.tree_settled);
+    let primary = result
+        .status
+        .ok_or("listing primary has no reaped terminal status")?;
+    assert!(!primary.success(), "cancelled primary exited successfully");
     for field in wait_file(&marker)?.split_whitespace() {
         let pid = field.parse::<u32>().map_err(|error| error.to_string())?;
         assert!(!live(pid)?, "owned descendant {pid} remains live");
