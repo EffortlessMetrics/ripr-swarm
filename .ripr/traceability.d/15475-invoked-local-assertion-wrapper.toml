@@ -2,5 +2,5 @@
 [[extend]]
 id = "RIPR-SPEC-0120"
 tests = [
-  "crates/ripr/tests/unread_assertion_macro_row.rs::an_invoked_local_wrapper_names_the_macro_it_wraps",
+  "crates/ripr/tests/assertion_contracts/unread_assertion_macro_row.rs::an_invoked_local_wrapper_names_the_macro_it_wraps",
 ]
