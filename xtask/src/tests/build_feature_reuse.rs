@@ -231,7 +231,10 @@ fn contract_feature_oracle_refuses_leakage_and_ambiguous_variants() -> Result<()
     check_contract_features(&feature_variants("ripr-contract v1|\n")?, &[])?;
     for (label, rows) in [
         ("missing package", "other v1|lang-rust,test-fixtures\n"),
-        ("wrong name", "ripr-contract-other v1|lang-rust,test-fixtures\n"),
+        (
+            "wrong name",
+            "ripr-contract-other v1|lang-rust,test-fixtures\n",
+        ),
         ("missing language", "ripr-contract v1|test-fixtures\n"),
         ("missing fixtures", "ripr-contract v1|lang-rust\n"),
         (
@@ -246,7 +249,10 @@ fn contract_feature_oracle_refuses_leakage_and_ambiguous_variants() -> Result<()
             "duplicate feature",
             "ripr-contract v1|lang-rust,lang-rust,test-fixtures\n",
         ),
-        ("empty feature", "ripr-contract v1|lang-rust,,test-fixtures\n"),
+        (
+            "empty feature",
+            "ripr-contract v1|lang-rust,,test-fixtures\n",
+        ),
         (
             "split variants",
             "ripr-contract v1|lang-rust\nripr-contract v1|test-fixtures\n",

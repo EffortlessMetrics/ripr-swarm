@@ -1016,8 +1016,7 @@ fn routed_result_with_vscode(
         })
         .collect::<Vec<_>>();
     assert!(env.len() >= 20, "actual result env is initialized");
-    let formatting =
-        "rustfmt-v1:EffortlessMetrics/ripr-swarm:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:100:1:1.95.0";
+    let formatting = "rustfmt-v1:EffortlessMetrics/ripr-swarm:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:100:1:1.95.0";
     env.extend([
         ("EVENT_NAME", event),
         // The absent protected-base capability keeps the bootstrap H and all
