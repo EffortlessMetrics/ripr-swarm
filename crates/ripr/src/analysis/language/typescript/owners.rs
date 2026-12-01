@@ -2411,6 +2411,7 @@ fn extract_imports_from_statements_inner(
                             && obj.properties.len() == 1
                             && obj.rest.is_none()
                             && direct_source.is_some()
+                            && matches!(init, Expression::CallExpression(call) if call.arguments.len() == 1)
                             && matches!(prop.value, BindingPattern::BindingIdentifier(_))
                             && !statements.iter().any(|statement| {
                                 matches!(

@@ -57,6 +57,8 @@ pub(super) struct ModuleUses {
     export_roots: usize,
     /// A binding named `require` (the file is not calling Node's loader).
     binds_require: bool,
+    /// A with environment or eval can introduce a name absent from the AST.
+    opaque_bindings: bool,
     /// Every binding of each name anywhere in the file, nested scopes
     /// included: a forwarded local must be bound exactly once.
     bindings: HashMap<String, usize>,
@@ -73,15 +75,20 @@ impl ModuleUses {
     }
 
     pub(super) fn binds_once(&self, name: &str) -> bool {
-        self.bindings.get(name) == Some(&1)
+        !self.opaque_bindings && self.bindings.get(name) == Some(&1)
     }
 }
 
 impl<'a> oxc_ast_visit::Visit<'a> for ModuleUses {
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.opaque_bindings |= identifier.name == "eval";
         if matches!(identifier.name.as_str(), "module" | "exports") {
             self.export_roots += 1;
         }
+    }
+    fn visit_with_statement(&mut self, statement: &oxc_ast::ast::WithStatement<'a>) {
+        self.opaque_bindings = true;
+        oxc_ast_visit::walk::walk_with_statement(self, statement);
     }
     fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
         if matches!(identifier.name.as_str(), "module" | "exports" | "require") {

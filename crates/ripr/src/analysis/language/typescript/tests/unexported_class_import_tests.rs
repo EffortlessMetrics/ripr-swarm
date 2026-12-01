@@ -227,6 +227,22 @@ fn barrel_rewrites_defaults_and_competing_bindings_keep_their_relations() -> Res
             true,
         ),
         (
+            "side-effecting-require-argument",
+            "exports.Basket = Cart;",
+            "const { Cart } = require('../src/cart', (require('../src/cart').Cart = require('../src/cart').Basket));",
+            "Cart",
+            &[],
+            true,
+        ),
+        (
+            "opaque-eval-binding",
+            "exports.Basket = Cart;",
+            "const { Cart } = require('../src/cart');\nfunction other() { return eval('Cart'); }",
+            "Cart",
+            &[],
+            true,
+        ),
+        (
             "nested-competing-binding",
             "exports.Basket = Cart;",
             "const { Cart } = require('../src/cart');\nfunction other(Cart) { return Cart; }",
@@ -260,5 +276,13 @@ fn barrel_rewrites_defaults_and_competing_bindings_keep_their_relations() -> Res
             "{label}"
         );
     }
+    let assertion = "expect(new Cart().total(50)).toBe(45);";
+    let with_test = test_file("const { Cart } = require('../src/cart');", "Cart").replace(
+        assertion,
+        &format!("with ({{ Cart: require('../src/cart').Basket }}) {{ {assertion} }}"),
+    );
+    let with_scope = finding("with-environment", "exports.Basket = Cart;", &with_test)?;
+    assert_eq!(with_scope.related_tests.len(), 1);
+    assert_eq!(with_scope.class, ExposureClass::Exposed);
     Ok(())
 }
