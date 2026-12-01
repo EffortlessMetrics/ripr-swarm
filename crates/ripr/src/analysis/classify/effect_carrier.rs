@@ -55,7 +55,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+mod methods;
 mod recording;
+
+use methods::{MethodCensus, SelfTypeMethods};
 
 /// Bound on transitive `self.method(..)` resolution and on `let` chains.
 const MAX_DEPTH: usize = 6;
@@ -291,15 +294,15 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
     None
 }
 
-fn base_type_name(self_ty: &str) -> Option<String> {
+fn base_type_name(self_ty: &str) -> Option<&str> {
     let without_generics = self_ty.trim().split('<').next()?.trim();
     let base = without_generics.rsplit("::").next()?.trim();
     let plain = base.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    plain.then(|| base.to_string())
+    plain.then_some(base)
 }
 
-fn container_self_type(container: &FunctionContainer) -> Option<String> {
+fn container_self_type(container: &FunctionContainer) -> Option<&str> {
     match container {
         FunctionContainer::Inherent { self_ty } | FunctionContainer::TraitImpl { self_ty, .. } => {
             base_type_name(self_ty)
@@ -669,77 +672,40 @@ fn std_only_type(ty: &str) -> bool {
         .all(|segment| STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
 }
 
-/// Methods of the owner's self type, by name.
-struct SelfTypeMethods<'a> {
-    by_name: BTreeMap<&'a str, Vec<&'a FunctionSummary>>,
-    /// Names also defined as a method on another type, in a trait, or in an
-    /// unparsed file: a call by that name may not reach this type.
-    contested: BTreeSet<&'a str>,
-}
-
-impl<'a> SelfTypeMethods<'a> {
-    fn collect(self_ty: &'a str, index: &'a RustIndex) -> Self {
-        let mut by_name: BTreeMap<&str, Vec<&FunctionSummary>> = BTreeMap::new();
-        let mut contested = BTreeSet::new();
-        for function in index.functions().iter() {
-            let own = container_self_type(&function.item.container).as_deref() == Some(self_ty);
-            if own && function.item.has_self_param {
-                by_name
-                    .entry(function.name.as_str())
-                    .or_default()
-                    .push(function);
-            } else if function.item.has_self_param
-                || matches!(
-                    function.item.container,
-                    FunctionContainer::Unknown | FunctionContainer::Trait { .. }
-                )
-            {
-                contested.insert(function.name.as_str());
-            }
-        }
-        Self { by_name, contested }
-    }
-
-    /// The one definition a `self.name(..)` call reaches, when established.
-    fn resolve(&self, name: &str) -> Option<&'a FunctionSummary> {
-        if self.contested.contains(name) {
-            return None;
-        }
-        match self.by_name.get(name).map(Vec::as_slice) {
-            Some([only]) => Some(*only),
-            _ => None,
-        }
-    }
-}
-
-/// Run-local source for the method names consulted by carrier admission.
-pub(in crate::analysis) struct EffectMethodNames<'a> {
+/// Run-local method lookups. Each table is built on first use.
+pub(in crate::analysis) struct EffectMethods<'a> {
     index: &'a RustIndex,
-    cached: OnceLock<Arc<BTreeSet<String>>>,
+    names: OnceLock<Arc<BTreeSet<String>>>,
+    census: OnceLock<MethodCensus<'a>>,
     #[cfg(test)]
     visits: std::sync::atomic::AtomicUsize,
 }
 
-impl<'a> EffectMethodNames<'a> {
+impl<'a> EffectMethods<'a> {
     pub(super) fn new(index: &'a RustIndex) -> Self {
         Self {
             index,
-            cached: OnceLock::new(),
+            names: OnceLock::new(),
+            census: OnceLock::new(),
             #[cfg(test)]
             visits: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     fn names(&self, index: &RustIndex) -> Arc<BTreeSet<String>> {
-        // A reach context normally shares the classifier's index. If a caller
-        // supplies a different one, preserve the original per-index answer.
         if !std::ptr::eq(self.index, index) {
-            return self.collect(index);
+            return self.collect_names(index);
         }
-        Arc::clone(self.cached.get_or_init(|| self.collect(index)))
+        Arc::clone(self.names.get_or_init(|| self.collect_names(self.index)))
     }
 
-    fn collect(&self, index: &RustIndex) -> Arc<BTreeSet<String>> {
+    fn for_type(&self, self_ty: &str) -> SelfTypeMethods<'_> {
+        self.census
+            .get_or_init(|| MethodCensus::collect(self.index))
+            .for_type(self_ty)
+    }
+
+    fn collect_names(&self, index: &RustIndex) -> Arc<BTreeSet<String>> {
         Arc::new(
             index
                 .functions()
@@ -748,11 +714,7 @@ impl<'a> EffectMethodNames<'a> {
                     #[cfg(test)]
                     self.visits
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    function.item.has_self_param
-                        || matches!(
-                            function.item.container,
-                            FunctionContainer::Unknown | FunctionContainer::Trait { .. }
-                        )
+                    methods::is_method_candidate(function)
                 })
                 .map(|function| function.name.clone())
                 .collect(),
@@ -808,21 +770,21 @@ impl EffectStateCarrier {
         index: &RustIndex,
         workspace_complete: bool,
     ) -> Option<Self> {
-        Self::establish_with_names(
+        Self::establish_with_methods(
             probe,
             owner,
             index,
             workspace_complete,
-            &EffectMethodNames::new(index),
+            &EffectMethods::new(index),
         )
     }
 
-    pub(in crate::analysis) fn establish_with_names(
+    pub(in crate::analysis) fn establish_with_methods(
         probe: &Probe,
         owner: &FunctionSummary,
         index: &RustIndex,
         workspace_complete: bool,
-        method_names: &EffectMethodNames<'_>,
+        effect_methods: &EffectMethods<'_>,
     ) -> Option<Self> {
         // An omitted file may hold a same-name method, a `Drop` impl or the
         // self type's definition, so a partial index proves nothing bounded
@@ -845,15 +807,22 @@ impl EffectStateCarrier {
             return None;
         }
         let self_ty = container_self_type(&owner.item.container)?;
-        let methods = SelfTypeMethods::collect(&self_ty, index);
+        // A mismatched reach context must never lend definitions from its index.
+        let local;
+        let methods = if std::ptr::eq(effect_methods.index, index) {
+            effect_methods.for_type(self_ty)
+        } else {
+            local = MethodCensus::collect(index);
+            local.for_type(self_ty)
+        };
         let (callee, callee_name) =
-            resolve_effect_callee(&probe.expression, &self_ty, index, &methods)?;
+            resolve_effect_callee(&probe.expression, self_ty, index, &methods)?;
         let (signature, _) = split_signature(callee)?;
         if callee.item.has_self_param {
             if !mut_self_without_return(&signature) {
                 return None;
             }
-        } else if !free_fn_takes_mut_self(&signature, &self_ty)
+        } else if !free_fn_takes_mut_self(&signature, self_ty)
             || !fn_signature_has_no_return(&signature)
         {
             return None;
@@ -879,7 +848,7 @@ impl EffectStateCarrier {
         // user type's `push` or `AddAssign` may publish state, so every
         // written field must be declared with std and primitive types only
         // (#7046 review).
-        let field_types = self_type_field_types(&self_ty, index)?;
+        let field_types = self_type_field_types(self_ty, index)?;
         if !written_fields.iter().all(|field| {
             field_types
                 .get(field.as_str())
@@ -919,7 +888,7 @@ impl EffectStateCarrier {
         let non_reader_methods = methods
             .by_name
             .keys()
-            .filter(|name| !methods.contested.contains(*name) && !reader_methods.contains(**name))
+            .filter(|name| !methods.is_contested(name) && !reader_methods.contains(**name))
             .map(|name| (*name).to_string())
             .collect();
         let mutating_readers = reader_methods
@@ -943,9 +912,9 @@ impl EffectStateCarrier {
             })
             .cloned()
             .collect();
-        let any_method = method_names.names(index);
+        let any_method = effect_methods.names(index);
         Some(Self {
-            self_ty,
+            self_ty: self_ty.to_owned(),
             written_fields,
             reader_methods,
             non_reader_methods,
@@ -1377,7 +1346,7 @@ fn resolve_free_mut_self_callee<'a>(
     index: &'a RustIndex,
     methods: &SelfTypeMethods<'a>,
 ) -> Option<&'a FunctionSummary> {
-    if methods.contested.contains(name) {
+    if methods.is_contested(name) {
         return None;
     }
     let candidates: Vec<_> = index
@@ -1432,7 +1401,7 @@ fn free_fn_takes_mut_self(signature: &[Tok], self_ty: &str) -> bool {
         .any(|pair| pair[0] == Tok::Punct('&') && pair[1] == Tok::Ident("mut".to_string()));
     let names_type = param
         .iter()
-        .any(|token| matches!(token, Tok::Ident(name) if name == &base));
+        .any(|token| matches!(token, Tok::Ident(name) if name == base));
     mut_borrow && names_type
 }
 
@@ -1554,7 +1523,7 @@ fn transitive_writes(
 /// whole receiver, or calls a reader or an unresolved self method.
 fn reader_methods(methods: &SelfTypeMethods<'_>, written: &BTreeSet<String>) -> BTreeSet<String> {
     let mut direct = BTreeMap::new();
-    for (name, definitions) in &methods.by_name {
+    for (name, definitions) in methods.by_name {
         for definition in definitions {
             let uses = function_field_use(definition);
             direct

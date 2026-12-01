@@ -143,7 +143,7 @@ fn find_transitive_witness(owner_name: &str, index: &RustIndex) -> Option<Transi
 pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     index: &'a RustIndex,
     graph: OnceLock<ReachGraph<'a>>,
-    pub(in crate::analysis) effect_method_names: super::effect_carrier::EffectMethodNames<'a>,
+    pub(in crate::analysis) effect_methods: super::effect_carrier::EffectMethods<'a>,
     /// Answers of [`Self::transitive_witness`] and
     /// [`Self::deep_transitive_witness`] by owner name (#13754). Both read
     /// only the immutable index and graph, so an owner's answer never
@@ -1823,7 +1823,7 @@ impl<'a> TransitiveReachIndex<'a> {
         Self {
             index,
             graph: OnceLock::new(),
-            effect_method_names: super::effect_carrier::EffectMethodNames::new(index),
+            effect_methods: super::effect_carrier::EffectMethods::new(index),
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
         }
