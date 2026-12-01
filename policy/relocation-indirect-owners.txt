@@ -48,6 +48,7 @@ crates/ripr/src/app/python_repair_verification/python_repair_verification_semant
 crates/ripr/src/app/test_stub_inventory_tests.rs
 crates/ripr/src/bounded_input_kani.rs
 crates/ripr/src/build_commit_record.rs
+crates/ripr/src/build_commit_record_tests.rs
 crates/ripr/src/cli/commands/agent.rs
 crates/ripr/src/cli/commands/agent_before_phase_stdout_tests.rs
 crates/ripr/src/cli/commands/agent_card.rs
