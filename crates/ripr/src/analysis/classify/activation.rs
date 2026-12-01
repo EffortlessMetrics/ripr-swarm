@@ -4690,6 +4690,7 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
     let Some(probe) = repo_seam_arm_probe(file, line, owner) else {
         return false;
@@ -4746,6 +4747,25 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let selector = selector
         .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
         .with_table_rows(related_tests.iter().copied());
+    // The caller's body cannot establish a receiver inside a borrowed helper.
+    // Admit only free-function loans here. Ordinary inline assertions do not
+    // need the helper syntax lookup.
+    let selector = if matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+    ) {
+        selector.with_helper_loans(
+            related_tests.iter().copied().filter(|test| {
+                test.assertions
+                    .iter()
+                    .any(|assertion| !(test.start_line..=test.end_line).contains(&assertion.line))
+            }),
+            pin_syntax,
+            index,
+        )
+    } else {
+        selector
+    };
     let context =
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {

@@ -1001,11 +1001,17 @@ impl ArmSelector {
     pub(in crate::analysis) fn with_helper_loans<'a>(
         mut self,
         tests: impl IntoIterator<Item = &'a TestSummary>,
-        loan: impl Fn(&TestSummary, &crate::analysis::facts::OracleFact) -> Option<HelperLoan>,
+        syntax: &super::OwnerPinSyntax,
+        index: &super::super::rust_index::RustIndex,
     ) -> Self {
         for test in tests {
             for assertion in &test.assertions {
-                if let Some(loan) = loan(test, assertion)
+                if let Some(loan) = syntax.helper_loan(test, assertion, index)
+                    && super::helper_pins_owner_call(
+                        &loan.helper,
+                        &mask_comments_and_strings(&test.body),
+                        &self.owner,
+                    )
                     && self.loan_selects(test, &assertion.text, &loan)
                 {
                     self.lent_selections.insert((
