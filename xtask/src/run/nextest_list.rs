@@ -167,6 +167,33 @@ impl Drop for Cancellation {
 
 type StreamResult = Result<Vec<u8>, String>;
 
+fn spawn_worker(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    let start = || thread::Builder::new().name(name.to_string()).spawn(work);
+    #[cfg(test)]
+    let worker = tests::spawn_control(name, start);
+    #[cfg(not(test))]
+    let worker = start();
+    // Dropping the handle detaches it. Completion stays channel-bound; a worker
+    // that cannot start drops its captured pipe or writer before returning.
+    worker
+        .map(|_handle| ())
+        .map_err(|error| format!("start listing {name}: {error}"))
+}
+
+fn reader<T: std::io::Read + Send + 'static>(
+    stream: T,
+    name: &'static str,
+    limit: usize,
+) -> (Receiver<StreamResult>, Option<String>) {
+    let (tx, rx) = mpsc::channel();
+    let error = spawn_worker(&format!("{name}-reader"), move || {
+        let result = super::read_stream_bytes_limited(stream, name, limit);
+        let _ = tx.send(result);
+    })
+    .err();
+    (rx, error)
+}
+
 struct Captured {
     status: Option<ExitStatus>,
     stdout: StreamResult,
@@ -215,10 +242,26 @@ fn drain_streams(
 }
 
 fn capture(
+    command: Command,
+    timeout: Duration,
+    stream_limit: usize,
+    cancelled: impl Fn() -> Option<&'static str>,
+) -> Result<Captured, String> {
+    capture_with_observation(
+        command,
+        timeout,
+        stream_limit,
+        cancelled,
+        |elapsed| elapsed,
+    )
+}
+
+fn capture_with_observation(
     mut command: Command,
     timeout: Duration,
     stream_limit: usize,
     cancelled: impl Fn() -> Option<&'static str>,
+    terminal_elapsed: impl Fn(Duration) -> Duration,
 ) -> Result<Captured, String> {
     let started = Instant::now();
     if let Some(reason) = cancelled() {
@@ -230,16 +273,17 @@ fn capture(
         .map_err(|error| format!("spawn native listing: {error}"))?;
     let stdout = child.stdout_pipe().take().ok_or("missing listing stdout")?;
     let stderr = child.stderr_pipe().take().ok_or("missing listing stderr")?;
-    let (_stdout_thread, stdout_rx) =
-        super::spawn_byte_reader_channel(stdout, Some(("stdout", stream_limit)));
-    let (_stderr_thread, stderr_rx) =
-        super::spawn_byte_reader_channel(stderr, Some(("stderr", stream_limit)));
-    let mut stdout = None;
-    let mut stderr = None;
+    let (stdout_rx, stdout_start) = reader(stdout, "stdout", stream_limit);
+    let (stderr_rx, stderr_start) = reader(stderr, "stderr", stream_limit);
+    let mut stdout = stdout_start.clone().map(Err);
+    let mut stderr = stderr_start.clone().map(Err);
     let mut status = None;
-    let mut reason = None;
+    let mut reason = stdout_start.or(stderr_start);
     let mut tree_settled = false;
     loop {
+        if reason.is_some() {
+            break;
+        }
         receive(&stdout_rx, &mut stdout);
         receive(&stderr_rx, &mut stderr);
         if let Some(why) = cancelled() {
@@ -258,6 +302,11 @@ fn capture(
             Ok(Some(exit)) => {
                 status = Some(exit);
                 tree_settled = true;
+                // The wait/settlement observation itself can cross the bound.
+                let elapsed = terminal_elapsed(started.elapsed());
+                reason = cancelled().map(str::to_string).or_else(|| {
+                    (elapsed >= timeout).then(|| "listing_deadline".to_string())
+                });
                 break;
             }
             Ok(None) => {}
@@ -318,20 +367,22 @@ fn stdout_file() -> Result<File, String> {
 fn writer<W: Write + Send + 'static>(
     mut output: W,
     bytes: Vec<u8>,
-) -> Receiver<Result<(), String>> {
+    name: &'static str,
+) -> Result<Receiver<Result<(), String>>, String> {
     let (tx, rx) = mpsc::channel();
-    let _worker = thread::spawn(move || {
-        let result = output
-            .write_all(&bytes)
-            .and_then(|()| {
-                #[cfg(test)]
-                tests::after_write_control(&bytes)?;
-                output.flush()
-            })
-            .map_err(|error| format!("forward listing output: {error}"));
+    spawn_worker(name, move || {
+        let result = (|| {
+            #[cfg(test)]
+            tests::before_write_control(name)?;
+            output.write_all(&bytes)?;
+            #[cfg(test)]
+            tests::after_write_control(&bytes)?;
+            output.flush()
+        })()
+        .map_err(|error| format!("forward listing output: {error}"));
         let _ = tx.send(result);
-    });
-    rx
+    })?;
+    Ok(rx)
 }
 
 /// The parent reader can itself stop draining its pipes. Keep that relay inside
@@ -342,11 +393,11 @@ fn relay<A: Write + Send + 'static, B: Write + Send + 'static>(
     timeout: Duration,
     cancelled: impl Fn() -> Option<&'static str>,
 ) -> Result<(), String> {
-    relay_writers(
-        &[writer(outputs.0, streams.0), writer(outputs.1, streams.1)],
-        timeout,
-        cancelled,
-    )
+    let stdout = writer(outputs.0, streams.0, "stdout-writer")?;
+    let stderr = writer(outputs.1, streams.1, "stderr-writer")?;
+    // A second-start refusal drops the receiver without joining the first
+    // writer, which may already be blocked on a non-draining parent.
+    relay_writers(&[stdout, stderr], timeout, cancelled)
 }
 
 fn relay_writers(
@@ -417,6 +468,18 @@ fn append_frame(path: &Path, value: &Value) -> Result<(), String> {
     file.write_all(&bytes).map_err(|error| error.to_string())
 }
 
+fn record_stream(terminal: &mut Value, name: &str, result: &StreamResult) {
+    terminal[format!("{name}_bytes")] = json!(result.as_ref().ok().map(Vec::len));
+    terminal[format!("{name}_error")] = json!(result.as_ref().err().map(|error| {
+        let mut chars = error.chars();
+        let mut bounded: String = chars.by_ref().take(512).collect();
+        if chars.next().is_some() {
+            bounded.push_str(" [truncated]");
+        }
+        bounded
+    }));
+}
+
 fn diagnostic_failure<W: Write + Send + 'static>(message: String, output: W) -> i32 {
     let _ = relay(
         (std::io::sink(), output),
@@ -479,8 +542,8 @@ pub(crate) fn run(args: &[String]) -> i32 {
             terminal["child_signal"] = json!(captured.status.and_then(|exit| exit.signal()));
             terminal["tree_settled"] = json!(captured.tree_settled);
             terminal["capture_ms"] = json!(captured.duration.as_millis());
-            terminal["stdout_bytes"] = json!(captured.stdout.as_ref().ok().map(Vec::len));
-            terminal["stderr_bytes"] = json!(captured.stderr.as_ref().ok().map(Vec::len));
+            record_stream(&mut terminal, "stdout", &captured.stdout);
+            record_stream(&mut terminal, "stderr", &captured.stderr);
             let mut reason = captured.reason;
             let mut forwarded = false;
             if let (Ok(stdout), Ok(stderr)) = (captured.stdout, captured.stderr) {

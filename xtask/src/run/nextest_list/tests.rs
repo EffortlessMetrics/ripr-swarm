@@ -93,6 +93,8 @@ fn context_accepts_only_the_two_native_listing_variants() -> Result<(), String> 
     }
     production_path_control("invalid-context")?;
     production_path_control("descriptor-refused")?;
+    production_path_control("diagnostic-stdout-refused")?;
+    production_path_control("diagnostic-stderr-refused")?;
     Ok(())
 }
 
@@ -131,6 +133,41 @@ fn native_self_listing_preserves_both_byte_streams() -> Result<(), String> {
         assert!(observed.tree_settled);
         assert_eq!(observed.stdout?, baseline.stdout);
         assert_eq!(observed.stderr?, baseline.stderr);
+    }
+    let limit = Duration::from_secs(30);
+    for (elapsed, cancellation, expected) in [
+        (limit - Duration::from_nanos(1), None, 0),
+        (limit, None, 124),
+        (limit + Duration::from_nanos(1), None, 124),
+        (limit, Some("interrupted"), 130),
+        (limit, Some("terminated"), 143),
+    ] {
+        let reaped = AtomicBool::new(false);
+        let observed = capture_with_observation(
+            shell("exit 0", &[]),
+            limit,
+            STREAM_LIMIT,
+            || {
+                if reaped.load(Ordering::Relaxed) {
+                    cancellation
+                } else {
+                    None
+                }
+            },
+            |_| {
+                reaped.store(true, Ordering::Relaxed);
+                elapsed
+            },
+        )?;
+        assert!(reaped.load(Ordering::Relaxed));
+        assert!(observed.status.is_some_and(|status| status.success()));
+        assert!(observed.tree_settled);
+        assert_eq!(
+            exit_code(observed.status, observed.reason.as_deref()),
+            expected
+        );
+        assert_eq!(observed.stdout?, Vec::<u8>::new());
+        assert_eq!(observed.stderr?, Vec::<u8>::new());
     }
     for elapsed in [
         Duration::ZERO,
@@ -204,6 +241,30 @@ fn overflow_refuses_complete_output() -> Result<(), String> {
     )?;
     assert_eq!(observed.reason.as_deref(), Some("incomplete_output"));
     assert!(observed.tree_settled);
+    let mut terminal = json!({});
+    record_stream(&mut terminal, "stdout", &observed.stdout);
+    assert_eq!(terminal["stdout_bytes"], Value::Null);
+    assert!(
+        terminal["stdout_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("stdout"))
+    );
+    let stderr = capture(
+        shell("printf '01234567890123456789' >&2; sleep 10", &[]),
+        Duration::from_secs(3),
+        8,
+        || None,
+    )?;
+    assert_eq!(stderr.reason.as_deref(), Some("incomplete_output"));
+    assert!(stderr.tree_settled);
+    assert_eq!(exit_code(stderr.status, stderr.reason.as_deref()), 125);
+    record_stream(&mut terminal, "stderr", &stderr.stderr);
+    assert_eq!(terminal["stderr_bytes"], Value::Null);
+    assert!(
+        terminal["stderr_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("stderr"))
+    );
     let error = observed
         .stdout
         .err()
@@ -280,7 +341,68 @@ fn forwarding_keeps_bytes_and_refuses_a_blocked_reader() -> Result<(), String> {
     }
     production_path_control("draining")?;
     production_path_control("blocked")?;
+    for role in [
+        "stdout-reader-refused",
+        "stderr-reader-refused",
+        "stdout-writer-refused",
+        "stderr-writer-refused-blocked",
+    ] {
+        production_path_control(role)?;
+    }
     pending_tail_exit_control()?;
+    Ok(())
+}
+
+pub(super) fn spawn_control(
+    name: &str,
+    start: impl FnOnce() -> std::io::Result<thread::JoinHandle<()>>,
+) -> std::io::Result<thread::JoinHandle<()>> {
+    let role = std::env::var(ROLE).unwrap_or_default();
+    let failed = match role.as_str() {
+        "stdout-reader-refused" => "stdout-reader",
+        "stderr-reader-refused" => "stderr-reader",
+        "stdout-writer-refused" | "diagnostic-stdout-refused" => "stdout-writer",
+        "stderr-writer-refused-blocked" | "diagnostic-stderr-refused" => "stderr-writer",
+        _ => return start(),
+    };
+    if name != failed {
+        return start();
+    }
+    let prepare = || -> Result<(), String> {
+        let root = PathBuf::from(std::env::var_os(ROOT).ok_or("missing control root")?);
+        if name.ends_with("-reader") {
+            let started = Instant::now();
+            let text = loop {
+                let text = wait_file(&root.join("children"))?;
+                if text.ends_with('\n') {
+                    break text;
+                }
+                if started.elapsed() >= Duration::from_secs(3) {
+                    return Err("worker subjects were not completely published".to_string());
+                }
+                thread::sleep(Duration::from_millis(1));
+            };
+            live_children(&text)?;
+            fs::write(root.join("spawn-subjects"), text).map_err(|e| e.to_string())?;
+        } else if role == "stderr-writer-refused-blocked" {
+            assert_eq!(wait_file(&root.join("writer-entered"))?, "writing");
+        }
+        Ok(())
+    };
+    prepare().map_err(std::io::Error::other)?;
+    // Return the same error type as Builder::spawn without exhausting the OS.
+    // Dropping the uncalled closure closes the unacquired worker's descriptor.
+    Err(std::io::Error::other("controlled worker creation refusal"))
+}
+
+pub(super) fn before_write_control(name: &str) -> std::io::Result<()> {
+    if name == "stdout-writer"
+        && std::env::var(ROLE).as_deref() == Ok("stderr-writer-refused-blocked")
+    {
+        let root =
+            std::env::var_os(ROOT).ok_or_else(|| std::io::Error::other("missing control root"))?;
+        fs::write(PathBuf::from(root).join("writer-entered"), b"writing")?;
+    }
     Ok(())
 }
 
@@ -352,6 +474,20 @@ fn production_path_control(role: &str) -> Result<(), String> {
          printf 'stderr-without-newline' >&2\n",
     )
     .map_err(|error| error.to_string())?;
+    if role.ends_with("reader-refused") {
+        fs::write(
+            &executable,
+            "#!/bin/sh\ntrap '' TERM INT\nsleep 30 & \
+             printf '%s %s\\n' \"$$\" \"$!\" > \"$NEXTEST_WORKSPACE_ROOT/children\"\nwait\n",
+        )
+        .map_err(|error| error.to_string())?;
+    } else if role == "stdout-writer-refused" {
+        File::options()
+            .append(true)
+            .open(&executable)
+            .and_then(|mut file| file.write_all(b"exit 37\n"))
+            .map_err(|error| error.to_string())?;
+    }
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
     let current = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -378,7 +514,7 @@ fn production_path_control(role: &str) -> Result<(), String> {
         .env("NEXTEST_WORKSPACE_ROOT", &root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if role == "invalid-context" {
+    if role == "invalid-context" || role.starts_with("diagnostic-") {
         command.env("NEXTEST_PROFILE", "default");
     }
     let mut child = OwnedProcess::spawn_isolated(command).map_err(|error| error.to_string())?;
@@ -388,7 +524,7 @@ fn production_path_control(role: &str) -> Result<(), String> {
     );
     let stdout = output_after_entry(child.stdout_pipe().take().ok_or("missing control stdout")?)?;
     let mut held_stdout = Some(stdout);
-    let stdout_rx = if role == "blocked" {
+    let stdout_rx = if matches!(role, "blocked" | "stderr-writer-refused-blocked") {
         None
     } else {
         Some(
@@ -473,6 +609,60 @@ fn production_path_control(role: &str) -> Result<(), String> {
             assert_eq!(terminal["reason"], "listing_output_deadline");
             assert_eq!(terminal["output_complete"], false);
             assert_eq!(terminal["wrapper_exit"], 124);
+        }
+        "diagnostic-stdout-refused" | "diagnostic-stderr-refused" => {
+            assert_eq!(status.code(), Some(125));
+            assert!(stdout.is_empty() && stderr.is_empty());
+            assert!(!root.join("child-ran").exists());
+            assert!(!root.join("target/nextest/ci/discovery").exists());
+        }
+        "stdout-reader-refused"
+        | "stderr-reader-refused"
+        | "stdout-writer-refused"
+        | "stderr-writer-refused-blocked" => {
+            assert_eq!(status.code(), Some(125));
+            assert!(stderr.is_empty());
+            let report = root
+                .join("target/nextest/ci/discovery")
+                .join("13be26b1-13e0-4c5d-a981-102030405060.jsonl");
+            let frames: Vec<Value> = fs::read_to_string(report)
+                .map_err(|e| e.to_string())?
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(frames.len(), 2);
+            assert_eq!(frames[0]["event"], "started");
+            let terminal = &frames[1];
+            assert_eq!(terminal["event"], "finished");
+            assert_eq!(terminal["wrapper_exit"], 125);
+            assert_eq!(terminal["output_complete"], false);
+            assert_eq!(terminal["tree_settled"], true);
+            let name = role.split("-refused").next().ok_or("missing worker name")?;
+            assert_eq!(
+                terminal["reason"],
+                format!("start listing {name}: controlled worker creation refusal")
+            );
+            if role.ends_with("reader-refused") {
+                assert!(stdout.is_empty());
+                assert_eq!(terminal["child_signal"], 9);
+                let pids = wait_file(&root.join("spawn-subjects"))?;
+                assert_eq!(pids.split_whitespace().count(), 2);
+                for pid in pids.split_whitespace() {
+                    let pid = pid.parse::<u32>().map_err(|e| e.to_string())?;
+                    assert!(!live(pid)?, "worker refusal left a live child {pid}");
+                }
+                let stream = if role.starts_with("stdout") {
+                    "stdout"
+                } else {
+                    "stderr"
+                };
+                assert_eq!(terminal[format!("{stream}_error")], terminal["reason"]);
+            } else {
+                let native_exit = if role == "stdout-writer-refused" { 37 } else { 0 };
+                assert_eq!(terminal["child_exit"], native_exit);
+                assert!(expected.starts_with(&stdout));
+            }
         }
         "invalid-context" | "descriptor-refused" => {
             assert_eq!(status.code(), Some(125));
@@ -915,6 +1105,24 @@ fn diagnostic_frames_are_bounded_and_not_child_output() -> Result<(), String> {
     assert_eq!(frames.len(), 2);
     assert_eq!(frames[0]["argv"][0], context.argv[0]);
     assert_eq!(frames[1]["event"], "finished");
+    let mut terminal = context.frame("finished");
+    for stream in ["stdout", "stderr"] {
+        record_stream(&mut terminal, stream, &Ok(b"exact".to_vec()));
+        assert_eq!(terminal[format!("{stream}_bytes")], 5);
+        assert_eq!(terminal[format!("{stream}_error")], Value::Null);
+        record_stream(&mut terminal, stream, &Err("\n\0".repeat(FRAME_LIMIT)));
+        let error = terminal[format!("{stream}_error")]
+            .as_str()
+            .ok_or("bounded stream error was lost")?;
+        assert_eq!(error.chars().count(), 524);
+        assert!(error.ends_with(" [truncated]"));
+    }
+    let encoded = serde_json::to_string(&terminal).map_err(|error| error.to_string())?;
+    assert!(encoded.len() < FRAME_LIMIT);
+    assert_eq!(
+        serde_json::from_str::<Value>(&encoded).map_err(|error| error.to_string())?,
+        terminal
+    );
     let before = fs::read(&path).map_err(|error| error.to_string())?;
     let error = append_frame(&path, &json!({"oversized": "x".repeat(FRAME_LIMIT)}))
         .err()
