@@ -10,6 +10,7 @@
 
 pub mod analysis;
 pub mod analysis_outcome;
+pub mod cache_integrity;
 pub mod config;
 pub mod core_error;
 pub mod domain;
