@@ -1455,6 +1455,15 @@ reason = "#14580: stdlib command-entry/ZIP controls execute the actual Python bo
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
 
 [[allow]]
+glob = "tools/ci/test_queue_group_current.py"
+kind = "queue_group_currentness_controls"
+owner = "ci/native-queue"
+surface = "ci"
+classification = "test"
+reason = "#16731: stdlib fixtures execute the actual composite Bash and retained workflow phase boundaries using local Git and a framed API stub; the Linux repo-policy integration test runs the suite during ordinary workspace qualification. No credentials or network."
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
 glob = "tools/ci/main-qualification.py"
 kind = "main_qualification_observer"
 owner = "ci/main-health-sentinel"
@@ -1470,6 +1479,44 @@ owner = "ci/main-health-sentinel"
 surface = "ci"
 classification = "test"
 reason = "#14500: native-fact fixtures exercise the production observer and actual tracker shell, including current-attempt, source identity and late recovery races; the existing sentinel Rust test runs these bounded controls on Linux."
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
+glob = "tools/ci/guide-help.py"
+kind = "guide_help_handoff"
+owner = "ci/guide-help"
+surface = "ci"
+classification = "tooling"
+reason = "#13906: stdlib Python freezes the existing successful native product before guide tests, with no extra Cargo producer. Per-consumer source/context/byte checks permit only closed help probes; package and portable proof retain normal Cargo."
+covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product"]
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
+glob = "tools/ci/test_guide_help.py"
+kind = "guide_help_handoff_controls"
+owner = "ci/guide-help"
+surface = "ci"
+classification = "test"
+reason = "#13906: actual isolated Git/offline Cargo controls exercise prepared help, missing capture, content-preserving-mtime edits, wrong artifacts and failed rebuilds without mutating the shared Cargo home."
+covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product"]
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
+glob = "tools/ci/dependency-seed.py"
+kind = "dependency_seed_bootstrap"
+owner = "ci/dependency-seed"
+surface = "ci"
+classification = "tooling"
+reason = "#7827: the optional reader validates landed native provenance and dependency payloads before Cargo builds workspace binaries; runner-provided stdlib Python avoids a Rust bootstrap to read the build seed. Every miss retains ordinary Cargo and full required proof."
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-network-policy"]
+
+[[allow]]
+glob = "tools/ci/test_dependency_seed.py"
+kind = "dependency_seed_bootstrap_controls"
+owner = "ci/dependency-seed"
+surface = "ci"
+classification = "test"
+reason = "#7827: controls execute the real selector, archive reader, provenance judgment and workflow shell; the Linux repo-policy integration target also requires an offline native Cargo dependency-freshness discriminator in ordinary workspace qualification."
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
 
 [[allow]]

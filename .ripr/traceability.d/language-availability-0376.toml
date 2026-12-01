@@ -17,8 +17,8 @@ tests = [
   "crates/ripr/src/domain/language_availability.rs::explicit_disable_outranks_missing_adapter_and_detection",
   "crates/ripr/src/domain/language_availability.rs::adapter_limitation_cannot_enable_an_unavailable_or_undetected_language",
   "crates/ripr/src/domain/language_availability.rs::available_states_carry_no_remediation",
-  "crates/ripr/src/cli/commands/doctor.rs::detected_entries_carry_the_shared_availability_state",
-  "crates/ripr/src/cli/commands/doctor.rs::auto_defaulted_python_reads_as_auto_detected_not_configured",
+  "crates/ripr/src/cli/commands/doctor_tests.rs::detected_entries_carry_the_shared_availability_state",
+  "crates/ripr/src/cli/commands/doctor_tests.rs::auto_defaulted_python_reads_as_auto_detected_not_configured",
   "crates/ripr/tests/doctor_json_schema.rs::doctor_json_conforms_to_the_published_schema",
   "crates/ripr/tests/doctor_json_schema.rs::published_doctor_schema_rejects_documents_the_schema_forbids",
 ]

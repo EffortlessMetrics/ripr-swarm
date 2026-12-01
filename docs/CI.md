@@ -73,6 +73,30 @@ history refuses. Admission is per constituent PR in `merge_group.base_sha..merge
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
+Hosted gate and shard jobs recheck their own exact native queue ref before
+their next expensive phase (#16731). The shared `queue-group-current` action
+binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
+SHA, native SHA and actual checkout. Only a complete authenticated HTTP 200
+matching-ref response proving that this exact ref is absent or names a different
+SHA withholds the next phase. Matching prefixes are not exact matches. Another
+live queue group never revokes this one. HTTP errors, unavailable credentials or
+checkout, partial or ambiguous responses, duplicate JSON keys, pagination
+headers and malformed metadata are reported as `unknown` and retain the existing
+proof. The action has no qualification or cancellation authority: a withheld
+phase fails its job, preserving the required Result's refusal of incomplete
+proof. Work already running and diagnostic artifact retention are unchanged.
+
+The checks precede gate setup, repository policy, Clippy, verdict corpora and
+PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
+Clippy. Ordinary test failure still reaches that lint; an earlier guard's
+supersession cannot be cleared by a later unknown read. Each invocation makes
+at most one GET, limited to five seconds plus one second of termination grace,
+with no retries. A full two-shard qualification therefore adds at most ten
+reads and 60 raw runner-seconds of API wait; local validation is additional.
+Logs and step summaries report the decision, reason, call count and measured
+API seconds. This is a phase-boundary cost limit; savings require native
+measurement after deployment and are not implied by a passing fixture.
+
 The terminal Result now pins the initially admitted PR/head and native
 run/attempt. After the children finish, it rechecks the open, non-draft,
 same-repository destination and head, the request label for label requests,
@@ -238,8 +262,6 @@ Native activation remains incomplete; these event edges are bootstrap debt:
 | Retained source | Event and purpose | Retirement condition |
 | --- | --- | --- |
 | `routed-rust.yml` | `pull_request: labeled` requests the current protected H Result; the known protected-base generation selects admission only, while other labels start its nonrequest wrapper | Retire the label interface after its native replacement is qualified; full G proof remains required |
-| `merge-ready-conflict-notice.yml` | `pull_request_target: labeled` reports the legacy request's conflict | Native queue request/refusal replaces the label interface |
-| `hard-cut-watch.yml` | Every main push allocates its release-cut observer, even when it only reports an inactive cut | Transitional debt: retire the automatic trigger after protected G/cut enforcement replaces it, or move its selected release purpose to an explicit operation |
 | `main-health-sentinel.yml` | Existing `9,39 * * * *` timer and manual observation; exact landed native qualification, no build/test | Further timer retirement remains with #4842; no replacement cadence or product warmer is introduced |
 
 Do not convert the protected PR result into a cheap success while a direct merge
@@ -285,10 +307,21 @@ the separate `ci_scratch` policy rejects automatic triggers for this lane.
 | --- | --- |
 | Open, development-branch push, synchronize, reopen, edit, Draft or Ready transition | No development workflow |
 | Review or ordinary Conversation comment | No development workflow |
-| Apply a label | The two retained legacy subscribers may start; this is an unresolved cutover edge, not the final zero-label design |
+| Apply a label | The one retained legacy label subscriber may start; this is an unresolved cutover edge, not the final zero-label design |
 | Native queue `checks_requested` | Existing composed-candidate qualification route |
-| Ordinary main push | No routed product replay; the separate every-main cut observer remains transitional debt |
+| Ordinary main push | No push-triggered workflow; native G supplies qualification |
 | Explicit selected proof | Its named callable/manual authority; no automatic admission or landing |
+
+`hard-cut-watch.yml` is an explicit main-only release/incident audit. Its required
+`release_or_incident` input names the question, and its unchanged whole-range
+checker judges the cut through the dispatched commit. The release owner keeps
+the coordinated merge/queue hold, dispatches the audit on the exact current
+control tip, and retains the successful `Hard-cut main watch` check for
+`freeze-readiness` predicate 8. A green native Result or main-health observation
+does not supply that receipt. Missing, failed, cancelled, skipped or wrong-head
+audit evidence leaves the release predicate unmet; later main movement requires
+fresh ancestry judgment and an explicitly selected audit. Follow the
+[freeze activation procedure](releases/0.11.0-cut-checklist.md#25-freeze-activation-5391).
 
 The required check's source and live enforcement remain separate from this
 inventory. Inspect current source, exact head, review findings and native state
@@ -665,6 +698,22 @@ and single-platform CI was the root cause enabling both.
   each serialized Cargo build. RSS is the largest command or waited descendant,
   not aggregate memory or necessarily rustc. Missing measurements are unavailable,
   not zero; diagnostics neither add a build nor change its exit status.
+  The existing dependency-seed `report` also retains an optional
+  `executable_footprint` census from the two completed Cargo JSON captures
+  (#11594/#8194). It records their digests and the logical size of each unique
+  Cargo-reported executable path, with its package, target and profile, in
+  descending size order. Repeated records for one path count once; distinct paths
+  count separately even when they share contents or an inode. Missing, unsafe,
+  conflicting or incomplete observations are unavailable and expose no partial
+  total; the existing freshness counters and native build result are unchanged.
+  Read the census beside the same artifact's checkout/run/attempt context and
+  native build commands. Its inventory covers recorded executable fields only:
+  it does not establish Nextest membership, debug-section or duplicate-content
+  sizes, runtime-resource completeness, archive size or transport feasibility.
+  The shared report also runs in gates, whose captured commands do not constitute
+  a complete workspace build. The census starts no command, reads no executable
+  contents and adds no build or archive. Its helper remains a dependency-seed
+  generation input, so changing the diagnostics invalidates the old seed key.
   The hosted `rust-gates.yml` job adds the same 8 GiB swap file before its two
   Clippy passes (#15935). The `ripr` lib-test lint unit alone reaches about
   11 GiB resident and the workspace pass checks `xtask` beside it, which lost
@@ -1234,6 +1283,18 @@ and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN
 defines these obligations. Docs-only qualification uses local `precommit`;
 advisory artifacts remain non-blocking and release packaging stays separate.
 
+The docs gate freezes the fetched protected-main commit, event base and
+checked-out integration before selecting work (#14488, #14644). One shared
+NUL-delimited inventory retains every outstanding first-parent entry and the
+event tip, including removed paths, both sides of renames and edit/revert
+pairs. Only ancestry already accepted on the frozen protected branch
+discharges prefix work. Precommit coverage and Clippy, the other changed-path
+consumers, and the conditional Markdown and capability steps use this same
+inventory. Missing or inconsistent identities or inventory refuse narrower
+selection. The event base remains separate provenance; the local
+`origin/main` ref is not rebound. Ordinary local precommit keeps its existing
+selection when the hosted inventory is unset.
+
 The legacy `CI` workflow (`.github/workflows/ci.yml`) no longer runs the
 workspace test suite; the routed `Ripr Rust Small` lane owns ordinary
 merge-safety, and its runner contract is in
@@ -1545,16 +1606,28 @@ lane remains advisory and the required shards retain blocking enforcement.
 A `merge-ready` label on a PR that conflicts with its base starts no
 `routed-rust.yml` run, because GitHub creates no `pull_request` run without a
 test-merge ref (#9842, #9250).
-`.github/workflows/merge-ready-conflict-notice.yml` closes that silence. It runs
-on `pull_request_target: [labeled]` for the `merge-ready` label only, reads the
-PR's `mergeable_state` through the API (retrying while GitHub computes it), and
-for a `dirty` PR posts one comment per head SHA plus a failing
-`merge-ready conflict` commit status. A mergeable PR gets nothing from it except the clearing of a conflict status it posted earlier on the same head, and a
-head or base branch that changed after the request is ignored. If mergeability is still uncomputed after the retries it warns and exits, and the label can be re-applied. The failing status is keyed to the head SHA: it clears with the next push, or when a re-applied label finds the conflict gone. The workflow checks out and runs
-no PR code, takes only the PR number, head SHA and base branch name as `env` values, uses no
-third-party actions, and holds job-level `pull-requests: write` and
-`statuses: write` only. It is a notice, not a required check; the author merges
-the base branch, resolves the conflict, and re-applies `merge-ready`.
+The label-time `merge-ready-conflict-notice.yml` companion is retired (#14500).
+[GitHub's default event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+blocks `pull_request_target` in affected public repositories from December 2,
+2026; a source change to `pull_request` would still leave conflicting PRs
+without a run. No event-policy exception replaces the retired subscriber.
+
+The existing [PR Staleness Watchdog](#pr-staleness-watchdog) supplies the
+supplemental comment and `merge-ready conflict` status for a current, same-repo,
+non-draft, labelled head whose mergeability is `dirty`. It needs no test-merge
+ref and keeps the historical per-head/base marker, status identity, final
+eligibility reads and clearing behavior. Its scheduled entrypoint, permissions
+and no-checkout/no-dispatch boundary are unchanged.
+
+This intentionally replaces the old label-time notice with the next healthy
+scheduled sweep: the nominal cadence is 30 minutes, plus scheduling, runner
+queue and execution time. It is not a 30-minute maximum or a five-minute
+admission promise. Unreadable mergeability or API errors can defer a head to
+later sweeps; queued heads whose mergeability remains unknown are not covered
+by this notice. GitHub still blocks merging a conflict immediately, and the
+required native G proof remains mandatory. The supplemental status/comment is
+not the required Result. Resolve the conflict before requesting the current PR
+Result; do not repeatedly relabel an in-flight request to obtain a notice.
 
 ### Base Still Merges Cleanly (rust-gates)
 
@@ -1622,7 +1695,7 @@ per head and in its totals rather than implying coverage; the queue's own
 `removed_from_merge_queue` event with `reason=merge_conflict` is the only signal
 that exists for a queued head, and watching it is a separate change. Drafts and
 fork heads are
-not qualified, as are PRs without the `merge-ready` label (no request was made); the sweep still clears their stale conflict status, as described below. The one write is the conflict report (#10136): a labeled, non-draft, same-repo PR that is `dirty` and whose head has no `merge-ready conflict` failure from the actions bot gets one comment per head and base plus that failing status (the same marker and context the label-time notice uses, so the two never double up), and a PR that is no longer conflicting and still carries that failure gets a success status. The job holds `pull-requests: write` and `statuses: write` and still never dispatches. A labeled, non-draft, same-repo head that is not conflicting (mergeability computed), has no required check and no merge-ready run in flight was pushed after the label or lost its label event: the sweep comments once per head (marker `merge-ready-dark`) asking the author to remove and re-apply `merge-ready` (#10136). The comment names the cause (no run exists, or a run finished without the check, for example an admission refusal), and the sweep stays quiet for 10 minutes after any PR activity so a label just applied is not mistaken for a dropped one. A draft or unlabeled same-repo PR whose head still carries the actions bot's failing `merge-ready conflict` status gets a success status, so a removed label or a draft conversion does not leave a stale red status (#10136). Each sweep's summary table is the audit
+not qualified, as are PRs without the `merge-ready` label (no request was made); the sweep still clears their stale conflict status, as described below. The one write is the conflict report (#10136): a labeled, non-draft, same-repo PR that is `dirty` and whose head has no `merge-ready conflict` failure from the actions bot gets one comment per head and base plus that failing status (preserving the marker and context of the retired label-time notice), and a PR that is no longer conflicting and still carries that failure gets a success status. The job holds `pull-requests: write` and `statuses: write` and still never dispatches. A labeled, non-draft, same-repo head that is not conflicting (mergeability computed), has no required check and no merge-ready run in flight was pushed after the label or lost its label event: the sweep comments once per head (marker `merge-ready-dark`) asking the author to remove and re-apply `merge-ready` (#10136). The comment names the cause (no run exists, or a run finished without the check, for example an admission refusal), and the sweep stays quiet for 10 minutes after any PR activity so a label just applied is not mistaken for a dropped one. A draft or unlabeled same-repo PR whose head still carries the actions bot's failing `merge-ready conflict` status gets a success status, so a removed label or a draft conversion does not leave a stale red status (#10136). Each sweep's summary table is the audit
 trail. `xtask/tests/pr_readiness_workflow_contract.rs` pins the alert-only
 shape (no dispatch command, no `actions: write`), the in-flight check, and
 the `mergeable_state` column.
@@ -3386,18 +3459,19 @@ run the separate identity join through `check-capabilities`, which reads a
 source-built registry with default features. Producer inventory is hosted:
 `rust-gates.yml` runs it as the
 unconditional `capability_producers` step after `fixtures` (the `ripr` build is
-already warm), and the `routed-rust.yml` docs-gate runs it when a docs-only PR
-changes `docs/specs/**` or `docs/status/SUPPORT_TIERS.md` (a renamed spec is the
-one docs-only way to break a `proof_refs` entry).
+already warm), and the `routed-rust.yml` docs gate runs it when its frozen
+qualification inventory contains `docs/specs/**`,
+`docs/status/SUPPORT_TIERS.md` or `docs/LANGUAGE_ADAPTER_PREVIEW.md`. Removed
+and renamed specifications remain in that inventory.
 
 Markdown contract tests (#14986, #14998): the docs-gate always runs the `xtask`
-test binaries that pin agent/public-guide markdown. When a docs-only PR changes
+test binaries that pin agent/public-guide markdown. When its frozen inventory contains
 `README.md`, a top-level `docs/*.md`, `docs/interop/*.md`, `docs/status/*.md`,
 `docs/how-to/first-rust-test.md` or `docs/ci/coverage.md`, it also runs the
 `ripr` binaries `cli_reference_doc`, `troubleshooting_guide`, `user_journeys`,
 `documented_commands` and `generated_review_workflow` (which pins this file's
-`Run RIPR` step) and the `repo-policy` binary `future_clippy`; other docs-only
-PRs skip those test builds.
+`Run RIPR` step) and the `repo-policy` binary `future_clippy`. Inventories
+without those paths skip those test builds.
 
 ## Changelog Fold
 
@@ -3486,10 +3560,11 @@ run.
 Hosted wiring (#5531): `rust-gates.yml` runs `capability-docs --check` as the
 unconditional `capability_docs` step after `fixtures` on every non-docs-only
 lane, so registry drift (an edit to `domain/language_capability.rs`) fails the
-required `Ripr Rust Small Result`. For a docs-only PR the `routed-rust.yml`
-docs-gate runs it only when the PR changes `docs/status/SUPPORT_TIERS.md`,
-`docs/LANGUAGE_ADAPTER_PREVIEW.md` or `docs/specs/**`, so a hand edit of the block fails the same required result
-while other docs-only PRs build nothing extra. Both are existing jobs of the
+required `Ripr Rust Small Result`. The `routed-rust.yml` docs gate runs it
+when its frozen qualification inventory contains `docs/status/SUPPORT_TIERS.md`,
+`docs/LANGUAGE_ADAPTER_PREVIEW.md` or `docs/specs/**`, including outstanding
+prefix changes. A hand edit of the block fails the same required result;
+inventories without those paths add no build for this step. Both are existing jobs of the
 existing `pull_request`/`merge_group` workflow: no new trigger, permission,
 secret or `pull_request_target`, and candidate code runs only where
 `cargo xtask precommit` already ran it. A hosted run of the new step is not
