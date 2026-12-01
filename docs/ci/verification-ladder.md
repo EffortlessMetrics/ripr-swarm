@@ -34,6 +34,22 @@ changed files and checks ledger presence without making a qualification decision
 The numeric changed-file → risk-pack → lane → LEM forecast, `cargo xtask ci plan`,
 and `target/ci/ci-plan.json` remain planned.
 
+For a proposed stack, freeze the destination commit and each PR head in order.
+In a clean disposable checkout, integrate and check each prefix. A changed base,
+member, order, or source tree requires a fresh local result. With the frozen
+destination as local `origin/main`, `cargo xtask check-fast` selects the
+docs-history integration case when the accumulated diff changes
+`.github/workflows/routed-rust.yml` or `xtask/tests/docs_history_fetch.rs`.
+The existing Cargo target can also run directly on each integrated tree:
+
+```bash
+cargo test --locked -p xtask --no-default-features --test docs_history_fetch \
+  fallback_and_event_scope_are_wired_in_the_actual_job -- --exact --format pretty --color never
+```
+
+Require the named nonignored case to pass. Retain the base, ordered heads and
+trees with the local result. The protected queue qualifies its actual group.
+
 Cost: no PR Plan hosted runner. Local work is not a measured runner-minute saving.
 
 ### Step 3 — Required gates (blocking on relevant PRs)

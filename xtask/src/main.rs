@@ -30,7 +30,7 @@ mod branch_inventory;
 mod cache;
 mod cache_payload_tamper_recovery;
 mod cargo_job_cap;
-mod check_fast_cli;
+mod check_fast_contracts;
 mod check_fast_selector;
 mod cli_exit_contract;
 mod command;
@@ -934,7 +934,7 @@ fn check_fast_in(repository_root: &Path) -> Result<(), String> {
     }
 
     let body = format!(
-        "# check-fast report\n\nStatus: pass\n\nSelector: passed\nBase: origin/main\n{}\nRan:\n{}\n\nSkipped:\n{}\n\n{}\nTests: not run by check-fast (neither workspace nor impacted-package tests); an impacted Clippy pass is local feedback only, not full workspace or test readiness.\n",
+        "# check-fast report\n\nStatus: pass\n\nSelector: passed\nBase: origin/main\n{}\nRan:\n{}\n\nSkipped:\n{}\n\n{}\nTests: see Ran for targeted contract cases. Workspace and impacted-package suites are outside this command; an impacted Clippy pass is local feedback only, not full workspace or test readiness.\n",
         selection.diagnostic(),
         ran.iter()
             .map(|g| format!("- {g}"))
@@ -966,6 +966,12 @@ fn check_fast_gates(
     child_diagnostics: &mut Vec<run::CommandDiagnostic>,
     impact_disclosure: &mut String,
 ) -> Result<(), String> {
+    if check_fast_contracts::selects_docs_history(changed) {
+        check_fast_contracts::docs_history(child_diagnostics)?;
+        ran.push(check_fast_contracts::DOCS_GATE);
+    } else {
+        skipped.push(check_fast_contracts::DOCS_GATE);
+    }
     // Always run: these are cheap and catch cross-cutting drift.
     workspace_format::run(workspace_format::FormatStep {
         check: true,
@@ -990,10 +996,10 @@ fn check_fast_gates(
     // #8631: keep the existing cross-file help/parser validator in the
     // focused path, before the broader compilation-bearing Rust gates.
     if categories.cli_help {
-        check_fast_cli::run(child_diagnostics)?;
-        ran.push(check_fast_cli::GATE);
+        check_fast_contracts::cli_help(child_diagnostics)?;
+        ran.push(check_fast_contracts::CLI_GATE);
     } else {
-        skipped.push(check_fast_cli::GATE);
+        skipped.push(check_fast_contracts::CLI_GATE);
     }
 
     // Conditional gates based on changed file categories.
