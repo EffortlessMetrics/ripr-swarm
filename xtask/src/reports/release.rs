@@ -4245,33 +4245,84 @@ mod tests {
         }
     }
 
-    /// Builds the real `ripr` binary next to the running test executable
-    /// (`target/<profile>/deps/xtask-*` -> `target/<profile>/ripr`).
+    /// Ask Cargo to validate the current default-feature CLI before running the gate.
     fn built_ripr_binary() -> Result<String, String> {
         let exe = std::env::current_exe().map_err(|err| format!("resolve test binary: {err}"))?;
         let profile_dir = exe
             .parent()
             .and_then(Path::parent)
-            .ok_or_else(|| "test binary has no profile directory".to_string())?
-            .to_path_buf();
-        let mut build_args = vec!["build", "-q", "-p", "ripr", "--bin", "ripr"];
+            .ok_or_else(|| "test binary has no profile directory".to_string())?;
+        let root = crate::repo_root()?;
+        let manifest = root.join("crates/ripr/Cargo.toml");
+        let mut args = vec![
+            "build",
+            "-q",
+            "--manifest-path",
+            crate::path_to_utf8(&manifest, "ripr manifest")?,
+            "--bin",
+            "ripr",
+            "--message-format=json-render-diagnostics",
+        ];
         if profile_dir
             .file_name()
             .is_some_and(|name| name == "release")
         {
-            build_args.push("--release");
+            args.push("--release");
         }
-        let build = super::run_command("cargo", &build_args)
-            .map_err(|err| format!("build ripr for the pilot gate test: {err}"))?;
-        if !build.success {
-            return Err("cargo build -p ripr --bin ripr failed (instrument failure)".to_string());
+
+        // Test Analytics already prepares the default-feature fixture product here.
+        // Keep both Cargo outputs away from its running all-features suite.
+        let private;
+        let mut envs = Vec::new();
+        if std::env::var_os(crate::reports::FIXTURE_BINARY_ISOLATE_ENV)
+            .is_some_and(|value| value == "1")
+        {
+            let shared = std::env::var_os("CARGO_TARGET_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| root.join("target"));
+            private = crate::reports::fixtures::isolated_default_target_dir(
+                &crate::ripr_debug_binary_in(Some(shared)),
+            )?;
+            let dir = crate::path_to_utf8(&private, "private default target")?;
+            envs.extend([("CARGO_TARGET_DIR", dir), ("CARGO_BUILD_BUILD_DIR", dir)]);
         }
-        let name = if cfg!(windows) { "ripr.exe" } else { "ripr" };
-        let path = profile_dir.join(name);
-        if !path.is_file() {
-            return Err(format!("built ripr binary not found at {}", path.display()));
+        let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let output =
+            crate::run::run_output_owned_with_envs("cargo", &args, &envs).map_err(|err| {
+                format!("build ripr for the pilot gate test (instrument failure): {err}")
+            })?;
+        let expected = manifest.canonicalize().map_err(|err| err.to_string())?;
+        let mut executables = Vec::new();
+        for line in output.lines() {
+            let row: Value = serde_json::from_str(line).map_err(|err| err.to_string())?;
+            if row["reason"] == "compiler-artifact"
+                && row["target"]["kind"] == json!(["bin"])
+                && row["target"]["name"] == "ripr"
+                && row["profile"]["test"] == false
+            {
+                let source = row["manifest_path"]
+                    .as_str()
+                    .ok_or("missing Cargo manifest path")?;
+                if Path::new(source)
+                    .canonicalize()
+                    .map_err(|err| err.to_string())?
+                    == expected
+                {
+                    let path = row["executable"]
+                        .as_str()
+                        .ok_or("missing Cargo executable path")?;
+                    executables.push(path.to_owned());
+                }
+            }
         }
-        Ok(path.to_string_lossy().into_owned())
+        match executables.as_slice() {
+            [path] if Path::new(path).is_absolute() && Path::new(path).is_file() => {
+                Ok(path.clone())
+            }
+            _ => Err(format!(
+                "expected one built workspace ripr executable, got {executables:?}"
+            )),
+        }
     }
 
     /// #12081: run the packaged-CLI pilot step against the real binary on a
