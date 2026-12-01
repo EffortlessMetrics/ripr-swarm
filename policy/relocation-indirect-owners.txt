@@ -110,6 +110,7 @@ crates/ripr/src/cli/commands/ripr_plus.rs
 crates/ripr/src/cli/commands/swarm/mod.rs
 crates/ripr/src/cli/commands/swarm/queue.rs
 crates/ripr/src/cli/commands/swarm/queue_live.rs
+crates/ripr/src/cli/commands/swarm/queue_tests.rs
 crates/ripr/src/cli/commands/task_first.rs
 crates/ripr/src/edit_cage/external_test_file_region/attempt_tests.rs
 crates/ripr/src/edit_cage/kani_proofs.rs

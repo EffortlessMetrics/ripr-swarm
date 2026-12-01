@@ -39,7 +39,6 @@ crates/ripr/src/cli/commands/review_comments.rs|1
 crates/ripr/src/cli/commands/review_guidance_index_handoff.rs|1
 crates/ripr/src/cli/commands/swarm/ingest.rs|1
 crates/ripr/src/cli/commands/swarm/mod.rs|1
-crates/ripr/src/cli/commands/swarm/queue.rs|1
 crates/ripr/src/cli/commands/swarm/queue_live.rs|1
 crates/ripr/src/cli/commands/task_first.rs|2
 crates/ripr/src/cli/commands_agent_support.rs|1
