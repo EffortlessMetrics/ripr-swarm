@@ -841,10 +841,12 @@ fn precommit_goldens_for_output_changes() -> Result<(), String> {
     let mut changed = changed_files_vs_base(Path::new("."))?;
     changed.extend(git_changed_files(Path::new("."), "HEAD")?);
     let Some(trigger) = golden_staleness_trigger(&changed) else {
-        println!("goldens check: skipped, no output-surface or golden file changed vs origin/main");
+        println!(
+            "goldens check: skipped, no output-surface or golden file in the selected change set"
+        );
         return schema_producer_sweep::precommit_schema_sweep(&changed);
     };
-    println!("goldens check: running because `{trigger}` changed vs origin/main");
+    println!("goldens check: running because `{trigger}` is in the selected change set");
     match goldens_check_for_precommit()? {
         PrecommitGoldens::Verified => {
             println!("goldens check: pass");
@@ -1185,6 +1187,9 @@ fn categorize_changed_files(files: &[String]) -> ChangedFileCategories {
 }
 
 fn changed_files_vs_base(root: &Path) -> Result<Vec<String>, String> {
+    if let Some(scope) = repo_policy::qualification_scope::load_from_env(root)? {
+        return Ok(scope.paths());
+    }
     git_changed_files(root, "origin/main...HEAD")
 }
 
@@ -19838,6 +19843,18 @@ fn collect_pr_changes() -> Result<Vec<ChangedPath>, String> {
     // set); only identity handling is exact now.
     let mut changes = BTreeMap::<String, BTreeSet<String>>::new();
 
+    if let Some(scope) = repo_policy::qualification_scope::load_from_env(Path::new("."))? {
+        for entry in scope.entries {
+            for change in entry.changes {
+                add_changed_path(&mut changes, &change.path, &change.status);
+            }
+        }
+        return Ok(changes
+            .into_iter()
+            .map(|(path, statuses)| ChangedPath { path, statuses })
+            .collect());
+    }
+
     add_name_status_bytes(
         &mut changes,
         &run_output_optional_bytes(
@@ -22964,6 +22981,14 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path == "tools/ci/test_queue_group_current.py" {
         return Some(
             "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",
+        );
+    }
+    if matches!(
+        path,
+        "tools/ci/guide-help.py" | "tools/ci/test_guide_help.py"
+    ) {
+        return Some(
+            "#13906: runner-provided stdlib Python freezes the existing native CLI and validates current source, Cargo artifact identity and private bytes for closed guide-help probes without another Cargo producer. The Rust-owned ripr_help_process_contract target executes the isolated Git/Cargo controls; package and portable proof retain normal Cargo.",
         );
     }
     if matches!(
