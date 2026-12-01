@@ -4202,17 +4202,18 @@ fn gate_evaluate_rejected_canonical_delta_prints_recovery() -> Result<(), Box<dy
     let guidance = root.path().join("guidance.json");
     std::fs::write(&guidance, SMOKE_PR_GUIDANCE_JSON)?;
     let evaluate = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(root.path())
-            .args([
+        run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(root.path()),
+            &[
                 "gate",
                 "evaluate",
                 "--root",
                 ".",
                 "--pr-guidance",
                 "guidance.json",
-            ])
-            .output()
+            ],
+        )
     };
 
     for input in ["{", r#"{"schema_version":"9"}"#] {
