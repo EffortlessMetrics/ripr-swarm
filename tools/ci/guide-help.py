@@ -116,8 +116,14 @@ def source_context(root):
     head = command(root, "git", "--no-optional-locks", "rev-parse", "HEAD").decode().strip()
     require(head == os.environ.get("GITHUB_SHA"), "wrong checkout commit")
     tree = command(root, "git", "--no-optional-locks", "rev-parse", "HEAD^{tree}").decode().strip()
-    require(not command(root, "git", "--no-optional-locks", "ls-files", "--others",
-                        "--exclude-standard", "-z"), "untracked checkout inputs")
+    untracked = command(root, "git", "--no-optional-locks", "ls-files", "--others",
+                        "--exclude-standard", "-z")
+    if untracked:
+        paths = [os.fsdecode(path) for path in untracked.rstrip(b"\0").split(b"\0")]
+        sample = [{"path": path[:160], "truncated": len(path) > 160} for path in paths[:4]]
+        detail = {"count": len(paths), "sample": sample, "paths_omitted": max(0, len(paths) - 4)}
+        raise Refusal("untracked checkout inputs " + json.dumps(
+            detail, ensure_ascii=True, separators=(",", ":")))
     for package in ("ripr", "ripr-contract"):
         for leaf in (".cargo_vcs_info.json", ".ripr-publish-stage"):
             require(not (root / "crates" / package / leaf).exists(), "package identity override")

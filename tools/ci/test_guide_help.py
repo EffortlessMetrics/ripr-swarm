@@ -171,6 +171,35 @@ class PreparedHelp(unittest.TestCase):
         self.assertEqual(self.source_path.stat().st_mtime_ns, before.st_mtime_ns)
         self.refused("changed checkout source contents")
 
+    def test_untracked_inputs_refuse_with_bounded_escaped_path_diagnostics(self):
+        names = ["untracked-0-\n\x1b[31m-λ.txt", "untracked-1-" + "x" * 180 + ".txt"]
+        names.extend(f"untracked-{index}.txt" for index in range(2, 7))
+        paths = [self.root / name for name in names]
+        for path in paths:
+            path.write_text("owned diagnostic fixture\n")
+            self.addCleanup(path.unlink, missing_ok=True)
+        script = Path(__file__).with_name("guide-help.py")
+        failed = self.native(sys.executable, "-I", str(script), "verify", "--root",
+                             str(self.root), check=False)
+        self.assertEqual(failed.returncode, 2)
+        self.assertEqual(failed.stdout, "")
+        self.assertEqual(len(failed.stderr.splitlines()), 1)
+        self.assertTrue(failed.stderr.isascii())
+        self.assertLess(len(failed.stderr), 8192)
+        prefix = "guide_help=verify_refused reason=untracked checkout inputs "
+        self.assertTrue(failed.stderr.startswith(prefix))
+        detail = json.loads(failed.stderr[len(prefix):])
+        self.assertEqual(detail["count"], 7)
+        self.assertEqual(detail["paths_omitted"], 3)
+        self.assertEqual(len(detail["sample"]), 4)
+        self.assertEqual(detail["sample"][0], {"path": names[0], "truncated": False})
+        self.assertEqual(detail["sample"][1], {"path": names[1][:160], "truncated": True})
+        self.assertEqual(detail["sample"][2]["path"], names[2])
+        self.assertEqual(detail["sample"][3]["path"], names[3])
+        for path in paths:
+            path.unlink()
+        self.assertEqual(GUIDE.verify(self.root, self.directory), self.private)
+
     def test_changed_private_bytes_are_refused(self):
         self.private.chmod(0o700)
         self.private.write_bytes(b"X" + self.binary[1:])
