@@ -93,7 +93,14 @@ fn check_target_override_artifact(root: &Path) -> Result<(), String> {
         "configured target"
     );
     fs::remove_file(&configured).map_err(|err| err.to_string())?;
-    assert!(scoreboard_ripr_artifact(&artifact.to_string(), &manifest).is_err());
+    let expected = format!(
+        "expected one existing absolute executable for the workspace ripr bin, got {:?}",
+        [configured]
+    );
+    assert_eq!(
+        scoreboard_ripr_artifact(&artifact.to_string(), &manifest),
+        Err(expected)
+    );
     Ok(())
 }
 
