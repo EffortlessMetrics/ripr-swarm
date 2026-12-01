@@ -1626,6 +1626,23 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
         );
     }
     if let Some(record) = records.iter().copied().find(is_first_run_repairable_gap) {
+        // An explicitly supplied Python check-output ledger must belong to the range and
+        // named files this first-run panel describes. A ledger rebuilt after
+        // a checkout can be newer than the check that supplied its records.
+        if options.gap_ledger_explicit
+            && options.check_output.is_none()
+            && record["language"] == "python"
+            && is_check_output_derived(gap_ledger)
+            && crate::output::first_useful_action::current_python_gap(
+                gap_ledger,
+                root,
+                Some((&options.base, &options.head)),
+            ) != Some(record)
+        {
+            return Selection::blocked("blocked_artifact",
+                "The Python ledger could not confirm a repair for this checkout and revision range. Refresh the original check output and rebuild the gap ledger.".to_string(),
+                None);
+        }
         let top_gap = top_gap_from_record(record, gap_ledger, root, options);
         if let Some(edited) = check_output_evidence_predates_edit(root, options, &top_gap) {
             return Selection::blocked(

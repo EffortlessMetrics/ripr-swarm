@@ -4,6 +4,7 @@ use serde::Serialize;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FirstUsefulActionInput {
+    pub(crate) gap_base: Option<String>,
     pub(crate) root: String,
     pub(crate) generated_at: String,
     pub(crate) pr_guidance_path: Option<String>,

@@ -3261,6 +3261,9 @@ id = "RIPR-SPEC-0020"
 name = "first useful action report"
 spec = "docs/specs/RIPR-SPEC-0020-first-useful-action-report.md"
 tests = [
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::nested_python_verify_keeps_its_project_directory",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::python_ledger_reaches_first_action_and_ci_panel",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::python_ledger_rejects_unusable_inputs",
   "crates/ripr/src/output/first_useful_action/tests.rs::carried_repair_start_names_the_discriminator_without_inventing_reach",
   "crates/ripr/src/output/first_useful_action/tests.rs::carried_exposure_card_keeps_the_neutral_repair_report",
   "crates/ripr/src/output/first_useful_action/tests.rs::carried_ungripped_card_keeps_its_identity_commands_and_neutral_rationale",
