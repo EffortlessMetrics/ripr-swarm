@@ -943,17 +943,12 @@ fn persist_before_repair_attempt(
     } else {
         "target/ripr/workflow/agent-packet.json"
     };
+    let redirect_guidance = "ripr: write this command's output outside the repo to avoid counting a log as an edit. Only the before phase supports redirecting under target/ripr/. For `ripr continue`, keep stdout and stderr outside the repo. For example, from the repository root, use fresh files in its parent (`> ../ripr-continue.out 2> ../ripr-continue.err`).";
     if stdout_owns_start {
         // The stdout summary already names the packet path.
-        eprintln!(
-            "ripr: write this command's output outside the repo (for example under target/ripr/): a file inside it (such as `> packet.json` or `2> before.err`) counts as an edit and fails the repair. The same applies to the next step."
-        );
+        eprintln!("{redirect_guidance}");
     } else {
-        eprintln!(
-            "ripr: write this command's output outside the repo (for example under target/ripr/): a file inside it (such as `> packet.json` or `2> before.err`) counts as an edit and fails the repair. The packet is already at {packet_location}. The same applies to the next step."
-        );
-    }
-    if !stdout_owns_start {
+        eprintln!("{redirect_guidance} The packet is already at {packet_location}.");
         // With `--json` (or an unreadable or ambiguous summary) stderr keeps
         // the protocol-bearing attempt lines; otherwise stdout's
         // `Next, after the test edit:` line is the one copy, and the
