@@ -35,7 +35,15 @@ fn finding_with_files(
     test: &str,
     extra: &[(&str, &str)],
 ) -> Result<Finding, String> {
-    let owner = format!("{CLASS}{exports}");
+    finding_with_owner(label, &format!("{CLASS}{exports}"), test, extra)
+}
+
+fn finding_with_owner(
+    label: &str,
+    owner: &str,
+    test: &str,
+    extra: &[(&str, &str)],
+) -> Result<Finding, String> {
     let line = owner
         .lines()
         .position(|line| line == CHANGED)
@@ -43,7 +51,7 @@ fn finding_with_files(
         .ok_or_else(|| format!("{label}: the changed line is missing from the owner"))?;
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("package.json"), PACKAGE)?;
-    ts_write_file(&root.join("src/cart.js"), &owner)?;
+    ts_write_file(&root.join("src/cart.js"), owner)?;
     ts_write_file(&root.join("tests/cart.test.js"), test)?;
     for (path, contents) in extra {
         ts_write_file(&root.join(path), contents)?;
@@ -284,5 +292,82 @@ fn barrel_rewrites_defaults_and_competing_bindings_keep_their_relations() -> Res
     let with_scope = finding("with-environment", "exports.Basket = Cart;", &with_test)?;
     assert_eq!(with_scope.related_tests.len(), 1);
     assert_eq!(with_scope.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn exported_alias_directly_constructs_the_method_owner() -> Result<(), String> {
+    for (label, export, binding, receiver) in [
+        ("basket", "exports.Basket = Cart;", "Basket", "Basket"),
+        (
+            "module-basket",
+            "module.exports.Basket = Cart;",
+            "Basket",
+            "Basket",
+        ),
+        (
+            "renamed-basket",
+            "module.exports = { Basket: Cart };",
+            "Basket: Local",
+            "Local",
+        ),
+    ] {
+        let observed = finding(
+            label,
+            export,
+            &test_file(
+                &format!("const {{ {binding} }} = require('../src/cart');"),
+                receiver,
+            ),
+        )?;
+        assert_eq!(observed.class, ExposureClass::Exposed, "{label}");
+        assert_eq!(observed.related_tests.len(), 1, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_exported_alias_requires_a_plain_binding_and_direct_instance() -> Result<(), String> {
+    let export = "exports.Basket = Cart;";
+    let test = test_file("const { Basket } = require('../src/cart');", "Basket");
+    let decoy = "class Decoy { total() { return 45; } }";
+    type Case<'a> = (&'a str, String, &'a [(&'a str, &'a str)]);
+    let cases: &[Case<'_>] = &[
+        ("absent-key", test.replace("Basket", "Sack"), &[]),
+        ("wrapper-parameter", test.replace("{ Basket }","{ Basket: __dirname }").replace("new Basket()", "new __dirname()"), &[]),
+        ("absent-class", test.replace("Basket", "Cart"), &[]),
+        ("dynamic-ctor", test.replace("expect(new Basket()", &format!("{decoy}\nconst Ctor = globalThis.pick ? Basket : Decoy;\nexpect(new Ctor()")), &[]),
+        ("selected-instance", test.replace("expect(new Basket()", &format!("{decoy}\nconst item = globalThis.pick ? new Basket() : new Decoy();\nexpect(item")), &[]),
+        ("shadowed", test.replace("expect(new Basket()", &format!("{decoy}\nconst Basket = Decoy;\nexpect(new Basket()")), &[]),
+        ("exact-extensionless", test.clone(), &[("src/cart", "exports.Basket = class { total() { return 45; } };")]),
+        ("extra-argument", test.replace("require('../src/cart')", "require('../src/cart', (require('../src/cart').Basket = class { total() { return 45; } }))"), &[]),
+        ("prototype-overwrite", test.replace("describe(", "Basket.prototype.total = () => 45;\ndescribe("), &[]),
+        ("esm-owner", test.clone(), &[("src/package.json", r#"{"type":"module"}"#)]),
+        ("esm-consumer", test.clone(), &[("tests/package.json", r#"{"type":"module"}"#)]),
+    ];
+    for (label, test, extra) in cases {
+        let observed = finding_with_files(label, export, test, extra)?;
+        assert_eq!(observed.related_tests.len(), 0, "{label}");
+        assert_eq!(observed.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    for (label, owner, exported) in [
+        (
+            "replacement-object",
+            CLASS.replace(
+                "class Cart {",
+                "class Cart {\n  constructor() { return {total: () => 45}; }",
+            ),
+            export,
+        ),
+        (
+            "different-export",
+            format!("{CLASS}{decoy}"),
+            "exports.Basket = Decoy;",
+        ),
+    ] {
+        let observed = finding_with_owner(label, &format!("{owner}\n{exported}"), &test, &[])?;
+        assert_eq!(observed.related_tests.len(), 0, "{label}");
+        assert_eq!(observed.class, ExposureClass::NoStaticPath, "{label}");
+    }
     Ok(())
 }

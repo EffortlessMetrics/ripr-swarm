@@ -7,8 +7,12 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::barrel_rewrites_defaults_and_competing_bindings_keep_their_relations",
   "crates/ripr/src/analysis/language/typescript/fact_store/tests.rs::schema_version_pins_ast_probe_shape_facts",
   "fixtures/javascript_jest_cjs_unexported_class",
+  "fixtures/javascript_jest_cjs_exported_class_alias",
+  "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::exported_alias_directly_constructs_the_method_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::the_exported_alias_requires_a_plain_binding_and_direct_instance",
 ]
 code = [
+  "crates/ripr/src/analysis/language/typescript/commonjs_class_alias.rs",
   "crates/ripr/src/analysis/language/typescript/owners.rs",
   "crates/ripr/src/analysis/language/typescript/commonjs_reexports.rs",
   "crates/ripr/src/analysis/language/typescript/fact_store.rs",

@@ -317,7 +317,7 @@ pub(super) fn commonjs_reexports(
 /// one write of the class, or of a plain object whose values are that class.
 /// Any additional statement, computed key, decorator or class initializer
 /// could run code during module evaluation.
-fn plain_class_export(body: &[Statement<'_>]) -> bool {
+pub(super) fn plain_class_export(body: &[Statement<'_>]) -> bool {
     let [
         Statement::ClassDeclaration(class),
         Statement::ExpressionStatement(write),

@@ -1902,12 +1902,13 @@ impl ReExportIndex {
         members
     }
 
-    /// Filter only as-written, unique require destructures of a declared class.
+    /// Resolve only as-written, unique require destructures of a declared class.
     /// A barrel rewrite may introduce a declaration name the test never requested.
-    pub(super) fn prune_absent_class_imports(
+    pub(super) fn resolve_commonjs_class_imports(
         &self,
         tests: &mut [TypeScriptTest],
         plain_locals: &HashMap<PathBuf, String>,
+        sources: &HashMap<PathBuf, String>,
         classes: &ExportedClasses,
         root: &Path,
     ) {
@@ -1915,6 +1916,7 @@ impl ReExportIndex {
             return;
         }
         let mut filtered = HashMap::new();
+        let mut alias_classes = HashMap::new();
         for test in tests {
             if !test.mocks_in_file.is_empty() {
                 continue;
@@ -1959,10 +1961,45 @@ impl ReExportIndex {
                     }
                     let module = normalized_module_path(&file);
                     let exported = self.commonjs_own_names.get(&module)?;
-                    if self.ambiguous_modules.contains(&module)
-                        || exported.contains(name)
-                        || !classes.named.contains(&(module, name.clone()))
-                    {
+                    if self.ambiguous_modules.contains(&module) {
+                        return None;
+                    }
+                    if exported.contains(name) {
+                        if classes.named.contains(&(module.clone(), name.clone())) {
+                            return None;
+                        }
+                        let class = alias_classes
+                            .entry(file.clone())
+                            .or_insert_with(|| {
+                                if !super::commonjs_class_alias::runtime_file(&file, root) {
+                                    return None;
+                                }
+                                super::commonjs_class_alias::exported_class(
+                                    &file,
+                                    sources.get(&file)?,
+                                )
+                            })
+                            .as_ref()?;
+                        if !classes.named.contains(&(module, class.clone()))
+                            || !super::commonjs_class_alias::runtime_file(&test.file, root)
+                            || !super::commonjs_class_alias::direct_receiver(
+                                &test.file,
+                                sources.get(&test.file)?,
+                                local,
+                            )
+                        {
+                            return None;
+                        }
+                        // Keep the local receiver spelling. The ordinary relation and
+                        // witness rules still have to identify the called method.
+                        let mut resolved = test.imports_in_file.to_vec();
+                        resolved
+                            .iter_mut()
+                            .find(|binding| &binding.local == local)?
+                            .imported = Some(class.clone());
+                        return Some(Shared::from(resolved));
+                    }
+                    if !classes.named.contains(&(module, name.clone())) {
                         return None;
                     }
                     let mut kept = test.imports_in_file.to_vec();

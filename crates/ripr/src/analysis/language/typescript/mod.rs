@@ -79,6 +79,7 @@ mod class_entries;
 mod class_heritage;
 mod classifier;
 mod committed_snapshot;
+mod commonjs_class_alias;
 mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
@@ -1160,9 +1161,10 @@ impl TypeScriptAdapter {
         );
 
         let classes = related_tests::ExportedClasses::from_owners(&all_owners);
-        reexport_index.prune_absent_class_imports(
+        reexport_index.resolve_commonjs_class_imports(
             &mut all_tests,
             &plain_require_locals,
+            &source_cache,
             &classes,
             &options.root,
         );
