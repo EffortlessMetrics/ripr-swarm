@@ -15,6 +15,7 @@ use crate::domain::{LanguageId, OracleStrength};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
+mod deprecation;
 mod diagnostic;
 pub(crate) mod language_detection;
 mod model;
@@ -460,6 +461,13 @@ pub(crate) fn load_for_root(root: &Path) -> Result<RiprConfig, String> {
 /// Load configuration for a root, retaining semantic validation diagnostics
 /// when parse/validation fails (#2624).
 pub(crate) fn load_for_root_failure(root: &Path) -> Result<RiprConfig, ConfigLoadFailure> {
+    load_for_root_with_keys(root, deprecation::SHIPPED)
+}
+
+fn load_for_root_with_keys(
+    root: &Path,
+    keys: deprecation::Registry,
+) -> Result<RiprConfig, ConfigLoadFailure> {
     let Some(path) = discover_config_path(root) else {
         return default_config_for_root(root).map_err(ConfigLoadFailure::Read);
     };
@@ -480,12 +488,13 @@ pub(crate) fn load_for_root_failure(root: &Path) -> Result<RiprConfig, ConfigLoa
         Some((_, false)) => UncompiledLanguagePolicy::Omit,
         _ => UncompiledLanguagePolicy::Refuse,
     };
-    let mut config = parse_config_diagnostic_with(&text, uncompiled).map_err(|diagnostic| {
-        ConfigLoadFailure::Parse {
-            path: path.clone(),
-            diagnostic,
-        }
-    })?;
+    let mut config =
+        parse_config_diagnostic_with(&text, uncompiled, keys).map_err(|diagnostic| {
+            ConfigLoadFailure::Parse {
+                path: path.clone(),
+                diagnostic,
+            }
+        })?;
     // Identity stays the discovered canonical path: symlink equality and
     // `source_path` consumers compare filesystem identity, not the display
     // spelling (#7652).
@@ -920,7 +929,7 @@ fn parse_config(text: &str) -> Result<RiprConfig, String> {
 /// The diagnostic is boxed: it is deliberately rich (spans, expected values),
 /// which would otherwise trip `clippy::result_large_err` on every parser hop.
 pub(crate) fn parse_config_diagnostic(text: &str) -> Result<RiprConfig, Box<ConfigDiagnostic>> {
-    parse_config_diagnostic_with(text, UncompiledLanguagePolicy::Refuse)
+    parse_config_diagnostic_with(text, UncompiledLanguagePolicy::Refuse, deprecation::SHIPPED)
 }
 
 /// What `[languages].enabled` does with a language whose Cargo feature this
@@ -942,6 +951,7 @@ enum UncompiledLanguagePolicy {
 fn parse_config_diagnostic_with(
     text: &str,
     uncompiled: UncompiledLanguagePolicy,
+    keys: deprecation::Registry,
 ) -> Result<RiprConfig, Box<ConfigDiagnostic>> {
     // Every caller (worktree load, candidate-tree blob, editor transports) goes
     // through here, so the cap holds even when the text did not come from the
@@ -954,22 +964,25 @@ fn parse_config_diagnostic_with(
             crate::bounded_input::MAX_METADATA_TOML_BYTES / (1024 * 1024)
         ))));
     }
-    let raw: RawConfig = toml::from_str(text).map_err(|err| {
-        // A valid key in the wrong table names its table (#4534). The hint is
-        // built from the fixed KEY_HOME_TABLES allowlist, never from file text.
-        // Display includes the source excerpt, whose comments or values can
-        // themselves contain `unknown field ...`. Only inspect the reason.
-        let hint = misplaced_key_hint(err.message())
-            .or_else(|| retired_key_hint(err.message()))
-            .or_else(|| did_you_mean_hint(err.message()))
-            .or_else(|| value_shape_hint(err.message()))
-            .unwrap_or_default();
-        let rendered = plain_value_shape_reason(&err.to_string(), err.message());
-        Box::new(ConfigDiagnostic::structural(format!(
-            "invalid ripr.toml: {rendered}{hint}"
-        )))
-    })?;
-    RiprConfig::from_raw(raw, text, uncompiled)
+    let (raw, warnings) = keys.deserialize(text)?;
+    let mut config = RiprConfig::from_raw(raw, text, uncompiled)?;
+    config.deprecation_warnings = warnings;
+    Ok(config)
+}
+
+fn raw_config_error(err: toml::de::Error) -> Box<ConfigDiagnostic> {
+    // A valid key in the wrong table names its table (#4534). The hint is
+    // built from the fixed KEY_HOME_TABLES allowlist, never from file text.
+    // Display includes the source excerpt, whose comments or values can
+    // themselves contain `unknown field ...`. Only inspect the reason.
+    let hint = misplaced_key_hint(err.message())
+        .or_else(|| did_you_mean_hint(err.message()))
+        .or_else(|| value_shape_hint(err.message()))
+        .unwrap_or_default();
+    let rendered = plain_value_shape_reason(&err.to_string(), err.message());
+    Box::new(ConfigDiagnostic::structural(format!(
+        "invalid ripr.toml: {rendered}{hint}"
+    )))
 }
 
 /// What a rejected value should have been, in TOML terms rather than the
@@ -1114,58 +1127,6 @@ fn misplaced_key_hint_line(key: &str, table: &str) -> String {
     format!("`{key}` is a valid key, but it belongs under [{table}]")
 }
 
-/// A `ripr.toml` key an earlier release accepted and a later release removed
-/// or renamed (#7453). Every raw table denies unknown fields, so without a
-/// record a retired key reads as a typo; with one, the load error names the
-/// release that retired it and what replaces it.
-///
-/// Retiring a key is a three-step change under `docs/CHANGELOG_POLICY.md`:
-/// keep the old spelling working with a named warning for at least one minor
-/// release, then add the key here when it stops parsing, then list it under
-/// `Removed`.
-struct RetiredKey {
-    /// The key as the earlier release spelled it.
-    key: &'static str,
-    /// The release that stopped accepting it, such as `0.12.0`.
-    retired_in: &'static str,
-    /// The key that replaces it, or `None` when it was removed outright.
-    replacement: Option<&'static str>,
-}
-
-/// Retired keys. Empty until the first key is retired: no released key has
-/// been renamed or removed yet, so nothing is claimed here.
-const RETIRED_KEYS: &[RetiredKey] = &[];
-
-fn retired_key_hint(error: &str) -> Option<String> {
-    retired_key_hint_in(RETIRED_KEYS, error)
-}
-
-/// The retirement note for the key serde rejected, when it is a recorded
-/// retirement. Only a recorded key produces text; every other unknown key
-/// keeps the plain serde error.
-///
-/// The lookup matches the bare key only: serde's unknown-field message names
-/// no table, so a typo that equals a key retired from a different table could
-/// be labelled with that retirement.
-fn retired_key_hint_in(retired: &[RetiredKey], error: &str) -> Option<String> {
-    let key = unknown_field_key(error)?;
-    let entry = retired.iter().find(|entry| entry.key == key)?;
-    Some(format!("\n{}", retired_key_hint_line(entry)))
-}
-
-fn retired_key_hint_line(entry: &RetiredKey) -> String {
-    match entry.replacement {
-        Some(replacement) => format!(
-            "`{}` was retired in ripr {}; use `{replacement}` instead",
-            entry.key, entry.retired_in
-        ),
-        None => format!(
-            "`{}` was retired in ripr {}; remove it from ripr.toml",
-            entry.key, entry.retired_in
-        ),
-    }
-}
-
 /// A source-free summary of a config load error for surfaces that must not
 /// carry the TOML parser's source excerpt (doctor JSON, editor
 /// notifications; RIPR-SPEC-0007): the first line (path, parse location),
@@ -1173,19 +1134,12 @@ fn retired_key_hint_line(entry: &RetiredKey) -> String {
 /// only when it equals one built from the fixed key/table allowlist, so no
 /// file content passes through.
 pub(crate) fn config_error_summary(error: &str) -> String {
-    config_error_summary_with(RETIRED_KEYS, error)
-}
-
-fn config_error_summary_with(retired: &[RetiredKey], error: &str) -> String {
     let first = error.lines().next().unwrap_or(error).trim();
     let is_hint_line = |line: &str| {
         suggest::is_known_suggestion_line(line)
             || KEY_HOME_TABLES
                 .iter()
                 .any(|(key, table)| line == misplaced_key_hint_line(key, table))
-            || retired
-                .iter()
-                .any(|entry| line == retired_key_hint_line(entry))
             || VALUE_SHAPES.iter().any(|shape| line == shape.next)
     };
     let hint = error

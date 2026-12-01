@@ -1611,6 +1611,9 @@ fn check_inner(
         // Post-subject-config snapshot: the candidate tree's config won.
         envelope_input = input.clone();
     }
+    for warning in &config.deprecation_warnings {
+        eprintln!("ripr: warning: {warning}");
+    }
     if let Some(custody) = fanout_custody.as_mut() {
         custody.bind_config(&config).map_err(|error| {
             super::check_fanout::refuse(
