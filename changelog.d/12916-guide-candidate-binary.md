@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Required Linux guide help can reuse a private copy of the normal default-feature CLI already produced by successful workspace test preparation. Each independent help consumer checks current source bytes, build context, selected artifact and executable contents. Missing optional preparation keeps the ordinary Cargo path; package and portable CLI proof retain their normal Cargo build. The private compilation producer remains inactive, and complete preparation-plus-test cost remains a separate acceptance requirement (#13906).
