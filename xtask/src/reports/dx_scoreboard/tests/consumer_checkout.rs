@@ -10,10 +10,62 @@ fn consumer_ripr_binary() -> Result<String, String> {
     {
         return scoreboard_test_ripr_binary();
     }
-    let shared = crate::repo_root()?.join(crate::ripr_debug_binary());
-    let target = crate::reports::fixtures::isolated_default_target_dir(&shared)?;
-    let target_text = crate::path_to_utf8(&target, "scoreboard fixture target")?;
-    build_scoreboard_ripr(&[("CARGO_TARGET_DIR", target_text)])
+    let environment = consumer_cargo_environment(
+        &crate::repo_root()?,
+        std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from),
+    )?;
+    let envs = environment
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect::<Vec<_>>();
+    build_scoreboard_ripr(&envs)
+}
+
+fn consumer_cargo_environment(
+    workspace: &Path,
+    target_override: Option<PathBuf>,
+) -> Result<[(&'static str, String); 2], String> {
+    // Match fixture preparation: only the unset default is workspace-relative.
+    // An explicit relative target keeps the nested Cargo child's working directory.
+    let target = target_override.unwrap_or_else(|| workspace.join("target"));
+    let debug = crate::ripr_debug_binary_in(Some(target));
+    let private = crate::reports::fixtures::isolated_default_target_dir(&debug)?;
+    let dir = crate::path_to_utf8(&private, "scoreboard fixture target")?.to_owned();
+    Ok([
+        ("CARGO_TARGET_DIR", dir.clone()),
+        ("CARGO_BUILD_BUILD_DIR", dir),
+    ])
+}
+
+#[test]
+fn private_cargo_outputs_follow_unset_absolute_and_relative_targets() -> Result<(), String> {
+    let _cwd = crate::acquire_test_cwd_read_guard();
+    let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
+    let workspace = cwd.join("scoreboard-workspace");
+    let absolute = cwd.join("scoreboard-absolute-target");
+    let relative = PathBuf::from("scoreboard-relative-target");
+    for (target_override, expected) in [
+        (None, workspace.join("target/fixture-variants/default")),
+        (
+            Some(absolute.clone()),
+            absolute.join("fixture-variants/default"),
+        ),
+        (
+            Some(relative.clone()),
+            cwd.join(&relative).join("fixture-variants/default"),
+        ),
+    ] {
+        let environment = consumer_cargo_environment(&workspace, target_override)?;
+        let expected = crate::path_to_utf8(&expected, "expected private target")?.to_owned();
+        assert_eq!(
+            environment,
+            [
+                ("CARGO_TARGET_DIR", expected.clone()),
+                ("CARGO_BUILD_BUILD_DIR", expected),
+            ]
+        );
+    }
+    Ok(())
 }
 
 // A configured build.target can leave an older native binary in the same private
