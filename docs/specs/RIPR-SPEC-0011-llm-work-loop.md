@@ -54,7 +54,8 @@ spelling, while any genuinely different directory is refused with exit 2 and
 silently ignored (#10542). Lexical equivalence is not trusted when a `..`
 follows a symlink: the filesystem resolves `..` after the symlink target, so
 such a spelling is refused even when lexical cleaning would make it match
-(#10624 review).
+(#10624 review). With a relative `--root`, status also accepts the absolute
+path to that root's default workflow directory, even before it exists (#16354).
 
 General inventory continuation and missing-artifact commands bind the selected
 root from its native filesystem spelling. UTF-8 Unix directory names containing

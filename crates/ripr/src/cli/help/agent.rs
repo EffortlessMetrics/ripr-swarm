@@ -376,7 +376,7 @@ Options:
                    corrupt_or_unavailable result, never as another attempt's
                    state.
   --json           Emit the machine-readable status report. Human Markdown is the default.
-  --out PATH       Must resolve to the default workflow directory
+  --out DIR        Must resolve to the default workflow directory
                    (target/ripr/workflow); any other path fails closed
                    because agent status reads only that directory.
 

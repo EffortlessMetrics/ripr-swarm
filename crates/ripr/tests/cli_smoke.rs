@@ -32076,16 +32076,52 @@ fn agent_status_refuses_non_default_out_dir() -> Result<(), String> {
         return Err(format!("expected a named --out refusal; got:\n{stderr}"));
     }
 
-    let default = run_ripr(&[
-        "agent",
-        "status",
-        "--root",
-        &root_str,
-        "--out",
-        "target/ripr/workflow",
-        "--json",
-    ]);
-    assert_success(&default);
+    // Run from outside the selected project so a relative --root cannot
+    // accidentally be treated as the process working directory (#16354).
+    let cwd = root.parent().ok_or("fixture needs a parent directory")?;
+    let relative_root = root.strip_prefix(cwd).map_err(|err| err.to_string())?;
+    let workflow = root.join("target/ripr/workflow");
+    let status = |root_arg: &Path, out: &Path| {
+        let root_arg = root_arg.to_string_lossy();
+        let out = out.to_string_lossy();
+        run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(cwd),
+            &[
+                "agent", "status", "--root", &root_arg, "--out", &out, "--json",
+            ],
+        )
+        .map_err(|err| err.to_string())
+    };
+    for root_arg in [relative_root, root.as_path()] {
+        for out in [Path::new("target/ripr/workflow"), workflow.as_path()] {
+            let output = status(root_arg, out)?;
+            assert_success(&output);
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.stdout).map_err(|err| err.to_string())?;
+            assert_eq!(
+                report["root"],
+                root_arg.to_string_lossy().replace('\\', "/")
+            );
+        }
+    }
+    assert_success(&status(&relative_root.join("src/.."), &workflow)?);
+    assert_success(&status(
+        relative_root,
+        &root.join("src/../target/ripr/workflow"),
+    )?);
+    let refused = |root_arg: &Path, out: &Path| -> Result<(), String> {
+        let output = status(root_arg, out)?;
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("is not supported"));
+        Ok(())
+    };
+    refused(relative_root, &workflow.join("status.json"))?;
+    refused(relative_root, &cwd.join("target/ripr/workflow"))?;
+    refused(
+        relative_root,
+        &root.join("Cargo.toml/../target/ripr/workflow"),
+    )?;
 
     // A path-equivalent spelling names exactly the accepted directory; only
     // genuinely different directories stay refused (#10542).
@@ -32134,6 +32170,11 @@ fn agent_status_refuses_non_default_out_dir() -> Result<(), String> {
             .map_err(|err| format!("create target/ripr: {err}"))?;
         std::os::unix::fs::symlink(root.join("other"), root.join("target/ripr/alias"))
             .map_err(|err| format!("create alias symlink: {err}"))?;
+        refused(relative_root, &root.join("target/ripr/alias/../workflow"))?;
+        refused(
+            &relative_root.join("target/ripr/alias/.."),
+            &root.join("target/ripr/target/ripr/workflow"),
+        )?;
         let trick = run_ripr(&[
             "agent",
             "status",
