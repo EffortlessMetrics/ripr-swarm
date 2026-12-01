@@ -7,7 +7,9 @@ mod terse;
 
 pub(crate) use context_packet::CONTEXT_PACKET_VERSION_CONTRACT;
 pub use context_packet::render_context_packet;
-pub(crate) use context_packet::render_context_packet_with_explain_command;
+pub(crate) use context_packet::{
+    render_context_packet_with_explain_command, render_selected_context_packet,
+};
 // Test-only since #5994: production surfaces render through
 // `render_context_packet_with_explain_command`; the raw-DTO render is the
 // parity oracle for the LSP packet tests.
@@ -21,6 +23,8 @@ pub(crate) use report::{
     render_with_config,
 };
 pub(crate) use terse::render_terse;
+#[cfg(test)]
+pub(crate) use terse::restore_related_test_rows;
 
 pub(crate) use formatter::{array_field, escape, escape_into, field, float_field, number_field};
 
@@ -77,7 +81,8 @@ mod tests {
             )?,
         )
         .with_path("src/lib.rs")?
-        .with_affected_items(1)?;
+        .with_affected_items(1)?
+        .with_detail("the merge diff has three-way hunks.")?;
         let outcome = AnalysisOutcome::new(
             AnalysisOutcomeKind::UnsupportedInput,
             AnalysisIdentity {
@@ -128,6 +133,16 @@ mod tests {
         assert!(output.findings.is_empty() || human.contains("finding(s) below cover only"));
         assert!(!human.contains("combined_hunk_unsupported"));
         assert!(human.contains("two-way diff"));
+        // #14398: the producer's bounded cause reaches the human line, as it
+        // does the JSON limitation, ahead of the recovery.
+        assert_eq!(
+            value["analysis_outcome"]["outcome"]["limitations"][0]["bounded_detail"],
+            "the merge diff has three-way hunks."
+        );
+        assert!(
+            human.contains("affected items: 1; the merge diff has three-way hunks; recovery: "),
+            "{human}"
+        );
         Ok(())
     }
 
@@ -513,9 +528,13 @@ mod tests {
             scope["continuation"].as_str(),
             Some(
                 "partial result: raise RIPR_PARTIAL_DIFF_LINE_BUDGET to at least 110, then re-run; \
-                 named partition continuation is not available"
+                 named partition continuation is not available. The whole diff exceeds the \
+                 current analysis-cost limits, so each raise selects only one more part of it: \
+                 to analyze every changed file, narrow the diff with a PATH argument (`ripr \
+                 check <path>...`) or a nearer `--base`"
             ),
-            "continuation must lead with the budget that stopped selection: {scope}"
+            "continuation must lead with the budget that stopped selection and, with no \
+             whole-diff budget (#15484), name the narrowing route: {scope}"
         );
         Ok(())
     }
@@ -2334,6 +2353,7 @@ mod tests {
             normalized_discriminator: "return_value".to_string(),
         });
         finding.probe = Probe {
+            before_condition: None,
             id: ProbeId("probe:lib_My_App_pm:8:perl_return".to_string()),
             location: SourceLocation::new("lib/My/App.pm", 8, 5),
             owner: Some(SymbolId(
@@ -2412,6 +2432,7 @@ mod tests {
             id: "probe:src_lib_rs:1:static_unknown".to_string(),
             canonical_gap: None,
             probe: Probe {
+                before_condition: None,
                 id: ProbeId("probe:src_lib_rs:1:static_unknown".to_string()),
                 location: SourceLocation::new("src/lib.rs", 1, 1),
                 owner: None,
@@ -2451,6 +2472,7 @@ mod tests {
             oracle_alignment: None,
             alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+            base_line: None,
         }
     }
 
@@ -2905,5 +2927,38 @@ mod tests {
             !rendered.contains("--mode fast"),
             "json why must NOT recommend --mode fast; got:\n{rendered}"
         );
+    }
+
+    /// #15325: `summary.changed_rust_files` counts Rust-adapter files only, so
+    /// a JavaScript-only diff reports 0 there while the language-neutral
+    /// `changed_files_by_language` carries the real count.
+    #[test]
+    fn non_rust_diff_pins_rust_only_count_next_to_language_counts() -> Result<(), String> {
+        let mut output = sample_output(None);
+        output.summary.changed_rust_files = 0;
+        output.summary.changed_files_by_language = vec![
+            crate::domain::LanguageFileCount {
+                language: "javascript".to_string(),
+                files: 1,
+            },
+            crate::domain::LanguageFileCount {
+                language: "rust".to_string(),
+                files: 0,
+            },
+        ];
+        let rendered = render(&output);
+        let value: serde_json::Value =
+            serde_json::from_str(&rendered).map_err(|err| err.to_string())?;
+        let summary = &value["summary"];
+        assert_eq!(summary["changed_rust_files"], 0, "{rendered}");
+        assert_eq!(
+            summary["changed_files_by_language"],
+            serde_json::json!([
+                {"language": "javascript", "files": 1},
+                {"language": "rust", "files": 0}
+            ]),
+            "{rendered}"
+        );
+        Ok(())
     }
 }

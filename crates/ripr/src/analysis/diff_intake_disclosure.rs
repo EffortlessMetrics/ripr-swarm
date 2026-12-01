@@ -1,0 +1,87 @@
+//! Diff intake disclosures for changes that reach ripr without analyzable
+//! text (#15324).
+//!
+//! A deleted file has no new-side code, so it seeds no probe. Before #15324
+//! the run said so only when nothing else changed; a deletion beside any
+//! other changed file left an empty result that never mentioned the removed
+//! file or the tests it held. [`deleted_files_disclosure`] names the deleted
+//! files whenever the result is empty.
+//!
+//! Git prints `Binary files a/x and b/x differ` instead of hunks for a file
+//! it treats as binary. For a source file that is almost always a `-diff` or
+//! `binary` attribute in `.gitattributes`, or a NUL byte in the file, and the
+//! change is then invisible to ripr. The diff parser records each such
+//! section's path through the same header, prefix, quoting and scope rules as
+//! every other section; [`binary_rendered_source_paths`] keeps the source
+//! files among them so the run can name the files, the cause and the recovery
+//! instead of reading as a complete analysis.
+
+use std::path::{Path, PathBuf};
+
+use crate::analysis::language::route;
+use crate::analysis::pipeline::bounded_path_listing;
+use crate::terminal_text::terminal_safe;
+
+/// The stderr line for `deleted_paths`, or `None` when nothing was deleted.
+/// `other_changes` is whether the diff also changed files ripr reads.
+pub(crate) fn deleted_files_disclosure(
+    deleted_paths: &[PathBuf],
+    other_changes: bool,
+) -> Option<String> {
+    if deleted_paths.is_empty() {
+        return None;
+    }
+    let names = deleted_paths
+        .iter()
+        .map(|path| terminal_safe(path.to_string_lossy().replace('\\', "/")))
+        .collect::<Vec<_>>();
+    let listed = bounded_path_listing(&names);
+    let count = deleted_paths.len();
+    let reason = if other_changes {
+        "deleted files produce no probes (deleted behavior has no new-side code to analyze), \
+         so this result covers only the other changed files"
+    } else {
+        "deletion-only diffs produce no probes (deleted behavior has no new-side code to analyze)"
+    };
+    Some(format!(
+        "ripr: diff deleted {count} file(s) ({listed}); {reason}."
+    ))
+}
+
+/// The binary-rendered section paths (from the diff parser) that route to a
+/// language ripr analyzes and that `already_read` does not claim, as
+/// portable strings in diff order.
+pub(crate) fn binary_rendered_source_paths(
+    binary_paths: &[PathBuf],
+    already_read: impl Fn(&Path) -> bool,
+) -> Vec<String> {
+    binary_paths
+        .iter()
+        .filter(|path| route(path).is_some() && !already_read(path))
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .collect()
+}
+
+/// The recovery text for the typed limitation on binary-rendered sources.
+pub(crate) const BINARY_SOURCE_RECOVERY: &str = "Git printed these source files as binary, \
+     usually because of a `-diff` or `binary` attribute in .gitattributes or a NUL byte in the \
+     file. Remove the attribute for source files, or pass a `git diff --text` patch with --diff.";
+
+/// The limitation detail naming the binary-rendered source files.
+/// Each path is escaped before the listing is bounded, so the detail stays
+/// inside the limitation's length cap whatever the file names hold.
+pub(crate) fn binary_source_detail(paths: &[String]) -> String {
+    let escaped = paths
+        .iter()
+        .map(|path| terminal_safe(path.clone()))
+        .collect::<Vec<_>>();
+    format!(
+        "{} changed source file(s) were rendered by git as binary, so their changes were not \
+         analyzed: {}",
+        paths.len(),
+        bounded_path_listing(&escaped)
+    )
+}
+
+#[cfg(test)]
+mod tests;

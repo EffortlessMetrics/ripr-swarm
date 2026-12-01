@@ -1,6 +1,6 @@
 use crate::analysis::seam_cache::{
-    CACHE_DIR_ENV, CACHE_LAYER_NAMES, CacheStatus, cache_base_dir_from_env, inspect_cache_dir,
-    inspect_cache_root,
+    CACHE_DIR_ENV, CACHE_LAYER_NAMES, CacheStatus, Reclaimable, cache_base_dir_from_env,
+    file_fact_reclaimable, inspect_cache_dir, inspect_cache_root,
 };
 use crate::cli::help;
 use crate::cli::parse::reconcile_root;
@@ -10,7 +10,7 @@ use serde_json::json;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-const CACHE_STATUS_SCHEMA_VERSION: &str = "0.2";
+const CACHE_STATUS_SCHEMA_VERSION: &str = "0.3";
 
 const CACHE_USAGE: &str = "Inspect, export or clear the disposable analysis cache.\n\nUsage:\n  ripr cache status [--root PATH] [--json]\n  ripr cache export [--root PATH] --out NEW_DIRECTORY\n  ripr cache clear [--root PATH] [--dry-run] [--force]";
 
@@ -20,7 +20,8 @@ Usage: ripr cache export [--root PATH] --out NEW_DIRECTORY
 
 Copy a qualified current-input cache snapshot, excluding historical keys,
 unreferenced shards, fingerprint mappings and staging files. The live cache
-is never changed. Run repo exposure or repo badge analysis first.
+is never changed. Run `ripr check --format repo-exposure-summary-json`
+first (same --root).
 
   --root PATH   Analyzed root, preserving the spelling supplied to check.
                 Default: the same implicit workspace resolution as check.
@@ -52,6 +53,14 @@ otherwise target/ripr/cache under the Cargo workspace root).
   --json    Print machine-readable status JSON. Its `schema_version` is the
             version of this status report, not of the on-disk cache layers
             (those carry their own version in their directory names).
+
+`reclaimable_entry_count` and `reclaimable_size_bytes` count the per-file
+fact entries (Rust, TypeScript, Python) that the next run writing facts to a
+usable cache removes: entries from older cache schemas, and entries from
+other ripr builds other than the two most recently used and any that served
+a cache hit in the last 7 days. Kept entries, including any newer cache schema an editor server
+on another ripr version still reads, are not counted. They are a subset of
+the recognized-layer totals.
 
 `entry_count` and `total_size_bytes` count only the recognized ripr cache
 layer directories, the same set `ripr cache clear` removes; files anywhere
@@ -207,7 +216,7 @@ fn cache_dir_for_current_dir(
     } else {
         let current_dir = std::fs::canonicalize(current_dir).map_err(|error| {
             format!(
-                "resolve cache workspace root from {} failed: {error}",
+                "resolve cache workspace root from {} failed: {error}; check that the current directory exists and you can read it, or pass `--root <dir>`",
                 current_dir.display()
             )
         })?;
@@ -277,15 +286,24 @@ fn render_status(
     cache_dir: &Path,
     real_dir: Option<&Path>,
     status: &CacheStatus,
+    reclaimable: Reclaimable,
     is_json: bool,
 ) -> Result<String, String> {
-    render_status_for_host(cache_dir, real_dir, status, is_json, cfg!(windows))
+    render_status_for_host(
+        cache_dir,
+        real_dir,
+        status,
+        reclaimable,
+        is_json,
+        cfg!(windows),
+    )
 }
 
 fn render_status_for_host(
     cache_dir: &Path,
     real_dir: Option<&Path>,
     status: &CacheStatus,
+    reclaimable: Reclaimable,
     is_json: bool,
     windows: bool,
 ) -> Result<String, String> {
@@ -302,7 +320,9 @@ fn render_status_for_host(
             "total_size_bytes": status.total_size_bytes,
             "entry_count": status.entry_count,
             "foreign_entry_count": status.foreign_entry_count,
-            "foreign_total_size_bytes": status.foreign_total_size_bytes
+            "foreign_total_size_bytes": status.foreign_total_size_bytes,
+            "reclaimable_entry_count": reclaimable.entry_count,
+            "reclaimable_size_bytes": reclaimable.size_bytes
         }))
         .map_err(|error| error.to_string())
     } else {
@@ -314,6 +334,13 @@ fn render_status_for_host(
         ];
         if let Some(real) = real_dir {
             lines.push(real_dir_human_line_for_host(real, windows));
+        }
+        if reclaimable.entry_count > 0 {
+            lines.push(format!(
+                "Reclaimable: {} bytes in {} file-fact entries from older cache schemas or \
+                 unused ripr builds; the next cache write removes them",
+                reclaimable.size_bytes, reclaimable.entry_count
+            ));
         }
         if status.foreign_entry_count > 0 {
             lines.push(format!(
@@ -671,12 +698,33 @@ fn run_status(args: &[String]) -> Result<(), String> {
     }
 
     let (root, is_json) = parse_status_args(args)?;
-    let cache_dir = resolve_cache_dir(root.as_deref())?;
+    // #15260: under `--json` an unusable `--root` is the shared refusal
+    // document on stdout, like its sibling commands, not prose alone.
+    let cache_dir = resolve_cache_dir(root.as_deref()).map_err(|message| {
+        let token = root
+            .as_deref()
+            .map(|root| root.to_string_lossy().into_owned());
+        crate::cli::usage_refusal::input_unusable(token.as_deref(), &message)
+    })?;
     let (inspect_dir, real_dir) = resolve_status_base(&cache_dir);
     let status = inspect_cache_root(&inspect_dir);
+    // Read separately from the status, so a cache created in between could
+    // otherwise report reclaimable entries beside `not_found`; the schema
+    // pins every count to 0 there.
+    let reclaimable = if matches!(status.state, "not_found" | "unavailable") {
+        Reclaimable::default()
+    } else {
+        file_fact_reclaimable(&inspect_dir)
+    };
     println!(
         "{}",
-        render_status(&cache_dir, real_dir.as_deref(), &status, is_json)?
+        render_status(
+            &cache_dir,
+            real_dir.as_deref(),
+            &status,
+            reclaimable,
+            is_json
+        )?
     );
     if !is_json {
         let env_governs = std::env::var(CACHE_DIR_ENV).is_ok_and(|value| !value.trim().is_empty());
@@ -821,7 +869,7 @@ fn parse_export_args(args: &[String]) -> Result<(Option<PathBuf>, PathBuf), Stri
     }
     Ok((
         root,
-        output.ok_or("cache export requires --out NEW_DIRECTORY")?,
+        output.ok_or("cache export requires --out NEW_DIRECTORY; pass a directory that does not exist yet and whose parent does, for example `ripr cache export --out ripr-cache-export`")?,
     ))
 }
 
@@ -856,8 +904,29 @@ mod tests {
 
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+    /// A working directory that cannot be canonicalized names the fix
+    /// instead of stopping at the OS error (#16019).
+    #[test]
+    fn unresolvable_current_dir_names_the_fix() -> Result<(), String> {
+        let missing = std::env::temp_dir()
+            .join(format!("ripr-cache-absent-{}", std::process::id()))
+            .join("cwd");
+        let error = match cache_dir_for_current_dir(&missing, Err(std::env::VarError::NotPresent)) {
+            Ok(dir) => return Err(format!("missing directory resolved to {dir:?}")),
+            Err(error) => error,
+        };
+        let wanted =
+            "; check that the current directory exists and you can read it, or pass `--root <dir>`";
+        if error.starts_with("resolve cache workspace root from ") && error.ends_with(wanted) {
+            Ok(())
+        } else {
+            Err(format!("unexpected refusal: {error}"))
+        }
+    }
+
     // #7487: the clear refusal for a symlink alias names the real directory
     // through the shared human renderer, not the verbatim `\\?\` spelling.
+
     #[test]
     fn symlink_refusal_detail_strips_windows_verbatim_prefix() {
         let verbatim = PathBuf::from(format!(r"\\?\{}\work\target\ripr\cache", "F:"));
@@ -914,7 +983,9 @@ mod tests {
         let _seam_limit_mutators = crate::analysis::hold_seam_limit_mutators();
         let root = temp_dir("export-history");
         fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
-        let config = crate::config::RiprConfig::default();
+        // Seed with the config `cache export` loads for this root: under the
+        // checkout an ancestor `ripr.toml` applies (#16130).
+        let config = crate::config::load_for_root(&root)?;
         let source_cache = crate::analysis::seam_cache::cache_base_dir(&root);
         for value in [3, 5, 7] {
             fs::write(
@@ -1029,9 +1100,11 @@ mod tests {
             b"pub fn threshold(x: u32) -> bool { x > 3 }\n",
         )
         .map_err(|error| error.to_string())?;
+        // Seed with the config `cache export` loads for this root: the
+        // checkout's root `ripr.toml` is an ancestor of `target/` (#16130).
         crate::analysis::inventory_classified_seams_report_at_with_config(
             &relative,
-            &crate::config::RiprConfig::default(),
+            &crate::config::load_for_root(&relative)?,
         )?;
         let output = root.join("export");
         run(&[
@@ -1122,13 +1195,13 @@ mod tests {
             foreign_total_size_bytes: 0,
         };
         let cache_dir = Path::new("target/ripr/cache");
-        let human = render_status(cache_dir, None, &status, false)?;
+        let human = render_status(cache_dir, None, &status, Reclaimable::default(), false)?;
         for expected in ["Status: partial", "Total size: 12 bytes", "Entries: 2"] {
             if !human.contains(expected) {
                 return Err(format!("human output omitted `{expected}`: {human}"));
             }
         }
-        let json = render_status(cache_dir, None, &status, true)?;
+        let json = render_status(cache_dir, None, &status, Reclaimable::default(), true)?;
         let value: serde_json::Value =
             serde_json::from_str(&json).map_err(|error| error.to_string())?;
         if value.get("status").and_then(serde_json::Value::as_str) != Some("partial")
@@ -1154,6 +1227,74 @@ mod tests {
         if parse_clear_args(&["--forced".to_string()]).is_ok() {
             return Err("unknown cache clear argument was accepted".to_string());
         }
+        Ok(())
+    }
+
+    /// #7047: status reports what the next prune removes, in both renderers,
+    /// and stays silent in human output when nothing is reclaimable.
+    #[test]
+    fn render_status_reports_reclaimable_file_fact_bytes() -> Result<(), String> {
+        let cache_dir = Path::new("/work/repo/target/ripr/cache");
+        let status = CacheStatus {
+            state: "ok",
+            total_size_bytes: 900,
+            entry_count: 9,
+            foreign_entry_count: 0,
+            foreign_total_size_bytes: 0,
+        };
+        let reclaimable = Reclaimable {
+            entry_count: 3,
+            size_bytes: 300,
+        };
+        let human = render_status_for_host(cache_dir, None, &status, reclaimable, false, false)?;
+        let json = render_status_for_host(cache_dir, None, &status, reclaimable, true, false)?;
+        let quiet = render_status_for_host(
+            cache_dir,
+            None,
+            &status,
+            Reclaimable::default(),
+            false,
+            false,
+        )?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        assert!(
+            human.contains(
+                "Reclaimable: 300 bytes in 3 file-fact entries from older cache schemas or unused ripr builds"
+            ),
+            "{human}"
+        );
+        assert!(!quiet.contains("Reclaimable"), "{quiet}");
+        assert_eq!(parsed["reclaimable_entry_count"], 3);
+        assert_eq!(parsed["reclaimable_size_bytes"], 300);
+        assert_eq!(parsed["schema_version"], "0.3");
+        Ok(())
+    }
+
+    /// The status aggregate reads the real store layout: a Rust file-fact
+    /// schema directory older than this build's counts, the current build's
+    /// own entry and the use markers do not.
+    #[test]
+    fn file_fact_reclaimable_counts_stale_rust_schema_entries() -> Result<(), String> {
+        let base = temp_dir("reclaimable");
+        let layer = base.join("repo-file-facts");
+        let stale = layer.join("1.0");
+        let markers = layer.join(".build-use");
+        fs::create_dir_all(&stale).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&markers).map_err(|error| error.to_string())?;
+        fs::write(stale.join("a.json"), b"0123456789").map_err(|error| error.to_string())?;
+        fs::write(markers.join("m"), b"x").map_err(|error| error.to_string())?;
+        let reclaimable = file_fact_reclaimable(&base);
+        let empty = file_fact_reclaimable(&base.join("missing"));
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(
+            reclaimable,
+            Reclaimable {
+                entry_count: 1,
+                size_bytes: 10
+            }
+        );
+        assert_eq!(empty, Reclaimable::default());
         Ok(())
     }
 
@@ -1329,7 +1470,14 @@ mod tests {
             foreign_entry_count: 0,
             foreign_total_size_bytes: 0,
         };
-        let human = render_status_for_host(cache_dir, None, &status, false, true)?;
+        let human = render_status_for_host(
+            cache_dir,
+            None,
+            &status,
+            Reclaimable::default(),
+            false,
+            true,
+        )?;
         let expected = format!("Cache dir: {drive}/code/myrepo/target/ripr/cache");
         let first = human.lines().next().unwrap_or("");
         if first != expected {
@@ -1342,14 +1490,22 @@ mod tests {
                 "Windows human Cache dir still has verbatim prefix: {human}"
             ));
         }
-        let unix = render_status_for_host(cache_dir, None, &status, false, false)?;
+        let unix = render_status_for_host(
+            cache_dir,
+            None,
+            &status,
+            Reclaimable::default(),
+            false,
+            false,
+        )?;
         let unix_first = unix.lines().next().unwrap_or("");
         if unix_first != format!("Cache dir: {verbatim}") {
             return Err(format!(
                 "Unix human Cache dir must keep verbatim text as a filename: {unix}"
             ));
         }
-        let json = render_status_for_host(cache_dir, None, &status, true, true)?;
+        let json =
+            render_status_for_host(cache_dir, None, &status, Reclaimable::default(), true, true)?;
         let value: serde_json::Value =
             serde_json::from_str(&json).map_err(|error| error.to_string())?;
         let machine = cache_dir.display().to_string();
@@ -1358,7 +1514,7 @@ mod tests {
                 "JSON cache_dir must keep Path::display identity, got: {json}"
             ));
         }
-        let hosted = render_status(cache_dir, None, &status, false)?;
+        let hosted = render_status(cache_dir, None, &status, Reclaimable::default(), false)?;
         if hosted.lines().next() != Some(cache_dir_human_line(cache_dir).as_str()) {
             return Err(format!(
                 "host render_status Cache dir must use human_path: {hosted}"
@@ -1389,13 +1545,27 @@ mod tests {
             foreign_entry_count: 0,
             foreign_total_size_bytes: 0,
         };
-        let none_human = render_status_for_host(cache_dir, None, &status, false, true)?;
+        let none_human = render_status_for_host(
+            cache_dir,
+            None,
+            &status,
+            Reclaimable::default(),
+            false,
+            true,
+        )?;
         if none_human.lines().any(|line| line.starts_with("Real dir:")) {
             return Err(format!(
                 "Real dir line must appear only when real_dir is Some: {none_human}"
             ));
         }
-        let human = render_status_for_host(cache_dir, Some(real_dir), &status, false, true)?;
+        let human = render_status_for_host(
+            cache_dir,
+            Some(real_dir),
+            &status,
+            Reclaimable::default(),
+            false,
+            true,
+        )?;
         let expected_path = format!("{drive}/code/myrepo/target/ripr/cache");
         let expected = format!(
             "Real dir: {expected_path} (inspected through the symlink/junction alias; \
@@ -1416,7 +1586,14 @@ mod tests {
                 "Windows human Real dir still has verbatim prefix: {human}"
             ));
         }
-        let unix = render_status_for_host(cache_dir, Some(real_dir), &status, false, false)?;
+        let unix = render_status_for_host(
+            cache_dir,
+            Some(real_dir),
+            &status,
+            Reclaimable::default(),
+            false,
+            false,
+        )?;
         let unix_real = unix
             .lines()
             .find(|line| line.starts_with("Real dir:"))
@@ -1426,7 +1603,14 @@ mod tests {
                 "Unix human Real dir must keep verbatim text as a filename: {unix}"
             ));
         }
-        let json = render_status_for_host(cache_dir, Some(real_dir), &status, true, true)?;
+        let json = render_status_for_host(
+            cache_dir,
+            Some(real_dir),
+            &status,
+            Reclaimable::default(),
+            true,
+            true,
+        )?;
         let value: serde_json::Value =
             serde_json::from_str(&json).map_err(|error| error.to_string())?;
         let machine = real_dir.display().to_string();
@@ -1959,7 +2143,7 @@ mod tests {
             foreign_total_size_bytes: 8,
         };
         let cache_dir = Path::new("target/ripr/cache");
-        let human = render_status(cache_dir, None, &status, false)?;
+        let human = render_status(cache_dir, None, &status, Reclaimable::default(), false)?;
         if !human.contains("Unrecognized: 2 file(s) (8 bytes)") || !human.contains("preserves them")
         {
             return Err(format!(
@@ -1973,13 +2157,13 @@ mod tests {
             foreign_entry_count: 0,
             foreign_total_size_bytes: 0,
         };
-        let plain = render_status(cache_dir, None, &owned_only, false)?;
+        let plain = render_status(cache_dir, None, &owned_only, Reclaimable::default(), false)?;
         if plain.contains("Unrecognized") {
             return Err(format!(
                 "zero foreign files must not add a disclosure: {plain}"
             ));
         }
-        let json = render_status(cache_dir, None, &status, true)?;
+        let json = render_status(cache_dir, None, &status, Reclaimable::default(), true)?;
         let value: serde_json::Value =
             serde_json::from_str(&json).map_err(|error| error.to_string())?;
         if value
@@ -1999,7 +2183,13 @@ mod tests {
             return Err(format!("JSON status fields drifted: {json}"));
         }
         let alias_real = Path::new("resolved-cache-target");
-        let aliased = render_status(cache_dir, Some(alias_real), &owned_only, true)?;
+        let aliased = render_status(
+            cache_dir,
+            Some(alias_real),
+            &owned_only,
+            Reclaimable::default(),
+            true,
+        )?;
         let alias_value: serde_json::Value =
             serde_json::from_str(&aliased).map_err(|error| error.to_string())?;
         if alias_value
@@ -2013,7 +2203,13 @@ mod tests {
         {
             return Err(format!("alias disclosure drifted: {aliased}"));
         }
-        let aliased_human = render_status(cache_dir, Some(alias_real), &owned_only, false)?;
+        let aliased_human = render_status(
+            cache_dir,
+            Some(alias_real),
+            &owned_only,
+            Reclaimable::default(),
+            false,
+        )?;
         if !aliased_human.contains("Real dir: resolved-cache-target") {
             return Err(format!("human alias disclosure drifted: {aliased_human}"));
         }
@@ -2145,7 +2341,13 @@ mod tests {
                 "alias resolution did not name the real directory: {real_dir:?}"
             ));
         }
-        let rendered = render_status(&alias, real_dir.as_deref(), &status, true)?;
+        let rendered = render_status(
+            &alias,
+            real_dir.as_deref(),
+            &status,
+            Reclaimable::default(),
+            true,
+        )?;
         let value: serde_json::Value =
             serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
         if value
