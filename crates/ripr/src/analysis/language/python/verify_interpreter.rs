@@ -300,10 +300,8 @@ fn relativize_to_project(dir: &str, evidence: &mut Vec<String>) -> Option<Vec<us
             Some(command) => command,
             None => {
                 let selector = suggested.strip_prefix(PATH_PYTEST).unwrap_or_default();
-                match strip_dir_from_selector(selector, dir) {
-                    Some(rest) => format!("{PATH_PYTEST}{rest}"),
-                    None => return None,
-                }
+                let rest = strip_dir_from_selector(selector, dir)?;
+                format!("{PATH_PYTEST}{rest}")
             }
         }
     };
