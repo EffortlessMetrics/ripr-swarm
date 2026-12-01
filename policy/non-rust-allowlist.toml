@@ -1488,7 +1488,7 @@ owner = "ci/guide-help"
 surface = "ci"
 classification = "tooling"
 reason = "#13906: stdlib Python freezes the existing successful native product before guide tests, with no extra Cargo producer. Per-consumer source/context/byte checks permit only closed help probes; package and portable proof retain normal Cargo."
-covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product -- --exact"]
+covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product"]
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
 
 [[allow]]
@@ -1498,7 +1498,7 @@ owner = "ci/guide-help"
 surface = "ci"
 classification = "test"
 reason = "#13906: actual isolated Git/offline Cargo controls exercise prepared help, missing capture, content-preserving-mtime edits, wrong artifacts and failed rebuilds without mutating the shared Cargo home."
-covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product -- --exact"]
+covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product"]
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
 
 [[allow]]
