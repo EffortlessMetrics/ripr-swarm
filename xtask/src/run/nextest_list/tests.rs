@@ -93,6 +93,7 @@ fn context_accepts_only_the_two_native_listing_variants() -> Result<(), String> 
     }
     production_path_control("invalid-context")?;
     production_path_control("descriptor-refused")?;
+    production_path_control("cancellation-refused")?;
     production_path_control("diagnostic-stdout-refused")?;
     production_path_control("diagnostic-stderr-refused")?;
     Ok(())
@@ -322,6 +323,55 @@ fn forwarding_keeps_bytes_and_refuses_a_blocked_reader() -> Result<(), String> {
     assert_eq!(error, "listing_output_deadline");
     // Closing the reader releases the real blocked writer before the test ends.
     drop(reader);
+    let deadline_error = error;
+    let (writer, reader) = UnixStream::pair().map_err(|error| error.to_string())?;
+    drop(reader);
+    let io_error = relay(
+        (writer, std::io::sink()),
+        (b"closed reader".to_vec(), Vec::new()),
+        Duration::from_secs(1),
+        || None,
+    )
+    .err()
+    .ok_or("a closed output reader was accepted")?;
+    let limit = Duration::from_secs(30);
+    for (relay_error, relay_code) in [(&deadline_error, 124), (&io_error, 125)] {
+        for (elapsed, cancellation, expected_capture, expected_code) in [
+            (limit, None, Some("listing_deadline"), 124),
+            (Duration::ZERO, Some("terminated"), Some("terminated"), 143),
+            (Duration::ZERO, None, None, relay_code),
+        ] {
+            let reaped = AtomicBool::new(false);
+            let captured = capture_with_observation(
+                shell("exit 37", &[]),
+                limit,
+                STREAM_LIMIT,
+                || reaped.load(Ordering::Relaxed).then_some(cancellation).flatten(),
+                |_| {
+                    reaped.store(true, Ordering::Relaxed);
+                    elapsed
+                },
+            )?;
+            assert_eq!(captured.reason.as_deref(), expected_capture);
+            assert_eq!(captured.status.and_then(|status| status.code()), Some(37));
+            assert!(captured.tree_settled);
+            let mut terminal = json!({"child_exit": 37});
+            let reason = record_relay(
+                &mut terminal,
+                captured.reason,
+                Err(relay_error.to_string()),
+            );
+            let expected = expected_capture.unwrap_or(relay_error);
+            assert_eq!(reason.as_deref(), Some(expected));
+            assert_eq!(terminal["relay_error"], bounded_error(relay_error));
+            assert_eq!(terminal["output_complete"], false);
+            assert_eq!(terminal["child_exit"], 37);
+            assert_eq!(
+                exit_code(captured.status, reason.as_deref()),
+                expected_code
+            );
+        }
+    }
     for (timeout, reason, expected) in [
         (Duration::from_secs(1), Some("terminated"), "terminated"),
         (Duration::ZERO, None, "listing_output_deadline"),
@@ -349,6 +399,34 @@ fn forwarding_keeps_bytes_and_refuses_a_blocked_reader() -> Result<(), String> {
     }
     pending_tail_exit_control()?;
     Ok(())
+}
+
+pub(super) fn installation_control(owner: &mut Cancellation) {
+    if std::env::var(ROLE).as_deref() == Ok("cancellation-refused") {
+        owner.parent = None;
+    }
+}
+
+pub(super) fn before_relay_control(
+    cancelled: impl Fn() -> Option<&'static str>,
+) -> Result<(), String> {
+    if std::env::var(ROLE).as_deref() != Ok("pending-tail") {
+        return Ok(());
+    }
+    // Both workers have started, but the production relay clock has not.
+    // The parent must complete real backpressure and deliver TERM first.
+    let setup = Instant::now();
+    loop {
+        match cancelled() {
+            Some("terminated") => return Ok(()),
+            Some(other) => return Err(format!("pending-tail setup refused: {other}")),
+            None => {}
+        }
+        if setup.elapsed() >= Duration::from_secs(15) {
+            return Err("pending-tail setup did not observe TERM".to_string());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 pub(super) fn spawn_control(
@@ -662,18 +740,19 @@ fn production_path_control(role: &str) -> Result<(), String> {
                 assert!(expected.starts_with(&stdout));
             }
         }
-        "invalid-context" | "descriptor-refused" => {
+        "invalid-context" | "descriptor-refused" | "cancellation-refused" => {
             assert_eq!(status.code(), Some(125));
             assert!(stdout.is_empty(), "refusal wrote child stdout");
             assert!(!root.join("child-ran").exists());
             let diagnostic = std::str::from_utf8(&stderr).map_err(|error| error.to_string())?;
-            let expected = if role == "invalid-context" {
-                "listing context requires NEXTEST_PROFILE=ci"
-            } else {
-                "duplicate listing stdout:"
+            let expected = match role {
+                "invalid-context" => "listing context requires NEXTEST_PROFILE=ci",
+                "descriptor-refused" => "duplicate listing stdout:",
+                _ => "listing cancellation: listing wrapper has no live parent identity",
             };
             assert!(diagnostic.contains(expected), "{diagnostic}");
             assert!(stderr.len() < FRAME_LIMIT);
+            assert!(!root.join("target/nextest/ci/discovery").exists());
         }
         _ => return Err("unknown production output control".to_string()),
     }
@@ -1075,15 +1154,94 @@ fn changed_parent_identity_refuses_before_acquisition() -> Result<(), String> {
         registrations: Vec::new(),
     };
     assert_eq!(cancellation.reason(), Some("parent_exited"));
-    let error = capture(
-        shell("exit 0", &[]),
+    let launches = std::cell::Cell::new(0);
+    let acquire = |command: Command| {
+        launches.set(launches.get() + 1);
+        OwnedProcess::spawn_isolated(command).map_err(|error| error.to_string())
+    };
+    let error = capture_with_acquisition(
+        shell("printf acquired", &[]),
         Duration::from_secs(1),
         STREAM_LIMIT,
         || cancellation.reason(),
+        |elapsed| elapsed,
+        &acquire,
     )
     .err()
     .ok_or("changed parent identity was accepted")?;
     assert_eq!(error, "parent_exited");
+    assert_eq!(launches.get(), 0, "changed parent acquired a child");
+    let valid = Cancellation::install()?;
+    let captured = capture_with_acquisition(
+        shell("printf acquired", &[]),
+        Duration::from_secs(1),
+        STREAM_LIMIT,
+        || valid.reason(),
+        |elapsed| elapsed,
+        &acquire,
+    )?;
+    assert_eq!(launches.get(), 1, "valid parent did not acquire exactly once");
+    assert_eq!(captured.reason, None);
+    assert!(captured.status.is_some_and(|status| status.success()));
+    assert!(captured.tree_settled);
+    assert_eq!(captured.stdout?, b"acquired");
+    assert_eq!(captured.stderr?, Vec::<u8>::new());
+    Ok(())
+}
+
+fn frame_rollback_controls(root: &Path) -> Result<(), String> {
+    let path = root.join("rollback.jsonl");
+    let old = json!({"event": "existing"});
+    append_frame(&path, &old)?;
+    let before = fs::read(&path).map_err(|error| error.to_string())?;
+    let attempted = json!({"event": "partial"});
+    let error = append_frame_with(
+        &path,
+        &attempted,
+        |file, bytes| {
+            file.write_all(&bytes[..7])?;
+            Err(std::io::Error::other("controlled partial frame write"))
+        },
+        |file, length| {
+            assert_eq!(
+                length,
+                u64::try_from(before.len()).map_err(std::io::Error::other)?
+            );
+            let competing = File::options().write(true).open(&path)?;
+            assert!(matches!(competing.try_lock(), Err(TryLockError::WouldBlock)));
+            file.set_len(length)
+        },
+    )
+    .err()
+    .ok_or("partial append was accepted")?;
+    assert_eq!(error, "controlled partial frame write");
+    assert_eq!(fs::read(&path).map_err(|error| error.to_string())?, before);
+    let next = json!({"event": "next"});
+    append_frame(&path, &next)?;
+    let frames = fs::read_to_string(&path)
+        .map_err(|error| error.to_string())?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    assert_eq!(frames, [old, next]);
+    let before = fs::read(&path).map_err(|error| error.to_string())?;
+    let rollback_error = append_frame_with(
+        &path,
+        &attempted,
+        |file, bytes| {
+            file.write_all(&bytes[..7])?;
+            Err(std::io::Error::other("controlled partial frame write"))
+        },
+        |_file, _length| Err(std::io::Error::other("controlled rollback refusal")),
+    )
+    .err()
+    .ok_or("failed append and rollback were accepted")?;
+    assert!(rollback_error.starts_with("controlled partial frame write; "));
+    assert!(rollback_error.contains("controlled rollback refusal"));
+    let after = fs::read(&path).map_err(|error| error.to_string())?;
+    assert!(after.starts_with(&before));
+    assert_eq!(after.len(), before.len() + 7);
     Ok(())
 }
 
@@ -1115,6 +1273,16 @@ fn diagnostic_frames_are_bounded_and_not_child_output() -> Result<(), String> {
         assert_eq!(error.chars().count(), 524);
         assert!(error.ends_with(" [truncated]"));
     }
+    let reason = record_relay(
+        &mut terminal,
+        Some("terminated".to_string()),
+        Err("\n\0".repeat(FRAME_LIMIT)),
+    );
+    assert_eq!(reason.as_deref(), Some("terminated"));
+    let relay_error = terminal["relay_error"].as_str().ok_or("lost relay error")?;
+    assert_eq!(relay_error.chars().count(), 524);
+    assert!(relay_error.ends_with(" [truncated]"));
+    assert_eq!(terminal["output_complete"], false);
     let encoded = serde_json::to_string(&terminal).map_err(|error| error.to_string())?;
     assert!(encoded.len() < FRAME_LIMIT);
     assert_eq!(
@@ -1146,5 +1314,6 @@ fn diagnostic_frames_are_bounded_and_not_child_output() -> Result<(), String> {
         .err()
         .ok_or("oversized report was extended")?;
     assert!(error.contains("evidence exceeds"));
+    frame_rollback_controls(&root)?;
     fs::remove_dir_all(root).map_err(|error| error.to_string())
 }

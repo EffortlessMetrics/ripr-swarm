@@ -127,6 +127,8 @@ impl Cancellation {
             terminate: Arc::new(AtomicBool::new(false)),
             registrations: Vec::new(),
         };
+        #[cfg(test)]
+        tests::installation_control(&mut owner);
         if owner
             .parent
             .is_none_or(|parent| parent == rustix::process::Pid::INIT)
@@ -257,11 +259,32 @@ fn capture(
 }
 
 fn capture_with_observation(
+    command: Command,
+    timeout: Duration,
+    stream_limit: usize,
+    cancelled: impl Fn() -> Option<&'static str>,
+    terminal_elapsed: impl Fn(Duration) -> Duration,
+) -> Result<Captured, String> {
+    capture_with_acquisition(
+        command,
+        timeout,
+        stream_limit,
+        cancelled,
+        terminal_elapsed,
+        |command| {
+            OwnedProcess::spawn_isolated(command)
+                .map_err(|error| format!("spawn native listing: {error}"))
+        },
+    )
+}
+
+fn capture_with_acquisition(
     mut command: Command,
     timeout: Duration,
     stream_limit: usize,
     cancelled: impl Fn() -> Option<&'static str>,
     terminal_elapsed: impl Fn(Duration) -> Duration,
+    acquire: impl FnOnce(Command) -> Result<OwnedProcess, String>,
 ) -> Result<Captured, String> {
     let started = Instant::now();
     if let Some(reason) = cancelled() {
@@ -269,8 +292,7 @@ fn capture_with_observation(
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     // Preserve Nextest's original cwd, stdin and inherited child environment.
-    let mut child = OwnedProcess::spawn_isolated(command)
-        .map_err(|error| format!("spawn native listing: {error}"))?;
+    let mut child = acquire(command)?;
     let stdout = child.stdout_pipe().take().ok_or("missing listing stdout")?;
     let stderr = child.stderr_pipe().take().ok_or("missing listing stderr")?;
     let (stdout_rx, stdout_start) = reader(stdout, "stdout", stream_limit);
@@ -395,6 +417,8 @@ fn relay<A: Write + Send + 'static, B: Write + Send + 'static>(
 ) -> Result<(), String> {
     let stdout = writer(outputs.0, streams.0, "stdout-writer")?;
     let stderr = writer(outputs.1, streams.1, "stderr-writer")?;
+    #[cfg(test)]
+    tests::before_relay_control(&cancelled)?;
     // A second-start refusal drops the receiver without joining the first
     // writer, which may already be blocked on a non-draining parent.
     relay_writers(&[stdout, stderr], timeout, cancelled)
@@ -437,6 +461,20 @@ fn relay_writers(
 }
 
 fn append_frame(path: &Path, value: &Value) -> Result<(), String> {
+    append_frame_with(
+        path,
+        value,
+        |file, bytes| file.write_all(bytes),
+        |file, length| file.set_len(length),
+    )
+}
+
+fn append_frame_with(
+    path: &Path,
+    value: &Value,
+    write: impl FnOnce(&mut File, &[u8]) -> std::io::Result<()>,
+    rollback: impl FnOnce(&File, u64) -> std::io::Result<()>,
+) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
     if bytes.len() > FRAME_LIMIT {
@@ -459,25 +497,46 @@ fn append_frame(path: &Path, value: &Value) -> Result<(), String> {
             Err(error) => return Err(format!("listing evidence lock: {error}")),
         }
     }
-    if file.metadata().map_err(|error| error.to_string())?.len()
-        + u64::try_from(bytes.len()).map_err(|error| error.to_string())?
-        > REPORT_LIMIT
-    {
+    let original_len = file.metadata().map_err(|error| error.to_string())?.len();
+    let frame_len = u64::try_from(bytes.len()).map_err(|error| error.to_string())?;
+    if original_len + frame_len > REPORT_LIMIT {
         return Err("listing evidence exceeds its bound".to_string());
     }
-    file.write_all(&bytes).map_err(|error| error.to_string())
+    if let Err(error) = write(&mut file, &bytes) {
+        let message = error.to_string();
+        return match rollback(&file, original_len) {
+            Ok(()) => Err(message),
+            Err(rollback) => Err(format!(
+                "{message}; rollback listing report to {original_len} failed: {rollback}"
+            )),
+        };
+    }
+    Ok(())
+}
+
+fn bounded_error(error: &str) -> String {
+    let mut chars = error.chars();
+    let mut bounded: String = chars.by_ref().take(512).collect();
+    if chars.next().is_some() {
+        bounded.push_str(" [truncated]");
+    }
+    bounded
 }
 
 fn record_stream(terminal: &mut Value, name: &str, result: &StreamResult) {
     terminal[format!("{name}_bytes")] = json!(result.as_ref().ok().map(Vec::len));
-    terminal[format!("{name}_error")] = json!(result.as_ref().err().map(|error| {
-        let mut chars = error.chars();
-        let mut bounded: String = chars.by_ref().take(512).collect();
-        if chars.next().is_some() {
-            bounded.push_str(" [truncated]");
-        }
-        bounded
-    }));
+    terminal[format!("{name}_error")] =
+        json!(result.as_ref().err().map(|error| bounded_error(error)));
+}
+
+fn record_relay(
+    terminal: &mut Value,
+    capture_reason: Option<String>,
+    result: Result<(), String>,
+) -> Option<String> {
+    terminal["output_complete"] = json!(result.is_ok());
+    terminal["relay_error"] = json!(result.as_ref().err().map(|error| bounded_error(error)));
+    capture_reason.or(result.err())
 }
 
 fn diagnostic_failure<W: Write + Send + 'static>(message: String, output: W) -> i32 {
@@ -526,7 +585,12 @@ pub(crate) fn run(args: &[String]) -> i32 {
     };
     let cancellation = match Cancellation::install() {
         Ok(cancellation) => cancellation,
-        Err(_) => return 125,
+        Err(error) => {
+            return diagnostic_failure(
+                format!("listing cancellation: {error}\n"),
+                std::io::stderr(),
+            );
+        }
     };
     let report = context.report_path();
     if let Err(error) = append_frame(&report, &context.frame("started")) {
@@ -545,19 +609,17 @@ pub(crate) fn run(args: &[String]) -> i32 {
             record_stream(&mut terminal, "stdout", &captured.stdout);
             record_stream(&mut terminal, "stderr", &captured.stderr);
             let mut reason = captured.reason;
-            let mut forwarded = false;
+            terminal["output_complete"] = json!(false);
+            terminal["relay_error"] = Value::Null;
             if let (Ok(stdout), Ok(stderr)) = (captured.stdout, captured.stderr) {
-                match relay(
+                let forwarded = relay(
                     (output, std::io::stderr()),
                     (stdout, stderr),
                     RELAY_LIMIT,
                     || cancellation.reason(),
-                ) {
-                    Ok(()) => forwarded = true,
-                    Err(error) => reason = Some(error),
-                }
+                );
+                reason = record_relay(&mut terminal, reason, forwarded);
             }
-            terminal["output_complete"] = json!(forwarded);
             terminal["reason"] = json!(reason.as_deref());
             exit_code(captured.status, reason.as_deref())
         }
