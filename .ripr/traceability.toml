@@ -2745,7 +2745,6 @@ tests = [
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::bounded_documents_never_yield_a_passing_summary_gate",
   "crates/ripr/src/app/analysis_outcome_artifact/tests.rs::rejects_findings_bounded_check_document_but_admits_unbounded_control",
   "crates/ripr/src/app/agent_review_summary/tests.rs::agent_review_summary_refuses_bounded_check_document_with_reason_and_recovery",
-  "xtask/src/reports/eval_sweep_refresh.rs::tests::bounded_documents_never_yield_a_passing_summary_gate",
   "crates/ripr/src/cli/commands/review_comments.rs::tests::check_output_loader_rejects_bounded_document_but_admits_control",
   "crates/ripr/src/output/ripr_zero_status.rs::tests::zero_bounded_document_preserves_producer_analysis_disclosure",
   "crates/ripr/src/output/baseline_delta.rs::tests::baseline_delta_markdown_renders_document_complete_line_only_when_bounded",
