@@ -2136,9 +2136,8 @@ fn fold_function_value(body: &str, arguments: &[i128]) -> Option<Value> {
 /// tuple component has no return width to guard its intermediates, so its
 /// caller passes the parameters' shared declared width: a result outside it
 /// is one the real owner overflows on, and the fold is `None` instead of an
-/// exact-arithmetic answer (#16400). A range-shaped tail, whose bounds are
-/// read without a width check, is refused under the guard. Integer literals
-/// are not checked against it.
+/// exact-arithmetic answer (#16400). The token fold checks integer literals
+/// against the same range. Range-shaped tails use their own evaluator.
 fn fold_function_value_within(
     body: &str,
     arguments: &[i128],
@@ -3253,7 +3252,11 @@ impl<'a> Parser<'a> {
 
     fn parse_unary(&mut self) -> Option<Value> {
         if self.eat_symbol("-") {
-            let Value::Int(value) = self.parse_unary()? else {
+            let operand = self
+                .take_literal_operand()
+                .map(Value::Int)
+                .or_else(|| self.parse_unary())?;
+            let Value::Int(value) = operand else {
                 return None;
             };
             return Some(Value::Int(self.check_range(value.checked_neg()?)?));
@@ -3267,6 +3270,30 @@ impl<'a> Parser<'a> {
             value = self.parse_integer_method(value)?;
         }
         Some(value)
+    }
+
+    /// Rust admits the signed minimum when unary minus applies directly to
+    /// a literal, including through parentheses. A method call binds first,
+    /// so its receiver must pass the ordinary positive literal check.
+    fn take_literal_operand(&mut self) -> Option<i128> {
+        let tokens = self.tokens.get(self.position..)?;
+        let parens = tokens
+            .iter()
+            .take_while(|token| matches!(token, Token::Symbol("(")))
+            .count();
+        let [Token::Int(value), rest @ ..] = tokens.get(parens..)? else {
+            return None;
+        };
+        let (closing, tail) = rest.split_at_checked(parens)?;
+        if !closing
+            .iter()
+            .all(|token| matches!(token, Token::Symbol(")")))
+            || matches!(tail.first(), Some(Token::Symbol(".")))
+        {
+            return None;
+        }
+        self.position = self.tokens.len() - tail.len();
+        Some(*value)
     }
 
     /// `.pow(n)`, `.min(n)` or `.max(n)` on an integer value: the only
@@ -3337,7 +3364,7 @@ impl<'a> Parser<'a> {
                 self.parse_if_tail()
             }
             Some(Token::Int(value)) => {
-                let value = *value;
+                let value = self.check_range(*value)?;
                 self.position += 1;
                 Some(Value::Int(value))
             }

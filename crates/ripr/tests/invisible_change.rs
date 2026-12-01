@@ -885,6 +885,67 @@ fn a_wrapped_bool_pin_at_the_separating_input_keeps_the_credit() -> Result<(), S
 }
 
 #[test]
+fn a_wrapped_bool_comparison_refuses_literals_outside_the_operand_width() -> Result<(), String> {
+    for (ty, literal) in [("i32", "4_294_967_296"), ("u8", "256")] {
+        // At 1 the old result is true and the new result is false: rustc
+        // converts the out-of-range comparison operand to zero.
+        let lib = format!(
+            "#![allow(overflowing_literals)]\npub fn check(x: {ty}) -> Option<bool> {{\n    Some(x < {literal})\n}}\n"
+        );
+        let findings = findings_at(
+            &lib,
+            3,
+            "    Some(x < 2)",
+            "use invisible::check;\n\n#[test]\nfn one() {\n    assert_eq!(check(1), Some(false));\n}\n",
+        )?;
+        let finding = return_value(&findings)?;
+        assert!(
+            !same_value(finding),
+            "{ty}: {}",
+            finding.ripr.infect.summary
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_integer_return_pin_checks_literals_against_the_declared_width() -> Result<(), String> {
+    for (ty, literal, expected, contradicted) in [
+        ("i8", "128", "-128", false),
+        ("u8", "256", "0", false),
+        ("u8", "256", "1", false),
+        ("i8", "-129", "127", false),
+        ("i8", "-128i8.max(1)", "-1", false),
+        ("i8", "-2i8.max(3)", "-3", false),
+        ("i8", "-2i8.max(3)", "-2", true),
+        ("i8", "-128", "0", true),
+        ("i8", "-(128)", "0", true),
+        ("i8", "127", "0", true),
+        ("u8", "255", "0", true),
+    ] {
+        let lib = format!(
+            "#![allow(overflowing_literals)]\npub fn check(x: {ty}) -> {ty} {{\n    if x == 1 {{ {literal} }} else {{ x }}\n}}\n"
+        );
+        let test = format!(
+            "use invisible::check;\n\n#[test]\nfn one() {{\n    assert_eq!(check(1), {expected});\n}}\n"
+        );
+        let findings = findings_at(&lib, 3, "    if x == 1 { 2 } else { x }", &test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("statically contradicts"),
+            contradicted,
+            "{ty} {literal}: {}",
+            finding.ripr.infect.summary
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_wrapped_bool_payload_that_overflows_its_operand_width_is_not_read_as_the_same_value()
 -> Result<(), String> {
     // `x + 1` overflows `i32` at `i32::MAX`, so the current version panics in
