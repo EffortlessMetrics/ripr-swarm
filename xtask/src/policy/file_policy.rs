@@ -1465,7 +1465,10 @@ mod tests {
                     |args, captured| observed.push((args.to_vec(), captured.is_err())),
                 );
                 let mut expected = vec![
-                    argv("test --no-run -p xtask --test alpha --test beta --message-format=json-render-diagnostics"),
+                    argv(concat!(
+                        "test --no-run -p xtask --test alpha --test beta ",
+                        "--message-format=json-render-diagnostics",
+                    )),
                     argv("test -p xtask --test alpha --no-run"),
                     argv("test -p xtask --test alpha -- --list --format terse"),
                 ];

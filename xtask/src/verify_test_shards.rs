@@ -1744,7 +1744,9 @@ mod tests {
                         "flag" => original.replace("--tool-config-file\0", ""),
                         "selection" => original.replace("--workspace\0", "--package\0ripr\0"),
                         "terminator" => original.trim_end_matches('\0').to_string(),
-                        "relative" => original.replace("ripr-ci:/runner-temp/", "ripr-ci:relative/"),
+                        "relative" => {
+                            original.replace("ripr-ci:/runner-temp/", "ripr-ci:relative/")
+                        }
                         _ => original.replace("shard-1.toml", "different.toml"),
                     };
                     assert_ne!(changed, original);
@@ -1771,7 +1773,8 @@ mod tests {
             for shard in 1..=2 {
                 let dir = shard_dir(&root, shard);
                 let context_path = dir.join("run-context.txt");
-                let original = fs::read_to_string(&context_path).map_err(|error| error.to_string())?;
+                let original =
+                    fs::read_to_string(&context_path).map_err(|error| error.to_string())?;
                 let changed = original
                     .replace("command_semantics=normalized-test-selection\n", "")
                     .replace("native_list_supervision=native-list-v1\n", "");
