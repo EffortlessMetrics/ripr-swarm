@@ -437,14 +437,20 @@ fn load_static_language_allowlist() -> Result<Vec<StaticLanguageAllowEntry>, Vec
     }
 }
 
-pub fn static_language_allowlist_covers(allowlist: &[StaticLanguageAllowEntry], path: &str) -> bool {
+pub fn static_language_allowlist_covers(
+    allowlist: &[StaticLanguageAllowEntry],
+    path: &str,
+) -> bool {
     allowlist.iter().any(|entry| match &entry.matcher {
         StaticLanguageMatcher::Path(value) => value == path,
         StaticLanguageMatcher::Glob(value) => glob_matches(value, path),
     })
 }
 
-pub fn should_scan_static_language_path(allowlist: &[StaticLanguageAllowEntry], path: &str) -> bool {
+pub fn should_scan_static_language_path(
+    allowlist: &[StaticLanguageAllowEntry],
+    path: &str,
+) -> bool {
     is_static_language_candidate(path) && !static_language_allowlist_covers(allowlist, path)
 }
 

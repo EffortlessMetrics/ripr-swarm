@@ -98,7 +98,9 @@ pub fn check_count_policy(
     )
 }
 
-pub fn read_count_policy_allowlist(path: &str) -> Result<BTreeMap<(String, String), usize>, String> {
+pub fn read_count_policy_allowlist(
+    path: &str,
+) -> Result<BTreeMap<(String, String), usize>, String> {
     let text = read_text_lossy(Path::new(path))?;
     let mut allowed = parse_count_policy_allowlist(path, &text)?;
     let mut declared_in = allowed

@@ -2441,7 +2441,10 @@ fn queue_preflight_cannot_be_softened_or_detached_from_product_allocation() {
     assert!(queue_preflight_contract_violations(workflow).is_empty());
     for (old, new) in [
         ("cargo fmt --check", "true"),
-        ("cargo run --locked -p repo-policy -- queue-preflight", "true"),
+        (
+            "cargo run --locked -p repo-policy -- queue-preflight",
+            "true",
+        ),
         (
             "cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings",
             "true",
@@ -2458,7 +2461,10 @@ fn queue_preflight_cannot_be_softened_or_detached_from_product_allocation() {
             "needs: [admission, detect-docs-only, policy-preflight]",
             "needs: [admission, detect-docs-only]",
         ),
-        ("needs: [vscode-select, policy-preflight]", "needs: [vscode-select]"),
+        (
+            "needs: [vscode-select, policy-preflight]",
+            "needs: [vscode-select]",
+        ),
         (
             "needs.policy-preflight.result == 'success'",
             "needs.policy-preflight.result != 'failure'",

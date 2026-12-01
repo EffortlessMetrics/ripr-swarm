@@ -23,7 +23,6 @@ use ripr::output::start_here_state::{
 
 mod admission_incident_route;
 mod agent_skills;
-use repo_policy::*;
 use repo_policy::count_policy::check_count_policy;
 #[cfg(test)]
 use repo_policy::count_policy::{
@@ -40,6 +39,7 @@ use repo_policy::static_language::{
     parse_static_language_allowlist, should_scan_static_language_path,
     static_language_allowlist_covers, static_language_violation_message,
 };
+use repo_policy::*;
 mod blind_journey;
 mod blind_journey_execute;
 mod branch_inventory;

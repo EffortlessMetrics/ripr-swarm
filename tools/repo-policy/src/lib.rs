@@ -2460,7 +2460,12 @@ pub fn queue_preflight_contract_violations(workflow: &str) -> Vec<String> {
         "POLICY_PREFLIGHT_RESULT: ${{ needs.policy-preflight.result }}",
         "elif [ \"$EVENT_NAME\" = merge_group ] && [ \"$POLICY_PREFLIGHT_RESULT\" != success ]; then status=fail; message=\"queue policy preflight did not succeed\"",
     ] {
-        if result.iter().filter(|line| line.as_str() == required).count() != 1 {
+        if result
+            .iter()
+            .filter(|line| line.as_str() == required)
+            .count()
+            != 1
+        {
             violations.push(format!(
                 "queue preflight Result binding is missing `{required}`"
             ));

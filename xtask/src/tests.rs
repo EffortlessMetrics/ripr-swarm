@@ -54793,8 +54793,9 @@ fn routed_rust_docs_gate_runs_full_precommit_table() -> Result<(), String> {
         "docs-gate job (docs-only PRs must run the full gate table)",
     )?;
     let require_debug_profile = |text: &str| -> Result<(), String> {
-        let documents = yaml_rust2::YamlLoader::load_from_str(&format!("jobs:\n  docs-gate:{text}"))
-            .map_err(|error| format!("parse docs-gate profile: {error}"))?;
+        let documents =
+            yaml_rust2::YamlLoader::load_from_str(&format!("jobs:\n  docs-gate:{text}"))
+                .map_err(|error| format!("parse docs-gate profile: {error}"))?;
         let [document] = documents.as_slice() else {
             return Err("docs-gate profile must be in one YAML document".to_string());
         };
@@ -54834,7 +54835,11 @@ fn routed_rust_docs_gate_runs_full_precommit_table() -> Result<(), String> {
         ("removed job profile", no_profile),
         (
             "wrong debug value",
-            docs_gate.replacen(profile, "    env:\n      CARGO_PROFILE_DEV_DEBUG: \"1\"\n", 1),
+            docs_gate.replacen(
+                profile,
+                "    env:\n      CARGO_PROFILE_DEV_DEBUG: \"1\"\n",
+                1,
+            ),
         ),
         ("step-only profile", moved),
         ("step override", shadowed),
