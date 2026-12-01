@@ -12,9 +12,8 @@ use ripr_contract::analysis::language_outcome::{
 };
 
 #[cfg(test)]
-mod diff_aggregate {
-    pub(super) use ripr_contract::analysis::language_outcome::DiffCompleteness;
-}
+#[path = "language_outcome/diff_aggregate_tests.rs"]
+mod diff_aggregate;
 #[cfg(test)]
 use crate::analysis::language::RepoFileAccounting;
 #[cfg(test)]
