@@ -201,13 +201,19 @@ fn stale_feature_contract_is_rejected() -> Result<(), String> {
     for (before, after) in [
         (", \"ripr-contract/default\"", ""),
         ("\"ripr-contract/default\"", "\"other-contract/default\""),
-        ("\"ripr-contract/default\"", "\"ripr-contract/test-fixtures\""),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/test-fixtures\"",
+        ),
         (
             "\"ripr-contract/default\"",
             "\"ripr-contract/default\", \"ripr-contract/default\"",
         ),
         ("\"lang-python\", ", ""),
-        ("\"ripr-contract/default\"", "\"ripr-contract/default\", \"lang-perl\""),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/default\", \"lang-perl\"",
+        ),
     ] {
         let mutated_crate = CRATE_TEXT.replace(before, after);
         assert_ne!(mutated_crate, CRATE_TEXT, "missing fixture anchor {before}");

@@ -7026,6 +7026,8 @@ fn rust_conversion_candidates_derive_retention_from_the_enforced_owner() -> Resu
         "tools/ci/test_guide_help.py",
         "tools/ci/scoreboard-product.py",
         "tools/ci/test_scoreboard_product.py",
+        "tools/ci/editor-test-harness.py",
+        "tools/ci/test_editor_test_harness.py",
     ] {
         let enforced_reason = non_rust_programming_retention_reason(path)
             .ok_or_else(|| format!("approved boundary must be enforced-retained: {path}"))?;
@@ -7096,6 +7098,10 @@ fn rust_conversion_candidates_keep_neighboring_unapproved_paths_actionable() -> 
         "tools/ci/scoreboard-product-extra.py",
         "tools/ci/test_scoreboard_product_extra.py",
         "tools/ci/nested/scoreboard-product.py",
+        "tools/ci/editor-test-harness-extra.py",
+        "tools/ci/test_editor_test_harness_extra.py",
+        "tools/ci/nested/editor-test-harness.py",
+        "tools/ci/editor-test-harness.py.extra.py",
         "benchmarks/muse-plugin/fixtures/typescript-weak-assertion/src/other.rb",
         "scripts/check.py",
     ] {
@@ -9391,7 +9397,7 @@ jobs:
       use-scratch: false
       test-shards: 2
   rust-github-tests:
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, vscode-select]
     if: >-
       !cancelled() &&
       needs.admission.result == 'success' &&
@@ -10178,7 +10184,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, rust-github-tests]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),
@@ -10190,7 +10196,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' && needs.rust-github-tests.result == 'success' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),

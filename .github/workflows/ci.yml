@@ -299,6 +299,8 @@ jobs:
       ((contains(toJSON(inputs), '"subject_sha"') && needs.source-identity.result == 'success' && inputs.run_vscode) ||
       (!contains(toJSON(inputs), '"subject_sha"') && github.event_name != 'pull_request'))
     uses: ./.github/workflows/vscode-e2e.yml
+    permissions:
+      contents: read
     with:
       ref: ${{ inputs.subject_sha || github.sha }}
 

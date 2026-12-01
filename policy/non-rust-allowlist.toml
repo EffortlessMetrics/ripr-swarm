@@ -1547,3 +1547,23 @@ surface = "ci"
 classification = "test"
 reason = "The package smoke runs this stdlib verifier with the pip environment's interpreter and binds its executable to the archived target before launch (#4624)."
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-workflows"]
+
+[[allow]]
+glob = "tools/ci/editor-test-harness.py"
+kind = "editor_test_harness"
+owner = "ci/editor-test-harness"
+surface = "ci"
+classification = "tooling"
+reason = "#14500/#13180: stdlib Python transports the current successful workspace TEST xtask to the dependent editor job, binds native source/compiler/capture/bytes, and execs only the genuine physical-fixture case. Normal CLI, package and server-archive work remain unchanged."
+covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract editor_test_harness::native_editor_harness_refuses_foreign_or_incomplete_transport"]
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
+glob = "tools/ci/test_editor_test_harness.py"
+kind = "editor_test_harness_controls"
+owner = "ci/editor-test-harness"
+surface = "ci"
+classification = "test"
+reason = "#14500/#13180: isolated offline Git/Cargo controls transport a real TEST harness through a real ZIP and reject wrong source/run/attempt/profile, normal CLI, incomplete captures, changed private bytes and invalid configured receipts."
+covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract editor_test_harness::native_editor_harness_refuses_foreign_or_incomplete_transport"]
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
