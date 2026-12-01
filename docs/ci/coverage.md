@@ -371,21 +371,24 @@ MSRV.
 To generate coverage and inspect artifacts locally:
 
 ```bash
-cargo build -p ripr
-cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+cargo build -p repo-policy -p ripr
+cargo llvm-cov clean --workspace
+RIPR_TEST_BINARY="$PWD/target/llvm-cov-target/debug/ripr" CARGO_PROFILE_TEST_STRIP=debuginfo target/debug/repo-policy run-coverage
 ls -lh lcov.info
 ```
 
-The Coverage workflow pre-builds an ordinary analyzer and runs the coverage
-diagnostic adapter. The replay, feedback, report and eval-sweep refresh tests
-use an explicit `RIPR_TEST_BINARY` when set. Otherwise they look under a
-nonempty `CARGO_LLVM_COV_TARGET_DIR`, then the ordinary Cargo and workspace
-targets. An invalid explicit binary or selected coverage target fails the
-test. Eval refresh stages a private copy of the selected binary.
+Coverage keeps the ordinary prebuild for fixtures that request it. During
+`run-coverage`, Cargo builds the normal analyzer for the product integration
+tests in llvm-cov's target directory. The replay, feedback, report and
+eval-sweep refresh tests select that executable through `RIPR_TEST_BINARY`.
+Eval refresh stages a private copy. A CLI smoke test checks the selected
+analyzer against Cargo's executable and requires an isolated profile from a
+successful fixture analysis.
 
-These tests can consume an instrumented analyzer when a runner supplies one.
-The workflow's plain pre-build does not establish analyzer entrypoint hits
-from those tests. #16128 tracks the instrumented build and LCOV evidence.
+Outside this workflow, the four harnesses accept an explicit binary or look
+under a nonempty `CARGO_LLVM_COV_TARGET_DIR`, then the ordinary Cargo and
+workspace targets. An invalid explicit binary or selected coverage target
+fails the test.
 
 To view the LCOV report in a browser (if you have `genhtml` installed):
 

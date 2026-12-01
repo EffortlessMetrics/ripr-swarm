@@ -3,8 +3,8 @@
 //! Accept an explicit `RIPR_TEST_BINARY` or the analyzer under a selected
 //! `CARGO_LLVM_COV_TARGET_DIR`. Both selections fail closed. With neither
 //! configured, look in the ordinary Cargo target and the workspace target.
-//! The caller owns the build and its instrumentation. The swarm Coverage job
-//! currently pre-builds an ordinary analyzer (#16128).
+//! The caller owns the build and its instrumentation. The swarm Coverage job selects the
+//! normal analyzer built in cargo-llvm-cov's target directory (#16128).
 
 use std::path::{Path, PathBuf};
 

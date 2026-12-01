@@ -53,6 +53,9 @@ mod cli_value_contracts;
 mod closed_stderr;
 #[path = "common/mod.rs"]
 mod common;
+#[cfg(all(target_os = "linux", feature = "lang-python", feature = "lang-rust"))]
+#[path = "cli_smoke/coverage_analyzer.rs"]
+mod coverage_analyzer;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/diff_absolute_root.rs"]
 mod diff_absolute_root;
