@@ -3,35 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/cli/commands/gate.rs|1
-crates/ripr/src/cli/commands/init.rs|1
-crates/ripr/src/cli/commands/init_agents.rs|1
-crates/ripr/src/cli/commands/init_workflow.rs|2
-crates/ripr/src/cli/commands/init_workflow/gitlab_ci.rs|1
-crates/ripr/src/cli/commands/kani_report.rs|1
-crates/ripr/src/cli/commands/lsp.rs|1
-crates/ripr/src/cli/commands/pilot.rs|1
-crates/ripr/src/cli/commands/pilot_timings.rs|1
-crates/ripr/src/cli/commands/pr_comments_github.rs|1
-crates/ripr/src/cli/commands/receipt.rs|1
-crates/ripr/src/cli/commands/reports.rs|1
-crates/ripr/src/cli/commands/review_comments.rs|1
-crates/ripr/src/cli/commands/review_guidance_index_handoff.rs|1
-crates/ripr/src/cli/commands/swarm/ingest.rs|1
-crates/ripr/src/cli/commands/swarm/mod.rs|1
-crates/ripr/src/cli/commands/swarm/queue_live.rs|1
-crates/ripr/src/cli/commands/task_first.rs|2
-crates/ripr/src/cli/commands_agent_support.rs|1
-crates/ripr/src/cli/commands_context.rs|1
-crates/ripr/src/cli/execute.rs|1
-crates/ripr/src/cli/help.rs|1
-crates/ripr/src/cli/help/agent.rs|1
-crates/ripr/src/cli/help/reports.rs|1
-crates/ripr/src/cli/help_flags.rs|1
-crates/ripr/src/cli/help_json.rs|1
-crates/ripr/src/cli/help_leaf.rs|1
-crates/ripr/src/cli/interrupt.rs|1
-crates/ripr/src/cli/mod.rs|1
 crates/ripr/src/cli/parse.rs|1
 crates/ripr/src/cli/parse/value.rs|1
 crates/ripr/src/cli/progress.rs|1
