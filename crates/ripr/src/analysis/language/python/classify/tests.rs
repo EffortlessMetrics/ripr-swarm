@@ -1849,6 +1849,40 @@ fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String
     Ok(())
 }
 
+/// Helper classes execute during import. A function-local class executes only
+/// when the containing function is called.
+#[test]
+fn helper_class_case_id_controls_module_collection() -> Result<(), String> {
+    for (prefix, label, exposed) in [
+        ("class Helper:", "MISSING", false),
+        ("class Helper:", "'ok'", true),
+        ("class Outer:\n    class Helper:", "MISSING", false),
+        ("def unused():\n    class Helper:", "MISSING", true),
+    ] {
+        let indent = if prefix.contains('\n') {
+            "        "
+        } else {
+            "    "
+        };
+        let tests = format!(
+            "import pytest\nfrom src.subject import bulk_discount\n{prefix}\n{indent}@pytest.mark.parametrize('q', [pytest.param(7, id={label})])\n{indent}def ordinary(self, q):\n{indent}    return q\n\ndef test_edge():\n    assert bulk_discount(100) == 0.0\n"
+        );
+        let finding = classify_case(
+            DISCOUNT_SOURCE,
+            &tests,
+            2,
+            "    if quantity > 100:",
+            "    if quantity >= 100:",
+        )?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{prefix} {label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Case IDs are evaluated before any test in the module can be collected.
 #[test]
 fn boundary_credit_requires_an_established_case_id() -> Result<(), String> {

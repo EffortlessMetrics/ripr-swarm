@@ -1468,6 +1468,8 @@ assertion that calls the function with a literal and an unread sibling cannot
 supply its oracle. Guarded-return and additive-term checks use the remaining
 eligible tests. In literal parametrization tables,
 an unresolved `pytest.param` ID can prevent import of the whole test module.
+This includes decorators evaluated inside ordinary helper classes. A nested
+class in an uncalled function does not execute while importing the module.
 Literal string IDs, `None`, and module constants resolved to either value at
 the decorator retain their ordinary collection evidence.
 
