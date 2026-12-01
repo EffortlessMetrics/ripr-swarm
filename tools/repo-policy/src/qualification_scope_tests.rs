@@ -208,18 +208,30 @@ fn changed_identity_inventory_or_checkout_refuses() -> TestResult {
         (accepted.as_str(), base.as_str(), base.as_str()),
         (base.as_str(), base.as_str(), head.as_str()),
     ] {
-        assert!(load(&fixture.root, &path, protected, event_base, event_head).is_err());
+        if load(&fixture.root, &path, protected, event_base, event_head).is_ok() {
+            return Err(format!(
+                "changed scope identities were accepted: {protected}/{event_base}/{event_head}"
+            ));
+        }
     }
     let unrelated = fixture.git(&["commit-tree", "HEAD^{tree}", "-m", "unrelated root"])?;
-    assert!(capture(&fixture.root, &unrelated, &base, &head).is_err());
+    if capture(&fixture.root, &unrelated, &base, &head).is_ok() {
+        return Err("unrelated protected history was accepted".into());
+    }
     std::fs::write(&path, b"incomplete\0").map_err(|error| error.to_string())?;
-    assert!(load(&fixture.root, &path, &accepted, &base, &head).is_err());
+    if load(&fixture.root, &path, &accepted, &base, &head).is_ok() {
+        return Err("incomplete scope inventory was accepted".into());
+    }
     fixture.save(&scope)?;
     fixture.write("source.rs", "fn uncommitted() {}\n")?;
-    assert!(load(&fixture.root, &path, &accepted, &base, &head).is_err());
+    if load(&fixture.root, &path, &accepted, &base, &head).is_ok() {
+        return Err("dirty tracked source was accepted".into());
+    }
     fixture.git(&["restore", "source.rs"])?;
     fixture.write("untracked.rs", "fn untracked() {}\n")?;
-    assert!(load(&fixture.root, &path, &accepted, &base, &head).is_err());
+    if load(&fixture.root, &path, &accepted, &base, &head).is_ok() {
+        return Err("untracked source was accepted".into());
+    }
     Ok(())
 }
 
