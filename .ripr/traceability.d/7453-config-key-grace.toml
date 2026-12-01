@@ -2,8 +2,8 @@
 id = "RIPR-SPEC-0007"
 code = ["crates/ripr/src/config/deprecation.rs"]
 tests = [
-  "crates/ripr/src/config/deprecation.rs::tests::a_renamed_language_selection_stays_explicit_for_doctor",
-  "crates/ripr/src/config/deprecation.rs::tests::disk_loader_accepts_only_the_registered_spelling_during_grace",
-  "crates/ripr/src/config/deprecation.rs::tests::disk_loader_refuses_conflicts_unregistered_paths_and_invalid_values",
-  "crates/ripr/src/config/deprecation.rs::tests::an_outright_retirement_names_the_release_and_removal",
+  "crates/ripr/src/config/deprecation/tests.rs::a_renamed_language_selection_stays_explicit_for_doctor",
+  "crates/ripr/src/config/deprecation/tests.rs::disk_loader_accepts_only_the_registered_spelling_during_grace",
+  "crates/ripr/src/config/deprecation/tests.rs::disk_loader_refuses_conflicts_unregistered_paths_and_invalid_values",
+  "crates/ripr/src/config/deprecation/tests.rs::an_outright_retirement_names_the_release_and_removal",
 ]
