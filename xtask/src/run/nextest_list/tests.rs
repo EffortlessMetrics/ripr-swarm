@@ -652,6 +652,27 @@ fn live(pid: u32) -> Result<bool, String> {
     }
 }
 
+fn live_children(text: &str) -> Result<[u32; 2], String> {
+    let pids = text
+        .split_whitespace()
+        .map(|field| field.parse::<u32>().map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pids: [u32; 2] = pids
+        .try_into()
+        .map_err(|_| "control needs exactly two child PIDs".to_string())?;
+    if pids[0] == pids[1] {
+        return Err("control primary and descendant must differ".to_string());
+    }
+    for pid in pids {
+        if !live(pid)? {
+            return Err(format!(
+                "control descendant {pid} was not live before cancellation"
+            ));
+        }
+    }
+    Ok(pids)
+}
+
 const ROLE: &str = "RIPR_LIST_OWNER_CONTROL";
 const ROOT: &str = "RIPR_LIST_OWNER_CONTROL_ROOT";
 
@@ -675,7 +696,7 @@ fn cancellation_child(role: &str, root: &Path) -> Result<(), String> {
         .1;
         let mut intermediary = shell(
             "\"$1\" \"$2\" --exact --nocapture & \
-             while [ ! -s \"$3/children\" ]; do sleep 0.01; done",
+             while [ ! -s \"$3/children-live\" ]; do sleep 0.01; done",
             &[
                 current.to_str().ok_or("invalid test executable path")?,
                 test,
@@ -702,18 +723,46 @@ fn cancellation_child(role: &str, root: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let marker = root.join("children");
     let path = marker.to_str().ok_or("invalid control marker path")?;
-    let command = shell(
-        "trap '' TERM INT; sleep 30 & printf '%s %s\\n' \"$$\" \"$!\" > \"$1\"; wait",
-        &[path],
-    );
-    let timeout = if role == "deadline" {
+    let script = if role == "dead-descendant" {
+        // Reap a real child before publishing its PID. Without the live-subject
+        // check this fixture would falsely pass the later death assertions.
+        "trap '' TERM INT; sleep 0 & descendant=$!; wait \"$descendant\"; \
+         printf '%s %s\\n' \"$$\" \"$descendant\" > \"$1\"; \
+         while :; do sleep 1; done"
+    } else {
+        "trap '' TERM INT; sleep 30 & printf '%s %s\\n' \"$$\" \"$!\" > \"$1\"; wait"
+    };
+    let command = shell(script, &[path]);
+    let timeout = if matches!(role, "deadline" | "dead-descendant") {
         Duration::from_secs(1)
     } else {
         Duration::from_secs(5)
     };
-    let result = capture(command, timeout, STREAM_LIMIT, || owner.reason())?;
+    let observed = std::cell::RefCell::new(None);
+    let result = capture(command, timeout, STREAM_LIMIT, || {
+        let needs_observation = observed.borrow().is_none();
+        if needs_observation
+            && let Ok(text) = fs::read_to_string(&marker)
+            && text.ends_with('\n')
+        {
+            let checked = live_children(&text).and_then(|pids| {
+                fs::write(root.join("children-live"), b"live")
+                    .map_err(|error| error.to_string())?;
+                Ok(pids)
+            });
+            *observed.borrow_mut() = Some(checked);
+        }
+        if observed.borrow().as_ref().is_some_and(Result::is_err) {
+            Some("control_child_setup_failed")
+        } else {
+            owner.reason()
+        }
+    })?;
+    let children = observed
+        .into_inner()
+        .ok_or("control never observed live children before cancellation")??;
     let expected = match role {
-        "deadline" => "listing_deadline",
+        "deadline" | "dead-descendant" => "listing_deadline",
         "int" => "interrupted",
         "term" => "terminated",
         "orphan" => "parent_exited",
@@ -725,8 +774,7 @@ fn cancellation_child(role: &str, root: &Path) -> Result<(), String> {
         .status
         .ok_or("listing primary has no reaped terminal status")?;
     assert!(!primary.success(), "cancelled primary exited successfully");
-    for field in wait_file(&marker)?.split_whitespace() {
-        let pid = field.parse::<u32>().map_err(|error| error.to_string())?;
+    for pid in children {
         assert!(!live(pid)?, "owned descendant {pid} remains live");
     }
     if role == "orphan" {
@@ -753,7 +801,7 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
     let mut unrelated =
         OwnedProcess::spawn_isolated(shell("sleep 30", &[])).map_err(|error| error.to_string())?;
     let observation: Result<(), String> = (|| {
-        for role in ["deadline", "int", "term", "parent"] {
+        for role in ["deadline", "int", "term", "parent", "dead-descendant"] {
             let root = crate::tests::temp_dir(&format!("listing-{role}-control"));
             let marker_root = root.clone();
             let signal = matches!(role, "int" | "term").then(|| {
@@ -761,7 +809,8 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
                     let owner = wait_file(&marker_root.join("owner"))?
                         .parse::<i32>()
                         .map_err(|error| error.to_string())?;
-                    wait_file(&marker_root.join("children"))?;
+                    wait_file(&marker_root.join("children-live"))?;
+                    live_children(&wait_file(&marker_root.join("children"))?)?;
                     let pid = rustix::process::Pid::from_raw(owner).ok_or("invalid owner PID")?;
                     let handle =
                         rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
@@ -800,11 +849,20 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
                 })??;
             }
             assert!(!result.output.timed_out);
-            assert!(
-                result.output.status.is_some_and(|status| status.success()),
-                "{}",
-                result.output.stderr
-            );
+            if role == "dead-descendant" {
+                assert!(result.output.status.is_some_and(|status| !status.success()));
+                let diagnostic = format!("{}{}", result.output.stdout, result.output.stderr);
+                assert!(
+                    diagnostic.contains("was not live before cancellation"),
+                    "{diagnostic}"
+                );
+            } else {
+                assert!(
+                    result.output.status.is_some_and(|status| status.success()),
+                    "{}",
+                    result.output.stderr
+                );
+            }
             assert!(
                 unrelated
                     .try_wait()
