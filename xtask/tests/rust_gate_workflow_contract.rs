@@ -1470,7 +1470,10 @@ fn native_discovery_hook_preserves_calls_and_scope() {
     assert!(discovery_hook_is_closed(SHARDS));
     let recorded_argv: Vec<_> = SHARDS
         .lines()
-        .filter(|line| line.trim_start().starts_with("printf '%s\\0' cargo nextest "))
+        .filter(|line| {
+            line.trim_start()
+                .starts_with("printf '%s\\0' cargo nextest ")
+        })
         .collect();
     assert_eq!(recorded_argv.len(), 3);
     for command in [
@@ -1706,9 +1709,8 @@ fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transpor
         1,
         "the moved command must remain present exactly once"
     );
-    let recorded_run = format!(
-        "printf '%s\\0' {SHARDED_TEST_COMMAND} > target/nextest/ci/native-argv-run.bin"
-    );
+    let recorded_run =
+        format!("printf '%s\\0' {SHARDED_TEST_COMMAND} > target/nextest/ci/native-argv-run.bin");
     let run_records = moved.lines().filter(|line| line.trim() == recorded_run);
     assert_eq!(
         run_records.count(),
