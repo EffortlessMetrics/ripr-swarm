@@ -479,5 +479,106 @@ class NativeAdmissionTests(WorkflowFixture):
         self.assert_result(self.results(), True, 'proof phase: `qualification`')
 
 
+class DocsGateBaseTests(unittest.TestCase):
+    """Execute the identity freeze against real local Git remotes, before Cargo."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='ripr-docs-base-')
+        self.addCleanup(self.temp.cleanup)
+        parent = Path(self.temp.name)
+        self.root = parent / 'checkout'
+        self.root.mkdir()
+        self.remote = parent / 'origin.git'
+        self.outputs = parent / 'outputs'
+        self.env = {'PATH': os.environ.get('PATH', ''), 'HOME': self.temp.name,
+                    'LANG': 'C.UTF-8', 'GIT_CONFIG_NOSYSTEM': '1',
+                    'GITHUB_OUTPUT': str(self.outputs)}
+        self.git('init', '-q', '--initial-branch=main')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('config', 'commit.gpgsign', 'false')
+        (self.root / 'source.rs').write_text('fn original() {}')
+        self.old = self.commit('original')
+        (self.root / 'source.rs').write_text('fn repaired() {}')
+        self.base = self.commit('base product repair')
+        self.git('init', '--bare', str(self.remote))
+        self.git('remote', 'add', 'origin', str(self.remote))
+        self.git('push', 'origin', f'{self.base}:refs/heads/main')
+        (self.root / 'change.md').write_text('Changelog only')
+        self.head = self.commit('docs candidate')
+        self.git('update-ref', 'refs/remotes/origin/main', self.old)
+        self.env.update(BASE_SHA=self.base, EXPECTED_G=self.head)
+
+    def git(self, *args):
+        return subprocess.run(['git', *args], cwd=self.root, env=self.env,
+                              text=True, capture_output=True, check=True,
+                              timeout=10).stdout.strip()
+
+    def commit(self, message):
+        self.git('add', '.')
+        self.git('commit', '-qm', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def execute_gate(self, **overrides):
+        self.outputs.unlink(missing_ok=True)
+        script = step_block(WORKFLOW.read_text(), 'Freeze docs qualification identities')
+        return subprocess.run(['bash', '--noprofile', '--norc', '-e', '-c', script],
+                              cwd=self.root, env={**self.env, **overrides}, text=True,
+                              capture_output=True, timeout=10)
+
+    def test_stale_main_does_not_select_inherited_rust_changes(self):
+        result = self.execute_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs.read_text().splitlines(),
+                         [f'protected_main={self.base}', f'base={self.base}', f'head={self.head}'])
+        self.assertEqual(self.git('rev-parse', 'origin/main'), self.old)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.head)
+
+    def test_binding_does_not_hide_real_rust_changes(self):
+        # A speculative event base is not accepted main. The Rust scope owner
+        # consumes both identities and tests the full per-entry union directly.
+        self.git('--git-dir', str(self.remote), 'update-ref', 'refs/heads/main', self.old)
+        result = self.execute_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs.read_text().splitlines(),
+                         [f'protected_main={self.old}', f'base={self.base}', f'head={self.head}'])
+        self.assertEqual(self.git('rev-parse', 'origin/main'), self.old)
+
+    def test_workflow_binds_event_base_and_checked_out_integration(self):
+        source = WORKFLOW.read_text()
+        job = source.split('  docs-gate:\n', 1)[1].split('\n  result:', 1)[0]
+        self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}', job)
+        self.assertIn('EXPECTED_G: ${{ github.sha }}', job)
+        self.assertIn('timeout-minutes: 45', job)
+        self.assertLess(job.index('Freeze docs qualification identities'), job.index('cargo fetch'))
+        self.assertEqual(job.count('RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul'), 4)
+        for binding in ('RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}',
+                        'RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}',
+                        'RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}'):
+            self.assertEqual(job.count(binding), 4)
+        self.assertEqual(job.count('cargo policy qualification-scope paths > "$changed"'), 2)
+        self.assertIn('cargo policy qualification-scope capture', job)
+        self.assertIn('cargo xtask precommit', job)
+        self.assertNotIn('git update-ref', job)
+
+    def test_invalid_base_or_checkout_refused_before_cargo(self):
+        for overrides in ({'BASE_SHA': ''}, {'BASE_SHA': 'main'},
+                          {'BASE_SHA': 'f' * 40}, {'EXPECTED_G': self.old}):
+            with self.subTest(overrides=overrides):
+                result = self.execute_gate(**overrides)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.outputs.exists())
+        self.git('remote', 'set-url', 'origin', str(self.remote) + '-missing')
+        result = self.execute_gate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.outputs.exists(), 'a failed fresh fetch cannot reuse a cached main')
+
+    def test_nonancestor_base_refused(self):
+        unrelated = self.git('commit-tree', 'HEAD^{tree}', '-m', 'unrelated root')
+        result = self.execute_gate(BASE_SHA=unrelated)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.outputs.exists())
+
+
 if __name__ == '__main__':
     unittest.main()

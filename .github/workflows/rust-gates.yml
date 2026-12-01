@@ -169,6 +169,9 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.subject-sha || github.sha }}
 
+      - name: Check native queue group before gate setup
+        uses: ./.github/actions/queue-group-current
+
       - name: Verify admitted integration before proof
         id: admitted
         env:
@@ -521,6 +524,9 @@ jobs:
           fi
           cd "$GITHUB_WORKSPACE"
 
+      - name: Check native queue group before repository policy
+        uses: ./.github/actions/queue-group-current
+
       - name: Repository policy preflight
         id: precommit
         env:
@@ -571,6 +577,9 @@ jobs:
       # Lint optional-feature code as well as type-checking it (#13152).
       # Keep the default-feature workspace pass below: cfg(not(feature = ...))
       # branches are absent from this all-features build.
+      - name: Check native queue group before Clippy
+        uses: ./.github/actions/queue-group-current
+
       - name: Strict all-features ripr Clippy
         id: all_features_check
         run: cargo clippy -p ripr --all-targets --all-features -- -D warnings
@@ -737,6 +746,9 @@ jobs:
       # finds the fixture step's artifacts current, so it compiles nothing
       # new; it runs cases in parallel and runs no mutation testing. Required runs happen on the merge-ready request and on main
       # pushes, so a verdict move is caught on the PR that makes it.
+      - name: Check native queue group before verdict corpora
+        uses: ./.github/actions/queue-group-current
+
       - name: Verdict corpora
         id: verdict_corpus
         run: cargo xtask verdict-corpus check-all
@@ -829,6 +841,9 @@ jobs:
       # Nextest does not execute Rust doctests; Cargo/rustdoc owns them (#3825).
       - name: Required Rust doctests
         run: cargo test --workspace --doc
+
+      - name: Check native queue group before PR evidence
+        uses: ./.github/actions/queue-group-current
 
       - name: PR evidence
         id: pr_evidence

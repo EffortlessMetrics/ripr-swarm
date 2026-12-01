@@ -10,14 +10,26 @@ use super::plan::{
     RegistryObservation,
 };
 use crate::blind_journey::sha256_hex;
+use crate::run::{self, ByteCaptureBudget};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[cfg(all(test, unix))]
+mod process_tests;
 
 const API: &str = "https://crates.io/api/v1/crates";
 const INDEX: &str = "https://index.crates.io";
 const ARCHIVES: &str = "https://static.crates.io/crates";
 const USER_AGENT: &str = "ripr-xtask-release-crates-io-transaction-observe";
+const TRANSFER_ERROR: &str =
+    "registry GET did not produce a complete bounded HTTP observation; response details withheld";
+const READ_BUDGET: ByteCaptureBudget = ByteCaptureBudget {
+    timeout: Duration::from_secs(125),
+    stdout_bytes: 32 * 1024 * 1024,
+    stderr_bytes: 16 * 1024,
+};
 
 pub(crate) struct Response {
     pub(crate) status: u16,
@@ -39,26 +51,117 @@ pub(crate) fn split_status(stdout: &[u8]) -> Option<Response> {
     })
 }
 
-/// The process transport: https only, GET only, no redirects, no shell.
+/// Fixed-host HTTPS GET through the existing bounded process owner. The child
+/// receives only required Windows OS paths, never ambient credentials/config.
 pub(crate) struct HttpsGet;
 
 impl RegistryRead for HttpsGet {
     fn get(&mut self, url: &str) -> Result<Response, String> {
-        let output = Command::new("curl")
-            // `--disable` must come first: it stops a per-user config file (for
-            // example `fail`) from turning a registry 404 into no answer.
-            .args(["--disable", "--silent", "--show-error", "--proto", "=https"])
-            .args(["--max-time", "120", "--user-agent", USER_AGENT])
-            .args(["--write-out", "%{http_code}", url])
-            .output()
-            .map_err(|error| format!("failed to start the transfer: {error}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let reason = stderr.lines().next().unwrap_or("no output");
-            return Err(format!("GET {url} gave no HTTP answer: {reason}"));
-        }
-        split_status(&output.stdout).ok_or_else(|| format!("GET {url} gave no HTTP status"))
+        let program = transfer_program()?;
+        let cwd = std::env::current_dir().map_err(|_error| TRANSFER_ERROR)?;
+        get_with(&program, &cwd, url, READ_BUDGET)
     }
+}
+
+fn transfer_program() -> Result<PathBuf, String> {
+    let search = std::env::var_os("PATH").ok_or(TRANSFER_ERROR)?;
+    let filename = format!("curl{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&search)
+        .map(|directory| directory.join(&filename))
+        .find(|path| path.is_file())
+        .ok_or(TRANSFER_ERROR)?
+        .canonicalize()
+        .map_err(|_error| TRANSFER_ERROR.into())
+}
+
+fn admitted_url(url: &str) -> bool {
+    [API, INDEX, ARCHIVES].into_iter().any(|base| {
+        url.strip_prefix(base)
+            .and_then(|suffix| suffix.strip_prefix('/'))
+            .is_some_and(|path| {
+                !path.is_empty()
+                    && path
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.+/".contains(&byte))
+                    && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            })
+    })
+}
+
+fn get_args(url: &str) -> Result<Vec<String>, String> {
+    if !admitted_url(url) {
+        return Err("registry GET endpoint is outside the fixed HTTPS registry paths".into());
+    }
+    // Disable config before all other flags. Do not follow redirects, infer
+    // proxy settings, expand URL globs, retry, read netrc, or accept credentials.
+    Ok([
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--globoff",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-redirs",
+        "0",
+        "--proxy",
+        "",
+        "--noproxy",
+        "*",
+        "--connect-timeout",
+        "20",
+        "--max-time",
+        "120",
+        "--user-agent",
+        USER_AGENT,
+        "--write-out",
+        "%{http_code}",
+        url,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect())
+}
+
+fn get_with(
+    program: &Path,
+    cwd: &Path,
+    url: &str,
+    budget: ByteCaptureBudget,
+) -> Result<Response, String> {
+    let args = get_args(url)?;
+    let os_paths: Vec<(&str, String)> = {
+        #[cfg(windows)]
+        {
+            ["SystemRoot", "WINDIR"]
+                .into_iter()
+                .filter_map(|name| std::env::var(name).ok().map(|value| (name, value)))
+                .collect()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    };
+    let envs: Vec<_> = os_paths
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    let output = run::capture_bytes_in_dir_with_input_clean_env_budget(
+        program,
+        &args,
+        (cwd, None),
+        &envs,
+        budget,
+        "release registry GET",
+    )
+    .map_err(|_error| TRANSFER_ERROR)?;
+    if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+        return Err(TRANSFER_ERROR.into());
+    }
+    // Child stderr and response bodies never become transport diagnostics.
+    split_status(&output.stdout).ok_or_else(|| TRANSFER_ERROR.into())
 }
 
 /// Sparse-index path of a crate name, which the index stores lowercase.
@@ -207,5 +310,58 @@ pub(crate) fn observe(
             })
             .collect(),
         attempted: BTreeSet::new(),
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn registry_get_admits_only_literal_fixed_host_paths() -> Result<(), String> {
+        for url in [
+            "https://crates.io/api/v1/crates/a/1.0.0+meta",
+            "https://index.crates.io/ri/pr/ripr",
+            "https://static.crates.io/crates/a/a-1.0.0.crate",
+        ] {
+            let args = get_args(url)?;
+            assert_eq!(args.first().map(String::as_str), Some("--disable"));
+            assert_eq!(args.last().map(String::as_str), Some(url));
+            assert!(args.windows(2).any(|pair| pair == ["--proto", "=https"]));
+            assert!(args.windows(2).any(|pair| pair == ["--max-redirs", "0"]));
+            for forbidden in [
+                "--location",
+                "--location-trusted",
+                "--retry",
+                "--insecure",
+                "--config",
+                "--netrc",
+                "--data",
+                "--header",
+            ] {
+                assert!(!args.iter().any(|arg| arg == forbidden));
+            }
+        }
+        for url in [
+            "http://crates.io/api/v1/crates/a/1.0.0",
+            "https://crates.io.evil/api/v1/crates/a/1.0.0",
+            "https://index.crates.io@else/ri/pr/ripr",
+            "https://index.crates.io/../else",
+            "https://index.crates.io/%2e%2e/else",
+            "https://index.crates.io/a//b",
+            "https://index.crates.io/a?redirect=else",
+            "https://index.crates.io/a#fragment",
+            "https://index.crates.io/a\\b",
+            "https://index.crates.io/{a,b}",
+            "https://index.crates.io/a\nb",
+            "https://index.crates.io/",
+        ] {
+            assert!(
+                get_args(url).is_err_and(|error| error
+                    == "registry GET endpoint is outside the fixed HTTPS registry paths"),
+                "{url:?}"
+            );
+        }
+        Ok(())
     }
 }

@@ -292,6 +292,7 @@ class Bundle(unittest.TestCase):
                                         env=dict(os.environ, GITHUB_WORKSPACE=str(workspace),
                                                  GITHUB_OUTPUT=str(workspace / "outputs"), EVENT_NAME="pull_request",
                                                  PARENTS=f'{"a"*40} {"b"*40} {"d"*40}',
+                                                 EXPECTED_BASE="b"*40, EXPECTED_HEAD="d"*40,
                                                  GROUP_BASE_SHA="c"*40, EVENT_SHA="a"*40), capture_output=True)
                 self.assertEqual(result.returncode, int(collision), result)
 
@@ -327,6 +328,50 @@ class Bundle(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     self.assert_constituent_reads_are_pinned(mutant)
 
+
+    def test_pr_destination_pin(self):
+        workflow = (ROOT / ".github/workflows/routed-rust.yml").read_text(encoding="utf-8")
+        pin = step(workflow, "Pin destination at PR admission start")
+        self.assertIn("if: github.event_name == 'pull_request'", pin)
+        self.assertIn("pr_base_at_start: ${{ steps.pr_base.outputs.sha }}", workflow)
+        selector = step(workflow, "Select trusted admission source")
+        self.assertIn("EXPECTED_BASE: ${{ needs.detect-docs-only.outputs.pr_base_at_start }}", selector)
+        self.assertIn("EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}", selector)
+        mock = ('gh() { [ "$2" = "repos/o/r/git/ref/heads/topic/a%23b" ] || return 1; '
+                'echo "$LIVE_BASE"; }\n')
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "outputs"
+            for live in ("b" * 40, ""):
+                with self.subTest(live=live):
+                    output.write_text("")
+                    env = dict(os.environ, REPOSITORY="o/r", BASE_REF="topic/a#b",
+                               GITHUB_OUTPUT=str(output), LIVE_BASE=live)
+                    result = subprocess.run(script_argv(mock + shell(pin), directory),
+                                            env=env, capture_output=True)
+                    self.assertEqual(result.returncode == 0, bool(live), result)
+                    self.assertEqual(output.read_text(), f"sha={live}\n" if live else "")
+
+    def test_pr_preview_matches_current_base_and_head(self):
+        workflow = (ROOT / ".github/workflows/routed-rust.yml").read_text(encoding="utf-8")
+        selector = shell(step(workflow, "Select trusted admission source"))
+        event_sha, current_base, head, old_base = (c * 40 for c in "abcd")
+        for first_parent in (current_base, old_base):
+            with self.subTest(first_parent=first_parent), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "outputs"
+                output.touch()
+                env = dict(os.environ, EVENT_NAME="pull_request", EVENT_SHA=event_sha,
+                           EXPECTED_BASE=current_base, EXPECTED_HEAD=head,
+                           PARENTS=f"{event_sha} {first_parent} {head}",
+                           GITHUB_WORKSPACE=directory, GITHUB_OUTPUT=str(output))
+                result = subprocess.run([bash(), "-euo", "pipefail", "-c", GIT_MOCK + selector],
+                                        env=env, capture_output=True)
+                if first_parent == current_base:
+                    self.assertEqual(result.returncode, 0, result)
+                    self.assertEqual(output.read_text(), f"sha={current_base}\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0, result)
+                    self.assertEqual(output.read_text(), "")
+
     def test_event_identity_selection_has_no_candidate_fallback(self):
         check = step((ROOT / ".github/workflows/routed-rust.yml").read_text(encoding="utf-8"), "Select trusted admission source")
         self.assertIsNotNone(check)
@@ -340,6 +385,7 @@ class Bundle(unittest.TestCase):
                     with self.subTest(event=event, missing=missing):
                         env = dict(os.environ, GITHUB_WORKSPACE=temporary, GITHUB_OUTPUT=str(output),
                                    EVENT_NAME=event, PARENTS=f'{"a"*40} {"b"*40} {"d"*40}',
+                                   EXPECTED_BASE="b"*40, EXPECTED_HEAD="d"*40,
                                    GROUP_BASE_SHA="c"*40, EVENT_SHA="a"*40,
                                    DISPATCH_MODE="main-qualification", EVENT_REF="refs/heads/main",
                                    DISPATCH_PR="", DISPATCH_HEAD="")

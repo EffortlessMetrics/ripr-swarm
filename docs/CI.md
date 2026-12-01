@@ -73,6 +73,30 @@ history refuses. Admission is per constituent PR in `merge_group.base_sha..merge
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
+Hosted gate and shard jobs recheck their own exact native queue ref before
+their next expensive phase (#16731). The shared `queue-group-current` action
+binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
+SHA, native SHA and actual checkout. Only a complete authenticated HTTP 200
+matching-ref response proving that this exact ref is absent or names a different
+SHA withholds the next phase. Matching prefixes are not exact matches. Another
+live queue group never revokes this one. HTTP errors, unavailable credentials or
+checkout, partial or ambiguous responses, duplicate JSON keys, pagination
+headers and malformed metadata are reported as `unknown` and retain the existing
+proof. The action has no qualification or cancellation authority: a withheld
+phase fails its job, preserving the required Result's refusal of incomplete
+proof. Work already running and diagnostic artifact retention are unchanged.
+
+The checks precede gate setup, repository policy, Clippy, verdict corpora and
+PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
+Clippy. Ordinary test failure still reaches that lint; an earlier guard's
+supersession cannot be cleared by a later unknown read. Each invocation makes
+at most one GET, limited to five seconds plus one second of termination grace,
+with no retries. A full two-shard qualification therefore adds at most ten
+reads and 60 raw runner-seconds of API wait; local validation is additional.
+Logs and step summaries report the decision, reason, call count and measured
+API seconds. This is a phase-boundary cost limit; savings require native
+measurement after deployment and are not implied by a passing fixture.
+
 The terminal Result now pins the initially admitted PR/head and native
 run/attempt. After the children finish, it rechecks the open, non-draft,
 same-repository destination and head, the request label for label requests,
@@ -674,6 +698,22 @@ and single-platform CI was the root cause enabling both.
   each serialized Cargo build. RSS is the largest command or waited descendant,
   not aggregate memory or necessarily rustc. Missing measurements are unavailable,
   not zero; diagnostics neither add a build nor change its exit status.
+  The existing dependency-seed `report` also retains an optional
+  `executable_footprint` census from the two completed Cargo JSON captures
+  (#11594/#8194). It records their digests and the logical size of each unique
+  Cargo-reported executable path, with its package, target and profile, in
+  descending size order. Repeated records for one path count once; distinct paths
+  count separately even when they share contents or an inode. Missing, unsafe,
+  conflicting or incomplete observations are unavailable and expose no partial
+  total; the existing freshness counters and native build result are unchanged.
+  Read the census beside the same artifact's checkout/run/attempt context and
+  native build commands. Its inventory covers recorded executable fields only:
+  it does not establish Nextest membership, debug-section or duplicate-content
+  sizes, runtime-resource completeness, archive size or transport feasibility.
+  The shared report also runs in gates, whose captured commands do not constitute
+  a complete workspace build. The census starts no command, reads no executable
+  contents and adds no build or archive. Its helper remains a dependency-seed
+  generation input, so changing the diagnostics invalidates the old seed key.
   The hosted `rust-gates.yml` job adds the same 8 GiB swap file before its two
   Clippy passes (#15935). The `ripr` lib-test lint unit alone reaches about
   11 GiB resident and the workspace pass checks `xtask` beside it, which lost
@@ -1242,6 +1282,18 @@ Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses local `precommit`;
 advisory artifacts remain non-blocking and release packaging stays separate.
+
+The docs gate freezes the fetched protected-main commit, event base and
+checked-out integration before selecting work (#14488, #14644). One shared
+NUL-delimited inventory retains every outstanding first-parent entry and the
+event tip, including removed paths, both sides of renames and edit/revert
+pairs. Only ancestry already accepted on the frozen protected branch
+discharges prefix work. Precommit coverage and Clippy, the other changed-path
+consumers, and the conditional Markdown and capability steps use this same
+inventory. Missing or inconsistent identities or inventory refuse narrower
+selection. The event base remains separate provenance; the local
+`origin/main` ref is not rebound. Ordinary local precommit keeps its existing
+selection when the hosted inventory is unset.
 
 The legacy `CI` workflow (`.github/workflows/ci.yml`) no longer runs the
 workspace test suite; the routed `Ripr Rust Small` lane owns ordinary
@@ -3407,18 +3459,19 @@ run the separate identity join through `check-capabilities`, which reads a
 source-built registry with default features. Producer inventory is hosted:
 `rust-gates.yml` runs it as the
 unconditional `capability_producers` step after `fixtures` (the `ripr` build is
-already warm), and the `routed-rust.yml` docs-gate runs it when a docs-only PR
-changes `docs/specs/**` or `docs/status/SUPPORT_TIERS.md` (a renamed spec is the
-one docs-only way to break a `proof_refs` entry).
+already warm), and the `routed-rust.yml` docs gate runs it when its frozen
+qualification inventory contains `docs/specs/**`,
+`docs/status/SUPPORT_TIERS.md` or `docs/LANGUAGE_ADAPTER_PREVIEW.md`. Removed
+and renamed specifications remain in that inventory.
 
 Markdown contract tests (#14986, #14998): the docs-gate always runs the `xtask`
-test binaries that pin agent/public-guide markdown. When a docs-only PR changes
+test binaries that pin agent/public-guide markdown. When its frozen inventory contains
 `README.md`, a top-level `docs/*.md`, `docs/interop/*.md`, `docs/status/*.md`,
 `docs/how-to/first-rust-test.md` or `docs/ci/coverage.md`, it also runs the
 `ripr` binaries `cli_reference_doc`, `troubleshooting_guide`, `user_journeys`,
 `documented_commands` and `generated_review_workflow` (which pins this file's
-`Run RIPR` step) and the `repo-policy` binary `future_clippy`; other docs-only
-PRs skip those test builds.
+`Run RIPR` step) and the `repo-policy` binary `future_clippy`. Inventories
+without those paths skip those test builds.
 
 ## Changelog Fold
 
@@ -3507,10 +3560,11 @@ run.
 Hosted wiring (#5531): `rust-gates.yml` runs `capability-docs --check` as the
 unconditional `capability_docs` step after `fixtures` on every non-docs-only
 lane, so registry drift (an edit to `domain/language_capability.rs`) fails the
-required `Ripr Rust Small Result`. For a docs-only PR the `routed-rust.yml`
-docs-gate runs it only when the PR changes `docs/status/SUPPORT_TIERS.md`,
-`docs/LANGUAGE_ADAPTER_PREVIEW.md` or `docs/specs/**`, so a hand edit of the block fails the same required result
-while other docs-only PRs build nothing extra. Both are existing jobs of the
+required `Ripr Rust Small Result`. The `routed-rust.yml` docs gate runs it
+when its frozen qualification inventory contains `docs/status/SUPPORT_TIERS.md`,
+`docs/LANGUAGE_ADAPTER_PREVIEW.md` or `docs/specs/**`, including outstanding
+prefix changes. A hand edit of the block fails the same required result;
+inventories without those paths add no build for this step. Both are existing jobs of the
 existing `pull_request`/`merge_group` workflow: no new trigger, permission,
 secret or `pull_request_target`, and candidate code runs only where
 `cargo xtask precommit` already ran it. A hosted run of the new step is not
