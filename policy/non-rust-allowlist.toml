@@ -1455,6 +1455,15 @@ reason = "#14580: stdlib command-entry/ZIP controls execute the actual Python bo
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
 
 [[allow]]
+glob = "tools/ci/test_queue_group_current.py"
+kind = "queue_group_currentness_controls"
+owner = "ci/native-queue"
+surface = "ci"
+classification = "test"
+reason = "#16731: stdlib fixtures execute the actual composite Bash and retained workflow phase boundaries using local Git and a framed API stub; the Linux repo-policy integration test runs the suite during ordinary workspace qualification. No credentials or network."
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
 glob = "tools/ci/main-qualification.py"
 kind = "main_qualification_observer"
 owner = "ci/main-health-sentinel"
