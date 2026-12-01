@@ -293,6 +293,20 @@ fn expect_fallback_keeps_snapshot_before_same_row_error_observer() {
 }
 
 #[test]
+fn expect_fallback_maps_the_receiver_when_text_survives_after_the_error_observer() {
+    let comparison = r#"expect![["x"]].assert_eq(&render(4));"#;
+    for tail in ["// trailing", "let marker = 2;"] {
+        let facts = extract_assertions(&format!("{comparison} fallible().unwrap_err(); {tail}"), 7);
+        assert_eq!(facts.len(), 2, "{facts:?}");
+        assert_eq!(facts[0].text, format!("{comparison} {tail}"));
+        assert_eq!(facts[0].line, 7);
+        assert_eq!(facts[0].kind, OracleKind::Snapshot);
+        assert_eq!(facts[0].strength, OracleStrength::Medium);
+        assert_eq!(facts[1].kind, OracleKind::BroadError);
+    }
+}
+
+#[test]
 fn expect_fallback_arbitrary_receiver_with_expect_argument_gets_no_snapshot() {
     let body = r#"other.assert_eq(&expect!["text .assert_eq("]); fallible().unwrap_err();"#;
     let facts = extract_assertions(body, 1);

@@ -120,9 +120,9 @@ pub(crate) fn extract_assertions_in(
             // comparison whose receiver is not live code or sits in a closure.
             let mut expect_comparison = false;
             if has_expect_receiver_macro(&without_whitespace(&trimmed)) {
-                trimmed = row_tables.without_dead_prefix(body, &trimmed, origin);
+                trimmed = row_tables.without_dead_prefix(body, &trimmed, &origin);
                 if crate::analysis::syntax::ra::is_expect_test_comparison_line(&trimmed) {
-                    if !row_tables.admits_expect_receiver(body, &trimmed, origin) {
+                    if !row_tables.admits_expect_receiver(body, &trimmed, &origin) {
                         continue;
                     }
                     expect_comparison = true;
@@ -2952,20 +2952,48 @@ fn extract_unwrap_err_binding(line: &str) -> Option<String> {
 /// later observer.
 const UNWRAP_ERR_JOIN_LIMIT: usize = 16;
 
-/// Source rows of a projected scanner statement. If the error-observer path
-/// removed a suffix, the surviving text ends that many bytes before the
-/// original row end. Other rows retain their ordinary source boundary.
-#[derive(Clone, Copy)]
+/// The last row of a joined error-observer scan can contain several
+/// surviving statements separated by discarded ones. Map each copied part
+/// back to its own original endpoint, even when another part follows it.
+#[derive(Default)]
+struct ProjectedRow {
+    text: String,
+    parts: Vec<(std::ops::Range<usize>, usize)>,
+}
+
+impl ProjectedRow {
+    fn push(&mut self, statement: &str, bytes_after: usize) {
+        if !self.parts.is_empty() {
+            self.text.push(' ');
+        }
+        let start = self.text.len();
+        let last_line = statement.rsplit('\n').next().unwrap_or(statement);
+        self.text.push_str(last_line);
+        self.parts.push((start..self.text.len(), bytes_after));
+    }
+
+    fn source_column(&self, source: &str, text: &str, column: usize) -> Option<usize> {
+        let projected = self.text.strip_suffix(text)?.len() + column;
+        let (part, bytes_after) = self
+            .parts
+            .iter()
+            .find(|(part, _)| part.contains(&projected))?;
+        let end = source.len().checked_sub(*bytes_after)?;
+        let prefix = source.get(..end)?.strip_suffix(&self.text[part.clone()])?;
+        Some(prefix.len() + (projected - part.start))
+    }
+}
+
 struct StatementOrigin {
     first_row: usize,
-    clipped_tail: Option<(usize, usize)>,
+    projected_row: Option<(usize, ProjectedRow)>,
 }
 
 impl StatementOrigin {
     fn new(first_row: usize) -> Self {
         Self {
             first_row,
-            clipped_tail: None,
+            projected_row: None,
         }
     }
 }
@@ -3002,7 +3030,7 @@ fn uncompared_unwrap_err_facts_opening_on_line(
         .join("\n");
     let mut facts = Vec::new();
     let mut leftover_parts = Vec::new();
-    let mut origin = StatementOrigin::new(suffix_line);
+    let mut first_row = suffix_line;
     for (index, (statement, line, bytes_after)) in statements.iter().enumerate() {
         let rest = {
             let following = statements[(index + 1)..]
@@ -3034,23 +3062,35 @@ fn uncompared_unwrap_err_facts_opening_on_line(
             });
         } else {
             if leftover_parts.is_empty() {
-                origin.first_row = *line;
+                first_row = *line;
             }
-            origin.clipped_tail = (*bytes_after > 0).then_some((suffix_line, *bytes_after));
-            leftover_parts.push(statement.trim());
+            leftover_parts.push((statement.trim(), *bytes_after));
         }
     }
     let trailing = suffix.trim();
     if !trailing.is_empty() {
-        leftover_parts.push(trailing);
-        origin.clipped_tail = None;
+        leftover_parts.push((trailing, 0));
     }
     if facts.is_empty() {
         None
     } else {
-        let leftover = (!leftover_parts.is_empty()).then(|| RemainingStatement {
-            text: leftover_parts.join(" "),
-            origin,
+        let leftover = (!leftover_parts.is_empty()).then(|| {
+            let mut row = ProjectedRow::default();
+            let mut text = String::new();
+            for (part, bytes_after) in leftover_parts {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(part);
+                row.push(part, bytes_after);
+            }
+            RemainingStatement {
+                text,
+                origin: StatementOrigin {
+                    first_row,
+                    projected_row: Some((suffix_line, row)),
+                },
+            }
         });
         Some((facts, extra_lines, leftover))
     }
@@ -3279,7 +3319,7 @@ impl RowTables {
     fn body_byte(
         &self,
         body: &str,
-        origin: StatementOrigin,
+        origin: &StatementOrigin,
         relative_row: usize,
         text: &str,
         column: usize,
@@ -3288,17 +3328,17 @@ impl RowTables {
         let start = *self.row_starts.get(row)?;
         let end = body[start..].find('\n').map_or(body.len(), |at| start + at);
         let row_text = body[start..end].trim_end();
-        let row_text = match origin.clipped_tail {
-            Some((last_row, bytes_after)) if row == last_row => {
-                row_text.get(..row_text.len().checked_sub(bytes_after)?)?
-            }
-            _ => row_text,
-        };
         let text = text.trim_end();
-        if !row_text.ends_with(text) || column >= text.len() {
+        if column >= text.len() {
             return None;
         }
-        Some(start + row_text.len() - text.len() + column)
+        let source_column = match &origin.projected_row {
+            Some((last_row, projection)) if row == *last_row => {
+                projection.source_column(row_text, text, column)?
+            }
+            _ => row_text.strip_suffix(text)?.len() + column,
+        };
+        Some(start + source_column)
     }
 
     /// Whether body byte `at` is code: the whole-body mask kept it.
@@ -3312,7 +3352,7 @@ impl RowTables {
     /// of that first row that a block comment or string opened on an earlier
     /// row still covers: `*/ expect![..].assert_eq(..)` reads from `expect`, and
     /// a comparison before `// */ code` drops out (#7878).
-    fn without_dead_prefix(&self, body: &str, statement: &str, origin: StatementOrigin) -> String {
+    fn without_dead_prefix(&self, body: &str, statement: &str, origin: &StatementOrigin) -> String {
         let (head, tail) = statement.split_once('\n').unwrap_or((statement, ""));
         let Some(start) = self.body_byte(body, origin, 0, head, 0) else {
             return statement.to_string();
@@ -3337,7 +3377,12 @@ impl RowTables {
     /// body row `first_row`) has a receiver that is live code outside any
     /// closure, including a closure body opened on an earlier row (#7878).
     /// A receiver that cannot be placed in the body is refused.
-    fn admits_expect_receiver(&self, body: &str, statement: &str, origin: StatementOrigin) -> bool {
+    fn admits_expect_receiver(
+        &self,
+        body: &str,
+        statement: &str,
+        origin: &StatementOrigin,
+    ) -> bool {
         crate::analysis::syntax::ra::expect_test_comparison_receiver_offsets(statement)
             .into_iter()
             .any(|offset| {
