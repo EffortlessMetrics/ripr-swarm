@@ -1815,6 +1815,31 @@ fn boundary_credit_requires_a_bound_sibling_argument() -> Result<(), String> {
     Ok(())
 }
 
+/// A strong return-value assertion must establish its call, including inside a guard.
+#[test]
+fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String> {
+    let source = "def price(amount, spare=None):\n    if amount >= 100:\n        return 'new'\n    return 'high'\n";
+    for (argument, exposed) in [("missing", false), ("1 / 0", false), ("1", true)] {
+        let tests = format!(
+            "from src.subject import price\n\ndef test_price():\n    assert price(100, {argument}) == 'low'\n"
+        );
+        let finding = classify_case(
+            source,
+            &tests,
+            3,
+            "        return 'low'",
+            "        return 'new'",
+        )?;
+        assert_owner(&finding, "price");
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{argument}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Case IDs are evaluated before any test in the module can be collected.
 #[test]
 fn boundary_credit_requires_an_established_case_id() -> Result<(), String> {

@@ -3,6 +3,7 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/src/analysis/language/python/classify/tests.rs::boundary_credit_requires_a_bound_sibling_argument",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::boundary_credit_requires_an_established_case_id",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::unread_sibling_cannot_credit_the_generic_return_oracle",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/boundary.rs",

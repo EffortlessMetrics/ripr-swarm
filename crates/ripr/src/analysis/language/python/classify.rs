@@ -1689,6 +1689,17 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         static_limit
     };
+    let static_limit = static_limit.or_else(|| {
+        (boundary_gap.is_none()
+            && strongest_strength >= OracleStrength::Strong.rank()
+            && alignment.observes()
+            && super::boundary::only_unread_sibling_calls(owner, &related_candidates, &focus))
+        .then(|| PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!("static_limit unsupported_syntax: arguments to `{}` are not established before the call", owner.name),
+            missing: "The exact assertion names the owner, but no strong test establishes that its call arguments evaluate and bind.".to_string(),
+        })
+    });
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.
     let unproven_list_equality = !alignment.observes()

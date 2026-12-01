@@ -1990,15 +1990,14 @@ fn strong_owner_call_rows_detail(
         if !strong {
             continue;
         }
-        let (candidate_rows, candidate_gaps, candidate_unread) =
-            candidate_call_rows(owner, constants, candidate, method_call, skip);
-        if candidate_unread {
-            partial_rows.extend(candidate_rows);
+        let calls = candidate_call_rows(owner, constants, candidate, method_call, skip);
+        if calls.unread_input {
+            partial_rows.extend(calls.rows);
         } else {
-            rows.extend(candidate_rows);
+            rows.extend(calls.rows);
         }
-        gaps |= candidate_gaps || candidate_unread;
-        unread_inputs |= candidate_unread;
+        gaps |= calls.gaps || calls.unread_input;
+        unread_inputs |= calls.unread_input;
     }
     StrongOwnerCallRows {
         rows,
@@ -2006,6 +2005,39 @@ fn strong_owner_call_rows_detail(
         gaps,
         unread_inputs,
     }
+}
+
+/// A generic exact-value fallback cannot credit a direct call when every
+/// strong candidate supplies a sibling argument that the call reader rejects.
+/// Other relation kinds have their own evidence (for example property reads).
+pub(super) fn only_unread_sibling_calls(
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
+    use super::related_tests::PythonRelationKind;
+    if owner.owner_kind != Some(OwnerKind::Function) || owner.parameters.len() < 2 {
+        return false;
+    }
+    let constants = unrebound_constants(owner, candidates);
+    let mut strong = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.relation.uses_oracle()
+                && select_relevant_assertion(&candidate.test.assertions, Some(focus))
+                    .assertion()
+                    .is_some_and(|assertion| {
+                        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    })
+        })
+        .peekable();
+    strong.peek().is_some()
+        && strong.all(|candidate| {
+            matches!(
+                candidate.relation,
+                PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+            ) && candidate_call_rows(owner, &constants, candidate, false, 0).unread_sibling
+        })
 }
 
 /// The analyzable owner calls of one related test regardless of how strong
@@ -2020,8 +2052,33 @@ pub(super) fn owner_call_rows_for_candidate(
     if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
         return None;
     }
-    let (rows, gaps, unread) = candidate_call_rows(owner, constants, candidate, false, 0);
-    (!gaps && !unread && !rows.is_empty()).then_some(rows)
+    let calls = candidate_call_rows(owner, constants, candidate, false, 0);
+    (!calls.gaps && !calls.unread_input && !calls.rows.is_empty()).then_some(calls.rows)
+}
+
+#[derive(Default)]
+struct CandidateCallRows {
+    rows: Vec<CallRow>,
+    gaps: bool,
+    unread_input: bool,
+    // A rejected call had a second explicit argument beside a literal.
+    unread_sibling: bool,
+}
+
+fn has_literal_sibling(args: &str) -> bool {
+    let mut count = 0;
+    let mut literal = false;
+    for arg in split_top_level_args(args) {
+        let arg = arg.trim();
+        if !arg.is_empty() {
+            count += 1;
+            let value = call_segment_keyword_name(arg)
+                .and_then(|_| arg.split_once('=').map(|(_, value)| value))
+                .unwrap_or(arg);
+            literal |= literal_value(value).is_some();
+        }
+    }
+    count > 1 && literal
 }
 
 /// One related test's owner-call rows, whether some call went unbound or
@@ -2033,9 +2090,8 @@ fn candidate_call_rows(
     candidate: &PythonRelatedCandidate<'_>,
     method_call: bool,
     skip: usize,
-) -> (Vec<CallRow>, bool, bool) {
-    let mut rows = Vec::new();
-    let mut unread_input = false;
+) -> CandidateCallRows {
+    let mut calls = CandidateCallRows::default();
     // The test body, plus the call each callable-form exception assertion
     // makes (RIPR-SPEC-0238 rule 13: `assertRaisesRegex(E, 'm', owner, 20)`
     // calls `owner(20)`).
@@ -2066,9 +2122,15 @@ fn candidate_call_rows(
                 else {
                     // Another call in the same test cannot rescue a row whose
                     // arguments may raise on both versions. Other tests are independent.
-                    return (Vec::new(), true, true);
+                    return CandidateCallRows {
+                        rows: Vec::new(),
+                        gaps: true,
+                        unread_input: true,
+                        unread_sibling: has_literal_sibling(arglist),
+                    };
                 };
-                unread_input |= unread_local;
+                calls.unread_input |= unread_local;
+                calls.unread_sibling |= unread_local && has_literal_sibling(arglist);
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
                 // The call runs from its name to its closing parenthesis,
@@ -2087,9 +2149,14 @@ fn candidate_call_rows(
                                 })
                             })
                         }) {
-                            return (Vec::new(), true, true);
+                            return CandidateCallRows {
+                                rows: Vec::new(),
+                                gaps: true,
+                                unread_input: true,
+                                unread_sibling: has_literal_sibling(arglist),
+                            };
                         }
-                        rows.extend(parametrize.cases.iter().map(|case| {
+                        calls.rows.extend(parametrize.cases.iter().map(|case| {
                             parametrize_case_row(
                                 &candidate.test.file,
                                 line,
@@ -2101,7 +2168,7 @@ fn candidate_call_rows(
                             )
                         }));
                     }
-                    _ => rows.push(CallRow {
+                    _ => calls.rows.push(CallRow {
                         file: candidate.test.file.clone(),
                         line,
                         text,
@@ -2113,7 +2180,8 @@ fn candidate_call_rows(
             }
         }
     }
-    (rows, candidate_rows == 0, unread_input)
+    calls.gaps = candidate_rows == 0;
+    calls
 }
 
 /// The owner's own name plus any `from M import owner as alias` alias and
