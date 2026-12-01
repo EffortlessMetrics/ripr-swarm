@@ -1,0 +1,28 @@
+{
+  "id": "python_boundary_unbound_argument",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_boundary_unbound_argument",
+  "vector": "unbound_argument_cannot_credit_boundary",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/shop.py::price"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ],
+  "probe_family": "predicate"
+}

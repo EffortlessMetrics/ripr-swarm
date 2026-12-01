@@ -85,7 +85,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `29`: a handler whose every decorator is a static route decorator records
 /// its bare callees (#14150); older entries leave them empty, so a helper the
 /// handler calls never relates through the route.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "29";
+/// `30`: an unread pytest case ID limits collection evidence for its module (#16324).
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "30";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

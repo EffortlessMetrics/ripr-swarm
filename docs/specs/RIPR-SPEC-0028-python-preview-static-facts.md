@@ -1459,6 +1459,15 @@ witness. An operator flip (`==` -> `!=`), an identity test (`is`) and a `!=`
 edit that also changes the text around the comparison (`n != 11 and on` ->
 `n != 10 or on`) stay outside this gate.
 
+A boundary row requires its other supplied argument names to be bound as
+well (#16324). Python evaluates arguments before entering the owner. An
+unread name in a sibling argument leaves the call unresolved, even when
+another argument equals the boundary. A separate test with an established
+boundary call can still supply the witness. In literal parametrization tables,
+an unresolved `pytest.param` ID can prevent import of the whole test module.
+Literal string IDs, `None`, and module constants resolved to either value at
+the decorator retain their ordinary collection evidence.
+
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It
 accepts only an owner consisting of the loop, whose body is `yield name`

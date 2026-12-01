@@ -28,12 +28,12 @@ pub(super) fn test_local_literal(
 /// text, for a rule that reads one literal form more than [`literal_value`]
 /// does (the match-alternative rule reads `1+2j`). Every other condition is
 /// the same.
-pub(super) fn test_local_value(
+pub(super) fn test_local_value<T>(
     test: &PythonTest,
     name: &str,
     call_start: usize,
-    read: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
+    read: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
     if !is_simple_python_identifier(name) {
         return None;
     }

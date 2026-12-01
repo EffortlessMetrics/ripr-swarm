@@ -490,7 +490,7 @@ pub(super) fn is_literal_argument(expr: &Expr) -> bool {
 /// variable and calls nothing, so each evaluation builds an equal fresh value.
 /// A starred element, a `**` entry or a comprehension is not a display of
 /// literals.
-fn is_literal_display_argument(expr: &Expr) -> bool {
+pub(super) fn is_literal_display_argument(expr: &Expr) -> bool {
     match expr {
         Expr::List(list) => list.elts.iter().all(is_literal_display_argument),
         Expr::Tuple(tuple) => tuple.elts.iter().all(is_literal_display_argument),

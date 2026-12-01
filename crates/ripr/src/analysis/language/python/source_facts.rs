@@ -780,7 +780,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         .owners
         .push(module_owner(file, source, module_range, &imports));
     let module_values = super::module_constants::module_stable_names(source, &module.body);
-    collect_tests_from_statements(
+    let unresolved_case_id = collect_tests_from_statements(
         file,
         source,
         &module.body,
@@ -833,6 +833,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         source,
         &module.body,
         &imports,
+        unresolved_case_id,
         &mut snapshot.tests,
     );
     super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);

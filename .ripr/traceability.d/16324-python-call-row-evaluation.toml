@@ -1,0 +1,21 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::boundary_credit_requires_a_bound_sibling_argument",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::boundary_credit_requires_an_established_case_id",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+  "crates/ripr/src/analysis/language/python/parametrize.rs",
+]
+fixtures = [
+  "fixtures/python_boundary_unbound_argument",
+  "fixtures/python_boundary_unresolved_case_id",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_boundary_unbound_argument",
+  "fixtures/python_boundary_unresolved_case_id",
+]

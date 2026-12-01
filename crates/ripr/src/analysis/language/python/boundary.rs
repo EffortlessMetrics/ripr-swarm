@@ -1870,8 +1870,7 @@ type CaseArguments = Vec<(String, String)>;
 
 /// What one call's arguments bind: scalar literals, the parametrize pairing,
 /// the element literals of list-like arguments, the key literals of dict
-/// arguments, and whether an explicit argument was a bare name the reader
-/// could not bind (#15287).
+/// arguments. An unread name withholds the whole call row (#16324).
 type BoundArguments = (
     BTreeMap<String, Binding>,
     CaseArguments,
@@ -2024,8 +2023,7 @@ fn candidate_call_rows(
     skip: usize,
 ) -> (Vec<CallRow>, bool, bool) {
     let mut rows = Vec::new();
-    let mut gaps = false;
-    let mut unbound = false;
+    let mut unread_input = false;
     // The test body, plus the call each callable-form exception assertion
     // makes (RIPR-SPEC-0238 rule 13: `assertRaisesRegex(E, 'm', owner, 20)`
     // calls `owner(20)`).
@@ -2044,7 +2042,7 @@ fn candidate_call_rows(
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
                     .then(|| arglist.as_ptr().addr() - text.as_ptr().addr());
-                let Some((bindings, case_arguments, elements, dict_keys, unread_name)) =
+                let Some((bindings, case_arguments, elements, dict_keys, unread_local)) =
                     bind_call_arguments(
                         owner,
                         constants,
@@ -2054,11 +2052,11 @@ fn candidate_call_rows(
                         call_start,
                     )
                 else {
-                    gaps = true;
-                    unbound = true;
-                    continue;
+                    // Another call in the same test cannot rescue a row whose
+                    // arguments may raise on both versions. Other tests are independent.
+                    return (Vec::new(), true, true);
                 };
-                unbound |= unread_name;
+                unread_input |= unread_local;
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
                 // The call runs from its name to its closing parenthesis,
@@ -2070,13 +2068,15 @@ fn candidate_call_rows(
                     (Some(parametrize), false) => {
                         // A case row naming a value (`(MUSL_AMD64, (1, 2))`)
                         // passes an input the reader does not bind (#15287).
-                        unbound |= parametrize.cases.iter().any(|case| {
+                        if parametrize.cases.iter().any(|case| {
                             case_arguments.iter().any(|(_, argname)| {
                                 case.get(argname).is_some_and(|value| {
                                     literal_value(value).is_none() && is_bare_name(value.trim())
                                 })
                             })
-                        });
+                        }) {
+                            return (Vec::new(), true, true);
+                        }
                         rows.extend(parametrize.cases.iter().map(|case| {
                             parametrize_case_row(
                                 &candidate.test.file,
@@ -2101,8 +2101,7 @@ fn candidate_call_rows(
             }
         }
     }
-    gaps |= candidate_rows == 0;
-    (rows, gaps, unbound)
+    (rows, candidate_rows == 0, unread_input)
 }
 
 /// The owner's own name plus any `from M import owner as alias` alias and
@@ -2222,7 +2221,7 @@ fn bind_call_arguments(
     let mut elements = BTreeMap::new();
     let mut dict_keys = BTreeMap::new();
     let mut case_arguments = Vec::new();
-    let mut unread_name = false;
+    let mut unread_local = false;
     let mut position = 0usize;
     for segment in split_top_level_args(arglist) {
         let segment = segment.trim();
@@ -2246,9 +2245,7 @@ fn bind_call_arguments(
                 (name, segment)
             }
         };
-        let Some(name) = name else {
-            continue;
-        };
+        let name = name?;
         // A keyword names a declared, keyword-bindable parameter or it is
         // captured by `**kwargs`; it never binds an owner local of that name
         // (`limit = 10` in the body is not `limit=3` at the call).
@@ -2259,7 +2256,11 @@ fn bind_call_arguments(
             .any(|parameter| parameter.name == name && !parameter.positional_only)
             && keyword_segment(segment)
         {
-            continue;
+            // The signature inventory omits **kwargs, so this binding is unknown.
+            return None;
+        }
+        if bound_names.contains(&name) {
+            return None;
         }
         bound_names.push(name.clone());
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
@@ -2303,15 +2304,31 @@ fn bind_call_arguments(
             && !case_name_may_be_rebound(&test.body_text, value)
         {
             case_arguments.push((name, value.to_string()));
-        } else if is_bare_name(value) {
-            unread_name = true;
+        } else if is_bare_name(value)
+            && call_start.is_some_and(|start| {
+                super::test_local_literal::test_local_value(test, value, start, |_| Some(()))
+                    .is_some()
+            })
+        {
+            // The name is bound if execution reaches the call, but its value
+            // (for example an Item instance) is not a scalar boundary fact.
+            unread_local = true;
+        } else if is_bare_name(value)
+            || (owner.parameters.len() > skip + 1
+                && !super::approx_band::parse_expression(value)
+                    .is_some_and(|expr| super::fixtures::is_literal_display_argument(&expr)))
+        {
+            // Python evaluates every supplied argument before entering the owner.
+            // A known boundary value in another slot cannot credit this call.
+            return None;
         }
     }
     for parameter in owner.parameters.iter().skip(skip) {
         if bound_names.contains(&parameter.name) {
             continue;
         }
-        if let Some(value) = parameter.default.as_deref().and_then(literal_value) {
+        let default = parameter.default.as_deref()?;
+        if let Some(value) = literal_value(default) {
             bindings.insert(
                 parameter.name.clone(),
                 Binding {
@@ -2321,7 +2338,7 @@ fn bind_call_arguments(
             );
         }
     }
-    Some((bindings, case_arguments, elements, dict_keys, unread_name))
+    Some((bindings, case_arguments, elements, dict_keys, unread_local))
 }
 
 /// A bare (optionally dotted) name such as `quantity` or `cases.LOW`: test

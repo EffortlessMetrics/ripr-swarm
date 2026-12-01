@@ -979,7 +979,8 @@ pub(super) fn collect_tests_from_statements(
     in_unittest_class: bool,
     import_context: TestImportContext<'_>,
     out: &mut Vec<PythonTest>,
-) {
+) -> bool {
+    let mut unresolved_case_id = false;
     let imports = import_context.body;
     let admission = import_context.admission;
     let mut definition_imports = import_context.definition.to_vec();
@@ -1016,6 +1017,19 @@ pub(super) fn collect_tests_from_statements(
     let later_bindings = super::test_activation::LaterBindings::of(statements);
     for (index, stmt) in statements.iter().enumerate() {
         apply_definition_import(file, stmt, &mut definition_imports);
+        let decorators = match stmt {
+            Stmt::FunctionDef(function) => function.decorator_list.as_slice(),
+            Stmt::AsyncFunctionDef(function) => &function.decorator_list,
+            Stmt::ClassDef(class) => &class.decorator_list,
+            _ => &[],
+        };
+        unresolved_case_id |= super::parametrize::unresolved_case_id(
+            decorators,
+            ParametrizeScope {
+                imports: &definition_imports,
+                ..base_parametrize_scope
+            },
+        );
         let first_pushed = out.len();
         match stmt {
             Stmt::FunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1334,7 +1348,7 @@ pub(super) fn collect_tests_from_statements(
                     let nested_class_context = qualified_test_name(class_context, class_name);
                     // Decorators see class-local bindings; method bodies do
                     // not. Keep global/body-call identity on the old context.
-                    collect_tests_from_statements(
+                    unresolved_case_id |= collect_tests_from_statements(
                         file,
                         source,
                         &class.body,
@@ -1365,7 +1379,7 @@ pub(super) fn collect_tests_from_statements(
                         .flatten()
                     {
                         let mut from_mixin = Vec::new();
-                        collect_tests_from_statements(
+                        unresolved_case_id |= collect_tests_from_statements(
                             file,
                             source,
                             &mixin.body,
@@ -1493,12 +1507,6 @@ pub(super) fn collect_tests_from_statements(
             // unestablished.
             // A decorator other than a pytest or unittest mark may store the
             // earlier definition (a registry) and run it later.
-            let decorators = match stmt {
-                Stmt::FunctionDef(function) => function.decorator_list.as_slice(),
-                Stmt::AsyncFunctionDef(function) => function.decorator_list.as_slice(),
-                Stmt::ClassDef(class) => class.decorator_list.as_slice(),
-                _ => &[],
-            };
             let custom_decorator = decorators.iter().any(|decorator| {
                 !expr_full_name(decorator).is_some_and(|name| {
                     name.starts_with("pytest.mark.")
@@ -1519,6 +1527,7 @@ pub(super) fn collect_tests_from_statements(
             }
         }
     }
+    unresolved_case_id
 }
 
 /// The narrow literal shape required for positive whole-row observation.
