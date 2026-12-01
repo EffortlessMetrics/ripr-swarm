@@ -7,9 +7,9 @@ tests = [
   "crates/ripr/src/analysis/facts/test_helpers/tests/cloned_callbacks.rs::cloned_call_making_callbacks_do_not_lend_plain_helper_assertions",
   "crates/ripr/src/analysis/facts/test_helpers/tests/cloned_callbacks.rs::ordinary_value_clones_keep_plain_helper_assertions",
   "crates/ripr/src/analysis/facts/test_helpers/tests/cloned_callbacks.rs::cloned_call_less_closure_keeps_plain_helper_assertions",
-  "crates/ripr/tests/assertion_helper_credit.rs::cloned_unused_callbacks_have_no_public_observation_or_oracle",
-  "crates/ripr/tests/assertion_helper_credit.rs::invoked_literal_and_ordinary_value_clones_keep_public_oracles",
-  "crates/ripr/tests/assertion_helper_credit.rs::cloned_callbacks_keep_repo_audit_oracles_on_repeated_analysis",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::cloned_unused_callbacks_have_no_public_observation_or_oracle",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::invoked_literal_and_ordinary_value_clones_keep_public_oracles",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::cloned_callbacks_keep_repo_audit_oracles_on_repeated_analysis",
 ]
 
 [[extend]]

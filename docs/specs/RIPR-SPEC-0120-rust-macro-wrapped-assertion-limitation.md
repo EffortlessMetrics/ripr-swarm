@@ -287,7 +287,7 @@ body only stringifies the macro or compares an `assert_*` variable.
   macro (`assert_relative_ne!`) gets the opposite advice, because the assertion
   passes when the values differ by more than the tolerance (#6645).
 - Provider assertion macro inventory, pinned by
-  `crates/ripr/tests/rust_assertion_provider_macro_inventory.rs`. It records
+  `crates/ripr/tests/assertion_contracts/rust_assertion_provider_macro_inventory.rs`. It records
   what ripr reads today and is not a statement of what is desirable:
 
   | Family | Forms | Oracle read | Limitation named |
@@ -336,11 +336,11 @@ body only stringifies the macro or compares an `assert_*` variable.
 - `fixtures/rust_tolerance_assertion_macro_limitation/expected/check.json`
 - `crates/ripr/src/analysis/language/rust/oracles.rs::tests::a_tolerance_macro_gets_a_numeric_next_step_and_nothing_else_changes`
 - `fixtures/rust_tolerance_ne_assertion_macro_limitation/expected/check.json`
-- `crates/ripr/tests/rust_assertion_provider_macro_inventory.rs::provider_assertion_macro_inventory_matches_current_behavior`
+- `crates/ripr/tests/assertion_contracts/rust_assertion_provider_macro_inventory.rs::provider_assertion_macro_inventory_matches_current_behavior`
 - `fixtures/evidence-promotion-honesty-corpus/corpus.json` case
   `rust_macro_wrapped_assertion_named_limitation`
-- `crates/ripr/tests/local_macro_assertion_expansion.rs`
-- `crates/ripr/tests/unread_assertion_macro_row.rs`
+- `crates/ripr/tests/assertion_contracts/local_macro_assertion_expansion.rs`
+- `crates/ripr/tests/assertion_contracts/unread_assertion_macro_row.rs`
 - `crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::exactly_expandable_local_assertion_macro_earns_the_expanded_assertions_grade`
 - `crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::local_assertion_macro_that_does_not_expand_exactly_stays_capped_at_unknown`
 - `cargo xtask check-evidence-promotion-honesty`
@@ -358,7 +358,7 @@ body only stringifies the macro or compares an `assert_*` variable.
 | Pure fixture golden | `fixtures/rust_macro_wrapped_assertion_limitation/` |
 | Pure fixture golden (tolerance macro wording) | `fixtures/rust_tolerance_assertion_macro_limitation/` |
 | Pure fixture golden (inequality tolerance wording) | `fixtures/rust_tolerance_ne_assertion_macro_limitation/` |
-| Provider macro inventory | `crates/ripr/tests/rust_assertion_provider_macro_inventory.rs` |
+| Provider macro inventory | `crates/ripr/tests/assertion_contracts/rust_assertion_provider_macro_inventory.rs` |
 | Honesty corpus | `fixtures/evidence-promotion-honesty-corpus/corpus.json` |
 
 ## CI Proof
@@ -370,7 +370,7 @@ body only stringifies the macro or compares an `assert_*` variable.
 - `cargo xtask fixtures rust_tolerance_assertion_macro_limitation`
 - `cargo test -p ripr a_tolerance_macro_gets`
 - `cargo xtask fixtures rust_tolerance_ne_assertion_macro_limitation`
-- `cargo test -p ripr --test rust_assertion_provider_macro_inventory`
+- `cargo test -p ripr --test assertion_contracts assertion_contracts::rust_assertion_provider_macro_inventory::`
 - `cargo xtask check-evidence-promotion-honesty`
 - `cargo xtask goldens check`
 - `cargo xtask check-output-contracts`
