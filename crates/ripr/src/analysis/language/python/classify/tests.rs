@@ -1761,6 +1761,17 @@ fn boundary_credit_requires_a_bound_sibling_argument() -> Result<(), String> {
             false,
         ),
         ("assert price(100, 1 / 0) == 'low'", false),
+        ("assert price(100, {[]}) == 'low'", false),
+        ("assert price(100, {([],): 1}) == 'low'", false),
+        ("assert price(100, {('tag',): [1]}) == 'low'", true),
+        (
+            "spare = missing\n    assert price(100, spare) == 'low'",
+            false,
+        ),
+        (
+            "spare = 1 / 0\n    assert price(100, spare) == 'low'",
+            false,
+        ),
         ("assert price(100, [missing]) == 'low'", false),
         ("assert price(100, unknown=missing) == 'low'", false),
         ("assert price(100, 1, missing) == 'low'", false),

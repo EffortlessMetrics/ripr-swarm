@@ -494,13 +494,21 @@ pub(super) fn is_literal_display_argument(expr: &Expr) -> bool {
     match expr {
         Expr::List(list) => list.elts.iter().all(is_literal_display_argument),
         Expr::Tuple(tuple) => tuple.elts.iter().all(is_literal_display_argument),
-        Expr::Set(set) => set.elts.iter().all(is_literal_display_argument),
+        Expr::Set(set) => set.elts.iter().all(is_hashable_literal),
         Expr::Dict(dict) => {
             dict.keys
                 .iter()
-                .all(|key| key.as_ref().is_some_and(is_literal_display_argument))
+                .all(|key| key.as_ref().is_some_and(is_hashable_literal))
                 && dict.values.iter().all(is_literal_display_argument)
         }
+        other => is_literal_argument(other),
+    }
+}
+
+/// Set members and dictionary keys must also be hashable at runtime.
+fn is_hashable_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Tuple(tuple) => tuple.elts.iter().all(is_hashable_literal),
         other => is_literal_argument(other),
     }
 }

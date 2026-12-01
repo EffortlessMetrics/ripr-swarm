@@ -254,6 +254,7 @@ pub(super) fn python_boundary_evidence(
     let constants = unrebound_constants(owner, related_candidates);
     let StrongOwnerCallRows {
         mut rows,
+        partial_rows,
         gaps,
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
@@ -366,6 +367,7 @@ pub(super) fn python_boundary_evidence(
     }
     let mut observed_values: Vec<ValueFact> = rows
         .iter()
+        .chain(&partial_rows)
         .flat_map(|row| {
             row.bindings
                 .iter()
@@ -1936,6 +1938,9 @@ pub(super) fn strong_owner_call_rows_with_gaps(
 /// test local, a parametrize argname without readable cases).
 struct StrongOwnerCallRows {
     rows: Vec<CallRow>,
+    // Literal argument spellings in a call with an opaque local. They may
+    // describe the test but cannot establish an executed boundary witness.
+    partial_rows: Vec<CallRow>,
     gaps: bool,
     unread_inputs: bool,
 }
@@ -1961,12 +1966,14 @@ fn strong_owner_call_rows_detail(
         _ => {
             return StrongOwnerCallRows {
                 rows: Vec::new(),
+                partial_rows: Vec::new(),
                 gaps: true,
                 unread_inputs: false,
             };
         }
     };
     let mut rows = Vec::new();
+    let mut partial_rows = Vec::new();
     let mut gaps = false;
     let mut unread_inputs = false;
     for candidate in related_candidates {
@@ -1985,12 +1992,17 @@ fn strong_owner_call_rows_detail(
         }
         let (candidate_rows, candidate_gaps, candidate_unread) =
             candidate_call_rows(owner, constants, candidate, method_call, skip);
-        rows.extend(candidate_rows);
-        gaps |= candidate_gaps;
+        if candidate_unread {
+            partial_rows.extend(candidate_rows);
+        } else {
+            rows.extend(candidate_rows);
+        }
+        gaps |= candidate_gaps || candidate_unread;
         unread_inputs |= candidate_unread;
     }
     StrongOwnerCallRows {
         rows,
+        partial_rows,
         gaps,
         unread_inputs,
     }
@@ -2008,8 +2020,8 @@ pub(super) fn owner_call_rows_for_candidate(
     if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
         return None;
     }
-    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0);
-    (!gaps && !rows.is_empty()).then_some(rows)
+    let (rows, gaps, unread) = candidate_call_rows(owner, constants, candidate, false, 0);
+    (!gaps && !unread && !rows.is_empty()).then_some(rows)
 }
 
 /// One related test's owner-call rows, whether some call went unbound or
@@ -2184,23 +2196,23 @@ fn call_line_text(body: &str, offset: usize, call_len: usize) -> String {
     )
 }
 
-/// Bind a call's literal arguments to owner parameters. Positional arguments
-/// bind in declaration order after `skip` implicit receivers; keyword
-/// arguments bind by name; an omitted parameter with a literal default binds
-/// to that default. An argument naming an owner-module constant the test
-/// imports binds to that constant's literal. Returns None for a `*args` /
-/// `**kwargs` unpack, whose binding is undecidable. Other non-literal
-/// arguments stay unbound (unresolved).
-///
-/// The second value pairs each owner parameter whose argument is a bare
-/// parametrize argname of the test (`sign(x)` under `parametrize("x", ...)`)
-/// with that argname, for per-case expansion (#4559). An argname the test body
-/// rebinds is not paired.
 /// Whether the call segment is `name=value` (a keyword argument).
 fn keyword_segment(segment: &str) -> bool {
     call_segment_keyword_name(segment).is_some()
 }
 
+/// Bind a call's literal arguments to owner parameters. Positional arguments
+/// bind in declaration order after `skip` implicit receivers; keyword
+/// arguments bind by name; an omitted parameter with a literal default binds
+/// to that default. An argument naming an owner-module constant the test
+/// imports binds to that constant's literal. Unread arguments and invalid
+/// bindings withhold the row. An opaque local preserves only the spellings of
+/// its sibling literals for diagnostics.
+///
+/// The second value pairs each owner parameter whose argument is a bare
+/// parametrize argname of the test (`sign(x)` under `parametrize("x", ...)`)
+/// with that argname, for per-case expansion (#4559). An argname the test body
+/// rebinds is not paired.
 fn bind_call_arguments(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],

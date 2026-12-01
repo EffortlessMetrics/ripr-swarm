@@ -183,7 +183,7 @@ impl<'a> ParametrizeScope<'a> {
         }
     }
 
-    /// Whether `func` names pytest's own `parametrize`. A root an import
+    /// Whether `func` names the requested pytest callable. A root an import
     /// binds (`import pytest as pt`, `from pytest import mark as m`)
     /// resolves through it when the module binds the root only there and
     /// the class body does not rebind it; a module alias of the callee
