@@ -748,6 +748,57 @@ fn whole_object_admits_tokenizes_each_test_body_once() {
     TEST_BODY_TOKENIZE_COUNT.with(|count| assert_eq!(count.get(), 2));
 }
 
+#[test]
+fn whole_object_admits_indexes_let_bindings_once_per_test_body() {
+    let index = index(&[(LIB, LEDGER), ("tests/ledger.rs", LEDGER_TESTS)]);
+    let test = the_test(&index);
+    let carrier = establish(&index, "self.refresh_low_stock(sku);");
+    assert!(carrier.is_some());
+    let Some(carrier) = carrier else { return };
+    let mut test = test.clone();
+    test.body = SourceText::owned("let n = 1; let alias = n; let other = 2;");
+    INITIALIZER_INDEX_COUNT.with(|count| count.set(0));
+    assert!(!carrier.admits(
+        &test,
+        &whole_object("assert_eq!(inv.history(), Vec::new());")
+    ));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 0));
+    for text in ["assert_eq!(alias, other);", "assert_eq!(other, alias);"] {
+        assert!(!carrier.admits(&test, &whole_object(text)));
+    }
+    assert!(carrier.admits(&test, &whole_object("assert_eq!(absent, other);")));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 1));
+
+    // Same file and line, different body. A later shadow makes the name unknown.
+    test.body = SourceText::owned("let n = 1; let alias = n; let other = 2; { let n = 3; }");
+    assert!(carrier.admits(&test, &whole_object("assert_eq!(alias, other);")));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 2));
+}
+
+#[test]
+fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
+    let body = TestBody::new(tokenize(
+        "let keep; let keep: Vec<(u8, u8)> = vec![(0, 1)]; \
+         let both = 1; { let both = 2; } let mut veto; let veto = 3; \
+         let plain = { let inner = [1, 2]; inner[0] }; \
+         let (unsupported,) = (4,); let pending: u8; let empty = ;",
+    ));
+    for name in ["both", "veto", "missing", "unsupported", "pending"] {
+        assert!(body.single_let_initializer(name).is_none(), "{name}");
+    }
+    for (name, annotation, value) in [
+        ("keep", ": Vec<(u8, u8)>", "vec![(0, 1)]"),
+        ("plain", "", "{ let inner = [1, 2]; inner[0] }"),
+        ("inner", "", "[1, 2]"),
+        ("empty", "", ""),
+    ] {
+        let actual = body.single_let_initializer(name);
+        let ann = tokenize(annotation);
+        let rhs = tokenize(value);
+        assert_eq!(actual, Some((ann.as_slice(), rhs.as_slice())), "{name}");
+    }
+}
+
 /// #6579: a free `callee(self)` helper with `&mut Inventory` uses the same
 /// carrier as `self.refresh_low_stock(sku)`.
 const LEDGER_FREE_HELPER: &str = r#"use std::collections::{BTreeMap, BTreeSet};

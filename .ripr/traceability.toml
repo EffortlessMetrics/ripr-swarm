@@ -9398,6 +9398,8 @@ tests = [
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::primitive_and_std_path_calls_do_not_count_as_fixture_helpers",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::escapes_found_in_review_keep_the_part_c_reading",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::partial_indexes_user_field_types_and_handed_receivers_keep_the_part_c_reading",
+  "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::whole_object_admits_indexes_let_bindings_once_per_test_body",
+  "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::initializer_lookup_preserves_unique_slices_and_conservative_refusals",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::free_self_argument_call_establishes_carrier_and_refuses_unrelated_projection",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::whole_object_refused_when_owner_fed_binding_is_rewritten_before_assertion",
   "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::whole_object_refused_when_compared_binding_reassigned_after_owner_call",
@@ -9469,6 +9471,7 @@ code = [
   "crates/ripr/src/analysis/classifier.rs",
   "crates/ripr/src/analysis/classifier/evidence.rs",
   "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/effect_carrier/initializers.rs",
   "crates/ripr/src/analysis/classify/effect_carrier.rs",
   "crates/ripr/src/analysis/classify/propagation_witness.rs"
 ]

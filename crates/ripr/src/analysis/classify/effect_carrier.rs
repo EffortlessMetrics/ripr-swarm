@@ -46,6 +46,9 @@
 //! asserts, so every whole-object equality in it is admitted. Mock
 //! expectations and snapshots are never refused.
 
+mod initializers;
+
+use self::initializers::TestBody;
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionContainer;
@@ -223,6 +226,7 @@ const PURE_MACROS: &[&str] = &[
 
 #[cfg(test)]
 thread_local! {
+    static INITIALIZER_INDEX_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Test-body tokenizations performed on this thread (#7049 item 2).
     pub(in crate::analysis) static TEST_BODY_TOKENIZE_COUNT: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
@@ -761,7 +765,7 @@ impl<'a> EffectMethodNames<'a> {
 }
 
 type TestBodyCacheKey = (PathBuf, usize, u64);
-type TestBodyTokenCache = RefCell<BTreeMap<TestBodyCacheKey, Arc<[Tok]>>>;
+type TestBodyCache = RefCell<BTreeMap<TestBodyCacheKey, Arc<TestBody>>>;
 
 /// The owner-side half: the fields the deleted call may write and the
 /// self-type methods that read one of them.
@@ -785,8 +789,8 @@ pub(in crate::analysis) struct EffectStateCarrier {
     /// (`receive`, `add`, ...). Used with `binding_untouched_after_owner_call`
     /// (#6579 / #7688 review).
     owner_name: String,
-    /// Tokenized test bodies keyed by `(file, start_line, body hash)`.
-    body_token_cache: TestBodyTokenCache,
+    /// Tokenized test bodies and their lazy initializer indexes, keyed by `(file, start_line, body hash)`.
+    test_body_cache: TestBodyCache,
 }
 
 impl EffectStateCarrier {
@@ -953,7 +957,7 @@ impl EffectStateCarrier {
             any_method,
             mutating_readers,
             owner_name: owner.name.clone(),
-            body_token_cache: RefCell::new(BTreeMap::new()),
+            test_body_cache: RefCell::new(BTreeMap::new()),
         })
     }
 
@@ -966,19 +970,19 @@ impl EffectStateCarrier {
         (test.file.clone(), test.start_line, hasher.finish())
     }
 
-    fn test_body_tokens(&self, test: &TestSummary) -> Arc<[Tok]> {
+    fn cached_test_body(&self, test: &TestSummary) -> Arc<TestBody> {
         let body = test.body.as_str();
         let key = Self::test_body_cache_key(test);
-        if let Some(tokens) = self.body_token_cache.borrow().get(&key) {
-            return Arc::clone(tokens);
+        if let Some(cached) = self.test_body_cache.borrow().get(&key) {
+            return Arc::clone(cached);
         }
         #[cfg(test)]
         TEST_BODY_TOKENIZE_COUNT.with(|count| count.set(count.get() + 1));
-        let tokens: Arc<[Tok]> = Arc::from(tokenize(body).into_boxed_slice());
-        self.body_token_cache
+        let cached = Arc::new(TestBody::new(tokenize(body)));
+        self.test_body_cache
             .borrow_mut()
-            .insert(key, Arc::clone(&tokens));
-        tokens
+            .insert(key, Arc::clone(&cached));
+        cached
     }
 
     /// Whether `assertion` may observe the written state. Only a whole-object
@@ -990,8 +994,8 @@ impl EffectStateCarrier {
         if !self.owner_binding_untouched_for_assertion(test, assertion) {
             return false;
         }
-        let body = self.test_body_tokens(test);
-        if self.calls_mutating_reader(&body) {
+        let body = self.cached_test_body(test);
+        if self.calls_mutating_reader(&body.tokens) {
             return true;
         }
         // An inline format capture (`format!("{inv:?}")`) names its value only
@@ -1212,7 +1216,7 @@ impl EffectStateCarrier {
         false
     }
 
-    fn may_carry(&self, tokens: &[Tok], test_body: &[Tok], depth: usize) -> bool {
+    fn may_carry(&self, tokens: &[Tok], test_body: &TestBody, depth: usize) -> bool {
         for (index, token) in tokens.iter().enumerate() {
             let Tok::Ident(name) = token else { continue };
             let name = name.as_str();
@@ -1303,7 +1307,7 @@ impl EffectStateCarrier {
             if depth >= MAX_BINDING_DEPTH {
                 return true;
             }
-            let Some((annotation, initializer)) = single_let_initializer(test_body, name) else {
+            let Some((annotation, initializer)) = test_body.single_let_initializer(name) else {
                 return true;
             };
             if annotation
@@ -1314,14 +1318,14 @@ impl EffectStateCarrier {
                 return true;
             }
             if initializer.iter().enumerate().any(|(at, token)| {
-                matches!(token, Tok::Ident(_)) && punct(&initializer, at + 1, '!')
+                matches!(token, Tok::Ident(_)) && punct(initializer, at + 1, '!')
             }) {
                 // A macro initializer (`format!("{inv:?}")`) may capture the
                 // receiver inside a string the tokenizer masks (#7046
                 // review).
                 return true;
             }
-            if self.may_carry(&initializer, test_body, depth + 1) {
+            if self.may_carry(initializer, test_body, depth + 1) {
                 return true;
             }
         }
@@ -1591,68 +1595,6 @@ fn reader_methods(methods: &SelfTypeMethods<'_>, written: &BTreeSet<String>) -> 
         }
     }
     readers
-}
-
-/// The initializer tokens of the one `let [mut] name [: T] = ..;` in the test
-/// body. `None` when there is no such `let` or more than one.
-fn single_let_initializer(body: &[Tok], name: &str) -> Option<(Vec<Tok>, Vec<Tok>)> {
-    let mut found = None;
-    let mut count = 0usize;
-    for (index, token) in body.iter().enumerate() {
-        if *token != Tok::Ident("let".to_string()) {
-            continue;
-        }
-        let mut cursor = index + 1;
-        if ident(body, cursor) == Some("mut") {
-            if ident(body, cursor + 1) == Some(name) {
-                // Later writes to a `mut` binding are not tracked: unknown.
-                return None;
-            }
-            cursor += 1;
-        }
-        if ident(body, cursor) != Some(name) {
-            continue;
-        }
-        cursor += 1;
-        let annotation_start = cursor;
-        // Skip a type annotation up to the `=` at depth zero.
-        let mut depth = 0isize;
-        while let Some(token) = body.get(cursor) {
-            match token {
-                Tok::Punct('<' | '(' | '[') => depth += 1,
-                Tok::Punct('>' | ')' | ']') => depth -= 1,
-                Tok::Punct('=') if depth <= 0 => break,
-                Tok::Punct(';') => break,
-                _ => {}
-            }
-            cursor += 1;
-        }
-        if !punct(body, cursor, '=') {
-            continue;
-        }
-        let start = cursor + 1;
-        let mut end = start;
-        let mut depth = 0isize;
-        while let Some(token) = body.get(end) {
-            match token {
-                Tok::Punct('(' | '[' | '{') => depth += 1,
-                Tok::Punct(')' | ']' | '}') => depth -= 1,
-                Tok::Punct(';') if depth <= 0 => break,
-                _ => {}
-            }
-            if depth < 0 {
-                break;
-            }
-            end += 1;
-        }
-        count += 1;
-        let annotation = body
-            .get(annotation_start..cursor)
-            .unwrap_or_default()
-            .to_vec();
-        found = Some((annotation, body[start..end].to_vec()));
-    }
-    if count == 1 { found } else { None }
 }
 
 /// Path roots whose functions are std library calls, decided by their
