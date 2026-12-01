@@ -10654,7 +10654,7 @@ tests = [
   "crates/ripr/src/analysis/pipeline/tests.rs::a_scope_keeping_only_a_refused_series_file_reports_its_limitation",
   "crates/ripr/src/analysis/pipeline/tests.rs::a_series_editing_artifacts_or_docs_twice_is_not_a_limitation",
   "crates/ripr/src/cli/commands/check.rs::tests::zero_findings_hedge_is_silent_when_a_located_parse_limitation_explains",
-  "crates/ripr/tests/diff_file_trailing_text.rs::text_after_the_last_complete_hunk_does_not_change_the_result",
+  "crates/ripr/tests/diff_file_contracts/diff_file_trailing_text.rs::text_after_the_last_complete_hunk_does_not_change_the_result",
   "crates/ripr/src/analysis/diff/parse/stream/tests.rs::malformed_hunk_counts_are_not_duplicated_by_later_boundaries",
   "crates/ripr/src/analysis/diff/parse/tests.rs::line_one_bom_presence_is_recorded_per_path",
   "crates/ripr/src/analysis/diff/parse/tests.rs::parser_rejects_hunk_whose_declared_range_overflows",
