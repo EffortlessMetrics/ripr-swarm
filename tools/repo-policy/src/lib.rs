@@ -1406,7 +1406,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e as a job of this run through the reusable workflow, so no other request's result can be read (#12252)",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, rust-github-tests]\n",
         ),
         (
             "select the extension e2e from the admitted diff and the full-ci and vscode labels (#12252)",
@@ -1414,7 +1414,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e only when selected, by calling the reusable workflow (#12252)",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' && needs.rust-github-tests.result == 'success' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
         ),
         (
             "read this run's own selection and e2e results in the Result (#12252)",
@@ -1600,7 +1600,13 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
         }
     }
     let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
-    for job in ["rust-github", "rust-github-tests"] {
+    for (job, dependencies) in [
+        ("rust-github", "    needs: [admission, detect-docs-only]"),
+        (
+            "rust-github-tests",
+            "    needs: [admission, detect-docs-only, vscode-select]",
+        ),
+    ] {
         let mut condition = String::new();
         let mut in_condition = false;
         routed_rust_job_block_any(workflow, job, |line| {
@@ -1629,11 +1635,9 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
                 ".github/workflows/routed-rust.yml hosted job `{job}` must keep the admission, docs and cancellation guard `{hosted_guard}`"
             ));
         }
-        if !routed_rust_job_block_any(workflow, job, |line| {
-            line == "    needs: [admission, detect-docs-only]"
-        }) {
+        if !routed_rust_job_block_any(workflow, job, |line| line == dependencies) {
             violations.push(format!(
-                ".github/workflows/routed-rust.yml hosted job `{job}` must depend directly on admission and docs detection"
+                ".github/workflows/routed-rust.yml hosted job `{job}` must depend directly on admission and docs detection with exact dependencies `{dependencies}`"
             ));
         }
     }
