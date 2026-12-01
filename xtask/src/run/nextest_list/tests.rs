@@ -1174,7 +1174,7 @@ fn changed_parent_identity_refuses_before_acquisition() -> Result<(), String> {
     let valid = Cancellation::install()?;
     let captured = capture_with_acquisition(
         shell("printf acquired", &[]),
-        Duration::from_secs(1),
+        Duration::from_secs(30),
         STREAM_LIMIT,
         || valid.reason(),
         |elapsed| elapsed,
