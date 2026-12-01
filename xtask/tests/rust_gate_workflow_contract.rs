@@ -1449,20 +1449,50 @@ fn discovery_hook_is_closed(shards: &str) -> bool {
             .all(|phase| run.contains(&format!("native-argv-{phase}.bin")))
 }
 
+fn replace_command_line(workflow: &str, command: &str, replacement: &str) -> String {
+    let matching_lines = workflow.lines().filter(|line| line.trim() == command);
+    assert_eq!(
+        matching_lines.count(),
+        1,
+        "control must select exactly one complete command line"
+    );
+    workflow
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.trim() == command {
+                line.replacen(command, replacement, 1)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
 #[test]
 fn native_discovery_hook_preserves_calls_and_scope() {
     assert!(discovery_hook_is_closed(SHARDS));
+    let recorded_argv: Vec<_> = SHARDS
+        .lines()
+        .filter(|line| {
+            line.trim_start()
+                .starts_with("printf '%s\\0' cargo nextest ")
+        })
+        .collect();
+    assert_eq!(recorded_argv.len(), 3);
     for command in [
         SHARDED_LIST_COMMAND,
         SHARDED_FULL_LIST_COMMAND,
         SHARDED_TEST_COMMAND,
     ] {
-        let changed = SHARDS.replacen(
+        let changed = replace_command_line(
+            SHARDS,
             command,
             &command.replace(" --tool-config-file \"ripr-ci:$tool_config\"", ""),
-            1,
         );
         assert_ne!(changed, SHARDS);
+        for record in &recorded_argv {
+            assert!(changed.lines().any(|line| line == *record));
+        }
         assert!(!discovery_hook_is_closed(&changed));
     }
     for (before, after) in [
@@ -1781,7 +1811,13 @@ fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transpor
         assert!(!dependency_seed_error_scope_is_closed(&changed));
     }
     let observer = OPTIONAL_DEPENDENCY_SEED_STEPS[2];
-    let without_test = SHARDS.replacen(SHARDED_TEST_COMMAND, "true", 1);
+    let without_test = replace_command_line(SHARDS, SHARDED_TEST_COMMAND, "true");
+    assert!(
+        !without_test
+            .lines()
+            .any(|line| line.trim() == SHARDED_TEST_COMMAND),
+        "control must remove the required command before relocating it"
+    );
     let moved = without_test.replacen(
         observer,
         &format!("{observer}\n          {SHARDED_TEST_COMMAND}"),
@@ -1794,6 +1830,14 @@ fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transpor
             .count(),
         1,
         "the moved command must remain present exactly once"
+    );
+    let recorded_run =
+        format!("printf '%s\\0' {SHARDED_TEST_COMMAND} > target/nextest/ci/native-argv-run.bin");
+    let run_records = moved.lines().filter(|line| line.trim() == recorded_run);
+    assert_eq!(
+        run_records.count(),
+        1,
+        "moving the native command must preserve its argv receipt"
     );
     assert!(!dependency_seed_error_scope_is_closed(&moved));
     for step in OPTIONAL_DEPENDENCY_SEED_STEPS {
