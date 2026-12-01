@@ -794,6 +794,9 @@ jobs:
     needs: [admission, detect-docs-only]
     if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Match the Markdown test profile so Cargo can reuse compatible build units.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
     # old 20min cap. Runs 43635293436, 43635494995, 43636266395 and 43638224810
