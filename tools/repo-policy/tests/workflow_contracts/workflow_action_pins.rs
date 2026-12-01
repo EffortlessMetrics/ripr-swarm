@@ -390,7 +390,8 @@ fn pin_contract_rejects_missing_wrong_or_neighboring_inputs() -> Result<(), Stri
             assert_eq!(routed.matches(selected.as_str()).count(), 1);
             let wrong = routed.replacen(selected.as_str(), changed_step.as_str(), 1);
             assert_ne!(wrong, routed, "mutation must change one routed step");
-            assert!(verify(&wrong, routed_pin).is_err());
+            let expected = format!("{header} lost its step-local toolchain: 1.95.0");
+            assert_eq!(verify(&wrong, routed_pin), Err(expected));
         }
     }
     Ok(())
