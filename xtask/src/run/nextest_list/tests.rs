@@ -926,9 +926,9 @@ fn live_children(text: &str) -> Result<[u32; 2], String> {
         .split_whitespace()
         .map(|field| field.parse::<u32>().map_err(|error| error.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
-    let pids: [u32; 2] = pids
-        .try_into()
-        .map_err(|_| "control needs exactly two child PIDs".to_string())?;
+    let pids: [u32; 2] = pids.try_into().map_err(|pids: Vec<u32>| {
+        format!("control needs exactly two child PIDs, found {}", pids.len())
+    })?;
     if pids[0] == pids[1] {
         return Err("control primary and descendant must differ".to_string());
     }
