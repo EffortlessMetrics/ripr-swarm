@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub(super) fn binary() -> Result<String, String> {
-    select_with(prepared(), || super::build_scoreboard_ripr(&[]))
+    select_with(prepared(), super::build_scoreboard_ripr)
 }
 
 fn select_with(

@@ -2,26 +2,7 @@
 
 use super::*;
 
-/// Analytics keeps its default-feature fixture product apart from the suite's
-/// all-features executable. Let Cargo validate that same default build before
-/// launching either the wrong-root control or the measured consumers.
-fn consumer_ripr_binary() -> Result<String, String> {
-    if std::env::var_os(crate::reports::FIXTURE_BINARY_ISOLATE_ENV).is_none_or(|value| value != "1")
-    {
-        return scoreboard_test_ripr_binary();
-    }
-    let environment = consumer_cargo_environment(
-        &crate::repo_root()?,
-        std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from),
-    )?;
-    let envs = environment
-        .iter()
-        .map(|(name, value)| (*name, value.as_str()))
-        .collect::<Vec<_>>();
-    build_scoreboard_ripr(&envs)
-}
-
-fn consumer_cargo_environment(
+pub(super) fn consumer_cargo_environment(
     workspace: &Path,
     target_override: Option<PathBuf>,
 ) -> Result<[(&'static str, String); 2], String> {
@@ -107,7 +88,7 @@ fn check_target_override_artifact(root: &Path) -> Result<(), String> {
 #[test]
 fn measured_consumers_use_the_private_pin_and_preserve_the_cached_source() -> Result<(), String> {
     let _cwd = crate::acquire_test_cwd_read_guard();
-    let binary = consumer_ripr_binary()?;
+    let binary = scoreboard_test_ripr_binary()?;
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {
