@@ -62,8 +62,8 @@ fn missing_artifact_is_optional_context() -> Result<(), String> {
 }
 
 #[test]
-fn invalid_artifact_names_the_producer_and_optional_file()
--> Result<(), Box<dyn std::error::Error>> {
+fn invalid_artifact_names_the_producer_and_optional_file() -> Result<(), Box<dyn std::error::Error>>
+{
     let root = tempfile::tempdir()?;
     let dir = root.path().join("target/ripr/pr");
     fs::create_dir_all(&dir)?;

@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 pub(crate) const DEFAULT_CANONICAL_DELTA: &str = "target/ripr/pr/canonical-delta.json";
-const SOURCE_PRODUCER: &str =
+pub(crate) const SOURCE_PRODUCER: &str =
     "`cargo xtask ripr-pr` in the ripr source repository to regenerate its delta";
 pub(crate) const CANONICAL_DELTA_RECOVERY: &str = "The installed CLI has no regeneration command. In any workspace, remove \
      `target/ripr/pr/canonical-delta.json` to omit the causal projection.";

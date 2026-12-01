@@ -4193,6 +4193,54 @@ fn write_exception_ledger(
 }
 
 #[test]
+fn gate_evaluate_rejected_canonical_delta_prints_recovery() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("target/ripr/pr");
+    std::fs::create_dir_all(&dir)?;
+    let delta = dir.join("canonical-delta.json");
+    let guidance = root.path().join("guidance.json");
+    std::fs::write(&guidance, SMOKE_PR_GUIDANCE_JSON)?;
+    let evaluate = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(root.path())
+            .args([
+                "gate",
+                "evaluate",
+                "--root",
+                ".",
+                "--pr-guidance",
+                "guidance.json",
+            ])
+            .output()
+    };
+
+    for input in ["{", r#"{"schema_version":"9"}"#] {
+        std::fs::write(&delta, input)?;
+        let output = evaluate()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains("`cargo xtask ripr-pr` in the ripr source repository"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("remove `target/ripr/pr/canonical-delta.json`"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("ripr check"), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&std::fs::read(
+            root.path().join("target/ripr/reports/gate-decision.json"),
+        )?)?;
+        assert_eq!(report["status"], "config_error");
+        assert_eq!(report["decisions"], serde_json::json!([]));
+    }
+    std::fs::remove_file(delta)?;
+    assert_success(&evaluate()?);
+    Ok(())
+}
+
+#[test]
 fn gate_evaluate_exception_policy_active_ledger_reports_and_passes() -> Result<(), String> {
     let dir = unique_temp_workspace("gate-exception-active");
     std::fs::create_dir_all(&dir).map_err(|err| format!("mkdir {}: {err}", dir.display()))?;
