@@ -864,7 +864,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-package-content",
         "check-positioning-language",
         "check-doc-roles",
-        "check-release-targets [--fixture <path>]",
+        "check-release-targets [--fixture <path> | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
         "package-qualification-gate --receipt <path>",
         "size-scaling --binary <path>",
         "warm-ab --baseline <path> --candidate <path> --tree <dir> --diff <file> [--control-slowdown <ratio>]",
@@ -2948,12 +2948,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Checks documentation role policy.",
         ),
         command_entry(
-            "check-release-targets [--fixture <path>]",
+            "check-release-targets [--fixture <path> | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
             "non_mutating_check",
             "target/ripr/reports/release-targets.{json,md} or release-milestone-fixture.{json,md}",
             false,
             true,
-            "Checks release graph integrity offline. With --fixture, compares the checked graph with a local milestone snapshot.",
+            "Checks release graph integrity offline. With --fixture, compares the checked graph with a local milestone snapshot. With --retention-pr, compares one checklist row with a captured PR and prints its finding.",
         ),
         command_entry(
             "package-qualification-gate --receipt <path>",
