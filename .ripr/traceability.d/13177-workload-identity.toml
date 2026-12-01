@@ -4,6 +4,9 @@ id = "RIPR-SPEC-0436"
 name = "DX scoreboard workload identity pairing"
 spec = "docs/specs/RIPR-SPEC-0436-dx-scoreboard-workload-identity-pairing.md"
 tests = [
+  "xtask/src/reports/dx_scoreboard/input.rs::baseline_keeps_valid_partial_and_committed_inventories",
+  "xtask/src/reports/dx_scoreboard/workload_tests.rs::committed_corpus_admission_rejects_missing_and_different_bases",
+  "xtask/src/reports/dx_scoreboard/workload_tests.rs::retained_hosted_samples_pair_only_on_their_workload_and_runner",
   "xtask/src/reports/dx_scoreboard/workload_tests.rs::measured_corpus_retains_the_effective_base_and_partial_contract",
   "xtask/src/reports/dx_scoreboard/workload_tests.rs::matching_workloads_preserve_both_directions_across_analyzer_revisions",
   "xtask/src/reports/dx_scoreboard/workload_tests.rs::changing_any_workload_field_cannot_manufacture_a_trend",
