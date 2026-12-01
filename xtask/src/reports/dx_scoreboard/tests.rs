@@ -13,8 +13,8 @@ use super::*;
 use crate::run::{MeasuredOutput, TimedOutput, capture_output_measured};
 
 mod consumer_checkout;
-mod prepared_product;
 mod partial;
+mod prepared_product;
 #[path = "workload_tests.rs"]
 mod workload_tests;
 
