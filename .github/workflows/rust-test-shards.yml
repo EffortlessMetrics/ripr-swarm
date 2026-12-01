@@ -143,6 +143,10 @@ jobs:
       - name: Bind source inputs for optional guide help
         run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable"
 
+      - name: Check native queue group before test build
+        id: queue-build-current
+        uses: ./.github/actions/queue-group-current
+
       - name: Build the test binaries one memory-heavy crate at a time
         id: dependency-build
         timeout-minutes: 30
@@ -266,6 +270,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Check native queue group before required tests
+        id: queue-test-current
+        uses: ./.github/actions/queue-group-current
+
       - name: Required Rust tests (shard ${{ matrix.shard }} of 2)
         id: rust-test-shard
         timeout-minutes: 40
@@ -331,9 +339,16 @@ jobs:
       # required run's critical path and the shards finish well before it. It
       # runs after the shard's results are uploaded, so a lint failure never
       # costs test evidence, and still fails this job and the caller's result.
+      # Ordinary test failures still reach lint; a verified obsolete composition
+      # cannot be re-enabled by a later unavailable currentness read (#16731).
+      - name: Check native queue group before Rust-only Clippy
+        id: queue-clippy-current
+        if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' }}
+        uses: ./.github/actions/queue-group-current
+
       - name: Strict Rust-only ripr library Clippy
         id: rust-only-clippy
-        if: ${{ matrix.shard == 2 && !cancelled() }}
+        if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}
         timeout-minutes: 15
         run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
 

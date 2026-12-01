@@ -14,6 +14,8 @@ crates/ripr/src/analysis/classifier/evidence/tuple_match/derived_admission/retur
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived_tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
+crates/ripr/src/analysis/facts/build/streamed_source_bytes_tests.rs
+crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
 crates/ripr/src/analysis/facts/index_build_probe_tests.rs
 crates/ripr/src/analysis/facts/index_tests.rs
 crates/ripr/src/analysis/file_guidance_inventory_tests.rs
@@ -32,6 +34,11 @@ crates/ripr/src/analysis/language/typescript/tests_extract_finder_tests.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_hook_identity.rs
 crates/ripr/src/analysis/pipeline/injected_adapter_panic_tests.rs
 crates/ripr/src/analysis/scip/generated/scip.rs
+crates/ripr/src/analysis/seam_inventory/between_passes_tests.rs
+crates/ripr/src/analysis/seam_inventory/diff_scoped_preparation_probe_tests.rs
+crates/ripr/src/analysis/seam_inventory/evaluation_probe_tests.rs
+crates/ripr/src/analysis/seam_inventory/hash_pass_source_reads_tests.rs
+crates/ripr/src/analysis/seam_inventory/source_lifetime_probe_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/context_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/extraction_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs

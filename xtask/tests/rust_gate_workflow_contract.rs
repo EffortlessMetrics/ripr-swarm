@@ -2079,7 +2079,7 @@ exit "$status"
 const RUST_ONLY_CLIPPY_COMMAND: &str =
     "cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings";
 const RUST_ONLY_CLIPPY_GATES_CONDITION: &str = "if: inputs.test-shards == 1";
-const RUST_ONLY_CLIPPY_SHARD_CONDITION: &str = "if: ${{ matrix.shard == 2 && !cancelled() }}";
+const RUST_ONLY_CLIPPY_SHARD_CONDITION: &str = "if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}";
 
 fn rust_only_clippy_violations(workflow: &str, shards: &str) -> Vec<String> {
     let mut findings = Vec::new();
@@ -2165,7 +2165,7 @@ fn rust_only_library_lint_rejects_removal_weakening_and_condition_drift() {
             "both shards run it",
             WORKFLOW.to_owned(),
             SHARDS.replace(RUST_ONLY_CLIPPY_SHARD_CONDITION, "if: ${{ !cancelled() }}"),
-            "shards: the Rust-only library Clippy step must carry only `if: ${{ matrix.shard == 2 && !cancelled() }}`, found [\"if: ${{ !cancelled() }}\"]",
+            "shards: the Rust-only library Clippy step must carry only `if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}`, found [\"if: ${{ !cancelled() }}\"]",
         ),
         (
             "shard step made advisory",

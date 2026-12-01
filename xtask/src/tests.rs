@@ -7021,6 +7021,7 @@ fn rust_conversion_candidates_derive_retention_from_the_enforced_owner() -> Resu
         "tools/ci/test_main_qualification.py",
         "tools/ci/dependency-seed.py",
         "tools/ci/test_dependency_seed.py",
+        "tools/ci/test_queue_group_current.py",
         "tools/ci/guide-help.py",
         "tools/ci/test_guide_help.py",
     ] {
@@ -7082,6 +7083,10 @@ fn rust_conversion_candidates_keep_neighboring_unapproved_paths_actionable() -> 
         "tools/ci/main-qualification.sh",
         "tools/ci/dependency-seed-extra.py",
         "tools/ci/test_dependency_seed_extra.py",
+        "tools/ci/test_queue_group_current_extra.py",
+        "tools/ci/nested/test_queue_group_current.py",
+        "tools/ci/test_queue_group_current.py.extra.py",
+        "tools/ci/test_queue_group_current.sh",
         "tools/ci/guide-help-extra.py",
         "tools/ci/test_guide_help_extra.py",
         "tools/ci/nested/guide-help.py",
