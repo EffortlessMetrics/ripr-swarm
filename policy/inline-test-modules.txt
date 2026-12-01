@@ -3,21 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/app/feedback.rs|1
-crates/ripr/src/app/focused_run.rs|1
-crates/ripr/src/app/focused_run/edit_coverage.rs|1
-crates/ripr/src/app/gap_bound_repair.rs|1
-crates/ripr/src/app/navigation.rs|1
-crates/ripr/src/app/pr_summary/json.rs|1
-crates/ripr/src/app/pr_summary/render.rs|1
-crates/ripr/src/app/pr_summary/util.rs|1
-crates/ripr/src/app/progress.rs|1
-crates/ripr/src/app/python_repair_binding.rs|1
-crates/ripr/src/app/python_repair_verification.rs|1
-crates/ripr/src/app/receipt.rs|1
-crates/ripr/src/app/repair_attempt/mod.rs|2
-crates/ripr/src/app/repair_attempt/store.rs|1
-crates/ripr/src/app/repair_attempt_closeout_matrix.rs|1
 crates/ripr/src/app/repair_card.rs|1
 crates/ripr/src/app/repair_card_handoff.rs|1
 crates/ripr/src/app/repair_card_usability.rs|1

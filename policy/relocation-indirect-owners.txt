@@ -44,6 +44,7 @@ crates/ripr/src/analysis/workspace/cargo_targets/extraction_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs
 crates/ripr/src/analysis/workspace/discover/discover_probe_tests.rs
 crates/ripr/src/app/agent_review_summary/root_tests.rs
+crates/ripr/src/app/python_repair_verification/python_repair_verification_semantics_tests.rs
 crates/ripr/src/app/test_stub_inventory_tests.rs
 crates/ripr/src/bounded_input_kani.rs
 crates/ripr/src/build_commit_record.rs
