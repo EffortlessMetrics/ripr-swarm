@@ -45,8 +45,11 @@ enumerate newly added test symbols. Keep tests that explain a meaningful
 behavior in the appropriate spec mapping during review; a helper or test that
 does not bear on an authored behavior need not receive a spurious entry.
 In the `tests` array, a Rust `file.rs::symbol` reference must name a function
-declared in that source or under its named owner-local test module. Other
-symbol suffixes remain advisory. Test role, execution and the strength of the
+declared in that source. A direct `owner.rs::tests::name` can also resolve in
+the owner's declared out-of-line `tests.rs` under the #16694 convention.
+A direct `owner.rs::module::name` can resolve in a file explicitly named by
+that top-level module's `#[path]` attribute. Tests deeper in those files can
+cite their physical file directly. Other symbol suffixes remain advisory. Test role, execution and the strength of the
 oracle require separate evidence (#2345).
 
 ## Test Mapping

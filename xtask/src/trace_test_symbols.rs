@@ -14,7 +14,7 @@ struct Declarations {
     functions: BTreeSet<String>,
     leaf_names: BTreeSet<String>,
     // Top-level, out-of-line modules named by an owner-local reference (#16694).
-    modules: BTreeMap<String, PathBuf>,
+    modules: BTreeMap<String, Vec<PathBuf>>,
 }
 
 impl TestSymbols {
@@ -43,10 +43,15 @@ impl TestSymbols {
         if name.is_empty() || name.contains("::") {
             return Ok(false);
         }
-        let Some(child) = declarations.modules.get(module).cloned() else {
+        let Some(children) = declarations.modules.get(module).cloned() else {
             return Ok(false);
         };
-        Ok(child.is_file() && self.declarations(&child)?.functions.contains(name))
+        for child in children {
+            if child.is_file() && self.declarations(&child)?.functions.contains(name) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -117,7 +122,7 @@ impl Declarations {
                             None
                         };
                         if let Some(child) = child {
-                            self.modules.insert(name, child);
+                            self.modules.entry(name).or_default().push(child);
                         }
                     }
                 }

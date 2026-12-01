@@ -322,13 +322,15 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             r##"
             mod tests;
             #[path = "sibling.rs"] mod other;
+            #[cfg(unix)] #[path = "unix.rs"] mod platform;
+            #[cfg(not(unix))] #[path = "other.rs"] mod platform;
             mod inline { #[test] fn shared() {} }
             proptest::proptest! {
                 #![proptest_config({
                     #[test] fn config_helper() {}
                     ProptestConfig::default()
                 })]
-                #[test] fn property(n in 0u8..10) { prop_assert!(n < 10); }
+                #[test] #[doc = "property"] fn property(n in 0u8..10) { prop_assert!(n < 10); }
             }
             // fn decoy() {}
             const SAMPLE: &str = r#"fn decoy() {}"#;
@@ -345,6 +347,8 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             "#[test] fn shared() {}\n#[test] fn sibling_only() {}",
         )
         .map_err(|e| e.to_string())?;
+        fs::write("tests/unix.rs", "#[test] fn unix_only() {}").map_err(|e| e.to_string())?;
+        fs::write("tests/other.rs", "#[test] fn other_only() {}").map_err(|e| e.to_string())?;
         let manifest = ".ripr/traceability.toml";
         let template = fs::read_to_string(manifest).map_err(|e| e.to_string())?;
         let valid = [
@@ -354,6 +358,8 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             "other::shared",
             "tests::relocated",
             "other::sibling_only",
+            "platform::unix_only",
+            "platform::other_only",
             "property",
         ];
         let keys = valid
@@ -371,6 +377,7 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             "inline::relocated",
             "tests::sibling_only",
             "other::relocated",
+            "platform::sibling_only",
             "tests::typo::shared",
             "sibling_only",
             "",
