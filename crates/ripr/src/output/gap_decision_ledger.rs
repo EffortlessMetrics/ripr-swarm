@@ -5949,7 +5949,9 @@ mod tests {
         // the size of `self._seen` after a value-only append edit; its weak
         // card names the recorded values and stays direct-aligned through
         // the strong result assertion on `tick`, one more direct-aligned card.
-        if (direct, no_strong, orthogonal, family_selection) != (41, 37, 51, 2) {
+        // #16300: the row on the retained sequence misses the scalar in
+        // python_match_or_mixed_sequence, adding one direct-aligned card.
+        if (direct, no_strong, orthogonal, family_selection) != (42, 37, 51, 2) {
             return Err(format!(
                 "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
             ));
