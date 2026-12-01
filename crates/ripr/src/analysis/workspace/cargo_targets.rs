@@ -67,6 +67,8 @@ pub(crate) struct DeclaredCargoTargets {
     /// `[[bin]]` array: production crate roots that may sit outside any
     /// `src` layout (`[lib] path = "lib/foo.rs"`).
     pub(crate) production_roots: BTreeSet<PathBuf>,
+    /// An explicit library root whose directory cannot stand in for its modules.
+    manifest_side_lib: Option<PathBuf>,
 }
 
 /// Read `path = ...` entries from the `[[test]]` and `[[bench]]` arrays
@@ -87,13 +89,21 @@ pub(crate) fn declared_targets_from_manifest(
         manifest_dir,
         &mut targets.production_roots,
     );
-    if let Some(lib) = value.get("lib") {
-        // `[lib]` is a single table; reuse the array walker on it.
-        collect_explicit_paths(
-            Some(&toml::Value::Array(vec![lib.clone()])),
-            manifest_dir,
-            &mut targets.production_roots,
-        );
+    if let Some(path) = value
+        .get("lib")
+        .and_then(|lib| lib.get("path"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        let target = normalize(&manifest_dir.join(path));
+        let resolved = lexical(&target);
+        if value.get("package").is_some()
+            && resolved.parent() == Some(&lexical(&normalize(manifest_dir)))
+        {
+            targets.manifest_side_lib = Some(resolved);
+        }
+        targets.production_roots.insert(target);
     }
     targets.build_script = build_script_from_manifest(&value, manifest_dir);
     targets
@@ -1584,6 +1594,13 @@ where
             manifests.insert(root.clone(), (targets, linked));
         }
         if let Some((targets, linked)) = manifests.get(&root) {
+            if let Some(lib) = &targets.manifest_side_lib {
+                context
+                    .manifest_side_files
+                    .entry(lib.clone())
+                    .or_default()
+                    .insert(lexical(&normalize(&anchored)));
+            }
             context
                 .declared_test_targets
                 .extend(strip_root(workspace_root, &targets.tests));
@@ -1611,7 +1628,7 @@ where
                     .filter_map(|target| target.parent().map(Path::to_path_buf))
                     // A crate root beside its manifest (or above it) would
                     // turn the whole package, or more, into a source tree;
-                    // only the root file itself is declared then.
+                    // use declared module edges for a manifest-side library.
                     .filter(|dir| !package_dir.starts_with(dir))
                     .map(|dir| (package_dir.clone(), dir)),
             );
@@ -1651,6 +1668,54 @@ where
         }
     }
     context
+}
+
+impl SourceRoleContext {
+    /// Inventory callers can ask about a single changed file or the full corpus.
+    /// In both cases follow only module declarations from its owning library.
+    pub(crate) fn resolve_manifest_side_modules(
+        &mut self,
+        workspace_root: &Path,
+        rust_config: &crate::config::RustLanguageConfig,
+    ) {
+        let generated =
+            crate::analysis::language::GeneratedRustSources::for_repo(workspace_root, rust_config);
+        for (lib, requested) in std::mem::take(&mut self.manifest_side_files) {
+            let Some(package) = lib.parent() else {
+                continue;
+            };
+            let floor = lexical(&normalize(workspace_root));
+            let eligible = |path: &Path| {
+                let (Ok(relative), Ok(local)) =
+                    (path.strip_prefix(&floor), path.strip_prefix(package))
+                else {
+                    return false;
+                };
+                path.extension().is_some_and(|ext| ext == "rs")
+                    && !["tests", "benches", "examples"]
+                        .iter()
+                        .any(|dir| local.starts_with(dir))
+                    && !super::discover::path_enters_ignored_dir(
+                        &relative.to_string_lossy().replace('\\', "/"),
+                    )
+                    && super::discover::is_regular_source_below_root(workspace_root, relative)
+                    && !self.build_scripts.contains(relative)
+                    && !self.declared_test_targets.contains(relative)
+                    && !self.declared_bench_targets.contains(relative)
+                    && !generated.contains(relative)
+                    && owning_package_dir(workspace_root, &workspace_root.join(relative))
+                        .is_some_and(|owner| lexical(&normalize(&owner)) == package)
+            };
+            let modules = super::module_graph::declared_library_modules(
+                workspace_root,
+                &lib,
+                &requested,
+                eligible,
+            );
+            self.declared_production_sources
+                .extend(strip_root(workspace_root, &modules));
+        }
+    }
 }
 
 /// The production roots Cargo builds for the package in `package_dir`

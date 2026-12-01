@@ -174,10 +174,7 @@ pub(crate) fn inventory_seams_at_with_config(
 ) -> Result<Vec<RepoSeam>, String> {
     let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
     // Producer-owned source role (#3283).
-    let mut context =
-        workspace::context_for_files(root, rust_files.iter().map(|path| path.as_path()));
-    context.production_like_targets = config.analysis().production_like_targets().clone();
-    context.harness_targets = harness_targets_from_config(root, config);
+    let context = production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
     let production_files: Vec<PathBuf> = rust_files
         .iter()
         .filter(|p| workspace::seeds_repo_seams(p, &context))
@@ -1166,10 +1163,8 @@ pub(crate) fn inventory_classified_seams_uncached_with_config(
     };
     let filter_started = Instant::now();
     // Same shared role authority as the production paths (#3285).
-    let mut uncached_context =
-        workspace::context_for_files(root, rust_files.iter().map(|path| path.as_path()));
-    uncached_context.production_like_targets = config.analysis().production_like_targets().clone();
-    uncached_context.harness_targets = harness_targets_from_config(root, config);
+    let uncached_context =
+        production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
     let production_files: Vec<PathBuf> = rust_files
         .iter()
         .filter(|p| workspace::seeds_repo_seams(p, &uncached_context))
@@ -1410,10 +1405,7 @@ fn inventory_seam_grip_class_counts_uncached_with_config(
 ) -> Result<SeamGripClassCounts, String> {
     let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
     // Producer-owned source role (#3283).
-    let mut context =
-        workspace::context_for_files(root, rust_files.iter().map(|path| path.as_path()));
-    context.production_like_targets = config.analysis().production_like_targets().clone();
-    context.harness_targets = harness_targets_from_config(root, config);
+    let context = production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
     let production_files: Vec<PathBuf> = rust_files
         .iter()
         .filter(|p| workspace::seeds_repo_seams(p, &context))
@@ -2190,7 +2182,13 @@ fn try_no_impact_fast_path(
             NoImpactFallbackReason::UnsupportedOrUnprovenChangeIdentity,
         ));
     };
-    let context = production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
+    let context = layout_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
+    // A manifest-side library needs source reads to count its production files.
+    if !context.manifest_side_files.is_empty() {
+        return Ok(NoImpactOutcome::Declined(
+            NoImpactFallbackReason::UnsupportedOrUnprovenChangeIdentity,
+        ));
+    }
     if let Some(reason) =
         no_impact_changed_path_fallback(changed_files, &rust_files, config, &context)
     {
@@ -2908,7 +2906,7 @@ pub(crate) fn diff_only_rust_files(
         return Vec::new();
     }
     let mut context =
-        production_role_context(root, config, candidates.iter().map(|path| path.as_path()));
+        layout_role_context(root, config, candidates.iter().map(|path| path.as_path()));
     let candidates = candidates
         .into_iter()
         .filter(|path| workspace::may_be_diff_only_source(path, &context))
@@ -4073,20 +4071,22 @@ fn production_files_with_role(root: &Path, config: &RiprConfig, files: &[PathBuf
         .collect()
 }
 
-/// Producer-owned source role (#3283): layout plus declared Cargo
-/// targets plus the repository production-like opt-in. Shared by the
-/// full inventory path and the warm no-impact fast path (issue #3859)
-/// so both derive the identical production set; the fast path feeds it
-/// discovered paths instead of read file contents, which is exact
-/// because role classification never consults file bytes.
-fn production_role_context<'a, I>(
+fn production_role_context<'a>(
     workspace_root: &Path,
     config: &RiprConfig,
-    files: I,
-) -> workspace::SourceRoleContext
-where
-    I: IntoIterator<Item = &'a Path>,
-{
+    files: impl IntoIterator<Item = &'a Path>,
+) -> workspace::SourceRoleContext {
+    let mut context = layout_role_context(workspace_root, config, files);
+    context.resolve_manifest_side_modules(workspace_root, &config.languages().rust);
+    context
+}
+
+/// Manifest and configured roles, available without walking module declarations.
+fn layout_role_context<'a>(
+    workspace_root: &Path,
+    config: &RiprConfig,
+    files: impl IntoIterator<Item = &'a Path>,
+) -> workspace::SourceRoleContext {
     let mut context = workspace::context_for_files(workspace_root, files);
     context.production_like_targets = config.analysis().production_like_targets().clone();
     context.harness_targets = harness_targets_from_config(workspace_root, config);

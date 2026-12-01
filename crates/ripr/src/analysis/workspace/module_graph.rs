@@ -1460,9 +1460,7 @@ impl PackageWalk {
             match edge {
                 RustModuleTreeEdge::Default { inline, name } => {
                     for base in child_bases(&file, &directory, anchor) {
-                        let base = inline.iter().fold(base, |base, segment| base.join(segment));
-                        pending.push((base.join(format!("{name}.rs")), ChildAnchor::Stem));
-                        pending.push((base.join(&name).join("mod.rs"), ChildAnchor::Directory));
+                        pending.extend(default_module_files(base, &inline, &name));
                     }
                 }
                 RustModuleTreeEdge::Path(target) => {
@@ -1534,6 +1532,71 @@ impl PackageWalk {
         self.queue.extend(pending);
         true
     }
+}
+
+/// Positive module reach for the requested files of a manifest-side library.
+/// Only an unambiguous declaration grants a repair spot. The orphan walk
+/// also has to consider possible routes before it can rule a file out.
+pub(super) fn declared_library_modules(
+    workspace_root: &Path,
+    lib: &Path,
+    requested: &BTreeSet<PathBuf>,
+    eligible: impl Fn(&Path) -> bool,
+) -> BTreeSet<PathBuf> {
+    let mut reached = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    let mut pending = vec![(lib.to_path_buf(), ChildAnchor::Directory)];
+    while let Some((file, anchor)) = pending.pop() {
+        if visited.len() >= MAX_WALK_FILES {
+            break;
+        }
+        if !visited.insert((file.clone(), anchor)) || !eligible(&file) {
+            continue;
+        }
+        let ModuleRead::Scanned(scan) = read_module(workspace_root, &file) else {
+            continue;
+        };
+        let Some(directory) = file.parent() else {
+            continue;
+        };
+        if requested.contains(&file) {
+            reached.insert(file.clone());
+            if reached.len() == requested.len() {
+                break;
+            }
+        }
+        for edge in scan.edges {
+            match edge {
+                RustModuleTreeEdge::Default { inline, name } => {
+                    for base in child_bases(&file, directory, anchor) {
+                        let [flat, nested] = default_module_files(base, &inline, &name);
+                        match (flat.0.is_file(), nested.0.is_file()) {
+                            (true, false) => pending.push(flat),
+                            (false, true) => pending.push(nested),
+                            _ => {}
+                        }
+                    }
+                }
+                RustModuleTreeEdge::Path(path) => {
+                    pending.push((lexical(&directory.join(path)), ChildAnchor::Directory));
+                }
+                RustModuleTreeEdge::Include(_) | RustModuleTreeEdge::UnresolvedPath { .. } => {}
+            }
+        }
+    }
+    reached
+}
+
+fn default_module_files(
+    base: PathBuf,
+    inline: &[String],
+    name: &str,
+) -> [(PathBuf, ChildAnchor); 2] {
+    let base = inline.iter().fold(base, |base, segment| base.join(segment));
+    [
+        (base.join(format!("{name}.rs")), ChildAnchor::Stem),
+        (base.join(name).join("mod.rs"), ChildAnchor::Directory),
+    ]
 }
 
 /// Number of leading path components two paths share.

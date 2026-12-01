@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/lib_root_outside_src_repair_start.rs::a_module_declared_by_a_manifest_side_library_gets_a_repair_start",
+  "crates/ripr/tests/lib_root_outside_src_repair_start.rs::the_manifest_side_inventory_follows_only_declared_modules",
+]
