@@ -3,25 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/output/agent_seam_packets.rs|1
-crates/ripr/src/output/agent_seam_packets_live/currentness.rs|1
-crates/ripr/src/output/agent_seam_packets_live/render.rs|1
-crates/ripr/src/output/agent_workflow.rs|1
-crates/ripr/src/output/analyzed_revisions.rs|1
-crates/ripr/src/output/assistant_loop_health.rs|1
-crates/ripr/src/output/badge/public_projection.rs|1
-crates/ripr/src/output/baseline.rs|1
-crates/ripr/src/output/baseline_delta.rs|1
-crates/ripr/src/output/baseline_update.rs|1
-crates/ripr/src/output/check_file_fact_cache.rs|1
-crates/ripr/src/output/ci_summary/annotations.rs|1
-crates/ripr/src/output/ci_summary/gate_verdict.rs|1
-crates/ripr/src/output/ci_summary/jq.rs|1
-crates/ripr/src/output/compact_json.rs|1
-crates/ripr/src/output/count_noun.rs|1
-crates/ripr/src/output/coverage_grip_frontier.rs|1
-crates/ripr/src/output/diff_report.rs|1
-crates/ripr/src/output/doctor.rs|1
 crates/ripr/src/output/doctor_binary.rs|1
 crates/ripr/src/output/evidence_health.rs|1
 crates/ripr/src/output/evidence_health/markdown.rs|1
