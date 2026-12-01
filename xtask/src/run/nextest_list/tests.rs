@@ -140,7 +140,8 @@ fn native_self_listing_preserves_both_byte_streams() -> Result<(), String> {
         for earlier_reason in [None, Some("terminated"), Some("incomplete_output")] {
             let ready = |bytes: &[u8]| -> Result<Receiver<StreamResult>, String> {
                 let (tx, rx) = mpsc::channel();
-                tx.send(Ok(bytes.to_vec())).map_err(|error| error.to_string())?;
+                tx.send(Ok(bytes.to_vec()))
+                    .map_err(|error| error.to_string())?;
                 Ok(rx)
             };
             let mut stdout = None;
@@ -156,9 +157,9 @@ fn native_self_listing_preserves_both_byte_streams() -> Result<(), String> {
             );
             assert_eq!(stdout, Some(Ok(b"out".to_vec())));
             assert_eq!(stderr, Some(Ok(b"err".to_vec())));
-            let expected = earlier_reason.map(str::to_string).or_else(|| {
-                (elapsed >= DRAIN_LIMIT).then(|| "listing_drain_deadline".to_string())
-            });
+            let expected = earlier_reason
+                .map(str::to_string)
+                .or_else(|| (elapsed >= DRAIN_LIMIT).then(|| "listing_drain_deadline".to_string()));
             assert_eq!(reason, expected, "late EOF cannot bypass the drain refusal");
         }
     }
@@ -297,7 +298,9 @@ fn production_control_child(role: &str) -> Result<(), String> {
     args.extend(native);
     // The parent drains the libtest prelude through this marker before it may
     // withhold output. No harness startup write can become the blocked witness.
-    std::io::stdout().flush().map_err(|error| error.to_string())?;
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
     stdout_file()?
         .write_all(OUTPUT_MARKER)
         .map_err(|error| error.to_string())?;
@@ -452,8 +455,8 @@ fn production_path_control(role: &str) -> Result<(), String> {
                 );
                 env.get(name).cloned()
             })?;
-            let report = fs::read_to_string(context.report_path())
-                .map_err(|error| error.to_string())?;
+            let report =
+                fs::read_to_string(context.report_path()).map_err(|error| error.to_string())?;
             let frames: Vec<Value> = report
                 .lines()
                 .map(serde_json::from_str)
@@ -496,7 +499,8 @@ pub(super) fn after_write_control(bytes: &[u8]) -> std::io::Result<()> {
     if std::env::var(ROLE).as_deref() != Ok("pending-tail") || bytes != PENDING_TAIL {
         return Ok(());
     }
-    let root = std::env::var_os(ROOT).ok_or_else(|| std::io::Error::other("missing control root"))?;
+    let root =
+        std::env::var_os(ROOT).ok_or_else(|| std::io::Error::other("missing control root"))?;
     fs::write(PathBuf::from(root).join("write-complete"), b"ready")?;
     // The relay must refuse without waiting for this worker. For global Stdout,
     // this is the precise unlocked interval in which the tail remains buffered.
@@ -548,7 +552,9 @@ fn pending_tail_exit_control() -> Result<(), String> {
     // The selected worker has returned from write_all and cannot enter flush.
     // Fill the same open socket description, then restore blocking mode before
     // asking the real wrapper to leave through its dedicated process exit.
-    filler.set_nonblocking(true).map_err(|error| error.to_string())?;
+    filler
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
     let filled = (|| -> Result<usize, String> {
         let block = [b'f'; 4096];
         let mut count = 0;
@@ -565,7 +571,9 @@ fn pending_tail_exit_control() -> Result<(), String> {
             }
         }
     })();
-    filler.set_nonblocking(false).map_err(|error| error.to_string())?;
+    filler
+        .set_nonblocking(false)
+        .map_err(|error| error.to_string())?;
     let filled = filled?;
     assert!(filled > 0);
     let pid = i32::try_from(child.id())
@@ -592,7 +600,10 @@ fn pending_tail_exit_control() -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(5));
     };
-    assert!(!timed_out, "process exit tried to flush a buffered stdout tail");
+    assert!(
+        !timed_out,
+        "process exit tried to flush a buffered stdout tail"
+    );
     assert_eq!(status.code(), Some(143));
     // No flush-blocked worker or writer endpoint may survive the observed exit.
     drop(filler);
