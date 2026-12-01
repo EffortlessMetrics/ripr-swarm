@@ -3,16 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/mcp/gaps.rs|1
-crates/ripr/src/mcp/mod.rs|1
-crates/ripr/src/mcp/panic_containment.rs|1
-crates/ripr/src/mcp/protocol.rs|1
-crates/ripr/src/mcp/repair.rs|2
-crates/ripr/src/mcp/repair_card.rs|1
-crates/ripr/src/mcp/workspace.rs|2
-crates/ripr/src/output/agent_brief.rs|1
-crates/ripr/src/output/agent_brief/line_ranges.rs|1
-crates/ripr/src/output/agent_receipt.rs|1
 crates/ripr/src/output/agent_seam_packets.rs|1
 crates/ripr/src/output/agent_seam_packets_live/currentness.rs|1
 crates/ripr/src/output/agent_seam_packets_live/render.rs|1
