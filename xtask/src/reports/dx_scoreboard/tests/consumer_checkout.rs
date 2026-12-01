@@ -2,20 +2,6 @@
 
 use super::*;
 
-/// Analytics keeps its default-feature fixture product apart from the suite's
-/// all-features executable. Let Cargo validate that same default build before
-/// launching either the wrong-root control or the measured consumers.
-fn consumer_ripr_binary() -> Result<String, String> {
-    if std::env::var_os(crate::reports::FIXTURE_BINARY_ISOLATE_ENV).is_none_or(|value| value != "1")
-    {
-        return scoreboard_test_ripr_binary();
-    }
-    let shared = crate::repo_root()?.join(crate::ripr_debug_binary());
-    let target = crate::reports::fixtures::isolated_default_target_dir(&shared)?;
-    let target_text = crate::path_to_utf8(&target, "scoreboard fixture target")?;
-    build_scoreboard_ripr(&[("CARGO_TARGET_DIR", target_text)])
-}
-
 // A configured build.target can leave an older native binary in the same private
 // target. Recreate the two layouts without compiling another product in this test.
 fn check_target_override_artifact(root: &Path) -> Result<(), String> {
@@ -48,7 +34,7 @@ fn check_target_override_artifact(root: &Path) -> Result<(), String> {
 #[test]
 fn measured_consumers_use_the_private_pin_and_preserve_the_cached_source() -> Result<(), String> {
     let _cwd = crate::acquire_test_cwd_read_guard();
-    let binary = consumer_ripr_binary()?;
+    let binary = scoreboard_test_ripr_binary()?;
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {
