@@ -244,10 +244,9 @@ fn overflow_refuses_complete_output() -> Result<(), String> {
     let mut terminal = json!({});
     record_stream(&mut terminal, "stdout", &observed.stdout);
     assert_eq!(terminal["stdout_bytes"], Value::Null);
-    assert!(
-        terminal["stdout_error"]
-            .as_str()
-            .is_some_and(|error| error.contains("stdout"))
+    assert_eq!(
+        terminal["stdout_error"],
+        json!(observed.stdout.as_ref().err())
     );
     let stderr = capture(
         shell("printf '01234567890123456789' >&2; sleep 10", &[]),
@@ -260,10 +259,9 @@ fn overflow_refuses_complete_output() -> Result<(), String> {
     assert_eq!(exit_code(stderr.status, stderr.reason.as_deref()), 125);
     record_stream(&mut terminal, "stderr", &stderr.stderr);
     assert_eq!(terminal["stderr_bytes"], Value::Null);
-    assert!(
-        terminal["stderr_error"]
-            .as_str()
-            .is_some_and(|error| error.contains("stderr"))
+    assert_eq!(
+        terminal["stderr_error"],
+        json!(stderr.stderr.as_ref().err())
     );
     let error = observed
         .stdout
