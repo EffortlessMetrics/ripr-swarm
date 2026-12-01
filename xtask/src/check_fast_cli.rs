@@ -9,12 +9,13 @@ pub(super) fn cli_help(diagnostics: &mut Vec<crate::run::CommandDiagnostic>) -> 
 
 pub(super) const DOCS_GATE: &str = "docs-history-workflow";
 pub(super) fn selects_docs_history(changed: &[String]) -> bool {
-    changed.iter().any(|path| {
-        matches!(
-            path.as_str(),
-            ".github/workflows/routed-rust.yml" | "xtask/tests/docs_history_fetch.rs"
-        )
-    })
+    cfg!(unix)
+        && changed.iter().any(|path| {
+            matches!(
+                path.as_str(),
+                ".github/workflows/routed-rust.yml" | "xtask/tests/docs_history_fetch.rs"
+            )
+        })
 }
 
 pub(super) fn docs_history(

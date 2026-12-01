@@ -155,11 +155,11 @@ fn validate_fast_report(files: &[String], report: &str) -> Result<(), String> {
     if categories.support_tiers {
         required.push("check-support-tiers");
     }
-    if crate::check_fast_contracts::selects_docs_history(files) {
-        required.push(crate::check_fast_contracts::DOCS_GATE);
+    if crate::check_fast_cli::selects_docs_history(files) {
+        required.push(crate::check_fast_cli::DOCS_GATE);
     }
     if categories.cli_help {
-        required.push(crate::check_fast_contracts::CLI_GATE);
+        required.push(crate::check_fast_cli::CLI_GATE);
     }
     if categories.rust_src {
         required.extend([
@@ -660,6 +660,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn docs_history_case_must_be_in_ran_for_its_own_inputs() {
         for path in [
@@ -677,9 +678,17 @@ mod tests {
                     .contains("docs-history-workflow")
             );
         }
-        assert!(!crate::check_fast_contracts::selects_docs_history(&[
+        assert!(!crate::check_fast_cli::selects_docs_history(&[
             "fixtures/.github/workflows/routed-rust.yml".into(),
             "xtask/tests/docs_history_fetch.rs.bak".into()
+        ]));
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn unix_docs_history_target_is_unavailable() {
+        assert!(!crate::check_fast_cli::selects_docs_history(&[
+            ".github/workflows/routed-rust.yml".into()
         ]));
     }
 

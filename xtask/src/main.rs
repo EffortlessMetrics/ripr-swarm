@@ -30,7 +30,7 @@ mod branch_inventory;
 mod cache;
 mod cache_payload_tamper_recovery;
 mod cargo_job_cap;
-mod check_fast_contracts;
+mod check_fast_cli;
 mod check_fast_selector;
 mod cli_exit_contract;
 mod command;
@@ -966,11 +966,11 @@ fn check_fast_gates(
     child_diagnostics: &mut Vec<run::CommandDiagnostic>,
     impact_disclosure: &mut String,
 ) -> Result<(), String> {
-    if check_fast_contracts::selects_docs_history(changed) {
-        check_fast_contracts::docs_history(child_diagnostics)?;
-        ran.push(check_fast_contracts::DOCS_GATE);
+    if check_fast_cli::selects_docs_history(changed) {
+        check_fast_cli::docs_history(child_diagnostics)?;
+        ran.push(check_fast_cli::DOCS_GATE);
     } else {
-        skipped.push(check_fast_contracts::DOCS_GATE);
+        skipped.push("docs-history-workflow (requires Unix and a changed workflow or contract test)");
     }
     // Always run: these are cheap and catch cross-cutting drift.
     workspace_format::run(workspace_format::FormatStep {
@@ -996,10 +996,10 @@ fn check_fast_gates(
     // #8631: keep the existing cross-file help/parser validator in the
     // focused path, before the broader compilation-bearing Rust gates.
     if categories.cli_help {
-        check_fast_contracts::cli_help(child_diagnostics)?;
-        ran.push(check_fast_contracts::CLI_GATE);
+        check_fast_cli::cli_help(child_diagnostics)?;
+        ran.push(check_fast_cli::CLI_GATE);
     } else {
-        skipped.push(check_fast_contracts::CLI_GATE);
+        skipped.push(check_fast_cli::CLI_GATE);
     }
 
     // Conditional gates based on changed file categories.

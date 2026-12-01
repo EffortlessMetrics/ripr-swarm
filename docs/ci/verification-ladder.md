@@ -35,7 +35,7 @@ The numeric changed-file → risk-pack → lane → LEM forecast, `cargo xtask c
 and `target/ci/ci-plan.json` remain planned.
 
 For a proposed stack, freeze the destination commit and each PR head in order.
-In a clean disposable checkout, integrate and check each prefix. A changed base,
+On Unix, in a clean disposable checkout, integrate and check each prefix. A changed base,
 member, order, or source tree requires a fresh local result. With the frozen
 destination as local `origin/main`, `cargo xtask check-fast` selects the
 docs-history integration case when the accumulated diff changes
@@ -48,7 +48,7 @@ cargo test --locked -p xtask --no-default-features --test docs_history_fetch \
 ```
 
 Require the named nonignored case to pass. Retain the base, ordered heads and
-trees with the local result. The protected queue qualifies its actual group.
+trees with the local result. Check those pins again before using the result. The protected queue qualifies its actual group.
 
 Cost: no PR Plan hosted runner. Local work is not a measured runner-minute saving.
 
