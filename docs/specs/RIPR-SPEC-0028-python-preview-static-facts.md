@@ -1474,8 +1474,9 @@ In literal pytest case tables, a demonstrably invalid `pytest.param(..., id=...)
 or a failed lookup in that expression prevents module collection. This includes
 decorators inside eagerly defined helper classes. A function-local class is
 deferred until the function runs. Defined values of unknown type, including
-computed IDs, do not establish a collection failure. Other modules retain
-their independent test evidence.
+computed IDs, do not establish a collection failure. At module and class scope,
+the reader follows the selected suite of a literal Boolean `if`, including its
+`else`. Other modules retain their independent test evidence.
 
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It

@@ -88,7 +88,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `30`: an unread pytest case ID limits collection evidence for its module (#16324).
 /// `31`: record final literal callee bindings and limit ID failure to
 /// demonstrably invalid values or failed evaluation (#16324).
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "31";
+/// `32`: import-time collection controls follow the chosen literal Boolean
+/// branch in module and class bodies (#16324).
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "32";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

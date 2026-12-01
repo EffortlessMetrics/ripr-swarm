@@ -926,7 +926,19 @@ pub(super) fn module_case_ids_unresolved(
     scope: ParametrizeScope<'_>,
 ) -> bool {
     let mut imports = scope.imports.to_vec();
-    for stmt in statements {
+    // A chosen suite shares its enclosing namespace. Visit it in source
+    // order, including imports used by later decorators in that namespace.
+    let mut pending: Vec<_> = statements.iter().rev().collect();
+    while let Some(stmt) = pending.pop() {
+        if let Stmt::If(branch) = stmt {
+            if let Expr::Constant(constant) = branch.test.as_ref()
+                && let Constant::Bool(taken) = constant.value
+            {
+                let suite = if taken { &branch.body } else { &branch.orelse };
+                pending.extend(suite.iter().rev());
+            }
+            continue;
+        }
         apply_definition_import(file, stmt, &mut imports);
         let current = ParametrizeScope {
             imports: &imports,

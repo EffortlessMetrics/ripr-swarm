@@ -1940,6 +1940,36 @@ fn helper_class_case_id_controls_module_collection() -> Result<(), String> {
         ("class Helper:", "[pytest.param(7, id='ok')]", true),
         ("class Helper:", "pytest.param(7, id='ok')", true),
         (
+            "if True:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "if False:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
+            "class Helper:\n    if True:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "class Helper:\n    if False:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
+            "if False:\n    pass\nelse:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            false,
+        ),
+        (
+            "if True:\n    pass\nelse:\n    class Helper:",
+            "pytest.param(7, id=MISSING)",
+            true,
+        ),
+        (
             "class Outer:\n    class Helper:",
             "pytest.param(7, id=MISSING)",
             false,
