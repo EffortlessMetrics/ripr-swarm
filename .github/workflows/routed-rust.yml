@@ -857,6 +857,10 @@ jobs:
               --test documented_commands \
               --test generated_review_workflow
             cargo test -p repo-policy --test future_clippy
+            # The quickstart quotes the cost of a real default tools/list reply.
+            if grep -Fxzq 'docs/AGENT_QUICKSTART.md' "$changed"; then
+              cargo test -p ripr --test mcp_stdio default_tools_list_is_slim_and_full_is_the_opt_in -- --exact
+            fi
           else
             echo "No README.md, docs/*.md, docs/interop, docs/status, first-rust-test.md or coverage.md change; ripr and repo-policy markdown contract tests not needed."
           fi

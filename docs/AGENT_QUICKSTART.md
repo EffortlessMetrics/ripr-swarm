@@ -117,10 +117,10 @@ tracked edits when any exist; pass `source: "committed"` or
 `source: "worktree"` to force one, and repeat any explicit `base` on each
 refresh. The server does not watch the worktree.
 
-The CLI loop above is cheaper. The default MCP tool list alone is about 12 KB
-(12,075 bytes on the wire) at every session start. Register it only if your
-agent prefers tools. `ripr` must be on
-`PATH`.
+The CLI loop avoids the MCP startup cost. Fetching the default MCP tool list
+adds about 12 KB to a session.
+
+Register the server if your agent prefers tools. `ripr` must be on `PATH`.
 
 | Agent | Register |
 | --- | --- |
