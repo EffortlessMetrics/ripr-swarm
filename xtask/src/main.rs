@@ -22985,6 +22985,22 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     }
     if matches!(
         path,
+        "tools/ci/scoreboard-product.py" | "tools/ci/test_scoreboard_product.py"
+    ) {
+        return Some(
+            "#14640: stdlib Python authenticates the existing native workspace product for two named scoreboard fixtures and one debug pilot case before any nested Cargo build. The Rust-owned prepared_product controls execute real Git/Cargo inputs and refusals; guide help, package behavior and ordinary Cargo fallback keep their separate authority.",
+        );
+    }
+    if matches!(
+        path,
+        "tools/ci/editor-test-harness.py" | "tools/ci/test_editor_test_harness.py"
+    ) {
+        return Some(
+            "#14500/#13180: runner-provided stdlib Python authenticates the current native TEST xtask and transports it to the dependent editor job before normal Cargo preparation. The existing ripr_help_process_contract target executes real isolated Git/Cargo/ZIP controls; the editor still executes the genuine physical fixture, CLI, archive and package assertions.",
+        );
+    }
+    if matches!(
+        path,
         "tools/ci/guide-help.py" | "tools/ci/test_guide_help.py"
     ) {
         return Some(
