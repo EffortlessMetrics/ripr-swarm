@@ -17,8 +17,7 @@ mod matcher_replay;
 /// The only condition the required test step may carry: the hosted caller passes
 /// `test-shards: 2` and runs the same tests in `rust-test-shards.yml` instead (#10507).
 const SHARDED_TEST_CONDITION: &str = "        if: inputs.test-shards == 1";
-const SHARDED_TEST_COMMAND: &str =
-    r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2"#;
+const SHARDED_TEST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2"#;
 const SHARDED_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-${{ matrix.shard }}.txt"#;
 const SHARDED_FULL_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-all.txt"#;
 const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard }}\"";
@@ -1221,8 +1220,7 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
             }
         }
     }
-    if !seen.iter().all(|count| *count == 1)
-        || count(shards, "continue-on-error") != expected.len()
+    if !seen.iter().all(|count| *count == 1) || count(shards, "continue-on-error") != expected.len()
     {
         return false;
     }
@@ -1507,9 +1505,18 @@ fn native_discovery_hook_preserves_calls_and_scope() {
 fn optional_guide_report_cannot_become_proof_or_move_before_tests() {
     assert!(guide_help_handoff_is_closed(SHARDS));
     for changed in [
-        SHARDS.replace(GUIDE_REPORT_STEP, &GUIDE_REPORT_STEP.replace("true", "false")),
-        SHARDS.replace(GUIDE_REPORT_STEP, &GUIDE_REPORT_STEP.replace(" report", " freeze")),
-        SHARDS.replace(GUIDE_REPORT_STEP, &GUIDE_REPORT_STEP.replace("timeout-minutes: 1", "")),
+        SHARDS.replace(
+            GUIDE_REPORT_STEP,
+            &GUIDE_REPORT_STEP.replace("true", "false"),
+        ),
+        SHARDS.replace(
+            GUIDE_REPORT_STEP,
+            &GUIDE_REPORT_STEP.replace(" report", " freeze"),
+        ),
+        SHARDS.replace(
+            GUIDE_REPORT_STEP,
+            &GUIDE_REPORT_STEP.replace("timeout-minutes: 1", ""),
+        ),
     ] {
         assert_ne!(changed, SHARDS);
         assert!(!guide_help_handoff_is_closed(&changed));

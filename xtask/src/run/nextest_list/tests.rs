@@ -69,8 +69,14 @@ fn context_accepts_only_the_two_native_listing_variants() -> Result<(), String> 
     }
     for changed in [
         normal[..normal.len() - 1].to_vec(),
-        normal.iter().map(|arg| arg.replace("--list", "--test")).collect(),
-        normal.iter().map(|arg| arg.replace("terse", "pretty")).collect(),
+        normal
+            .iter()
+            .map(|arg| arg.replace("--list", "--test"))
+            .collect(),
+        normal
+            .iter()
+            .map(|arg| arg.replace("terse", "pretty"))
+            .collect(),
         {
             let mut args = normal.clone();
             args.push("--ignored".to_string());
@@ -130,7 +136,12 @@ fn substantial_parallel_streams_and_native_failures_are_preserved() -> Result<()
     let script = "i=0; while [ \"$i\" -lt 12000 ]; do \
                   printf 'stdout-line\\n'; printf 'stderr-line\\n' >&2; \
                   i=$((i + 1)); done; exit 37";
-    let observed = capture(shell(script, &[]), Duration::from_secs(10), STREAM_LIMIT, || None)?;
+    let observed = capture(
+        shell(script, &[]),
+        Duration::from_secs(10),
+        STREAM_LIMIT,
+        || None,
+    )?;
     assert_eq!(observed.reason, None);
     assert_eq!(exit_code(observed.status, None), 37);
     assert!(observed.tree_settled);
@@ -158,8 +169,14 @@ fn overflow_refuses_complete_output() -> Result<(), String> {
     )?;
     assert_eq!(observed.reason.as_deref(), Some("incomplete_output"));
     assert!(observed.tree_settled);
-    let error = observed.stdout.err().ok_or("overflow was published as complete")?;
-    assert!(error.contains("budget") || error.contains("limit"), "{error}");
+    let error = observed
+        .stdout
+        .err()
+        .ok_or("overflow was published as complete")?;
+    assert!(
+        error.contains("budget") || error.contains("limit"),
+        "{error}"
+    );
     assert_ne!(exit_code(observed.status, observed.reason.as_deref()), 0);
     Ok(())
 }
@@ -229,7 +246,9 @@ fn wait_file(path: &Path) -> Result<String, String> {
 fn live(pid: u32) -> Result<bool, String> {
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => {
-            let (_, fields) = stat.rsplit_once(')').ok_or("malformed control process stat")?;
+            let (_, fields) = stat
+                .rsplit_once(')')
+                .ok_or("malformed control process stat")?;
             Ok(!matches!(fields.split_whitespace().next(), Some("Z" | "X")))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -251,10 +270,13 @@ fn cancellation_child(role: &str, root: &Path) -> Result<(), String> {
     }
     if role == "parent" {
         let current = std::env::current_exe().map_err(|error| error.to_string())?;
-        let test = concat!(module_path!(), "::deadline_and_signals_settle_owned_descendants")
-            .split_once("::")
-            .ok_or("missing test module prefix")?
-            .1;
+        let test = concat!(
+            module_path!(),
+            "::deadline_and_signals_settle_owned_descendants"
+        )
+        .split_once("::")
+        .ok_or("missing test module prefix")?
+        .1;
         let mut intermediary = shell(
             "\"$1\" \"$2\" --exact --nocapture & \
              while [ ! -s \"$3/children\" ]; do sleep 0.01; done",
@@ -317,12 +339,15 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
         return cancellation_child(role.to_str().ok_or("invalid control role")?, &root);
     }
     let current = std::env::current_exe().map_err(|error| error.to_string())?;
-    let test = concat!(module_path!(), "::deadline_and_signals_settle_owned_descendants")
-        .split_once("::")
-        .ok_or("missing test module prefix")?
-        .1;
-    let mut unrelated = OwnedProcess::spawn_isolated(shell("sleep 30", &[]))
-        .map_err(|error| error.to_string())?;
+    let test = concat!(
+        module_path!(),
+        "::deadline_and_signals_settle_owned_descendants"
+    )
+    .split_once("::")
+    .ok_or("missing test module prefix")?
+    .1;
+    let mut unrelated =
+        OwnedProcess::spawn_isolated(shell("sleep 30", &[])).map_err(|error| error.to_string())?;
     let observation: Result<(), String> = (|| {
         for role in ["deadline", "int", "term", "parent"] {
             let root = crate::tests::temp_dir(&format!("listing-{role}-control"));
@@ -348,15 +373,25 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
             });
             let result = crate::run::capture_isolated_test(
                 current.to_str().ok_or("invalid test executable path")?,
-                &[test.to_string(), "--exact".to_string(), "--nocapture".to_string()],
+                &[
+                    test.to_string(),
+                    "--exact".to_string(),
+                    "--nocapture".to_string(),
+                ],
                 Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
-                &[(ROLE, role), (ROOT, root.to_str().ok_or("invalid fixture path")?)],
+                &[
+                    (ROLE, role),
+                    (ROOT, root.to_str().ok_or("invalid fixture path")?),
+                ],
                 Duration::from_secs(8),
                 "native listing cancellation control",
             )?;
             if let Some(signal) = signal {
                 signal.join().map_err(|error| {
-                    let message = error.downcast_ref::<&str>().copied().unwrap_or("non-string");
+                    let message = error
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .unwrap_or("non-string");
                     format!("signal control panicked: {message}")
                 })??;
             }
@@ -366,7 +401,12 @@ fn deadline_and_signals_settle_owned_descendants() -> Result<(), String> {
                 "{}",
                 result.output.stderr
             );
-            assert!(unrelated.try_wait().map_err(|error| error.to_string())?.is_none());
+            assert!(
+                unrelated
+                    .try_wait()
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+            );
             fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         }
         Ok(())

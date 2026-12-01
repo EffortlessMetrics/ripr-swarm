@@ -54,7 +54,9 @@ impl Context {
         if !Path::new(&argv[0]).is_absolute()
             || argv[1..4] != expected
             || (argv.len() == 5 && argv[4] != "--ignored")
-            || argv.iter().any(|arg| arg.len() > 4096 || arg.contains('\0'))
+            || argv
+                .iter()
+                .any(|arg| arg.len() > 4096 || arg.contains('\0'))
         {
             return Err("unsupported native listing arguments or target runner".to_string());
         }
@@ -72,9 +74,7 @@ impl Context {
             return Err("invalid Nextest run identity".to_string());
         }
         let binary_id = get("NEXTEST_BINARY_ID").ok_or("missing Nextest binary identity")?;
-        if binary_id.is_empty()
-            || binary_id.len() > 4096
-            || binary_id.chars().any(char::is_control)
+        if binary_id.is_empty() || binary_id.len() > 4096 || binary_id.chars().any(char::is_control)
         {
             return Err("invalid Nextest binary identity".to_string());
         }
@@ -126,7 +126,10 @@ impl Cancellation {
             terminate: Arc::new(AtomicBool::new(false)),
             registrations: Vec::new(),
         };
-        if owner.parent.is_none_or(|parent| parent == rustix::process::Pid::INIT) {
+        if owner
+            .parent
+            .is_none_or(|parent| parent == rustix::process::Pid::INIT)
+        {
             return Err("listing wrapper has no live parent identity".to_string());
         }
         for (signal, flag) in [

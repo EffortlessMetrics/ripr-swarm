@@ -231,7 +231,8 @@ fn project(id: &str, captured: &Result<TimedOutput, String>) -> Result<Projectio
 }
 
 fn append_frame(body: &mut String, value: &impl Serialize) -> Result<(), &'static str> {
-    let frame = serde_json::to_string(value).map_err(|_error| "observation_serialization_failed")?;
+    let frame =
+        serde_json::to_string(value).map_err(|_error| "observation_serialization_failed")?;
     if frame.len() > MAX_FRAME_BYTES || body.len() + frame.len() + 1 > MAX_REPORT_BYTES {
         return Err("observation_report_limit");
     }
@@ -522,7 +523,11 @@ mod tests {
             ),
             format!(
                 "{}\n{finish}",
-                original.replacen("\"reason\":", "\"reason\":\"compiler-artifact\",\"reason\":", 1)
+                original.replacen(
+                    "\"reason\":",
+                    "\"reason\":\"compiler-artifact\",\"reason\":",
+                    1
+                )
             ),
         ] {
             assert!(reason(&captured(stdout)).is_some());
@@ -592,11 +597,16 @@ mod tests {
             Some("observation_message_limit")
         );
         assert_eq!(
-            reason(&captured("{\"reason\":\"compiler-message\"}\n".repeat(MAX_MESSAGES + 1))),
+            reason(&captured(
+                "{\"reason\":\"compiler-message\"}\n".repeat(MAX_MESSAGES + 1)
+            )),
             Some("observation_message_limit")
         );
         let mut body = "x".repeat(MAX_REPORT_BYTES - 1);
-        assert_eq!(append_frame(&mut body, &true), Err("observation_report_limit"));
+        assert_eq!(
+            append_frame(&mut body, &true),
+            Err("observation_report_limit")
+        );
         assert_eq!(body.len(), MAX_REPORT_BYTES - 1);
         assert_eq!(
             log_frames(&"x\n".repeat(MAX_LOG_BYTES / 2)).err(),
@@ -660,8 +670,10 @@ mod tests {
         }
         let before = lines[..lines.len() - 1].join("\n") + "\n";
         let expected_digest = format!("{:x}", Sha256::digest(before.as_bytes()));
-        Ok(last["bytes_before_end"].as_u64() == Some(before.len() as u64)
-            && last["sha256_before_end"].as_str() == Some(expected_digest.as_str()))
+        Ok(
+            last["bytes_before_end"].as_u64() == Some(before.len() as u64)
+                && last["sha256_before_end"].as_str() == Some(expected_digest.as_str()),
+        )
     }
 
     #[test]
@@ -679,8 +691,16 @@ mod tests {
             "{}\n{}\n{}\n{}\n",
             lines[0], lines[1], lines[1], lines[2]
         ))?);
-        assert!(!complete_frames(&body.replacen("fixture-1", "fixture-2", 1))?);
-        assert!(!complete_frames(&body.replacen("same_name", "wrong_name", 1))?);
+        assert!(!complete_frames(&body.replacen(
+            "fixture-1",
+            "fixture-2",
+            1
+        ))?);
+        assert!(!complete_frames(&body.replacen(
+            "same_name",
+            "wrong_name",
+            1
+        ))?);
         let log = log_frames(&body)?;
         assert!(log.lines().all(|line| line.starts_with(PREFIX)));
         let recovered = log
@@ -712,10 +732,16 @@ mod tests {
         assert_eq!(reason(&input), None);
 
         let mut log = Vec::new();
-        publish("fixture-2", &[], &Err("PRIVATE".to_string()), &mut log, |_, _| {
-            writes += 1;
-            Ok(())
-        });
+        publish(
+            "fixture-2",
+            &[],
+            &Err("PRIVATE".to_string()),
+            &mut log,
+            |_, _| {
+                writes += 1;
+                Ok(())
+            },
+        );
         assert_eq!(writes, 1, "an invalid observation cannot publish a report");
         assert!(!String::from_utf8(log)?.contains("PRIVATE"));
         Ok(())

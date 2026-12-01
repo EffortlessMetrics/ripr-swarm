@@ -135,9 +135,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         return Err("verify-test-shards: --shards must be at least 1".to_string());
     }
     if require_native_list_supervision && (all_features || shards != 2) {
-        return Err(
-            "native listing supervision requires the default two-shard caller".to_string(),
-        );
+        return Err("native listing supervision requires the default two-shard caller".to_string());
     }
     let attempt = take("attempt")?;
     if attempt.parse::<u32>().is_err() {
@@ -832,7 +830,9 @@ fn check_native_list_evidence(dir: &Path, shard: u32, tag: &str, problems: &mut 
     if let Some(config) = read_named(dir, "nextest-list-tool-config.toml", tag, problems)
         && config != NATIVE_LIST_CONFIG
     {
-        problems.push(format!("{tag}: native listing configuration is not canonical"));
+        problems.push(format!(
+            "{tag}: native listing configuration is not canonical"
+        ));
     }
     let mut config_path = None;
     for phase in ["partition", "full", "run"] {
@@ -845,8 +845,13 @@ fn check_native_list_evidence(dir: &Path, shard: u32, tag: &str, problems: &mut 
         };
         match native_argv(&text, phase, shard) {
             Ok((_, path)) => {
-                if config_path.as_ref().is_some_and(|previous| previous != &path) {
-                    problems.push(format!("{tag}: native calls use different tool configurations"));
+                if config_path
+                    .as_ref()
+                    .is_some_and(|previous| previous != &path)
+                {
+                    problems.push(format!(
+                        "{tag}: native calls use different tool configurations"
+                    ));
                 }
                 config_path = Some(path);
             }
@@ -1676,7 +1681,10 @@ mod tests {
                 1,
             );
             write(&dir.join("run-context.txt"), &context)?;
-            write(&dir.join("nextest-list-tool-config.toml"), NATIVE_LIST_CONFIG)?;
+            write(
+                &dir.join("nextest-list-tool-config.toml"),
+                NATIVE_LIST_CONFIG,
+            )?;
             for phase in ["partition", "full", "run"] {
                 if phase == "full" && shard != 1 {
                     continue;
@@ -1733,7 +1741,14 @@ mod tests {
     fn supervised_selection_refuses_missing_or_changed_invocations() -> Result<(), String> {
         let root = crate::tests::temp_dir("verify-supervised-argv-controls");
         for phase in ["partition", "full", "run"] {
-            for mutation in ["missing", "flag", "selection", "terminator", "path", "relative"] {
+            for mutation in [
+                "missing",
+                "flag",
+                "selection",
+                "terminator",
+                "path",
+                "relative",
+            ] {
                 supervised_fixture(&root)?;
                 let path = shard_dir(&root, 1).join(format!("native-argv-{phase}.bin"));
                 if mutation == "missing" {
@@ -1794,7 +1809,12 @@ mod tests {
             }
             // Both receipts still agree on every original identity and all four input blobs.
             let outcome = verify(&supervised_options(&root), Ok(vec![BLOB.to_string(); 4]));
-            assert_eq!(outcome.problems.len(), 2, "{mutation}: {:?}", outcome.problems);
+            assert_eq!(
+                outcome.problems.len(),
+                2,
+                "{mutation}: {:?}",
+                outcome.problems
+            );
             assert!(outcome.problems.iter().all(|problem| {
                 problem.contains("required native listing supervision context is missing")
             }));
@@ -1884,7 +1904,10 @@ mod tests {
                 .ok_or("supervision mode was accepted for an unsupported caller")?;
             assert!(error.contains("unsupported or incomplete"));
         }
-        assert_eq!(native_list_mode(&context(1, 2), &options(&root, 2)), Ok(false));
+        assert_eq!(
+            native_list_mode(&context(1, 2), &options(&root, 2)),
+            Ok(false)
+        );
         fs::remove_dir_all(root).map_err(|error| error.to_string())
     }
 }
