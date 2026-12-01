@@ -343,6 +343,9 @@ fn the_exported_alias_requires_a_plain_binding_and_direct_instance() -> Result<(
         ("extra-argument", test.replace("require('../src/cart')", "require('../src/cart', (require('../src/cart').Basket = class { total() { return 45; } }))"), &[]),
         ("prototype-overwrite", test.replace("describe(", "Basket.prototype.total = () => 45;\ndescribe("), &[]),
         ("esm-owner", test.clone(), &[("src/package.json", r#"{"type":"module"}"#)]),
+        ("invalid-package-name", test.clone(), &[("src/package.json", r#"{"name":42}"#)]),
+        ("explicit-null-type", test.clone(), &[("src/package.json", r#"{"type":null}"#)]),
+        ("positional-package", test.clone(), &[("src/package.json", r#"["demo","commonjs"]"#)]),
         ("esm-consumer", test.clone(), &[("tests/package.json", r#"{"type":"module"}"#)]),
     ];
     for (label, test, extra) in cases {
@@ -357,6 +360,11 @@ fn the_exported_alias_requires_a_plain_binding_and_direct_instance() -> Result<(
                 "class Cart {",
                 "class Cart {\n  constructor() { return {total: () => 45}; }",
             ),
+            export,
+        ),
+        (
+            "field-replaces-method",
+            CLASS.replace("class Cart {", "class Cart {\n  total = () => 45;"),
             export,
         ),
         (

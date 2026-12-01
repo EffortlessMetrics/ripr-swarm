@@ -11,18 +11,30 @@ use oxc_ast::ast::{
 };
 use std::path::Path;
 
+// Node's package reader rejects a present non-string name or type. Only
+// these fields affect loading the direct .js file in this relation.
+#[derive(serde::Deserialize)]
+struct PackageScope {
+    #[serde(default, rename = "name")]
+    _name: String,
+    #[serde(default = "commonjs_type", rename = "type")]
+    kind: String,
+}
+
+fn commonjs_type() -> String {
+    "commonjs".to_owned()
+}
+
 pub(super) fn runtime_file(file: &Path, root: &Path) -> bool {
     match file.extension().and_then(|ext| ext.to_str()) {
         Some("cjs") => true,
         Some("js") => package_root_for_file_path(file, root)
             .and_then(|package| read_config_capped(&root.join(package).join("package.json")).ok())
-            .and_then(|source| {
-                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&source).ok()
-            })
-            .is_some_and(|package| {
-                package
-                    .get("type")
-                    .is_none_or(|kind| kind.as_str() == Some("commonjs"))
+            .is_some_and(|source| {
+                // Serde also accepts a positional sequence for a struct.
+                source.trim_start().starts_with('{')
+                    && serde_json::from_str::<PackageScope>(&source)
+                        .is_ok_and(|package| package.kind == "commonjs")
             }),
         _ => false,
     }
