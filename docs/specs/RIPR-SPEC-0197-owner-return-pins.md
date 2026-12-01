@@ -3589,7 +3589,7 @@ assertions. This repair shares the existing callback without that larger migrati
   directions, the non-`return_value` families, and multi-line invocations: credited
   when the closing line holds only the `;` and a comment, unknown otherwise).
   The inventory rows `claims_assert_ok_eq` / `claims_assert_some_eq` in
-  `crates/ripr/tests/rust_assertion_provider_macro_inventory.rs` use a
+  `crates/ripr/tests/assertion_contracts/rust_assertion_provider_macro_inventory.rs` use a
   `predicate` probe and therefore stay `unknown` on purpose; the
   return-value twins are in the test above.
   (#13558) The same file pins that the claims forms do not credit the
@@ -3668,7 +3668,7 @@ assertions. This repair shares the existing callback without that larger migrati
   syntax boundary, scope/order, alias depth and other-method refusals.
   `facts/test_helpers/tests/cloned_callbacks.rs` exercises the real producer
   and flat/per-file fact agreement, with ordinary-value and call-less positives.
-  `crates/ripr/tests/assertion_helper_credit.rs` tests
+  `crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs` tests
   `cloned_unused_callbacks_have_no_public_observation_or_oracle` and
   `invoked_literal_and_ordinary_value_clones_keep_public_oracles` require the
   two intended findings and related test before checking observation and oracle
@@ -3938,7 +3938,7 @@ assertions. This repair shares the existing callback without that larger migrati
   `an_equality_the_test_never_runs_stays_unrevealed`); message-argument
   mentions (#14158): `a_binding_named_again_in_the_message_arguments_still_pins`,
   `a_message_mention_lends_nothing_the_compared_operands_do_not`.
-- Check-helper argument pins: `crates/ripr/tests/check_helper_argument_pins.rs`
+- Check-helper argument pins: `crates/ripr/tests/assertion_contracts/check_helper_argument_pins.rs`
   (`a_helper_comparing_its_parameters_pins_the_arguments_the_test_passes`,
   `a_direct_template_rendering_pins_a_scalar_owner`,
   `decoy_helper_arguments_lend_no_pin`); unit
