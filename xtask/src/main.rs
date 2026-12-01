@@ -970,7 +970,8 @@ fn check_fast_gates(
         check_fast_cli::docs_history(child_diagnostics)?;
         ran.push(check_fast_cli::DOCS_GATE);
     } else {
-        skipped.push("docs-history-workflow (requires Unix and a changed workflow or contract test)");
+        skipped
+            .push("docs-history-workflow (requires Unix and a changed workflow or contract test)");
     }
     // Always run: these are cheap and catch cross-cutting drift.
     workspace_format::run(workspace_format::FormatStep {
