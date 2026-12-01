@@ -867,7 +867,7 @@ pub(crate) fn probes_for_file_with_relations(
                     // #15274: the old arm value of an inline tail `if` arm
                     // edit, placed by the parser where a text cut cannot.
                     if let Some(removed_arm) = &shape.removed_arm {
-                        return removed_arm.clone();
+                        return removed_arm.text.clone();
                     }
                     if shape.family == ProbeFamily::MatchArm && line.matches("=>").count() > 1 {
                         return line;
@@ -946,7 +946,9 @@ pub(crate) fn probes_for_file_with_relations(
                     }
                 }
                 probe.before_condition = before_condition;
-                probes.push(SeededProbe::maybe_with_span(probe, parser_span));
+                let mut seeded = SeededProbe::maybe_with_span(probe, parser_span);
+                seeded.whole_function_arm = shape.removed_arm.and_then(|arm| arm.whole_function);
+                probes.push(seeded);
             }
             continue;
         }

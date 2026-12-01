@@ -183,7 +183,13 @@ pub(crate) struct ParserProbeShape<'a> {
     /// (`Some(x)` before `None`), when the arm shares its line with the
     /// unchanged condition. A text cut cannot place it when the new arm's
     /// text repeats on the line (`{ None } else { None }`).
-    pub(crate) removed_arm: Option<String>,
+    pub(crate) removed_arm: Option<RemovedInlineArm>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RemovedInlineArm {
+    pub text: String,
+    pub whole_function: Option<super::WholeFunctionArm>,
 }
 
 pub(crate) fn parser_probe_shapes_for_changed_line<'a>(
@@ -378,7 +384,10 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
                     standalone_call: true,
                     unsafe_boundary: None,
                     unsafe_interior: false,
-                    removed_arm: Some(arm.removed),
+                    removed_arm: Some(RemovedInlineArm {
+                        text: arm.removed,
+                        whole_function: arm.whole_function,
+                    }),
                 },
                 None,
             ));
@@ -395,10 +404,12 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
 }
 
 /// #15274: the cheap line-local gate checked on the diff's own line text
-/// before any file lookup: the line must start with `if ` and hold `else`.
+/// before any file lookup, including when the whole owner shares the line.
 /// An ordinary replacement never pays for the line-offset scan or tree walk.
 fn inline_tail_if_line_candidate(line_text: &str) -> bool {
-    line_text.trim_start().starts_with("if ") && line_text.contains("else")
+    line_text.contains("else")
+        && (line_text.trim_start().starts_with("if ")
+            || (line_text.contains("fn ") && line_text.contains("if ")))
 }
 
 /// #15274: one arm of a one-line tail `if` whose value the edit changed.
@@ -407,6 +418,7 @@ struct ChangedInlineArm {
     range: Range<usize>,
     /// The old arm value's text.
     removed: String,
+    whole_function: Option<super::WholeFunctionArm>,
 }
 
 struct InlineTailIfArmEdit {
@@ -437,18 +449,14 @@ fn inline_tail_if_arm_edit(
     }
     let parse = last_file_parse(source)?;
     let root = parse.tree();
-    // Start from the line's own covering node and climb to the innermost
-    // enclosing function, so each edit reads only its own ancestors instead of
-    // walking every function before it in the file.
-    let line_text_range = ra_ap_syntax::TextRange::new(
-        ra_ap_syntax::TextSize::try_from(line_range.start).ok()?,
-        ra_ap_syntax::TextSize::try_from(line_range.end).ok()?,
-    );
-    let covering = match root.syntax().covering_element(line_text_range) {
-        ra_ap_syntax::NodeOrToken::Node(node) => node,
-        ra_ap_syntax::NodeOrToken::Token(token) => token.parent()?,
-    };
-    let function = covering.ancestors().find_map(ast::Fn::cast)?;
+    // Indentation and a trailing comment can sit outside a one-line function.
+    // Start at its first non-whitespace token, which belongs to the owner.
+    let first = line_range.start + changed_line.len() - changed_line.trim_start().len();
+    let token = root
+        .syntax()
+        .token_at_offset(first.try_into().ok()?)
+        .right_biased()?;
+    let function = token.parent_ancestors().find_map(ast::Fn::cast)?;
     let returns_value = function
         .ret_type()
         .and_then(|ret| ret.ty())
@@ -459,26 +467,33 @@ fn inline_tail_if_arm_edit(
     let ast::Expr::IfExpr(tail_if) = function.body()?.tail_expr()? else {
         return None;
     };
-    {
-        let range = tail_if.syntax().text_range();
-        let start = usize::from(range.start());
-        let end = usize::from(range.end());
-        if !(line_range.start <= start && end <= line_range.end) {
-            return None;
-        }
-    }
-    let if_range = {
-        let range = tail_if.syntax().text_range();
-        usize::from(range.start())..usize::from(range.end())
-    };
+    let range = tail_if.syntax().text_range();
+    let if_range = usize::from(range.start())..usize::from(range.end());
     let prefix = source.get(line_range.start..if_range.start)?;
     let suffix = source.get(if_range.end..line_range.end)?;
-    // The `if` is alone on its line: indentation before it, at most a `//`
-    // comment after it. A statement before it (`let _ = b; if ..`) or the
-    // signature and closing brace around it are other readers' lines, and the
-    // canonical-text and owner-pin readers would not see the arm on its own.
-    let suffix_rest = suffix.trim();
-    if !prefix.trim().is_empty() || !(suffix_rest.is_empty() || suffix_rest.starts_with("//")) {
+    // Pair either a standalone tail or a whole function whose body holds
+    // only that tail. In both layouts the removed line must have exactly
+    // the same surrounding text, including the signature and closing brace.
+    let trailing = if prefix.trim().is_empty() {
+        suffix
+    } else {
+        let body = function.body()?.stmt_list()?;
+        // Attributes and doc comments on earlier lines are part of the
+        // function's syntax range. Start at a complete signature token on
+        // this line; a partial visibility or attribute cannot stand alone.
+        let starts_at_item = function.syntax().children_with_tokens().any(|child| {
+            !child.kind().is_trivia() && usize::from(child.text_range().start()) == first
+        });
+        if body.statements().next().is_some()
+            || !starts_at_item
+            || usize::from(function.fn_token()?.text_range().start()) < first
+        {
+            return None;
+        }
+        suffix.trim_start().strip_prefix('}')?
+    };
+    let trailing = trailing.trim();
+    if !(trailing.is_empty() || trailing.starts_with("//")) {
         return None;
     }
     // A macro anywhere in the `if` can read the edit's position (`column!()`
@@ -548,6 +563,19 @@ fn inline_tail_if_arm_edit(
         changed_arms.push(ChangedInlineArm {
             range: usize::from(range.start())..usize::from(range.end()),
             removed: old_text,
+            whole_function: (!prefix.trim().is_empty()).then(|| {
+                // A digit in another literal is not a second occurrence of the arm.
+                let repeated = tail_if.syntax().descendants().any(|node| {
+                    node.kind() == new.syntax().kind()
+                        && node.text_range() != range
+                        && node.text() == new_text.as_str()
+                });
+                if repeated {
+                    super::WholeFunctionArm::RepeatedValue
+                } else {
+                    super::WholeFunctionArm::UniqueValue
+                }
+            }),
         });
     }
     // Two changed arms (`{ a } else { b }` to `{ b } else { a }`) can be one

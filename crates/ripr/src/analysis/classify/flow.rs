@@ -133,6 +133,23 @@ fn integrated_direct_family(family: &ProbeFamily) -> bool {
     )
 }
 
+/// A paired whole-function arm already carries the parser's return location.
+pub(in crate::analysis) fn diff_flow_sinks(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+    paired_whole_function_arm: bool,
+) -> Vec<FlowSinkFact> {
+    if paired_whole_function_arm && !constructs_result_error(&probe.expression) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&probe.expression),
+            probe.location.line,
+            owner.map(|function| function.id.clone()),
+        )];
+    }
+    local_flow_sinks(probe, owner)
+}
+
 pub(in crate::analysis) fn local_flow_sinks(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
