@@ -941,7 +941,7 @@ not the symlink spelling.
   pins probe-cleanup failures being reported rather than ignored.
 - `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_screen_skips_the_cache_probe_when_the_root_is_missing`
   pins that a missing workspace root is never cache-probed.
-- `crates/ripr/src/analysis/seam_cache/generation_transition_tests.rs::production_entry_dirs_match_every_production_cache_constructor`
+- `crates/ripr/src/analysis/seam_cache.rs::tests::production_entry_dirs_match_every_production_cache_constructor`
   pins doctor's probe list to the production cache constructors,
   including their subdirectory flags.
 
