@@ -40,7 +40,10 @@ set, not the full argv. The verifier requires the exact scoped configuration
 and NUL-delimited actual argv for the partition list, full list on shard 1, and
 run. Ephemeral configuration paths may differ between shards; each shard must
 use one path consistently. The same four commit-bound input blobs remain
-mandatory. Legacy contexts keep their original command contract.
+mandatory. The required verifier caller supplies
+`--require-native-list-supervision`, so removing both mode fields cannot select
+the legacy contract. Unchanged legacy callers keep their original options and
+command contract.
 
 The shard artifact also retains bounded per-Nextest-run JSONL start/finish
 frames under `discovery/`, including executable/argv, native exit or signal,

@@ -280,6 +280,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p target/nextest/ci
+          rm -rf -- target/nextest/ci/discovery
           rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt target/nextest/ci/shard-*.status target/nextest/ci/list-*.txt
           checkout_sha="$(git rev-parse HEAD)"
           # The four authenticated inputs include this exact literal configuration.
@@ -320,8 +321,8 @@ jobs:
             printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline > target/nextest/ci/native-argv-full.bin
             cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-all.txt
           fi
-          set +e
           printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2 > target/nextest/ci/native-argv-run.bin
+          set +e
           cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2
           test_exit=$?
           set -e
@@ -449,6 +450,7 @@ jobs:
             --prefix "$ARTIFACT_PREFIX" --runner-temp "$RUNNER_TEMP" \
             --provenance target/nextest/ci/verifier-artifact.json \
             -- verify-test-shards \
+            --require-native-list-supervision \
             --dir shards \
             --artifact "$ARTIFACT_PREFIX" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
