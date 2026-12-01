@@ -645,7 +645,8 @@ in `docs/ROADMAP.md` and `docs/IMPLEMENTATION_PLAN.md`; campaign history is in
 tests and code. Keep durable failure knowledge in `docs/LEARNINGS.md`. Do not
 resurrect deleted active-goal manifests or store global writer/lifecycle state.
 
-`check-traceability` validates authored mappings and registered paths; its pass
-does not enumerate newly added tests or prove `::symbol` identity. During review,
+`check-traceability` validates authored mappings, registered paths and Rust
+function declarations named by file-qualified test references. During review,
 map behavior-discriminating tests to the relevant spec and explain intentional
-omissions. Symbol/test-role verification remains owned by #2345.
+omissions. Complete test registration, test role and oracle strength require
+separate evidence (#2345).

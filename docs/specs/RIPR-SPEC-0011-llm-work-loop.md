@@ -1548,8 +1548,8 @@ is not decided here.
 - `crates/ripr/src/cli/agent.rs::tests::agent_status_requires_json_and_rejects_unknown_arguments`
 - `crates/ripr/src/cli/agent.rs::tests::agent_args_parse_start_request`
 - `crates/ripr/src/cli/agent.rs::tests::agent_start_defaults_out_dir_and_requires_seam_id`
-- `crates/ripr/src/cli/commands.rs::tests::agent_status_rejects_missing_root_before_reading_artifacts`
-- `crates/ripr/src/cli/commands.rs::tests::agent_start_rejects_missing_root_before_analysis`
+- `crates/ripr/src/cli/commands/agent_tests.rs::agent_status_rejects_missing_root_before_reading_artifacts`
+- `crates/ripr/src/cli/commands/agent_tests.rs::agent_start_rejects_missing_root_before_analysis`
 - `crates/ripr/src/agent/loop_commands.rs::tests::workflow_commands_match_existing_status_templates`
 - `crates/ripr/src/agent/loop_commands.rs::tests::editor_commands_match_existing_lsp_templates`
 - `crates/ripr/src/agent/loop_commands.rs::tests::anchored_redirect_target_roots_relative_outputs_at_root`
@@ -1586,7 +1586,7 @@ is not decided here.
 - `crates/ripr/src/app/agent_review_summary.rs::tests::agent_review_summary_markdown_names_review_focus_and_limits`
 - `crates/ripr/src/cli/agent.rs::tests::agent_review_summary_parses_root_json_and_human_default`
 - `crates/ripr/src/cli/agent.rs::tests::agent_review_summary_requires_values_and_rejects_unknown_arguments`
-- `crates/ripr/src/cli/commands.rs::tests::agent_review_summary_rejects_missing_root_before_reading_artifacts`
+- `crates/ripr/src/cli/commands/agent_tests.rs::agent_review_summary_rejects_missing_root_before_reading_artifacts`
 - `crates/ripr/tests/cli_smoke.rs::agent_receipt_writes_one_seam_handoff_json`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_writes_source_edit_free_workflow_packet`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_unknown_seam_id_exits_3_while_other_failures_exit_2`

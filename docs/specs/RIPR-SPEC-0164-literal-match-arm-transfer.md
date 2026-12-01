@@ -162,7 +162,7 @@ related test row pins the exact label per arm.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/match_transfer.rs::tests` —
+- `crates/ripr/src/analysis/classify/match_transfer/tests.rs` —
   per-arm resolution, source order, no-match stop, fail-closed family.
 - `fixtures/match_arm_positive` — the flip and the hop provenance.
 - `fixtures/match_arm_controls` — two fail-closed variants with zero hop

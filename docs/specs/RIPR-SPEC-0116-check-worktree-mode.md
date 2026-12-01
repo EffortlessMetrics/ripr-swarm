@@ -420,7 +420,7 @@ that untracked source was analyzed.
   - a git that ran outside a work tree keeps the non-repo diagnosis.
 - `crates/ripr/src/analysis/diff/load.rs::tests::git_root_probe_does_not_invent_a_cause_when_git_ran_inside_a_work_tree`
 - `crates/ripr/src/analysis/diff/load.rs::tests::git_root_probe_does_not_invent_a_cause_on_timeout`
-- `crates/ripr/src/cli/commands.rs::tests::check_rejects_diff_file_plus_worktree_mode`
+- `crates/ripr/src/cli/commands/check.rs::tests::check_rejects_diff_file_plus_worktree_mode`
   - `--diff` and `--worktree` remain mutually exclusive.
 - `crates/ripr/src/analysis/diff/load.rs::tests::tracked_change_detector_ignores_untracked_only_files`
   - untracked-only files do not trigger tracked-worktree guidance.

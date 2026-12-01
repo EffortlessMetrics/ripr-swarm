@@ -337,15 +337,15 @@ requirements in this spec remain unchanged.
   — witnessed no-path limitations rewrite the generic no-tests infection summary
 - `crates/ripr/src/analysis/language/rust/mod.rs::tests::witnessed_no_path_limitation_preserves_other_infection_summaries`
   — non-generic infection summaries are not broadened or rewritten
-- `xtask/src/main.rs::tests::evidence_promotion_semantic_assertions_reject_no_tests_claim_with_witness`
+- `xtask/src/tests/evidence_promotion_semantic_assertions.rs::evidence_promotion_semantic_assertions_reject_no_tests_claim_with_witness`
   — the corpus assertion fails closed when a witnessed limitation still says no tests were found
-- `xtask/src/main.rs::tests::evidence_promotion_semantic_assertions_reject_human_missing_witness_projection`
+- `xtask/src/tests/evidence_promotion_semantic_assertions.rs::evidence_promotion_semantic_assertions_reject_human_missing_witness_projection`
   — the corpus assertion fails closed when a fixture human golden drops the `Where to look` witness
-- `xtask/src/main.rs::tests::evidence_promotion_semantic_assertions_reject_human_mismatched_witness_projection`
+- `xtask/src/tests/evidence_promotion_semantic_assertions.rs::evidence_promotion_semantic_assertions_reject_human_mismatched_witness_projection`
   — the corpus assertion fails closed when a fixture human golden keeps a stale witness line
-- `xtask/src/main.rs::tests::evidence_promotion_semantic_assertions_reject_missing_human_witness_golden`
+- `xtask/src/tests/evidence_promotion_semantic_assertions.rs::evidence_promotion_semantic_assertions_reject_missing_human_witness_golden`
   — the corpus assertion fails closed when a fixture-backed witnessed case deletes `expected/human.txt`
-- `xtask/src/main.rs::tests::evidence_promotion_semantic_assertions_reject_human_no_tests_claim_with_witness`
+- `xtask/src/tests/evidence_promotion_semantic_assertions.rs::evidence_promotion_semantic_assertions_reject_human_no_tests_claim_with_witness`
   — the corpus assertion fails closed when a fixture human golden still says no tests were found
 
 ## Implementation Mapping

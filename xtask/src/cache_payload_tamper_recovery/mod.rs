@@ -359,11 +359,19 @@ fn owner_test_file(owner: &str, symbol_path: &str) -> Option<String> {
     if !direct {
         return None;
     }
-    let dir = ["/mod.rs", "/lib.rs", "/main.rs"]
-        .iter()
-        .find_map(|root| owner.strip_suffix(root))
-        .or_else(|| owner.strip_suffix(".rs"))?;
-    Some(format!("{dir}/tests.rs"))
+    owner_local_tests_path(std::path::Path::new(owner))
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+}
+
+pub(crate) fn owner_local_tests_path(owner: &std::path::Path) -> Option<std::path::PathBuf> {
+    if owner.extension()? != "rs" {
+        return None;
+    }
+    let directory = match owner.file_name()?.to_str()? {
+        "mod.rs" | "lib.rs" | "main.rs" => owner.parent()?.to_path_buf(),
+        _ => owner.with_extension(""),
+    };
+    Some(directory.join("tests.rs"))
 }
 
 #[cfg(test)]

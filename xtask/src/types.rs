@@ -150,13 +150,17 @@ pub(crate) struct GhPrStatusReadiness {
     pub(crate) warnings: Vec<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct TraceBehavior {
+    #[serde(skip)]
     pub(crate) line: usize,
     /// An `[[extend]]` entry: it adds array items to the behavior with the
     /// same `id` and carries no name or spec of its own.
+    #[serde(skip)]
     pub(crate) extends: bool,
     /// The manifest file the entry was read from, for violation messages.
+    #[serde(skip)]
     pub(crate) source: String,
     pub(crate) id: Option<String>,
     pub(crate) name: Option<String>,

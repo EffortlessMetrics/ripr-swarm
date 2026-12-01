@@ -44,9 +44,10 @@ references. A pass does not mean every test is registered: the checker does not
 enumerate newly added test symbols. Keep tests that explain a meaningful
 behavior in the appropriate spec mapping during review; a helper or test that
 does not bear on an authored behavior need not receive a spurious entry.
-Registered `file::symbol` suffixes are currently advisory, not proof that the
-symbol exists, has a test role, ran, or establishes the behavior. Exact symbol
-and role verification belongs to #2345.
+In the `tests` array, a Rust `file.rs::symbol` reference must name a function
+declared in that source or under its named owner-local test module. Other
+symbol suffixes remain advisory. Test role, execution and the strength of the
+oracle require separate evidence (#2345).
 
 ## Test Mapping
 
