@@ -2316,20 +2316,15 @@ fn bind_call_arguments(
             && !case_name_may_be_rebound(&test.body_text, value)
         {
             case_arguments.push((name, value.to_string()));
-        } else if is_bare_name(value)
-            && call_start.is_some_and(|start| {
-                super::test_local_literal::test_local_value(test, value, start, |_| Some(()))
-                    .is_some()
-            })
-        {
-            // The name is bound if execution reaches the call, but its value
-            // (for example an Item instance) is not a scalar boundary fact.
-            unread_local = true;
-        } else if is_bare_name(value)
-            || (owner.parameters.len() > skip + 1
-                && !super::approx_band::parse_expression(value)
-                    .is_some_and(|expr| super::fixtures::is_literal_display_argument(&expr)))
-        {
+        } else if is_bare_name(value) {
+            let literal_local =
+                super::test_local_literal::test_local_value(test, value, call_start?, |rhs| {
+                    Some(is_literal_display(rhs))
+                })?;
+            // A local literal display evaluates without a lookup. For opaque
+            // setup, keep sibling spellings solely for diagnostics.
+            unread_local |= !literal_local;
+        } else if owner.parameters.len() > skip + 1 && !is_literal_display(value) {
             // Python evaluates every supplied argument before entering the owner.
             // A known boundary value in another slot cannot credit this call.
             return None;
@@ -2351,6 +2346,11 @@ fn bind_call_arguments(
         }
     }
     Some((bindings, case_arguments, elements, dict_keys, unread_local))
+}
+
+fn is_literal_display(value: &str) -> bool {
+    super::approx_band::parse_expression(value)
+        .is_some_and(|expr| super::fixtures::is_literal_display_argument(&expr))
 }
 
 /// A bare (optionally dotted) name such as `quantity` or `cases.LOW`: test
