@@ -1165,7 +1165,7 @@ fn changed_parent_identity_refuses_before_acquisition() -> Result<(), String> {
         STREAM_LIMIT,
         || cancellation.reason(),
         |elapsed| elapsed,
-        &acquire,
+        acquire,
     )
     .err()
     .ok_or("changed parent identity was accepted")?;
@@ -1178,7 +1178,7 @@ fn changed_parent_identity_refuses_before_acquisition() -> Result<(), String> {
         STREAM_LIMIT,
         || valid.reason(),
         |elapsed| elapsed,
-        &acquire,
+        acquire,
     )?;
     assert_eq!(launches.get(), 1, "valid parent did not acquire exactly once");
     assert_eq!(captured.reason, None);
