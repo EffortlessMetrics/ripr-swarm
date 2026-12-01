@@ -110,8 +110,10 @@ tests, and `ripr check` offers a repair start only for a spot the repo
 inventory lists, so leaving it out produced a weak finding with no start.
 For a library beside its manifest (`[lib] path = "lib.rs"`), the inventory
 follows out-of-line `mod` declarations among the same package's discovered
-files, including unambiguous literal `#[path]` declarations. Unreferenced
-neighbors stay out (#16093).
+files, including unambiguous literal `#[path]` declarations on ordinary and
+inline modules. Each enclosing declaration must be available in a non-test
+build without assuming a target or feature. An uncertain path, a directory
+alias, or an unreferenced neighbor grants no repair spot (#16093).
 A symlinked `src` directory or `src/lib.rs` (and the declared roots) is read
 where the link lands inside the workspace: Git reports the change at the link
 target, and that target is declared as the root and its directory as the

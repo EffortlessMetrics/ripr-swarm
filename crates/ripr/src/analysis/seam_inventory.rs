@@ -4156,6 +4156,7 @@ fn collect_workspace_state_from_files(
         workspace_root: root.to_path_buf(),
         files: sorted_files,
         files_content_hash: builder.finish(),
+        rust_config: config.languages().rust.clone(),
         config_text: Some(classified_config_identity(config)),
         test_intent_text: read_optional(root, &Path::new(".ripr").join("test_intent.toml")),
         suppressions_text: read_optional(root, config.suppressions().path()),
@@ -4177,6 +4178,7 @@ fn workspace_state_from_paths(
         workspace_root: root.to_path_buf(),
         files: sorted_files,
         files_content_hash: String::new(),
+        rust_config: config.languages().rust.clone(),
         config_text: Some(classified_config_identity(config)),
         test_intent_text: read_optional(root, &Path::new(".ripr").join("test_intent.toml")),
         suppressions_text: read_optional(root, config.suppressions().path()),
@@ -4218,6 +4220,7 @@ fn classified_config_identity(config: &RiprConfig) -> String {
 /// Cache-key inputs other than the corpus content hash, in owned form so
 /// the fingerprint fast path can build a key without holding file bytes.
 struct WorkspaceKeyInputs {
+    rust_config: crate::config::RustLanguageConfig,
     cfg_features: Option<String>,
     config_text: Option<String>,
     test_intent_text: Option<String>,
@@ -4227,6 +4230,7 @@ struct WorkspaceKeyInputs {
 fn workspace_key_inputs(root: &Path, config: &RiprConfig) -> WorkspaceKeyInputs {
     WorkspaceKeyInputs {
         cfg_features: std::env::var("RIPR_CFG_FEATURES").ok(),
+        rust_config: config.languages().rust.clone(),
         config_text: Some(classified_config_identity(config)),
         test_intent_text: read_optional(root, &Path::new(".ripr").join("test_intent.toml")),
         suppressions_text: read_optional(root, config.suppressions().path()),
@@ -4267,6 +4271,7 @@ pub(crate) fn current_cache_keys_at(
 impl WorkspaceKeyInputs {
     fn cache_key(&self, root: &Path, files_content_hash: String) -> RepoSeamCacheKey {
         WorkspaceKeyContext {
+            rust_config: &self.rust_config,
             workspace_root: root,
             cfg_features: self.cfg_features.as_deref(),
             config_text: self.config_text.as_deref(),
@@ -4357,6 +4362,7 @@ fn paths_fold_losslessly_in_key(text: &str, separator: char) -> bool {
 /// compile-time bound: reintroducing a retained corpus breaks the
 /// `workspace_state_holds_no_source_bytes` test build.
 struct OwnedWorkspaceState {
+    rust_config: crate::config::RustLanguageConfig,
     /// Per-path digests of the raw bytes the hashing pass read (#7357).
     consumed: super::consumed_source::ConsumedRustSources,
     workspace_root: PathBuf,
@@ -4467,6 +4473,7 @@ impl OwnedWorkspaceState {
     fn cache_key(&self) -> super::seam_cache::RepoSeamCacheKey {
         let cfg_features = std::env::var("RIPR_CFG_FEATURES").ok();
         WorkspaceKeyContext {
+            rust_config: &self.rust_config,
             workspace_root: &self.workspace_root,
             cfg_features: cfg_features.as_deref(),
             config_text: self.config_text.as_deref(),

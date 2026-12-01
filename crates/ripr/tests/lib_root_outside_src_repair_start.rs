@@ -272,6 +272,109 @@ fn the_manifest_side_inventory_follows_only_declared_modules() -> Result<(), Str
 }
 
 #[test]
+fn nested_module_paths_require_a_known_production_directory() -> Result<(), String> {
+    let repo = repo(
+        "nested-declarations",
+        &[
+            file("Cargo.toml", format!("{PACKAGE}\n[lib]\npath = 'lib.rs'\n")),
+            file(
+                "lib.rs",
+                r#"mod ordinary;
+#[cfg_attr(unix, path = "alternate")] mod uncertain { mod leaf; }
+#[path = "missing/../phantom.rs"] mod phantom;
+#[path = "remapped.rs"] mod sibling;
+#[cfg(feature = "optional")] mod optional;
+mod test_only { #![cfg(test)] mod child; }
+"#,
+            ),
+            file(
+                "ordinary.rs",
+                r#"#[path = "mapped"] mod renamed { mod child; }
+mod inline { #[path = "different.rs"] mod literal; }
+"#,
+            ),
+            file("mapped/child.rs", OLD),
+            file("ordinary/renamed/child.rs", OLD),
+            file("ordinary/inline/different.rs", OLD),
+            file("remapped.rs", "mod child;"),
+            file("child.rs", OLD),
+            file("remapped/child.rs", OLD),
+            file("uncertain/leaf.rs", OLD),
+            file("alternate/leaf.rs", OLD),
+            file("phantom.rs", OLD),
+            file("optional.rs", OLD),
+            file("test_only/child.rs", OLD),
+        ],
+        "ordinary/unused.rs",
+    )?;
+    let files = [
+        "alternate/leaf.rs",
+        "child.rs",
+        "mapped/child.rs",
+        "optional.rs",
+        "ordinary/inline/different.rs",
+        "ordinary/renamed/child.rs",
+        "ordinary/unused.rs",
+        "phantom.rs",
+        "remapped/child.rs",
+        "uncertain/leaf.rs",
+        "test_only/child.rs",
+    ];
+    let (listed, _) = repo_exposure(&repo.root, &repo.root.join("target/test-cache"), &files)?;
+    assert_eq!(
+        listed,
+        [
+            "child.rs",
+            "mapped/child.rs",
+            "ordinary/inline/different.rs"
+        ]
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_module_path_cannot_erase_a_directory_alias() -> Result<(), String> {
+    let repo = repo(
+        "module-directory-alias",
+        &[
+            file("Cargo.toml", format!("{PACKAGE}\n[lib]\npath = 'lib.rs'\n")),
+            file(
+                "lib.rs",
+                r#"mod good;
+#[path = "alias/../price.rs"] mod via_alias;"#,
+            ),
+            Entry::Link("alias", "other/sub"),
+            file("other/sub/unused.rs", OLD),
+            file("price.rs", OLD),
+            file("other/price.rs", OLD),
+        ],
+        "good.rs",
+    )?;
+    let files = [
+        "good.rs",
+        "other/price.rs",
+        "other/sub/unused.rs",
+        "price.rs",
+    ];
+    let cache = repo.root.join("target/test-cache");
+    let first = repo_exposure(&repo.root, &cache, &files)?;
+    assert_eq!(first, (vec!["good.rs".to_owned()], true));
+    assert!(!repo_exposure(&repo.root, &cache, &files)?.1);
+    // A competing module file that is itself a link is absent from the
+    // discovered corpus, but it makes the default declaration ambiguous.
+    std::fs::create_dir(repo.root.join("good")).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink("../price.rs", repo.root.join("good/mod.rs"))
+        .map_err(|e| e.to_string())?;
+    let (listed, missed) = repo_exposure(&repo.root, &cache, &files)?;
+    assert!(
+        missed && listed.is_empty(),
+        "ambiguous module after warm hit: {listed:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_undeclared_twin_of_the_library_gets_no_start() -> Result<(), String> {
     // `real/lib.rs` beside a default `src/lib.rs`: no manifest and no link
     // names it, so no target compiles the change and nothing may start.

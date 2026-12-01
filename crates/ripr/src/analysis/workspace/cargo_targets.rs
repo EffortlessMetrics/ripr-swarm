@@ -98,8 +98,11 @@ pub(crate) fn declared_targets_from_manifest(
     {
         let target = normalize(&manifest_dir.join(path));
         let resolved = lexical(&target);
+        let package = lexical(&normalize(manifest_dir));
         if value.get("package").is_some()
-            && resolved.parent() == Some(&lexical(&normalize(manifest_dir)))
+            && resolved.parent() == Some(&package)
+            && super::module_graph::library_child_path(&package, &package.join(path)).as_deref()
+                == Some(resolved.as_path())
         {
             targets.manifest_side_lib = Some(resolved);
         }
@@ -1678,44 +1681,65 @@ impl SourceRoleContext {
         workspace_root: &Path,
         rust_config: &crate::config::RustLanguageConfig,
     ) {
-        let generated =
-            crate::analysis::language::GeneratedRustSources::for_repo(workspace_root, rust_config);
         for (lib, requested) in std::mem::take(&mut self.manifest_side_files) {
-            let Some(package) = lib.parent() else {
-                continue;
-            };
-            let floor = lexical(&normalize(workspace_root));
-            let eligible = |path: &Path| {
-                let (Ok(relative), Ok(local)) =
-                    (path.strip_prefix(&floor), path.strip_prefix(package))
-                else {
-                    return false;
-                };
-                path.extension().is_some_and(|ext| ext == "rs")
-                    && !["tests", "benches", "examples"]
-                        .iter()
-                        .any(|dir| local.starts_with(dir))
-                    && !super::discover::path_enters_ignored_dir(
-                        &relative.to_string_lossy().replace('\\', "/"),
-                    )
-                    && super::discover::is_regular_source_below_root(workspace_root, relative)
-                    && !self.build_scripts.contains(relative)
-                    && !self.declared_test_targets.contains(relative)
-                    && !self.declared_bench_targets.contains(relative)
-                    && !generated.contains(relative)
-                    && owning_package_dir(workspace_root, &workspace_root.join(relative))
-                        .is_some_and(|owner| lexical(&normalize(&owner)) == package)
-            };
-            let modules = super::module_graph::declared_library_modules(
-                workspace_root,
-                &lib,
-                &requested,
-                eligible,
-            );
+            let modules =
+                self.manifest_side_modules(workspace_root, rust_config, &lib, Some(&requested));
             self.declared_production_sources
                 .extend(strip_root(workspace_root, &modules));
         }
     }
+
+    fn manifest_side_modules(
+        &self,
+        workspace_root: &Path,
+        rust_config: &crate::config::RustLanguageConfig,
+        lib: &Path,
+        requested: Option<&BTreeSet<PathBuf>>,
+    ) -> BTreeSet<PathBuf> {
+        let generated =
+            crate::analysis::language::GeneratedRustSources::for_repo(workspace_root, rust_config);
+        let Some(package) = lib.parent() else {
+            return BTreeSet::new();
+        };
+        let floor = lexical(&normalize(workspace_root));
+        let eligible = |path: &Path| {
+            let (Ok(relative), Ok(local)) = (path.strip_prefix(&floor), path.strip_prefix(package))
+            else {
+                return false;
+            };
+            path.extension().is_some_and(|ext| ext == "rs")
+                && !["tests", "benches", "examples"]
+                    .iter()
+                    .any(|dir| local.starts_with(dir))
+                && !super::discover::path_enters_ignored_dir(
+                    &relative.to_string_lossy().replace('\\', "/"),
+                )
+                && super::discover::is_regular_source_below_root(workspace_root, relative)
+                && !self.build_scripts.contains(relative)
+                && !self.declared_test_targets.contains(relative)
+                && !self.declared_bench_targets.contains(relative)
+                && !generated.contains(relative)
+                && owning_package_dir(workspace_root, &workspace_root.join(relative))
+                    .is_some_and(|owner| lexical(&normalize(&owner)) == package)
+        };
+        super::module_graph::declared_library_modules(workspace_root, lib, requested, eligible)
+    }
+}
+
+/// Recompute only a manifest-side library's declared reach for aggregate
+/// cache identity. An empty directory or competing symlink can change module
+/// resolution without changing any discovered Rust file or manifest bytes.
+pub(crate) fn manifest_side_module_identity(
+    root: &Path,
+    package: &Path,
+    manifest: &str,
+    config: &crate::config::RustLanguageConfig,
+) -> Option<BTreeSet<PathBuf>> {
+    let targets = declared_targets_from_manifest(manifest, package);
+    let lib = targets.manifest_side_lib?;
+    let relative = lib.strip_prefix(lexical(&normalize(root))).ok()?;
+    let context = context_for_files(root, std::iter::once(relative));
+    Some(context.manifest_side_modules(root, config, &lib, None))
 }
 
 /// The production roots Cargo builds for the package in `package_dir`

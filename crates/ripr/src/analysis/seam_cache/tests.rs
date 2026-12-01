@@ -5269,6 +5269,7 @@ fn fingerprint_rebuilt_key_is_byte_identical_to_freshly_computed_key() -> Result
         .lookup(&dir, fingerprint)
         .ok_or("stored mapping should load")?;
     let rebuilt_key = WorkspaceKeyContext {
+        rust_config: &Default::default(),
         workspace_root: &dir,
         cfg_features: None,
         config_text: None,

@@ -6,6 +6,7 @@ pub(crate) mod external_docs;
 mod fn_cfg_gates;
 pub(crate) mod fn_signature;
 pub(crate) mod lexical;
+mod library_modules;
 mod local_assertion_macros;
 mod local_test_macros;
 pub(crate) mod loop_accumulator;
@@ -63,6 +64,7 @@ pub(crate) mod ra;
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
 };
+pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{
     LocalMacroCall, MacroArm, local_macro_calls, local_macro_calls_many,
 };
