@@ -218,6 +218,96 @@ fn assert_one_medium_snapshot(body: &str) {
 }
 
 #[test]
+fn expect_fallback_method_spelling_in_literal_keeps_wrapped_comparison() {
+    assert_one_medium_snapshot(
+        r#"expect!["text .assert_eq("]
+    .assert_eq(&render(4));"#,
+    );
+}
+
+#[test]
+fn expect_fallback_raw_quote_keeps_following_assertion_separate() {
+    let body = r##"expect![[r#"""#]]
+    .assert_eq(&render(4));
+assert_eq!(other(), 2);"##;
+    let facts = extract_assertions(body, 10);
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    assert_eq!(
+        (facts[0].line, &facts[0].kind, &facts[0].strength),
+        (10, &OracleKind::Snapshot, &OracleStrength::Medium)
+    );
+    assert_eq!(
+        facts[0].text,
+        r##"expect![[r#"""#]]
+.assert_eq(&render(4));"##
+    );
+    assert_eq!(
+        (
+            facts[1].line,
+            facts[1].text.as_str(),
+            &facts[1].kind,
+            &facts[1].strength
+        ),
+        (
+            12,
+            "assert_eq!(other(), 2);",
+            &OracleKind::ExactValue,
+            &OracleStrength::Strong
+        )
+    );
+}
+
+#[test]
+fn expect_fallback_keeps_snapshot_before_same_row_error_observer() {
+    let body = r#"    expect![["x"]].assert_eq(&render(4)); fallible().unwrap_err();"#;
+    let facts = extract_assertions(body, 7);
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    assert_eq!(
+        (
+            facts[0].line,
+            facts[0].text.as_str(),
+            &facts[0].kind,
+            &facts[0].strength
+        ),
+        (
+            7,
+            r#"expect![["x"]].assert_eq(&render(4));"#,
+            &OracleKind::Snapshot,
+            &OracleStrength::Medium
+        )
+    );
+    assert_eq!(
+        (
+            facts[1].line,
+            facts[1].text.as_str(),
+            &facts[1].kind,
+            &facts[1].strength
+        ),
+        (
+            7,
+            "fallible().unwrap_err()",
+            &OracleKind::BroadError,
+            &OracleStrength::Weak
+        )
+    );
+}
+
+#[test]
+fn expect_fallback_arbitrary_receiver_with_expect_argument_gets_no_snapshot() {
+    let body = r#"other.assert_eq(&expect!["text .assert_eq("]); fallible().unwrap_err();"#;
+    let facts = extract_assertions(body, 1);
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    assert_eq!(facts[0].text, "fallible().unwrap_err()");
+    assert_eq!(facts[0].kind, OracleKind::BroadError);
+    assert_eq!(
+        facts[1].text,
+        r#"other.assert_eq(&expect!["text .assert_eq("]);"#
+    );
+    assert_eq!(facts[1].kind, OracleKind::Unknown);
+    assert_eq!(facts[1].strength, OracleStrength::Unknown);
+}
+
+#[test]
 fn expect_comparisons_in_a_closure_body_opened_earlier_are_not_snapshot_oracles() {
     for body in [
         "let check = || {\nexpect![\"x\"].assert_eq(&render(4));\n};\nlet _ = check;",
