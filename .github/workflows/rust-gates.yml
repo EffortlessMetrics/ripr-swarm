@@ -859,9 +859,6 @@ jobs:
           HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           GITHUB_PR_LABELS: ${{ inputs.pr-labels || join(github.event.pull_request.labels.*.name, ',') }}
           RIPR_REVIEW_COMMENTS_TIMEOUT_SECS: "60"
-          # Existing bounded stderr telemetry attributes long-tail analyzer cost.
-          # Diagnostics only: no analysis scope, timeout or verdict changes.
-          RIPR_REPO_EXPOSURE_LATENCY_TRACE: "1"
           # Keeps this lane's pre-#12940 ceiling. The CLI default rose to 5000
           # files, which admits this workspace into a run that needs more than
           # this lane's 60 s budget, so without the pin every PR would spend
