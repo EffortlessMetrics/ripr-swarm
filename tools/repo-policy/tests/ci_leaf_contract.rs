@@ -615,6 +615,7 @@ const VSCODE_PAYLOAD: &[&str] = &[
     "npm ci",
     "sudo apt-get update && sudo apt-get install -y xvfb",
     "xvfb-run -a npm run setup:verify-editor",
+    "python3 -I tools/ci/editor-test-harness.py receive --prefix \"$EDITOR_ARTIFACT_PREFIX\"",
     "npm run compile",
     "npm run package",
     "xvfb-run -a npm run test:e2e",
