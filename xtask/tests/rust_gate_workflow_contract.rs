@@ -18,8 +18,9 @@ mod matcher_replay;
 /// `test-shards: 2` and runs the same tests in `rust-test-shards.yml` instead (#10507).
 const SHARDED_TEST_CONDITION: &str = "        if: inputs.test-shards == 1";
 const SHARDED_TEST_COMMAND: &str =
-    "cargo nextest run --workspace --profile ci --partition hash:${{ matrix.shard }}/2";
-const SHARDED_LIST_COMMAND: &str = "cargo nextest list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-${{ matrix.shard }}.txt";
+    r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2"#;
+const SHARDED_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-${{ matrix.shard }}.txt"#;
+const SHARDED_FULL_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-all.txt"#;
 const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard }}\"";
 const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_evidence scope | %s |\\n' \"${PR_EVIDENCE_RESULT:-not_reported}\" \"${PR_EVIDENCE_SCOPE:-not_reported}\"";
 const AGENT_SKILLS_COMMAND: &str =
@@ -1177,7 +1178,11 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
         return false;
     };
     let mut expected = Vec::new();
-    for body in OPTIONAL_DEPENDENCY_SEED_STEPS {
+    for body in OPTIONAL_DEPENDENCY_SEED_STEPS
+        .iter()
+        .copied()
+        .chain(std::iter::once(GUIDE_REPORT_STEP))
+    {
         let source = format!("- {}\n", body.replace("\n        ", "\n  "));
         let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
             return false;
@@ -1193,7 +1198,7 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
         };
         expected.push(step.clone());
     }
-    let mut seen = vec![0usize; OPTIONAL_DEPENDENCY_SEED_STEPS.len()];
+    let mut seen = vec![0usize; expected.len()];
     for (name, job) in jobs {
         if job.as_hash().is_none() || job["continue-on-error"] != yaml_rust2::Yaml::BadValue {
             return false;
@@ -1217,7 +1222,7 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
         }
     }
     if !seen.iter().all(|count| *count == 1)
-        || count(shards, "continue-on-error") != OPTIONAL_DEPENDENCY_SEED_STEPS.len()
+        || count(shards, "continue-on-error") != expected.len()
     {
         return false;
     }
@@ -1249,6 +1254,12 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
     true
 }
 
+const GUIDE_REPORT_STEP: &str = r#"name: Report guide consumer observations
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python3 -I tools/ci/guide-help.py report"#;
+
 const GUIDE_HELP_STEPS: &[&str] = &[
     r#"name: Bind source inputs for optional guide help
         run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable""#,
@@ -1268,7 +1279,7 @@ fn guide_help_handoff_is_closed(shards: &str) -> bool {
     };
     let job = &document["jobs"]["rust-test-shard"];
     if job["env"]["RIPR_GUIDE_PREPARED_HELP"].as_str() != Some("1")
-        || count(shards, "tools/ci/guide-help.py") != 2
+        || count(shards, "tools/ci/guide-help.py") != 3
     {
         return false;
     }
@@ -1276,7 +1287,11 @@ fn guide_help_handoff_is_closed(shards: &str) -> bool {
         return false;
     };
     let mut positions = Vec::new();
-    for expected in GUIDE_HELP_STEPS {
+    for expected in GUIDE_HELP_STEPS
+        .iter()
+        .copied()
+        .chain(std::iter::once(GUIDE_REPORT_STEP))
+    {
         let source = format!("- {}\n", expected.replace("\n        ", "\n  "));
         let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
             return false;
@@ -1305,10 +1320,12 @@ fn guide_help_handoff_is_closed(shards: &str) -> bool {
     matches!(
         (
             location("Build the test binaries one memory-heavy crate at a time"),
-            location("Required Rust tests (shard ${{ matrix.shard }} of 2)")
+            location("Required Rust tests (shard ${{ matrix.shard }} of 2)"),
+            location("Upload shard results")
         ),
-        (Some(build), Some(tests))
+        (Some(build), Some(tests), Some(upload))
             if positions[0] < build && build < positions[1] && positions[1] < tests
+                && positions[2] == tests + 1 && upload == positions[2] + 1
     )
 }
 
@@ -1348,6 +1365,127 @@ fn prepared_guide_help_cannot_cover_native_commands_or_change_owner_and_order() 
     assert!(!guide_help_handoff_is_closed(&changed));
 }
 
+
+const NATIVE_LIST_TOOL_CONFIG: &str = r#"[scripts.wrapper."@tool:ripr-ci:list-deadline"]
+command = { command-line = ["target/debug/xtask", "native-libtest", "nextest-list", "--"], relative-to = "workspace-root" }
+target-runner = "within-wrapper"
+
+[[profile.ci.scripts]]
+platform = { host = 'cfg(target_os = "linux")', target = 'cfg(target_os = "linux")' }
+filter = 'all()'
+list-wrapper = "@tool:ripr-ci:list-deadline"
+"#;
+
+fn discovery_hook_is_closed(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let Some(steps) = document["jobs"]["rust-test-shard"]["steps"].as_vec() else {
+        return false;
+    };
+    let selected: Vec<_> = steps
+        .iter()
+        .filter(|step| step["id"].as_str() == Some("rust-test-shard"))
+        .collect();
+    let [step] = selected.as_slice() else {
+        return false;
+    };
+    let Some(run) = step["run"].as_str() else {
+        return false;
+    };
+    let Some((_, config)) = run.split_once("<<'NEXTEST_LIST_CONFIG'\n") else {
+        return false;
+    };
+    let Some((config, _)) = config.split_once("NEXTEST_LIST_CONFIG\n") else {
+        return false;
+    };
+    if config != NATIVE_LIST_TOOL_CONFIG || !run.starts_with("set -o pipefail\n") {
+        return false;
+    }
+    for command in [
+        SHARDED_LIST_COMMAND,
+        SHARDED_FULL_LIST_COMMAND,
+        SHARDED_TEST_COMMAND,
+    ] {
+        if run.lines().filter(|line| line.trim() == command).count() != 1 {
+            return false;
+        }
+    }
+    let actual_calls = run
+        .lines()
+        .filter(|line| line.trim_start().starts_with("cargo nextest "))
+        .filter(|line| !line.trim().ends_with("--version"))
+        .count();
+    actual_calls == 3
+        && run.contains("tool_config=\"$(mktemp \"$RUNNER_TEMP/ripr-nextest-list.XXXXXX\")\"")
+        && run.contains("cp -- \"$tool_config\" target/nextest/ci/nextest-list-tool-config.toml")
+        && run.contains("command_semantics=normalized-test-selection")
+        && run.contains("native_list_supervision=native-list-v1")
+        && ["partition", "full", "run"]
+            .iter()
+            .all(|phase| run.contains(&format!("native-argv-{phase}.bin")))
+}
+
+#[test]
+fn native_discovery_hook_preserves_calls_and_scope() {
+    assert!(discovery_hook_is_closed(SHARDS));
+    for command in [
+        SHARDED_LIST_COMMAND,
+        SHARDED_FULL_LIST_COMMAND,
+        SHARDED_TEST_COMMAND,
+    ] {
+        let changed = SHARDS.replacen(
+            command,
+            &command.replace(" --tool-config-file \"ripr-ci:$tool_config\"", ""),
+            1,
+        );
+        assert_ne!(changed, SHARDS);
+        assert!(!discovery_hook_is_closed(&changed));
+    }
+    for (before, after) in [
+        ("list-wrapper =", "run-wrapper ="),
+        ("filter = 'all()'", "filter = 'package(ripr)'"),
+        ("target_os = \"linux\"", "target_os = \"windows\""),
+        ("command-line = [\"target/debug/xtask\"", "command-line = [\"target/debug/other\""),
+        ("set -o pipefail", "set +o pipefail"),
+        ("$RUNNER_TEMP/ripr-nextest-list.", "target/nextest-list."),
+        ("native_list_supervision=native-list-v1", "native_list_supervision=other"),
+    ] {
+        let changed = SHARDS.replacen(before, after, 1);
+        assert_ne!(changed, SHARDS);
+        assert!(!discovery_hook_is_closed(&changed), "{before}");
+    }
+    let global = include_str!("../../.config/nextest.toml");
+    assert!(global.contains("experimental = [\"wrapper-scripts\"]"));
+    assert!(!global.contains("list-wrapper"));
+    assert!(!global.contains("run-wrapper"));
+}
+
+#[test]
+fn optional_guide_report_cannot_become_proof_or_move_before_tests() {
+    assert!(guide_help_handoff_is_closed(SHARDS));
+    for changed in [
+        SHARDS.replace(GUIDE_REPORT_STEP, &GUIDE_REPORT_STEP.replace("true", "false")),
+        SHARDS.replace(GUIDE_REPORT_STEP, &GUIDE_REPORT_STEP.replace(" report", " freeze")),
+        SHARDS.replace(GUIDE_REPORT_STEP, &GUIDE_REPORT_STEP.replace("timeout-minutes: 1", "")),
+    ] {
+        assert_ne!(changed, SHARDS);
+        assert!(!guide_help_handoff_is_closed(&changed));
+        assert!(!dependency_seed_error_scope_is_closed(&changed));
+    }
+    let original = format!("      - {GUIDE_REPORT_STEP}\n\n");
+    let removed = SHARDS.replace(&original, "");
+    let before = removed.replace(
+        "      - name: Check native queue group before required tests\n",
+        &format!("{original}      - name: Check native queue group before required tests\n"),
+    );
+    assert_ne!(before, SHARDS);
+    assert!(!guide_help_handoff_is_closed(&before));
+}
+
 fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     let mut findings = Vec::new();
     for (label, command) in [
@@ -1378,6 +1516,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     }
     if !dependency_seed_error_scope_is_closed(shards) {
         findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
+    }
+    if !discovery_hook_is_closed(shards) {
+        findings.push("shards: native listing supervision must retain its exact scope".into());
     }
     if !guide_help_handoff_is_closed(shards) {
         findings

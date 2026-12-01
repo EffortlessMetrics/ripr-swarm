@@ -209,6 +209,11 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
 
         if let Some(context) = read_named(&dir, "run-context.txt", &tag, &mut problems) {
             check_context(&context, options, shard, shard_attempt, &tag, &mut problems);
+            match native_list_mode(&context, options) {
+                Ok(true) => check_native_list_evidence(&dir, shard, &tag, &mut problems),
+                Ok(false) => {}
+                Err(error) => problems.push(format!("{tag}: {error}")),
+            }
             let environment = environment_of(&context);
             check_environment(&environment, expected_blobs.as_deref(), &tag, &mut problems);
             if shard == 1 {
@@ -733,6 +738,97 @@ fn check_context(
                 "{tag}: run-context {key} is `{got}`, expected `{want}`"
             )),
             None => problems.push(format!("{tag}: run-context has no {key}")),
+        }
+    }
+}
+
+/// The opted-in producer reports normalized selection, not the complete argv.
+/// Its ephemeral tool-config path is evidence, not cross-shard input identity.
+/// The literal is supplied by the already authenticated shard-workflow blob.
+const NATIVE_LIST_CONFIG: &str = r#"[scripts.wrapper."@tool:ripr-ci:list-deadline"]
+command = { command-line = ["target/debug/xtask", "native-libtest", "nextest-list", "--"], relative-to = "workspace-root" }
+target-runner = "within-wrapper"
+
+[[profile.ci.scripts]]
+platform = { host = 'cfg(target_os = "linux")', target = 'cfg(target_os = "linux")' }
+filter = 'all()'
+list-wrapper = "@tool:ripr-ci:list-deadline"
+"#;
+
+fn native_list_mode(context: &str, options: &Options) -> Result<bool, String> {
+    let get = |name| {
+        context
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find_map(|(key, value)| (key == name).then_some(value))
+    };
+    match (get("command_semantics"), get("native_list_supervision")) {
+        (None, None) => Ok(false),
+        (Some("normalized-test-selection"), Some("native-list-v1"))
+            if !options.all_features && options.shards == 2 =>
+        {
+            Ok(true)
+        }
+        _ => Err("unsupported or incomplete native listing supervision context".to_string()),
+    }
+}
+
+fn native_argv(text: &str, phase: &str, shard: u32) -> Result<(Vec<String>, String), String> {
+    if text.len() > 32 * 1024 || !text.ends_with('\0') {
+        return Err("native argv is oversized or lacks its terminal NUL".to_string());
+    }
+    let actual: Vec<String> = text.split_terminator('\0').map(str::to_string).collect();
+    let config = actual
+        .get(3)
+        .and_then(|value| value.strip_prefix("ripr-ci:"))
+        .filter(|value| Path::new(value).is_absolute())
+        .ok_or("native argv has no absolute scoped tool configuration")?;
+    let mut expected = vec![
+        "cargo".to_string(),
+        "nextest".to_string(),
+        "--tool-config-file".to_string(),
+        format!("ripr-ci:{config}"),
+        if phase == "run" { "run" } else { "list" }.to_string(),
+        "--workspace".to_string(),
+        "--profile".to_string(),
+        "ci".to_string(),
+    ];
+    if phase != "full" {
+        expected.extend(["--partition".to_string(), format!("hash:{shard}/2")]);
+    }
+    if phase != "run" {
+        expected.extend(["--color", "never", "--message-format", "oneline"].map(str::to_string));
+    }
+    if actual != expected {
+        return Err(format!("native {phase} argv changes the required selection or supervision"));
+    }
+    let config = config.to_string();
+    Ok((actual, config))
+}
+
+fn check_native_list_evidence(dir: &Path, shard: u32, tag: &str, problems: &mut Vec<String>) {
+    if let Some(config) = read_named(dir, "nextest-list-tool-config.toml", tag, problems)
+        && config != NATIVE_LIST_CONFIG
+    {
+        problems.push(format!("{tag}: native listing configuration is not canonical"));
+    }
+    let mut config_path = None;
+    for phase in ["partition", "full", "run"] {
+        if phase == "full" && shard != 1 {
+            continue;
+        }
+        let name = format!("native-argv-{phase}.bin");
+        let Some(text) = read_named(dir, &name, tag, problems) else {
+            continue;
+        };
+        match native_argv(&text, phase, shard) {
+            Ok((_, path)) => {
+                if config_path.as_ref().is_some_and(|previous| previous != &path) {
+                    problems.push(format!("{tag}: native calls use different tool configurations"));
+                }
+                config_path = Some(path);
+            }
+            Err(error) => problems.push(format!("{tag}: {error}")),
         }
     }
 }
@@ -1539,6 +1635,130 @@ mod tests {
         assert!(parse_options(&[]).is_err());
         assert!(parse_options(&["--bogus".to_string(), "x".to_string()]).is_err());
     }
+    fn supervised_fixture(root: &Path) -> Result<(), String> {
+        lay_out(root, false)?;
+        for shard in 1..=2 {
+            let dir = shard_dir(root, shard);
+            let context = context(shard, 2).replacen(
+                "profile=ci\n",
+                "profile=ci\ncommand_semantics=normalized-test-selection\n\
+                 native_list_supervision=native-list-v1\n",
+                1,
+            );
+            write(&dir.join("run-context.txt"), &context)?;
+            write(&dir.join("nextest-list-tool-config.toml"), NATIVE_LIST_CONFIG)?;
+            for phase in ["partition", "full", "run"] {
+                if phase == "full" && shard != 1 {
+                    continue;
+                }
+                let mut args = vec![
+                    "cargo".to_string(),
+                    "nextest".to_string(),
+                    "--tool-config-file".to_string(),
+                    format!("ripr-ci:/runner-temp/shard-{shard}.toml"),
+                    if phase == "run" { "run" } else { "list" }.to_string(),
+                    "--workspace".to_string(),
+                    "--profile".to_string(),
+                    "ci".to_string(),
+                ];
+                if phase != "full" {
+                    args.extend(["--partition".to_string(), format!("hash:{shard}/2")]);
+                }
+                if phase != "run" {
+                    args.extend(
+                        ["--color", "never", "--message-format", "oneline"].map(str::to_string),
+                    );
+                }
+                write(
+                    &dir.join(format!("native-argv-{phase}.bin")),
+                    &format!("{}\0", args.join("\0")),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn supervised_selection_retains_exact_argv_and_four_inputs() -> Result<(), String> {
+        let root = crate::tests::temp_dir("verify-supervised-shards");
+        supervised_fixture(&root)?;
+        let outcome = verify(&options(&root, 2), Ok(vec![BLOB.to_string(); 4]));
+        assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
+        assert!(outcome.context.contains("command_semantics=normalized-test-selection"));
+        assert!(outcome.context.contains("native_list_supervision=native-list-v1"));
+        assert!(!outcome.context.contains("/runner-temp/"));
+        assert_eq!(INPUT_PATHS.len(), 4);
+        fs::remove_dir_all(root).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn supervised_selection_refuses_missing_or_changed_invocations() -> Result<(), String> {
+        let root = crate::tests::temp_dir("verify-supervised-argv-controls");
+        for phase in ["partition", "full", "run"] {
+            for mutation in ["missing", "flag", "selection", "terminator", "path"] {
+                supervised_fixture(&root)?;
+                let path = shard_dir(&root, 1).join(format!("native-argv-{phase}.bin"));
+                if mutation == "missing" {
+                    fs::remove_file(&path).map_err(|error| error.to_string())?;
+                } else {
+                    let original = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                    let changed = match mutation {
+                        "flag" => original.replace("--tool-config-file\0", ""),
+                        "selection" => original.replace("--workspace\0", "--package\0ripr\0"),
+                        "terminator" => original.trim_end_matches('\0').to_string(),
+                        _ => original.replace("shard-1.toml", "different.toml"),
+                    };
+                    assert_ne!(changed, original);
+                    write(&path, &changed)?;
+                }
+                let outcome = verify(&options(&root, 2), Ok(vec![BLOB.to_string(); 4]));
+                assert!(!outcome.problems.is_empty(), "{phase}/{mutation}");
+            }
+        }
+        fs::remove_dir_all(root).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn supervised_selection_refuses_changed_scope_or_partial_mode() -> Result<(), String> {
+        let root = crate::tests::temp_dir("verify-supervised-config-controls");
+        for replacement in [
+            NATIVE_LIST_CONFIG.replace("list-wrapper =", "run-wrapper ="),
+            NATIVE_LIST_CONFIG.replace("filter = 'all()'", "filter = 'package(ripr)'"),
+            NATIVE_LIST_CONFIG.replace("target_os = \"linux\"", "target_os = \"windows\""),
+            NATIVE_LIST_CONFIG.replace("native-libtest", "other-command"),
+        ] {
+            supervised_fixture(&root)?;
+            write(
+                &shard_dir(&root, 1).join("nextest-list-tool-config.toml"),
+                &replacement,
+            )?;
+            let outcome = verify(&options(&root, 2), Ok(vec![BLOB.to_string(); 4]));
+            assert!(outcome.problems.iter().any(|p| p.contains("not canonical")));
+        }
+        for extension in [
+            "command_semantics=normalized-test-selection\n",
+            "native_list_supervision=native-list-v1\n",
+            "command_semantics=exact-argv\nnative_list_supervision=native-list-v1\n",
+            "command_semantics=normalized-test-selection\nnative_list_supervision=other\n",
+        ] {
+            let context = format!("{}{extension}", context(1, 2));
+            let error = native_list_mode(&context, &options(&root, 2))
+                .err()
+                .ok_or("incomplete supervision context was accepted")?;
+            assert!(error.contains("unsupported or incomplete"));
+        }
+        let selected = "command_semantics=normalized-test-selection\n\
+                        native_list_supervision=native-list-v1\n";
+        for unsupported in [options_all_features(&root, 2), options(&root, 1)] {
+            let error = native_list_mode(selected, &unsupported)
+                .err()
+                .ok_or("supervision mode was accepted for an unsupported caller")?;
+            assert!(error.contains("unsupported or incomplete"));
+        }
+        assert_eq!(native_list_mode(&context(1, 2), &options(&root, 2)), Ok(false));
+        fs::remove_dir_all(root).map_err(|error| error.to_string())
+    }
+
 }
 
 #[cfg(test)]
