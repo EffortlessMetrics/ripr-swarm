@@ -346,7 +346,12 @@ fn forwarding_keeps_bytes_and_refuses_a_blocked_reader() -> Result<(), String> {
                 shell("exit 37", &[]),
                 limit,
                 STREAM_LIMIT,
-                || reaped.load(Ordering::Relaxed).then_some(cancellation).flatten(),
+                || {
+                    reaped
+                        .load(Ordering::Relaxed)
+                        .then_some(cancellation)
+                        .flatten()
+                },
                 |_| {
                     reaped.store(true, Ordering::Relaxed);
                     elapsed
@@ -356,20 +361,13 @@ fn forwarding_keeps_bytes_and_refuses_a_blocked_reader() -> Result<(), String> {
             assert_eq!(captured.status.and_then(|status| status.code()), Some(37));
             assert!(captured.tree_settled);
             let mut terminal = json!({"child_exit": 37});
-            let reason = record_relay(
-                &mut terminal,
-                captured.reason,
-                Err(relay_error.to_string()),
-            );
+            let reason = record_relay(&mut terminal, captured.reason, Err(relay_error.to_string()));
             let expected = expected_capture.unwrap_or(relay_error);
             assert_eq!(reason.as_deref(), Some(expected));
             assert_eq!(terminal["relay_error"], bounded_error(relay_error));
             assert_eq!(terminal["output_complete"], false);
             assert_eq!(terminal["child_exit"], 37);
-            assert_eq!(
-                exit_code(captured.status, reason.as_deref()),
-                expected_code
-            );
+            assert_eq!(exit_code(captured.status, reason.as_deref()), expected_code);
         }
     }
     for (timeout, reason, expected) in [
@@ -1184,7 +1182,11 @@ fn changed_parent_identity_refuses_before_acquisition() -> Result<(), String> {
         |elapsed| elapsed,
         acquire,
     )?;
-    assert_eq!(launches.get(), 1, "valid parent did not acquire exactly once");
+    assert_eq!(
+        launches.get(),
+        1,
+        "valid parent did not acquire exactly once"
+    );
     assert_eq!(captured.reason, None);
     assert!(captured.status.is_some_and(|status| status.success()));
     assert!(captured.tree_settled);
@@ -1212,7 +1214,10 @@ fn frame_rollback_controls(root: &Path) -> Result<(), String> {
                 u64::try_from(before.len()).map_err(std::io::Error::other)?
             );
             let competing = File::options().write(true).open(&path)?;
-            assert!(matches!(competing.try_lock(), Err(TryLockError::WouldBlock)));
+            assert!(matches!(
+                competing.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
             file.set_len(length)
         },
     )
