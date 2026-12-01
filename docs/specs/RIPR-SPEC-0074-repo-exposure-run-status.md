@@ -309,7 +309,6 @@ second tuple element via `let (classified, _) = ...`.
   - `apply_repo_exposure_seam_limit_default_applies_when_above_cap`
   - `apply_repo_exposure_seam_limit_configured_source_when_env_set`
   - `apply_repo_exposure_seam_limit_opt_out_none_returns_none_for_any_size`
-  - `apply_repo_exposure_seam_limit_below_default_cap_is_complete`
 - Unit tests in `crates/ripr/src/analysis/seam_cache.rs`:
   - `cache_envelope_with_limit_info_round_trips`
   - `cache_envelope_missing_limit_info_field_deserializes_as_none`
@@ -440,7 +439,6 @@ truncated scan.
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::below_default_cap_is_complete_cold_and_warm`
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::at_default_cap_is_complete_cold_and_warm`
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::above_default_cap_is_bounded_cold_and_warm`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_below_default_cap_is_complete`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_with_limit_info_round_trips`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_missing_limit_info_field_deserializes_as_none`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::complete_run_stores_none_limit_info_in_envelope`
