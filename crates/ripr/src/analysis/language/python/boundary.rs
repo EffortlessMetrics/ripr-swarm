@@ -2372,9 +2372,9 @@ fn bind_call_arguments(
         } else if is_bare_name(value) {
             let literal_local =
                 super::test_local_literal::test_local_value(test, value, call_start?, |rhs| {
-                    Some(is_literal_display(rhs))
+                    Some(is_literal_display(rhs) || is_empty_standard_mock(test, rhs))
                 })?;
-            // A local literal display evaluates without a lookup. For opaque
+            // A closed local value can reach the owner. For opaque
             // setup, keep sibling spellings solely for diagnostics.
             unread_local |= !literal_local;
         } else if owner.parameters.len() > skip + 1 && !is_literal_display(value) {
@@ -2399,6 +2399,21 @@ fn bind_call_arguments(
         }
     }
     Some((bindings, case_arguments, elements, dict_keys, unread_local))
+}
+
+/// An empty call to an unrebound standard mock constructor produces an
+/// object without evaluating user arguments. Callback tests use this value
+/// as the receiver of their exact effect assertion.
+fn is_empty_standard_mock(test: &PythonTest, value: &str) -> bool {
+    let Some(name) = value.strip_suffix("()").map(str::trim) else {
+        return false;
+    };
+    !test.constant_rebinding.rebinds(name)
+        && test.imports.iter().any(|import| {
+            import.source_module == "unittest.mock"
+                && matches!(import.imported.as_str(), "Mock" | "MagicMock")
+                && import.alias == name
+        })
 }
 
 fn is_literal_display(value: &str) -> bool {
