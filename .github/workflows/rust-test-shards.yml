@@ -205,7 +205,7 @@ jobs:
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: python3 -I tools/ci/guide-help.py freeze --captures "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE" || echo "::notice::optional guide help handoff unavailable"
 
-      - name: Authorize native product for scoreboard fixtures
+      - name: Authorize native product for scoreboard and debug pilot fixtures
         timeout-minutes: 2
         run: python3 -I tools/ci/scoreboard-product.py freeze || echo "::notice::optional scoreboard product unavailable"
 
@@ -317,7 +317,7 @@ jobs:
           fi
           exit "$test_exit"
 
-      - name: Report scoreboard product selections
+      - name: Report scoreboard and debug pilot product selections
         if: ${{ !cancelled() }}
         timeout-minutes: 1
         run: python3 -I tools/ci/scoreboard-product.py report || echo "::notice::scoreboard selection observations unavailable"

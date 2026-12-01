@@ -1,4 +1,4 @@
-"""Native Git/Cargo controls for the two-consumer workspace-product lease."""
+"""Native Git/Cargo controls for the explicitly named workspace-product fixtures."""
 import contextlib
 import copy
 import hashlib
@@ -55,7 +55,10 @@ class ScoreboardProduct(unittest.TestCase):
                 '#[test] fn a_non_draft_checkout_config_still_produces_a_draft_warm_check_sample() {}\n'
                 'mod consumer_checkout { #[test]\n'
                 'fn measured_consumers_use_the_private_pin_and_preserve_the_cached_source() {}\n'
-                '} } } }\n'),
+                '} } }\n'
+                'mod release { mod tests { #[test]\n'
+                'fn packaged_pilot_step_passes_when_the_packet_bound_really_fires_and_fails_on_a_seam_limit() {}\n'
+                '} } }\n'),
             ".config/nextest.toml": "[profile.ci]\n",
             ".github/workflows/rust-gates.yml": "name: fixture gates\n",
             ".github/workflows/rust-test-shards.yml": "name: fixture shards\n",
@@ -282,7 +285,8 @@ class ScoreboardProduct(unittest.TestCase):
     def test_wrong_harness_features_profile_and_package_are_refused(self):
         original = [json.loads(line) for line in self.saved[self.captures[1]].decode().splitlines()]
         for key, value in (("features", ["automation"]), ("package_id", "foreign"),
-                           ("profile", {**CUSTODY.PROFILE, "test": True, "debuginfo": False})):
+                           ("profile", {**CUSTODY.PROFILE, "test": True, "debuginfo": False}),
+                           ("profile", {**CUSTODY.PROFILE, "test": True, "opt_level": "3"})):
             rows = copy.deepcopy(original)
             row = next(row for row in rows if row.get("executable") == str(self.harness))
             row[key] = value
@@ -328,6 +332,8 @@ class ScoreboardProduct(unittest.TestCase):
         record = json.loads(output.getvalue())
         self.assertEqual(record["records"][0]["route"], "native_workspace_product")
         self.assertEqual(record["records"][1]["route"], "unavailable")
+        self.assertEqual([row["consumer"] for row in record["records"]], list(LEASE.CASES))
+        self.assertEqual(record["records"][2]["route"], "unavailable")
         self.lease_path.write_text("{}")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):

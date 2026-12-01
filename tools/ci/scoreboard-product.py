@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Same-job workspace-test product for two scoreboard fixtures (#14640).
+"""Same-job workspace-test product for named scoreboard and debug pilot fixtures (#14640).
 
 This selects the ordinary required workspace-test producer, not an equivalent
 package-native Cargo graph. Guide help keeps its separate six-consumer scope.
@@ -27,6 +27,8 @@ CASES = {
                     "measured_consumers_use_the_private_pin_and_preserve_the_cached_source"),
     "draft-mode": ("reports::dx_scoreboard::tests::"
                    "a_non_draft_checkout_config_still_produces_a_draft_warm_check_sample"),
+    "release-pilot-debug": ("reports::release::tests::packaged_pilot_step_passes_when_"
+                            "the_packet_bound_really_fires_and_fails_on_a_seam_limit"),
 }
 INPUTS = ("Cargo.lock", ".config/nextest.toml", ".github/workflows/rust-gates.yml",
           ".github/workflows/rust-test-shards.yml")

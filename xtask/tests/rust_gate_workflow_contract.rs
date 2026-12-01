@@ -1349,10 +1349,10 @@ fn prepared_guide_help_cannot_cover_native_commands_or_change_owner_and_order() 
 }
 
 const SCOREBOARD_PRODUCT_STEPS: &[&str] = &[
-    r#"name: Authorize native product for scoreboard fixtures
+    r#"name: Authorize native product for scoreboard and debug pilot fixtures
         timeout-minutes: 2
         run: python3 -I tools/ci/scoreboard-product.py freeze || echo "::notice::optional scoreboard product unavailable""#,
-    r#"name: Report scoreboard product selections
+    r#"name: Report scoreboard and debug pilot product selections
         if: ${{ !cancelled() }}
         timeout-minutes: 1
         run: python3 -I tools/ci/scoreboard-product.py report || echo "::notice::scoreboard selection observations unavailable""#,
