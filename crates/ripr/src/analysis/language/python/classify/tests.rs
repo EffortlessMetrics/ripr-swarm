@@ -1823,7 +1823,7 @@ fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String
         let tests = format!(
             "from src.subject import price\n\ndef test_price():\n    assert price(100, {argument}) == 'low'\n"
         );
-        let finding = classify_case(
+        let finding = classify_replaced_case(
             source,
             &tests,
             3,
@@ -1838,7 +1838,7 @@ fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String
         );
     }
     let mixed = "from src.subject import price\n\ndef test_bad():\n    assert price(100, missing) == 'low'\n\ndef test_off():\n    assert price(10, 1) == 'high'\n";
-    let finding = classify_case(
+    let finding = classify_replaced_case(
         source,
         mixed,
         3,
@@ -1847,7 +1847,7 @@ fn unread_sibling_cannot_credit_the_generic_return_oracle() -> Result<(), String
     )?;
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
     let two_calls = "from src.subject import price\n\ndef test_price():\n    spare = 1 / 0\n    assert price(100, spare) == 'low'\n    assert price(*args) == 'low'\n";
-    let finding = classify_case(
+    let finding = classify_replaced_case(
         source,
         two_calls,
         3,
