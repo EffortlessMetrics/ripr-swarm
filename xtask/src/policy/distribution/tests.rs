@@ -197,6 +197,31 @@ fn stale_feature_contract_is_rejected() -> Result<(), String> {
             .iter()
             .any(|violation| violation.contains("product.features"))
     );
+
+    for (before, after) in [
+        (", \"ripr-contract/default\"", ""),
+        ("\"ripr-contract/default\"", "\"other-contract/default\""),
+        ("\"ripr-contract/default\"", "\"ripr-contract/test-fixtures\""),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/default\", \"ripr-contract/default\"",
+        ),
+        ("\"lang-python\", ", ""),
+        ("\"ripr-contract/default\"", "\"ripr-contract/default\", \"lang-perl\""),
+    ] {
+        let mutated_crate = CRATE_TEXT.replace(before, after);
+        assert_ne!(mutated_crate, CRATE_TEXT, "missing fixture anchor {before}");
+        let violations = evaluated(
+            CONTRACT_TEXT,
+            WORKSPACE_TEXT,
+            &mutated_crate,
+            NPM_MANIFEST_TEXT,
+        )?;
+        assert!(
+            has_violation(&violations, "features.default"),
+            "{before} -> {after}: {violations:#?}"
+        );
+    }
     Ok(())
 }
 
