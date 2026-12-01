@@ -309,7 +309,7 @@ const POLICY_RECEIPT: &str = r#"      - name: Restore native policy preflight
           path: target/ripr/reports
       - name: Verify transferred native policy preflight
         if: ${{ inputs.branch == 'tests' && success() }}
-        run: '"$RUNNER_TEMP/rust-dag-controller-target/debug/repo-policy" verify-preflight'
+        run: '"$RIPR_DAG_STATE/controller-target/debug/repo-policy" verify-preflight'
 "#;
 
 const BRANCH_START: &str = r#"
@@ -353,6 +353,24 @@ jobs:
           constituent-pr-number: ${{ inputs.constituent-pr-number }}
           constituent-pr-node-id: ${{ inputs.constituent-pr-node-id }}
           constituent-head-sha: ${{ inputs.head-sha }}
+      # Checkout/local actions require workspace-relative paths. Move the base
+      # after its last local action and before any product-policy traversal.
+      - name: Isolate trusted controller and DAG artifacts
+        env:
+          BASE: ${{ inputs.base-sha }}
+        run: |
+          set -euo pipefail
+          case "${RUNNER_TEMP:-}" in /*) ;; *) echo "::error::RUNNER_TEMP must be absolute"; exit 1 ;; esac
+          temp="$(realpath -e -- "$RUNNER_TEMP")"
+          workspace="$(pwd -P)"
+          case "$temp/" in "$workspace/"*) echo "::error::DAG state must be outside the product checkout"; exit 1 ;; esac
+          case "$RUNNER_TEMP$temp" in *$'\n'*|*$'\r'*) echo "::error::DAG temporary path contains a newline"; exit 1 ;; esac
+          test -d "$temp" && test -d controller && test ! -L controller
+          test "$(git -C controller rev-parse --show-toplevel)" = "$(realpath -e -- controller)"
+          test "$(git -C controller rev-parse HEAD)" = "$BASE"
+          state="$(mktemp -d "$temp/rust-dag.XXXXXX")"
+          mv -- controller "$state/controller"
+          printf 'RIPR_DAG_STATE=%s\n' "$state" >> "$GITHUB_ENV"
       - name: Refuse unaccepted controller and configuration transitions
         env:
           BASE: ${{ inputs.base-sha }}
@@ -366,7 +384,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: rust-dag-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .dag
+          path: ${{ env.RIPR_DAG_STATE }}/plan
 "#;
 
 const BRANCH_END: &str = r#"
@@ -376,25 +394,25 @@ const BRANCH_END: &str = r#"
           RIPR_DAG_STEPS: ${{ toJSON(steps) }}
           BRANCH: ${{ inputs.branch }}
           START: ${{ steps.clock.outputs.start }}
-        run: '"$RUNNER_TEMP/rust-dag-controller-target/debug/repo-policy" product-gate-dag record .dag/plan.json "$BRANCH" "result-$BRANCH.json" "$START"'
+        run: '"$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag record "$RIPR_DAG_STATE/plan/plan.json" "$BRANCH" "$RIPR_DAG_STATE/result-$BRANCH.json" "$START"'
       - name: Retain branch receipt
-        if: always()
+        if: always() && steps.verify_plan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rust-dag-result-${{ inputs.branch }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: result-${{ inputs.branch }}.json
+          path: ${{ env.RIPR_DAG_STATE }}/result-${{ inputs.branch }}.json
           if-no-files-found: error
           retention-days: 5
 "#;
 
 const TRUSTED_CONTROLLER: &str = r#"      - name: Compile trusted base controller in private state
-        working-directory: controller
+        working-directory: ${{ env.RIPR_DAG_STATE }}/controller
         run: |
           mkdir -p target
-          cargo build --locked -p repo-policy --bin repo-policy --target-dir "$RUNNER_TEMP/rust-dag-controller-target"
+          cargo build --locked -p repo-policy --bin repo-policy --target-dir "$RIPR_DAG_STATE/controller-target"
       - name: Verify immutable plan before allocating producer commands
         id: verify_plan
-        run: '"$RUNNER_TEMP/rust-dag-controller-target/debug/repo-policy" product-gate-dag verify .dag/plan.json'
+        run: '"$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag verify "$RIPR_DAG_STATE/plan/plan.json"'
 "#;
 
 #[cfg(test)]
@@ -462,7 +480,7 @@ mod tests {
         }
         assert!(
             caller.contains(
-                "product-gate-dag allocate plan.json result-preflight.json > matrix.json\n"
+                "product-gate-dag allocate \"$RIPR_DAG_STATE/plan.json\" \"$RIPR_DAG_STATE/result-preflight.json\" > \"$RIPR_DAG_STATE/matrix.json\"\n"
             )
         );
         assert!(!caller.contains("continue-on-error:"));
@@ -491,7 +509,7 @@ mod tests {
             "clean Tests runner must download native receipt"
         );
         assert!(branch.contains("path: target/ripr/reports\n"));
-        assert!(branch.contains("name: Verify transferred native policy preflight\n        if: ${{ inputs.branch == 'tests' && success() }}\n        run: '\"$RUNNER_TEMP/rust-dag-controller-target/debug/repo-policy\" verify-preflight'\n"));
+        assert!(branch.contains("name: Verify transferred native policy preflight\n        if: ${{ inputs.branch == 'tests' && success() }}\n        run: '\"$RIPR_DAG_STATE/controller-target/debug/repo-policy\" verify-preflight'\n"));
         assert_eq!(branch.matches(artifact).count(), 1);
         assert_eq!(caller.matches(artifact).count(), 1);
         assert!(
@@ -502,7 +520,7 @@ mod tests {
                     .find("name: Prepare default workspace")
                     .ok_or("missing preparation")?
         );
-        assert!(branch.contains("product-gate-dag verify .dag/plan.json"));
+        assert!(branch.contains("product-gate-dag verify \"$RIPR_DAG_STATE/plan/plan.json\""));
         assert!(
             branch.contains(
                 "RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json"
