@@ -521,8 +521,22 @@ class WorkflowControls(unittest.TestCase):
                  "Upload dependency seed candidate"]
         offsets = [shard.index(f"      - name: {name}\n") for name in names]
         self.assertEqual(offsets, sorted(offsets))
-        self.assertEqual(len(re.findall(r"^\s*continue-on-error:", workflow, re.MULTILINE)), 4)
-        self.assertEqual(len(re.findall(r"^\s*continue-on-error:", shard, re.MULTILINE)), 4)
+        advisory_names = [names[0], names[2], names[3], names[5],
+                          "Report guide consumer observations"]
+        for name in advisory_names:
+            advisory = self.step(shard, name)
+            self.assertEqual(re.findall(r"(?m)^\s*continue-on-error:.*$", advisory),
+                             ["        continue-on-error: true"])
+        for source in (workflow, shard):
+            self.assertEqual(len(re.findall(r"(?m)^\s*continue-on-error:", source)),
+                             len(advisory_names))
+        report = self.step(shard, advisory_names[-1])
+        self.assertIn("        if: ${{ !cancelled() }}\n", report)
+        self.assertIn("        timeout-minutes: 1\n", report)
+        self.assertIn("        run: python3 -I tools/ci/guide-help.py report\n", report)
+        report_offset = shard.index(f"      - name: {advisory_names[-1]}\n")
+        self.assertLess(offsets[4], report_offset)
+        self.assertLess(report_offset, shard.index("      - name: Upload shard results\n"))
         self.assertNotIn("continue-on-error:", self.job(workflow, "rust-test-shards-verify"))
         restore, freeze, upload = (self.step(shard, name) for name in (names[0], names[2], names[5]))
         for step in (restore, freeze, upload):
@@ -570,6 +584,28 @@ class WorkflowControls(unittest.TestCase):
         moved = removed.replace(upload, block + "\n" + upload, 1)
         with self.assertRaises(AssertionError):
             self.check_workflow(moved)
+
+    def test_advisory_report_cannot_relax_or_replace_required_proof(self):
+        workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        report = "      - name: Report guide consumer observations\n"
+        block = report + self.step(workflow, "Report guide consumer observations")
+        required = "      - name: Required Rust tests (shard ${{ matrix.shard }} of 2)\n"
+        advisory = "        continue-on-error: true\n"
+        changes = [
+            workflow.replace(block, block.replace(advisory, ""), 1).replace(
+                required, required + advisory, 1),
+            workflow.replace(block, block.replace(advisory, "        continue-on-error: false\n"), 1),
+            workflow.replace(block, block + "\n" + block, 1),
+            workflow.replace(block, "", 1) + "\n" + block,
+            workflow.replace(report, "      - name: A different advisory report\n", 1),
+            workflow.replace(block, "", 1).replace(required, block + "\n" + required, 1),
+            workflow.replace(block, block.replace("tools/ci/guide-help.py report", "true"), 1),
+        ]
+        for index, changed in enumerate(changes):
+            self.assertNotEqual(changed, workflow)
+            with self.subTest(change=index):
+                with self.assertRaises((ValueError, AssertionError)):
+                    self.check_workflow(changed)
 
     def test_literal_build_keeps_native_exit_and_separates_cargo_json(self):
         workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()

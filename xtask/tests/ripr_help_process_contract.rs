@@ -670,7 +670,7 @@ fn guide_prepared_help_handoff_requires_fresh_source_and_product() -> Result<(),
         "prepared guide help native fixture controls",
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Ran 20 tests in"), "{stderr}");
+    assert!(stderr.contains("Ran 23 tests in"), "{stderr}");
     assert!(stderr.contains("\nOK\n"), "{stderr}");
     Ok(())
 }
