@@ -610,8 +610,10 @@ fn pr_owned_step_allowance_is_exact_and_job_scoped() {
         vec![step]
     );
 }
-// #13201/#13212: the editor host must be verified before compilation and packaging.
+// #4986 verifies the admitted history subject before editor setup; #13201/#13212
+// verify the editor host before compilation and packaging.
 const VSCODE_PAYLOAD: &[&str] = &[
+    "python3 .github/actions/pr-candidate-admission/history_sync_live.py --verify-subject",
     "npm ci",
     "sudo apt-get update && sudo apt-get install -y xvfb",
     "xvfb-run -a npm run setup:verify-editor",
