@@ -637,6 +637,15 @@ covered_by = ["cargo xtask check-supply-chain"]
 # ---------------------------------------------------------------------------
 
 [[allow]]
+glob = "editors/vscode/.cargo/config.toml"
+kind = "cargo_config"
+owner = "lsp/editor"
+surface = "editor"
+classification = "config"
+reason = "Cargo applies the archive codec profile to builds launched from the VS Code extension."
+covered_by = ["cd editors/vscode && npm run test:e2e"]
+
+[[allow]]
 glob = "editors/vscode/**/*.json"
 kind = "editor_extension_config"
 owner = "lsp/editor"
