@@ -952,10 +952,10 @@ fn file_fact_store_compacts_bytes_without_changing_legacy_admission() -> Result<
         }
         let key = RepoFileFactCacheKey::new(file, source.as_bytes());
         let envelope = FileFactCacheEnvelope::new(key.clone(), facts.clone());
-        let legacy = serde_json::to_vec_pretty(&ChecksummedBody {
-            body: &envelope,
-            payload_digest: envelope.expected_digest()?,
-        })
+        let legacy = serde_json::to_vec_pretty(&checksummed_body(
+            &envelope,
+            envelope.expected_digest()?,
+        ))
         .map_err(|err| err.to_string())?;
         cache.store_file_facts(&key, &facts)?;
         let entry = cache.entry_path(&key);
@@ -1021,11 +1021,8 @@ fn file_fact_store_compacts_bytes_without_changing_legacy_admission() -> Result<
                 let bytes = if compact {
                     encode_integrity_body_compact(&envelope, digest)?
                 } else {
-                    serde_json::to_vec_pretty(&ChecksummedBody {
-                        body: &envelope,
-                        payload_digest: digest,
-                    })
-                    .map_err(|err| err.to_string())?
+                    serde_json::to_vec_pretty(&checksummed_body(&envelope, digest))
+                        .map_err(|err| err.to_string())?
                 };
                 std::hint::black_box(bytes);
             }
