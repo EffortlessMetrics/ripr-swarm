@@ -343,17 +343,6 @@ pub fn prepared_help_arguments(args: &[&str]) -> bool {
     HELP.contains(&args)
 }
 
-fn native_help_run_context(root: &Path) -> Option<String> {
-    use std::io::Read;
-
-    let mut file = std::fs::File::open(root.join("target/nextest/ci/run-context.txt"))
-        .ok()?
-        .take(16_385);
-    let mut context = String::new();
-    file.read_to_string(&mut context).ok()?;
-    (context.len() <= 16_384).then_some(context)
-}
-
 fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Option<&[u8]>) {
     if std::env::var("RIPR_GUIDE_PREPARED_HELP").as_deref() != Ok("1") {
         return;
@@ -371,19 +360,8 @@ fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Op
             }
         }
     }
-    let elapsed_seconds = started.elapsed().as_secs_f64();
     let value = serde_json::json!({
-        "schema": "ripr-guide-help-observation/v1",
-        "consumer": module_path!(),
-        "identity": {
-            "repository": std::env::var("GITHUB_REPOSITORY").ok(),
-            "run_id": std::env::var("GITHUB_RUN_ID").ok(),
-            "run_attempt": std::env::var("GITHUB_RUN_ATTEMPT").ok(),
-            "job": std::env::var("GITHUB_JOB").ok(),
-            "event_sha": std::env::var("GITHUB_SHA").ok(),
-        },
-        "run_context": native_help_run_context(root),
-        "route": route, "elapsed_seconds": elapsed_seconds,
+        "route": route, "elapsed_seconds": started.elapsed().as_secs_f64(),
         "test": std::env::var("NEXTEST_TEST_NAME").ok(),
         "cargo_records": cargo.map(|_| serde_json::json!({"fresh": fresh, "rebuilt": rebuilt})),
         "scope": "one process selection; elapsed includes waiting; records are not runner-minutes"

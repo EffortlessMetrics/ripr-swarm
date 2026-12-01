@@ -1177,11 +1177,7 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
         return false;
     };
     let mut expected = Vec::new();
-    for body in OPTIONAL_DEPENDENCY_SEED_STEPS
-        .iter()
-        .copied()
-        .chain(std::iter::once(GUIDE_REPORT_STEP))
-    {
+    for body in OPTIONAL_DEPENDENCY_SEED_STEPS {
         let source = format!("- {}\n", body.replace("\n        ", "\n  "));
         let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
             return false;
@@ -1252,12 +1248,6 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
     true
 }
 
-const GUIDE_REPORT_STEP: &str = r#"name: Report guide consumer observations
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 1
-        run: python3 -I tools/ci/guide-help.py report"#;
-
 const GUIDE_HELP_STEPS: &[&str] = &[
     r#"name: Bind source inputs for optional guide help
         run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable""#,
@@ -1277,7 +1267,7 @@ fn guide_help_handoff_is_closed(shards: &str) -> bool {
     };
     let job = &document["jobs"]["rust-test-shard"];
     if job["env"]["RIPR_GUIDE_PREPARED_HELP"].as_str() != Some("1")
-        || count(shards, "tools/ci/guide-help.py") != 3
+        || count(shards, "tools/ci/guide-help.py") != 2
     {
         return false;
     }
@@ -1285,11 +1275,7 @@ fn guide_help_handoff_is_closed(shards: &str) -> bool {
         return false;
     };
     let mut positions = Vec::new();
-    for expected in GUIDE_HELP_STEPS
-        .iter()
-        .copied()
-        .chain(std::iter::once(GUIDE_REPORT_STEP))
-    {
+    for expected in GUIDE_HELP_STEPS {
         let source = format!("- {}\n", expected.replace("\n        ", "\n  "));
         let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
             return false;
@@ -1318,12 +1304,10 @@ fn guide_help_handoff_is_closed(shards: &str) -> bool {
     matches!(
         (
             location("Build the test binaries one memory-heavy crate at a time"),
-            location("Required Rust tests (shard ${{ matrix.shard }} of 2)"),
-            location("Upload shard results")
+            location("Required Rust tests (shard ${{ matrix.shard }} of 2)")
         ),
-        (Some(build), Some(tests), Some(upload))
+        (Some(build), Some(tests))
             if positions[0] < build && build < positions[1] && positions[1] < tests
-                && positions[2] == tests + 1 && upload == positions[2] + 1
     )
 }
 
@@ -1533,37 +1517,6 @@ fn native_discovery_hook_preserves_calls_and_scope() {
     assert!(global.contains("experimental = [\"wrapper-scripts\"]"));
     assert!(!global.contains("list-wrapper"));
     assert!(!global.contains("run-wrapper"));
-}
-
-#[test]
-fn optional_guide_report_cannot_become_proof_or_move_before_tests() {
-    assert!(guide_help_handoff_is_closed(SHARDS));
-    for changed in [
-        SHARDS.replace(
-            GUIDE_REPORT_STEP,
-            &GUIDE_REPORT_STEP.replace("true", "false"),
-        ),
-        SHARDS.replace(
-            GUIDE_REPORT_STEP,
-            &GUIDE_REPORT_STEP.replace(" report", " freeze"),
-        ),
-        SHARDS.replace(
-            GUIDE_REPORT_STEP,
-            &GUIDE_REPORT_STEP.replace("timeout-minutes: 1", ""),
-        ),
-    ] {
-        assert_ne!(changed, SHARDS);
-        assert!(!guide_help_handoff_is_closed(&changed));
-        assert!(!dependency_seed_error_scope_is_closed(&changed));
-    }
-    let original = format!("      - {GUIDE_REPORT_STEP}\n\n");
-    let removed = SHARDS.replace(&original, "");
-    let before = removed.replace(
-        "      - name: Check native queue group before required tests\n",
-        &format!("{original}      - name: Check native queue group before required tests\n"),
-    );
-    assert_ne!(before, SHARDS);
-    assert!(!guide_help_handoff_is_closed(&before));
 }
 
 fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
