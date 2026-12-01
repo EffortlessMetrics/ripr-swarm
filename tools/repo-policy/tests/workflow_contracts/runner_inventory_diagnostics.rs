@@ -224,7 +224,10 @@ fn hosted_jobs_require_admission_docs_and_cancellation_guards() {
             "needs.admission.outputs.docs_only != 'true'",
             "needs.admission.outputs.docs_only != 'true' || true",
         ),
-        ("needs: [admission, detect-docs-only]", "needs: [admission]"),
+        (
+            "needs: [admission, detect-docs-only, policy-preflight]",
+            "needs: [admission]",
+        ),
     ] {
         let changed = WORKFLOW.replace(old, new);
         assert_ne!(changed, WORKFLOW, "fixture did not mutate {old}");

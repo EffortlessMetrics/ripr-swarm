@@ -1103,6 +1103,46 @@ class NativeFactsControls(SourceFixture):
         self.assertEqual(run["id"], NATIVE_FIXTURES.RUN)
         self.assertEqual(observed, anchor)
 
+    def test_seed_judges_the_producers_layout_not_the_consumers_generation(self):
+        api, _, archive, sha, anchor = self.native()
+        api.facts[NATIVE_FIXTURES.SOURCE] = NATIVE_FIXTURES.source_file(
+            NATIVE_FIXTURES.layout_source(preflight=False))
+        rows = api.facts[NATIVE_FIXTURES.JOBS]
+        rows["jobs"] = [row for row in rows["jobs"] if row["name"] != SEED.NATIVE.PREFLIGHT]
+        rows["total_count"] -= 1
+        self.assertEqual(SEED.landed_native(api, sha)[0]["id"], NATIVE_FIXTURES.RUN)
+        shutil.rmtree(self.target)
+        result = SEED.restore(self.root, KEY, api, self.root,
+                              lambda _artifact, destination: shutil.copyfile(archive, destination))
+        self.assertEqual(result["status"], "hit")
+        self.assertIn(NATIVE_FIXTURES.SOURCE, api.calls)
+        self.assertNotIn(NATIVE_FIXTURES.SOURCE.replace(sha, anchor), api.calls)
+        api.facts[NATIVE_FIXTURES.SOURCE] = NATIVE_FIXTURES.source_file(NATIVE_FIXTURES.layout_source())
+        with self.assertRaisesRegex(SEED.NATIVE.Unknown, "policy_preflight"):
+            SEED.landed_native(api, sha)
+
+    def test_seed_refuses_missing_current_preflight_and_late_unbound_source(self):
+        api, _, archive, sha, _ = self.native()
+        original = copy.deepcopy(api.facts)
+        for status in ("failure", "skipped", "cancelled", None):
+            api.facts = copy.deepcopy(original)
+            rows = api.facts[NATIVE_FIXTURES.JOBS]
+            if status is None:
+                rows["jobs"] = [row for row in rows["jobs"] if row["name"] != SEED.NATIVE.PREFLIGHT]
+                rows["total_count"] -= 1
+            else:
+                NATIVE_FIXTURES.job(api.facts, SEED.NATIVE.PREFLIGHT)["conclusion"] = status
+            with self.assertRaises(SEED.NATIVE.Unknown):
+                SEED.landed_native(api, sha)
+        api.facts = copy.deepcopy(original)
+        shutil.rmtree(self.target)
+        def download(_artifact, destination):
+            shutil.copyfile(archive, destination)
+            api.facts[NATIVE_FIXTURES.SOURCE]["sha"] = "0" * 40
+        with self.assertRaisesRegex(SEED.NATIVE.Unknown, "workflow_layout_blob_mismatch"):
+            SEED.restore(self.root, KEY, api, self.root, download)
+        self.assertFalse(self.target.exists())
+
     def test_green_attempt_two_artifact_cannot_suppress_a_new_seed(self):
         api, _, _, sha, _ = self.native()
         for run in NATIVE_FIXTURES.all_runs(api.facts):
@@ -1172,7 +1212,7 @@ class NativeFactsControls(SourceFixture):
                     value = value.replace(f"/{ident}", f"/{ident + 1000}")
             return value
         for path, value in translated(api.facts).items():
-            if path.startswith(("actions/runs", "commits/", "compare/")):
+            if path.startswith(("actions/runs", "commits/", "compare/", "contents/")):
                 api.facts[path] = value
         api.facts[f"commits?sha={anchor}&per_page=100&page=1"] = [
             {"sha": anchor}, {"sha": sha}, {"sha": second_sha}]

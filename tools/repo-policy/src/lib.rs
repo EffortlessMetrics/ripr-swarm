@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub mod admission_incident_route;
 pub mod agent_skills;
 pub mod ci_scratch;
+pub mod cli_exit_contract;
+pub mod count_policy;
 pub mod coverage_diagnostics;
 pub mod doc_roles;
 pub mod docs_gate;
@@ -15,6 +17,7 @@ mod identity;
 pub mod markdown_headings;
 pub mod python_wheel;
 pub mod qualification_scope;
+pub mod static_language;
 // Keep the shared matcher at its historical path for trusted-base compatibility.
 // Its bytes are included in source_identity.rs and the build-script watch set.
 #[path = "../../../xtask/src/policy/user_text.rs"]
@@ -1024,12 +1027,14 @@ pub fn routed_rust_workflow_contract_violations_for_repo() -> Result<Vec<String>
     let settings = optional_policy_text(".github/settings.yml")?;
     let lane_whitelist = optional_policy_text("policy/ci-lane-whitelist.toml")?;
 
-    Ok(routed_rust_workflow_contract_violations_with_reusable(
+    let mut violations = routed_rust_workflow_contract_violations_with_reusable(
         &workflow,
         reusable_workflow.as_deref(),
         settings.as_deref(),
         lane_whitelist.as_deref(),
-    ))
+    );
+    violations.extend(queue_preflight_contract_violations(&workflow));
+    Ok(violations)
 }
 
 pub fn optional_policy_text(path: &str) -> Result<Option<String>, String> {
@@ -1405,7 +1410,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e as a job of this run through the reusable workflow, so no other request's result can be read (#12252)",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, policy-preflight]\n",
         ),
         (
             "select the extension e2e from the admitted diff and the full-ci and vscode labels (#12252)",
@@ -1413,7 +1418,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e only when selected, by calling the reusable workflow (#12252)",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
         ),
         (
             "read this run's own selection and e2e results in the Result (#12252)",
@@ -1598,7 +1603,7 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             ));
         }
     }
-    let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
+    let hosted_guard = "!cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
     for job in ["rust-github", "rust-github-tests"] {
         let mut condition = String::new();
         let mut in_condition = false;
@@ -1629,7 +1634,7 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             ));
         }
         if !routed_rust_job_block_any(workflow, job, |line| {
-            line == "    needs: [admission, detect-docs-only]"
+            line == "    needs: [admission, detect-docs-only, policy-preflight]"
         }) {
             violations.push(format!(
                 ".github/workflows/routed-rust.yml hosted job `{job}` must depend directly on admission and docs detection"
@@ -2331,6 +2336,142 @@ pub struct PolicyReportSpec<'a> {
     pub recommended_fixes: &'a [&'a str],
     pub rerun_command: &'a str,
     pub exception_template: Option<&'a str>,
+}
+
+/// Preserve the existing tracked-file input universe of the moved policy checks.
+pub fn tracked_files() -> Result<Vec<String>, String> {
+    let output = std::process::Command::new("git")
+        .args(["ls-files"])
+        .output()
+        .map_err(|error| format!("failed to run git ls-files: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("git ls-files failed with {}", output.status));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(normalize_slashes)
+        .filter(|path| !path.is_empty())
+        .collect())
+}
+
+/// Early G refusal only. This creates no transferable policy-preflight receipt.
+pub fn queue_preflight() -> Result<(), String> {
+    verify_executable_identity()?;
+    check_workflows_impl()?;
+    agent_skills::check()?;
+    static_language::check_static_language_impl()?;
+    count_policy::check_process_policy_impl()?;
+    cli_exit_contract::check_cli_exit_contract_impl()
+}
+
+const QUEUE_PREFLIGHT_JOB: &str = r#"
+    name: Repo Policy Preflight
+    needs: [admission, detect-docs-only]
+    if: >-
+      !cancelled() && github.event_name == 'merge_group' &&
+      needs.admission.result == 'success' &&
+      needs.admission.outputs.status == 'admitted' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
+      needs.detect-docs-only.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check native queue group before policy compilation
+        uses: ./.github/actions/queue-group-current
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+      - name: Formatting preflight
+        run: cargo fmt --check
+      - name: Check canonical product-free policy
+        run: cargo run --locked -p repo-policy -- queue-preflight
+      - name: Lint the product-free policy package
+        run: cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings
+"#;
+
+/// The new predecessor has a closed, product-free body and cannot be softened.
+pub fn queue_preflight_contract_violations(workflow: &str) -> Vec<String> {
+    let source = workflow_comments::without_comments(workflow);
+    let body = |job| {
+        let mut lines = Vec::new();
+        routed_rust_job_block_any(&source, job, |line| {
+            if !line.trim().is_empty() {
+                lines.push(line.trim().to_string());
+            }
+            false
+        });
+        lines
+    };
+    let expected = workflow_comments::without_comments(QUEUE_PREFLIGHT_JOB);
+    let expected: Vec<_> = expected
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut violations = Vec::new();
+    if source
+        .lines()
+        .filter(|line| *line == "  policy-preflight:")
+        .count()
+        != 1
+        || body("policy-preflight") != expected
+    {
+        violations.push("queue preflight must retain its closed product-free G-only body".into());
+    }
+    for (job, needs) in [
+        (
+            "rust-github",
+            "needs: [admission, detect-docs-only, policy-preflight]",
+        ),
+        (
+            "rust-github-tests",
+            "needs: [admission, detect-docs-only, policy-preflight]",
+        ),
+        (
+            "docs-gate",
+            "needs: [admission, detect-docs-only, policy-preflight]",
+        ),
+        ("vscode-e2e", "needs: [vscode-select, policy-preflight]"),
+    ] {
+        let lines = body(job);
+        if lines.iter().filter(|line| line.as_str() == needs).count() != 1
+            || !lines.iter().any(|line| {
+                line.contains(
+                    "(github.event_name != 'merge_group' || needs.policy-preflight.result == 'success')",
+                )
+            })
+        {
+            violations.push(format!("queue preflight must directly gate `{job}` for G"));
+        }
+    }
+    let result = body("result");
+    for required in [
+        "needs: [admission, detect-docs-only, policy-preflight, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]",
+        "POLICY_PREFLIGHT_RESULT: ${{ needs.policy-preflight.result }}",
+        "elif [ \"$EVENT_NAME\" = merge_group ] && [ \"$POLICY_PREFLIGHT_RESULT\" != success ]; then status=fail; message=\"queue policy preflight did not succeed\"",
+    ] {
+        if result
+            .iter()
+            .filter(|line| line.as_str() == required)
+            .count()
+            != 1
+        {
+            violations.push(format!(
+                "queue preflight Result binding is missing `{required}`"
+            ));
+        }
+    }
+    violations
 }
 
 #[cfg(test)]

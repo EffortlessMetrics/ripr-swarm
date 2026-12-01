@@ -629,13 +629,48 @@ jobs:
           esac
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
+  policy-preflight:
+    name: Repo Policy Preflight
+    needs: [admission, detect-docs-only]
+    if: >-
+      !cancelled() && github.event_name == 'merge_group' &&
+      needs.admission.result == 'success' &&
+      needs.admission.outputs.status == 'admitted' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
+      needs.detect-docs-only.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check native queue group before policy compilation
+        uses: ./.github/actions/queue-group-current
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+      - name: Formatting preflight
+        run: cargo fmt --check
+      - name: Check canonical product-free policy
+        run: cargo run --locked -p repo-policy -- queue-preflight
+      - name: Lint the product-free policy package
+        run: cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings
+
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, policy-preflight]
     # Hosted execution is the qualification route. H admission allocates no
     # product jobs; cancellation still revokes obsolete work (#6729, #14200).
     if: >-
       !cancelled() &&
+      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
@@ -676,9 +711,10 @@ jobs:
   # traded for latency). Neither hosted job depends on runner inventory.
   rust-github-tests:
     name: Ripr Rust Small tests on GitHub Hosted
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, policy-preflight]
     if: >-
       !cancelled() &&
+      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
@@ -781,8 +817,8 @@ jobs:
 
   vscode-e2e:
     name: vscode extension e2e
-    needs: [vscode-select]
-    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
+    needs: [vscode-select, policy-preflight]
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
     uses: ./.github/workflows/vscode-e2e.yml
     with:
       # On merge_group this is G, the composition already bound by admission.
@@ -791,14 +827,16 @@ jobs:
 
   docs-gate:
     name: Ripr Docs Gate
-    needs: [admission, detect-docs-only]
-    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
+    needs: [admission, detect-docs-only, policy-preflight]
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true' }}
     runs-on: ubuntu-latest
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
     # old 20min cap. Runs 43635293436, 43635494995, 43636266395 and 43638224810
     # were all cancelled at ~20m17s with step 6 still running. Advances #14644.
     timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -963,7 +1001,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    needs: [admission, detect-docs-only, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
+    needs: [admission, detect-docs-only, policy-preflight, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1230,6 +1268,7 @@ jobs:
           ADMISSION_HISTORY_SYNC_SOURCE: ${{ needs.admission.outputs.history_sync_source }}
           ADMISSION_HISTORY_SYNC_BASE: ${{ needs.admission.outputs.history_sync_destination_base }}
           GITHUB_PR_EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}
+          POLICY_PREFLIGHT_RESULT: ${{ needs.policy-preflight.result }}
           GITHUB_RESULT: ${{ needs.rust-github.result }}
           GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}
           EVENT_NAME: ${{ github.event_name }}
@@ -1262,8 +1301,9 @@ jobs:
             status=fail
             message="docs-surface detection result was $DOCS_DETECT_RESULT"
           elif [ "$DOCS_ONLY" != true ] && [ "$DOCS_ONLY" != false ]; then status=fail; message="admitted docs scope is missing or unknown"
+          elif [ "$EVENT_NAME" = merge_group ] && [ "$POLICY_PREFLIGHT_RESULT" != success ]; then status=fail; message="queue policy preflight did not succeed"
           elif [ "$PROOF_PHASE" = admission ]; then
-            if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
+            if [ "$POLICY_PREFLIGHT_RESULT:$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
               status=fail; message="H admission must allocate no product jobs and carry no product evidence"
             else
               message="current H admitted; product qualification remains required on the native merge group"
@@ -1317,7 +1357,7 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- proof phase: \`$PROOF_PHASE\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- protected-base generation: \`$TRUSTED_ADMISSION_GENERATION\`" >> "$GITHUB_STEP_SUMMARY"
-          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
+          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "policy preflight:$POLICY_PREFLIGHT_RESULT" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"
           done
           [ "$status" = "pass" ]
