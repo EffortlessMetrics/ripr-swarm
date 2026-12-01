@@ -8285,7 +8285,6 @@ mod tests {
     #[test]
     fn committed_changes_keep_a_gitlink_bump_under_ignore_submodules_all() -> Result<(), String> {
         let fixture = git_fixture("gitlink-committed")?;
-        git_ok(&fixture.root, &["config", "diff.ignoreSubmodules", "all"])?;
         let baseline = git_text(&fixture.root, &["rev-parse", "HEAD"])?;
         git_ok(
             &fixture.root,
@@ -8298,6 +8297,8 @@ mod tests {
         )?;
         git_ok(&fixture.root, &["commit", "-qm", "gitlink"])?;
         let current = git_text(&fixture.root, &["rev-parse", "HEAD"])?;
+        // Older Git needs the gitlink visible while committing the fixture.
+        git_ok(&fixture.root, &["config", "diff.ignoreSubmodules", "all"])?;
         let changes = committed_changes(&fixture.root, &baseline, &current)?;
         let paths: Vec<_> = changes
             .unwrap_or_default()
