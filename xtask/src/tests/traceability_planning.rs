@@ -349,3 +349,39 @@ fn planned_semantics_require_each_declared_control_and_refuse_promotion() -> Res
         Ok(())
     })
 }
+
+#[test]
+fn pilot_examples_still_require_registration_when_anchor_and_row_are_both_absent() {
+    for (id, spec, anchor) in [
+        (
+            "RIPR-SPEC-0395",
+            include_str!(
+                "../../../docs/specs/RIPR-SPEC-0395-apple-shared-project-swift-objective-c-evidence-contracts.md"
+            ),
+            "intent-non-claim-target-membership-is-not-reach",
+        ),
+        (
+            "RIPR-SPEC-0397",
+            include_str!(
+                "../../../docs/specs/RIPR-SPEC-0397-beam-shared-application-facts-and-actor-test-contracts.md"
+            ),
+            "intent-non-claim-shared-facts-do-not-strengthen-semantics",
+        ),
+    ] {
+        let marker = format!("<a id=\"{anchor}\"></a>");
+        assert!(spec.contains(&marker));
+        let mut errors = Vec::new();
+        crate::validate_semantic_intent(
+            &Default::default(),
+            id,
+            &spec.replace(&marker, ""),
+            &mut errors,
+            &mut Vec::new(),
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("acceptance example is missing its semantic anchor"))
+        );
+    }
+}

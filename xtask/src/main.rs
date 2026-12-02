@@ -7376,34 +7376,50 @@ fn validate_semantic_intent(
     violations: &mut Vec<String>,
     advisories: &mut Vec<String>,
 ) {
-    if !spec.contains("<a id=\"intent-")
+    // Pilot membership is independent of authored anchors: removing every anchor
+    // and mapping must not silently return a migrated spec to legacy validation.
+    let pilot = matches!(id, "RIPR-SPEC-0395" | "RIPR-SPEC-0397");
+    if !pilot
+        && !spec.contains("<a id=\"intent-")
         && behavior.semantic_intent.is_empty()
         && behavior.spec_format_only.is_empty()
     {
         return;
     }
     let mut expected = BTreeSet::new();
+    let mut preceding_anchor = false;
     for line in visible_spec_lines(spec)
         .skip_while(|line| line.trim_end() != "## Acceptance Examples")
         .skip(1)
         .take_while(|line| !line.starts_with("## "))
+        .filter(|line| !line.trim().is_empty())
     {
-        // Only a literal anchor at the start of an example (including numbered lists)
-        // declares intent. Inline code, indented code and illustrative prose do not.
-        let example = line
+        let numbered = line
             .split_once(". ")
-            .filter(|(number, _)| is_ascii_digits(number) && !number.is_empty())
-            .map_or(line.as_str(), |(_, item)| item);
-        if let Some((anchor, _)) = example
+            .filter(|(number, _)| !number.is_empty() && is_ascii_digits(number));
+        let example = numbered.map_or(line.as_str(), |(_, item)| item);
+        let marker = example
             .strip_prefix("<a id=\"")
             .and_then(|tail| tail.split_once("\"></a>"))
-            && anchor.starts_with("intent-")
+            .filter(|(anchor, _)| anchor.starts_with("intent-"));
+        if pilot
+            && ((numbered.is_some() && marker.is_none())
+                || (line.starts_with("### ") && !preceding_anchor))
+        {
+            violations.push(format!(
+                "{id} acceptance example is missing its semantic anchor: {line}"
+            ));
+        }
+        preceding_anchor =
+            numbered.is_none() && marker.is_some_and(|(_, rest)| rest.trim().is_empty());
+        if let Some((anchor, _)) = marker
             && !expected.insert(anchor.to_owned())
         {
             violations.push(format!("{id} duplicate acceptance anchor {anchor}"));
         }
     }
-    if expected.is_empty()
+    if !pilot
+        && expected.is_empty()
         && behavior.semantic_intent.is_empty()
         && behavior.spec_format_only.is_empty()
     {
