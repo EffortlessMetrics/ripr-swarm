@@ -315,3 +315,37 @@ fn planned_deprecated_and_invalid_lifecycle_keep_existing_owners() -> Result<(),
         Ok(())
     })
 }
+
+#[test]
+fn planned_semantics_require_each_declared_control_and_refuse_promotion() -> Result<(), String> {
+    with_temp_cwd("spec-only-semantics", |root| {
+        fixture(root, "proposed", PLANNED, "[]", "[]")?;
+        let path = root.join(SPEC);
+        let spec = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        fs::write(path, spec.replace("Missing proof stays missing.",
+            "<a id=\"intent-non-claim-unknown-reach\"></a>\nScope alone cannot establish reach."))
+            .map_err(|error| error.to_string())?;
+        let path = root.join(".ripr/traceability.toml");
+        let manifest = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        for (field, diagnostic) in [
+            ("", "missing semantic intent"),
+            (
+                "semantic_intent = [\"intent-non-claim-unknown-reach implemented_fixture\"]",
+                "expected not_proven",
+            ),
+            (
+                "semantic_intent = [\"intent-non-claim-unknown-reach not_proven\"]",
+                "",
+            ),
+        ] {
+            fs::write(&path, format!("{manifest}{field}\n")).map_err(|error| error.to_string())?;
+            let result = check_traceability();
+            if diagnostic.is_empty() {
+                result?;
+            } else {
+                assert!(result.unwrap_err().contains(diagnostic));
+            }
+        }
+        Ok(())
+    })
+}

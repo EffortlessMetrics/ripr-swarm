@@ -320,25 +320,25 @@ This spec slice is documentation-only. Future implementation must provide:
 
 ## Acceptance Examples
 
-1. **Independent cells.** An ExUnit async case and an EUnit test in the same repo
+1. **Independent cells.** <a id="intent-positive-independent-cells"></a> An ExUnit async case and an EUnit test in the same repo
    produce findings tagged with distinct `language` and `framework` cells; neither
    borrows the other's capability state.
-2. **Activation before oracle.** A skipped ExUnit test remains a related pointer
+2. **Activation before oracle.** <a id="intent-negative-activation-before-oracle"></a> A skipped ExUnit test remains a related pointer
    with `test_activation_unestablished` / #5542 `inactive_skip`; it cannot yield
    `exposed`.
-3. **Send vs receive.** A changed `send(pid, msg)` line with no receiving assertion
+3. **Send vs receive.** <a id="intent-negative-send-vs-receive"></a> A changed `send(pid, msg)` line with no receiving assertion
    may record `message_send` but classification stays below `exposed` until a
    eligible receive/assertion discriminator exists on the asserting process.
-4. **Distinct supervision facts.** A supervisor restart change records
+4. **Distinct supervision facts.** <a id="intent-positive-distinct-supervision-facts"></a> A supervisor restart change records
    `supervision_restart` separately from `process_exit`; witness rows do not merge
    them.
-5. **Typed macro limit.** A probe inside an unexpanded macro emits
+5. **Typed macro limit.** <a id="intent-negative-typed-macro-limit"></a> A probe inside an unexpanded macro emits
    `beam_macro_unexpanded`; it does not silently classify as `no_static_path`.
-6. **Shared facts do not strengthen semantics.** Knowing `my_app` contains modules
+6. **Shared facts do not strengthen semantics.** <a id="intent-non-claim-shared-facts-do-not-strengthen-semantics"></a> Knowing `my_app` contains modules
    `A` and `B` does not create reach from a change in `A` to tests of `B`.
-7. **Cross-language name collision.** Elixir module `Foo` and Erlang module `foo`
+7. **Cross-language name collision.** <a id="intent-negative-cross-language-name-collision"></a> Elixir module `Foo` and Erlang module `foo`
    without a registered edge produce unrelated subjects.
-8. **Shared witness.** Elixir and Erlang findings appear in the same JSON finding
+8. **Shared witness.** <a id="intent-positive-shared-witness"></a> Elixir and Erlang findings appear in the same JSON finding
    shape with additive BEAM fields; no second schema version fork.
 
 ## Test Mapping

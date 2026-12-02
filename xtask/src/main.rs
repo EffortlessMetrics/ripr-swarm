@@ -7320,6 +7320,16 @@ fn validate_trace_behavior(
         }
     };
 
+    if let Some(spec) = behavior.spec.as_deref().filter(|_| spec_status.is_some()) {
+        validate_semantic_intent(
+            behavior,
+            id,
+            &read_text_lossy(Path::new(spec))?,
+            violations,
+            advisories,
+        );
+    }
+
     validate_trace_paths(id, "tests", &behavior.tests, violations, advisories);
     validate_trace_paths(id, "fixtures", &behavior.fixtures, violations, advisories);
     validate_trace_paths(id, "code", &behavior.code, violations, advisories);
@@ -7357,12 +7367,103 @@ fn validate_trace_behavior(
     Ok(())
 }
 
-fn has_explicit_planned_test_mapping(text: &str) -> bool {
-    let mut in_mapping = false;
-    let mut planned_list = false;
+/// Match registration rows to the declared controls in the spec's acceptance section.
+/// The stable identity is the behavior ID plus the HTML anchor, independent of its path.
+fn validate_semantic_intent(
+    behavior: &TraceBehavior,
+    id: &str,
+    spec: &str,
+    violations: &mut Vec<String>,
+    advisories: &mut Vec<String>,
+) {
+    if !spec.contains("<a id=\"intent-")
+        && behavior.semantic_intent.is_empty()
+        && behavior.spec_format_only.is_empty()
+    {
+        return;
+    }
+    let mut expected = BTreeSet::new();
+    for line in visible_spec_lines(spec)
+        .skip_while(|line| line.trim_end() != "## Acceptance Examples")
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+    {
+        for tail in line.split("<a id=\"").skip(1) {
+            if let Some((anchor, _)) = tail.split_once("\"></a>")
+                && anchor.starts_with("intent-")
+                && !expected.insert(anchor.to_owned())
+            {
+                violations.push(format!("{id} duplicate acceptance anchor {anchor}"));
+            }
+        }
+    }
+    if expected.is_empty()
+        && behavior.semantic_intent.is_empty()
+        && behavior.spec_format_only.is_empty()
+    {
+        return;
+    }
+
+    if expected.is_empty() {
+        violations.push(format!(
+            "{id} spec-only registration has no acceptance anchors"
+        ));
+    }
+    let mut registered = BTreeSet::new();
+    let mut planned_rows = Vec::new();
+    for row in &behavior.semantic_intent {
+        let (anchor, state) = row.split_once(' ').unwrap_or((row, ""));
+        if !expected.contains(anchor) {
+            violations.push(format!("{id} stale semantic intent {anchor}"));
+        }
+        if !registered.insert(anchor) {
+            violations.push(format!("{id} duplicate semantic intent {anchor}"));
+        }
+        let intended = if anchor.starts_with("intent-non-claim-") {
+            "not_proven"
+        } else if anchor.starts_with("intent-not-applicable-") {
+            "not_applicable"
+        } else if anchor.starts_with("intent-positive-") || anchor.starts_with("intent-negative-") {
+            "planned_fixture"
+        } else {
+            violations.push(format!("{id} invalid semantic control {anchor}"));
+            continue;
+        };
+        if state != intended {
+            violations.push(format!("{id} {anchor}: expected {intended}, found {state}"));
+        } else {
+            planned_rows.push(format!("{id} #{anchor} {state}"));
+        }
+    }
+    planned_rows.sort();
+    advisories.extend(planned_rows);
+    for anchor in expected
+        .iter()
+        .filter(|anchor| !registered.contains(anchor.as_str()))
+    {
+        violations.push(format!("{id} missing semantic intent {anchor}"));
+    }
+    if !behavior.fixtures.is_empty() || !behavior.code.is_empty() {
+        violations.push(format!(
+            "{id} spec-only registration cannot claim implemented fixtures or code"
+        ));
+    }
+    let tests: BTreeSet<_> = behavior.tests.iter().collect();
+    let format_only: BTreeSet<_> = behavior.spec_format_only.iter().collect();
+    if tests != format_only {
+        violations.push(format!(
+            "{id} spec-only tests must be explicitly classified spec_format_only"
+        ));
+    }
+    for reference in format_only {
+        advisories.push(format!("{id} {reference} spec_format_only"));
+    }
+}
+
+fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut fence: Option<(char, usize)> = None;
     let mut comment = false;
-    for line in text.lines() {
+    text.lines().filter_map(move |line| {
         let fence_text = line.trim_start_matches(' ');
         let fence_indent = line.len() - fence_text.len();
         if let Some((delimiter, length)) = fence {
@@ -7375,7 +7476,7 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
             {
                 fence = None;
             }
-            continue;
+            return None;
         }
         if !comment
             && fence_indent <= 3
@@ -7390,7 +7491,7 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
                 delimiter,
                 fence_text.chars().take_while(|ch| *ch == delimiter).count(),
             ));
-            continue;
+            return None;
         }
         let mut visible = String::new();
         let mut remainder = line;
@@ -7410,6 +7511,14 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
                 break;
             }
         }
+        Some(visible)
+    })
+}
+
+fn has_explicit_planned_test_mapping(text: &str) -> bool {
+    let mut in_mapping = false;
+    let mut planned_list = false;
+    for visible in visible_spec_lines(text) {
         let trimmed = visible.trim();
         if trimmed.is_empty() {
             continue;
@@ -7716,6 +7825,8 @@ fn load_traceability_behaviors(
         base.code.extend(extend.code);
         base.outputs.extend(extend.outputs);
         base.metrics.extend(extend.metrics);
+        base.semantic_intent.extend(extend.semantic_intent);
+        base.spec_format_only.extend(extend.spec_format_only);
     }
     Ok((merged, violations))
 }
@@ -7857,6 +7968,8 @@ fn assign_trace_array(
         "code" => behavior.code = values,
         "outputs" => behavior.outputs = values,
         "metrics" => behavior.metrics = values,
+        "semantic_intent" => behavior.semantic_intent = values,
+        "spec_format_only" => behavior.spec_format_only = values,
         _ => violations.push(format!(
             "traceability line {line_number} uses unsupported array field `{key}`"
         )),
