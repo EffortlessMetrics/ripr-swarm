@@ -222,9 +222,18 @@ fn write_result(report: Report, stem: &str, mode: &str) -> Result<(), String> {
 }
 
 fn evaluate(manifest: &str, snapshot: &str) -> Report {
+    evaluate_scope(manifest, snapshot, Scope::Fixture)
+}
+
+enum Scope {
+    Fixture,
+    Live,
+}
+
+fn evaluate_scope(manifest: &str, snapshot: &str, scope: Scope) -> Report {
     let mut report = Report::new();
     report.manifest_sha256 = Some(format!("{:x}", Sha256::digest(manifest.as_bytes())));
-    let (graph, violations) = evaluate_release_graph(RELEASE_TARGETS_MANIFEST_PATH, manifest);
+    let (mut graph, violations) = evaluate_release_graph(RELEASE_TARGETS_MANIFEST_PATH, manifest);
     for violation in violations {
         report.finding("invalid_manifest", violation);
     }
@@ -335,6 +344,11 @@ fn evaluate(manifest: &str, snapshot: &str) -> Report {
         return report;
     }
 
+    // #3013 assigns 0.11.0 to the #2766 selection packet. Its checked
+    // manifest record remains an anchor, outside live milestone membership.
+    if matches!(scope, Scope::Live) {
+        graph.releases.retain(|release| release.version != "0.11.0");
+    }
     compare(
         &graph,
         &milestones,

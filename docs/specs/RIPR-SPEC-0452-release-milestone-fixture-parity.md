@@ -141,7 +141,9 @@ and PR counts describe the observed fixture population.
 
 The explicit `--live` mode reads GitHub through authenticated, fixed GraphQL
 queries. It checks the repository name and immutable node ID on each page.
-Milestones and issues include all states. Only open pull requests participate
+The #3013 decision assigns 0.11.0 to the #2766 selection packet. Its manifest
+row remains an anchor outside the live milestone comparison. Milestones and
+issues include all states. Only open pull requests participate
 in the closing-reference rule. Foreign repository references are excluded by
 identity. Each connection permits 100 pages of 100 rows. Nested label and
 closing-reference connections must fit in one page of 100 rows. A repeated

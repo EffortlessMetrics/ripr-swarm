@@ -2,8 +2,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    FIXTURE_SCHEMA_VERSION, RELEASE_TARGETS_MANIFEST_PATH, REPOSITORY, Report, Status, evaluate,
-    write_result,
+    FIXTURE_SCHEMA_VERSION, RELEASE_TARGETS_MANIFEST_PATH, REPOSITORY, Report, Scope, Status,
+    evaluate_scope, write_result,
 };
 use crate::release_authority::{LiveReader, MilestoneStream, Unavailable};
 use serde_json::{Value, json};
@@ -204,7 +204,7 @@ fn observe(
 }
 
 fn live_report(manifest: &str, snapshot: &Value) -> Result<Report, String> {
-    let mut report = evaluate(manifest, &snapshot.to_string());
+    let mut report = evaluate_scope(manifest, &snapshot.to_string(), Scope::Live);
     let parsed: toml::Value =
         toml::from_str(manifest).map_err(|e| format!("invalid manifest: {e}"))?;
     let semantic = serde_json::to_vec(&parsed).map_err(|e| e.to_string())?;

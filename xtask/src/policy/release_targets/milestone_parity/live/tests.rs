@@ -188,3 +188,51 @@ conditional_issues = []
     assert_eq!(drift.status, super::super::Status::Drift);
     Ok(())
 }
+
+#[test]
+fn live_scope_excludes_only_the_packet_governed_release() -> Result<(), String> {
+    let archive = small_population()?;
+    let snapshot = observe(|_, _| Ok(archive.clone())).map_err(|e| e.detail)?;
+    let manifest = r#"schema_version = "0.1"
+non_claim = "no publication"
+control_issue = 3013
+
+[[release]]
+version = "0.11.0"
+milestone = "0.11.0 candidate"
+goal_issue = 2379
+claim_blockers = []
+proof_blockers = []
+companions = []
+conditional_issues = []
+
+[[release]]
+version = "0.14.0"
+milestone = "0.14.0 candidate"
+goal_issue = 17
+claim_blockers = []
+proof_blockers = []
+companions = []
+conditional_issues = []
+"#;
+    let live = live_report(manifest, &snapshot)?;
+    assert!(
+        live.findings
+            .iter()
+            .any(|f| f.code == "milestone_missing" && f.detail.contains("0.14.0"))
+    );
+    assert!(
+        !live
+            .findings
+            .iter()
+            .any(|f| f.detail.contains("0.11.0") || f.detail.contains("#2379"))
+    );
+    let fixture = super::super::evaluate(manifest, &snapshot.to_string());
+    assert!(
+        fixture
+            .findings
+            .iter()
+            .any(|f| f.code == "issue_unavailable" && f.detail.contains("#2379"))
+    );
+    Ok(())
+}
