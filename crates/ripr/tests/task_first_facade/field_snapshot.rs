@@ -459,3 +459,115 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
     }
     Ok(())
 }
+
+#[test]
+fn shorthand_snapshot_respects_a_function_local_record_alias() -> Result<(), String> {
+    let fixture = Fixture::dir("shorthand-local-record-alias")?;
+    let root = &fixture.root;
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "shorthand_alias"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+[dev-dependencies]
+insta = { version = "1", features = ["json", "redactions"] }
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        r#"#[derive(serde::Serialize)]
+pub struct Record { pub id: usize, pub items: usize }
+
+#[derive(serde::Serialize)]
+pub struct WireRecord { pub id: usize, #[serde(skip_serializing)] pub items: usize }
+
+pub fn make_wire(input: usize) -> WireRecord {
+    use crate::WireRecord as Record;
+    let id = 1;
+    let items = input + 1;
+    Record { id, items }
+}
+
+pub fn make_plain(input: usize) -> Record {
+    let id = 1;
+    let items = input + 1;
+    Record { id, items }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wire() {
+        let record = make_wire(2);
+        insta::assert_json_snapshot!(record, {".id" => "[id]"});
+    }
+    #[test]
+    fn plain() {
+        let record = make_plain(2);
+        insta::assert_json_snapshot!(record, {".id" => "[id]"});
+    }
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    init_repo(root)?;
+    run_git(root, &["add", "Cargo.toml", "src"])?;
+    git_commit(root, "local record alias and ordinary sibling")?;
+    let pilot = run_ripr(
+        root,
+        &["pilot", "--root", ".", "--max-seams", "20", "--quiet"],
+    )?;
+    assert_exit(&pilot, 0, "local record alias");
+    let summary = read_json(&root.join("target/ripr/pilot/pilot-summary.json"))?;
+    let exposure = read_json(&root.join("target/ripr/pilot/repo-exposure.json"))?;
+    let ranked = summary["top_actionable_seams"]
+        .as_array()
+        .ok_or("missing pilot ranking")?;
+    let seams = exposure["seams"].as_array().ok_or("missing pilot seams")?;
+    for (owner, withheld) in [
+        ("src/lib.rs::make_wire", false),
+        ("src/lib.rs::make_plain", true),
+    ] {
+        let mut matches = seams.iter().filter(|s| {
+            s["owner"] == owner && s["kind"] == "field_construction" && s["expression"] == "items"
+        });
+        let seam = matches
+            .next()
+            .ok_or_else(|| format!("missing items for {owner}"))?;
+        assert!(matches.next().is_none(), "ambiguous items for {owner}");
+        let id = seam["seam_id"].as_str().ok_or("missing seam id")?;
+        let limits = seam["evidence_record"]["static_limitations"]
+            .as_array()
+            .ok_or("missing static limitations")?;
+        assert_eq!(
+            limits.iter().any(|l| l["category"] == LIMIT),
+            withheld,
+            "{owner}: {seam}"
+        );
+        assert_eq!(
+            ranked.iter().any(|s| s["seam_id"] == id),
+            !withheld,
+            "{owner}: {summary}"
+        );
+        let brief = run_ripr(
+            root,
+            &["agent", "brief", "--root", ".", "--seam-id", id, "--json"],
+        )?;
+        assert_exit(&brief, 0, owner);
+        let brief: serde_json::Value =
+            serde_json::from_slice(&brief.stdout).map_err(|e| e.to_string())?;
+        let top = brief["top_seams"].as_array().ok_or("missing brief seams")?;
+        assert_eq!(top.len(), usize::from(!withheld), "{owner}: {brief}");
+        if !withheld {
+            assert_eq!(top[0]["seam_id"], id);
+        }
+    }
+    Ok(())
+}

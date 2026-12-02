@@ -86,6 +86,18 @@ fn returned_field(
         return None;
     }
     let name = record.path()?.syntax().text().to_string();
+    // A body-local item or import can change which type the tail literal
+    // constructs even when an enclosing struct has exactly the same name.
+    let scopes = name_scopes_for_fn(&file.source, owner.start_line, &owner.name)?;
+    let body_scope = scopes.scopes.first().filter(|scope| scope.fn_body)?;
+    let binding = name.trim_start_matches("r#");
+    if body_scope.imports_of(binding).next().is_some()
+        || body_scope.defines.contains(binding)
+        || body_scope.child_modules.contains(binding)
+        || !body_scope.globs.is_empty()
+    {
+        return None;
+    }
     let mut declarations = tree
         .syntax()
         .descendants()
