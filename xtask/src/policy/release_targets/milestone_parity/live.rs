@@ -231,18 +231,21 @@ fn live_report(manifest: &str, snapshot: &Value) -> Result<Report, String> {
 }
 
 pub(crate) fn check_live() -> Result<(), String> {
-    let manifest =
-        std::fs::read_to_string(RELEASE_TARGETS_MANIFEST_PATH).map_err(|e| e.to_string())?;
-    let reader = LiveReader::new();
-    let mut report = match observe(|stream, cursor| reader.milestone_page(stream, cursor)) {
-        Ok(snapshot) => live_report(&manifest, &snapshot)?,
-        Err(error) => {
-            let mut report = Report::new();
+    let mut report = Report::new();
+    match std::fs::read_to_string(RELEASE_TARGETS_MANIFEST_PATH) {
+        Err(error) => report.finding("manifest_unreadable", error.to_string()),
+        Ok(manifest) => {
             report.manifest_sha256 = Some(format!("{:x}", Sha256::digest(manifest.as_bytes())));
-            report.finding(error.kind, error.detail);
-            report
+            let reader = LiveReader::new();
+            match observe(|stream, cursor| reader.milestone_page(stream, cursor)) {
+                Ok(snapshot) => match live_report(&manifest, &snapshot) {
+                    Ok(comparison) => report = comparison,
+                    Err(error) => report.finding("invalid_manifest", error),
+                },
+                Err(error) => report.finding(error.kind, error.detail),
+            }
         }
-    };
+    }
     report.evidence = "github_api";
     write_result(report, "release-milestone-live", "live")
 }
