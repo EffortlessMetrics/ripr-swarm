@@ -101,6 +101,12 @@ overbroad policy filter. Enumeration is separate from the step's test execution;
 these source controls do not qualify a built wheel or guard every possible
 zero-test command.
 
+The read-only package-family rehearsal checks the packed npm launcher against the
+selected release. For each of the five targets, `package-qualification-gate`
+compares the install receipt with that launcher and the qualified native payload.
+The [distribution guide](PYPI_NPM_DISTRIBUTION.md#installed-qualification) describes
+the version, target and digest checks.
+
 ## Merge queue request (cutover)
 
 `routed-rust.yml` also subscribes to `merge_group` (`checks_requested`), so the
