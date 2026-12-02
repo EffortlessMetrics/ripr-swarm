@@ -430,8 +430,9 @@ does_not_prove = "Corpus currentness."
                 schema(&remote, "1.2")?;
                 commit(&remote, "advance target only")?;
                 assert_eq!(git(root, &["rev-parse", "origin/main"])?, old);
-                let stale =
-                    run().expect_err("the advanced target must refuse the unpublished capture");
+                let stale = run()
+                    .err()
+                    .ok_or("the advanced target accepted the unpublished capture")?;
                 assert!(
                     stale.contains(
                         "local.json: records cache schema `1.1` but the analyzer is at `1.2`"
