@@ -4697,29 +4697,94 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let Some(selector) = super::arm_selection::ArmSelector::establish(&probe, owner) else {
         return false;
     };
-    // A selecting input names the owner only when a bare call reaches it:
-    // a trait method runs from calls that never name it, a same-named
-    // function elsewhere makes the call ambiguous, and a test file that
-    // imports the name from a foreign path may call that item instead
-    // (#15359 review; the same identity refusals as the unselected reading).
+    let Some(unique) = arm_reading_owner_identity(owner, index) else {
+        return false;
+    };
+    // RIPR-SPEC-0229 decision 7: a constant-row table's cells select the
+    // arm the way a literal input does (#5328), as in `check`.
+    let selector = selector
+        .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
+        .with_table_rows(related_tests.iter().copied());
+    let context =
+        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+    related_tests.iter().any(|test| {
+        arm_reading_test_names_owner(&context, index, owner, test, unique)
+            && (selector.some_call_selects(test)
+                || test
+                    .assertions
+                    .iter()
+                    .any(|assertion| selector.lent_selects(test, assertion)))
+    })
+}
+
+/// #15401: whether every `match` arm holding `line` of `owner` is read as
+/// selected by some related test, so a seam inside the arm (a `return`
+/// value, a field, an error variant) runs under it. A line in no arm is
+/// `true`: the owner's call reaches it as before. An arm is selected when
+/// the shared reading ([`repo_seam_arm_selected`]) says so at its head, or,
+/// for a `match (a.is_empty(), b.is_empty())` over string parameters, when a
+/// related test's literal arguments make that arm the first to match. An arm
+/// neither reading selects reads `false`: a call runs the `match`, not every
+/// arm of it.
+pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    super::arm_selection::enclosing_arms(owner, line)
+        .into_iter()
+        .all(|arm| {
+            if repo_seam_arm_selected(file, arm.head_line, owner, related_tests, index) {
+                return true;
+            }
+            let Some(emptiness) = &arm.emptiness else {
+                return false;
+            };
+            let Some(unique) = arm_reading_owner_identity(owner, index) else {
+                return false;
+            };
+            let Some(probe) = repo_seam_arm_probe(file, arm.head_line, owner) else {
+                return false;
+            };
+            let roots = super::arm_selection::owner_local_roots(owner, &index.package_names);
+            let context = super::context::ProbeContext::new(
+                &probe,
+                Some(owner),
+                Vec::new(),
+                false,
+                index,
+                true,
+            );
+            related_tests.iter().any(|test| {
+                arm_reading_test_names_owner(&context, index, owner, test, unique)
+                    && emptiness.some_call_selects(owner, &roots, test)
+            })
+        })
+}
+
+/// Whether a bare call of `owner` identifies it, for the arm readings
+/// (#15359 review), and whether its name is workspace-unique. `None` when it
+/// does not: a trait method runs from calls that never name it, and a
+/// same-named function elsewhere makes the call ambiguous. A same-named
+/// method on another type (`Other::rate` beside `Window::rate`) leaves the
+/// name ambiguous, but an inherent method whose receiver the test built as
+/// the owner's own impl type resolves to the owner (#15359 CI); the receiver
+/// reading compares bare type names, so another method of that name on the
+/// same bare type leaves the call ambiguous.
+fn arm_reading_owner_identity(
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<bool> {
     if !matches!(
         owner.item.container,
         crate::analysis::facts::FunctionContainer::Free
             | crate::analysis::facts::FunctionContainer::Local
             | crate::analysis::facts::FunctionContainer::Inherent { .. }
     ) {
-        return false;
+        return None;
     }
-    // A same-named method on another type (`Other::rate` beside
-    // `Window::rate`) leaves the name ambiguous, but an inherent method
-    // call whose receiver the test built as the owner's own impl type
-    // (`let window = Window { .. }; window.rate(..)`) resolves to the owner
-    // (#15359 CI): there every mention of the name in the test must be such
-    // a call.
-    // The receiver reading compares bare type names, so another method of
-    // that name on the same bare type (a `Window<Silver>` impl beside
-    // `Window<Gold>`, or a trait method, which a by-value receiver may
-    // reach first) leaves the call ambiguous (#15359 review).
     let unique = super::helper_transfer::callee_is_unique(&owner.name, index);
     let inherent_method = matches!(
         owner.item.container,
@@ -4738,46 +4803,37 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
                         .is_some_and(|other| other != self_type)
                 })
         });
-    if !unique && !inherent_method {
-        return false;
-    }
-    // RIPR-SPEC-0229 decision 7: a constant-row table's cells select the
-    // arm the way a literal input does (#5328), as in `check`.
-    let selector = selector
-        .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
-        .with_table_rows(related_tests.iter().copied());
-    let context =
-        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
-    related_tests.iter().any(|test| {
-        let imports_foreign = index.files().get(&test.file).is_some_and(|facts| {
-            context.test_file_imports_foreign_callee_name(&test.file, &facts.source, &owner.name)
-        });
-        // A unique name is enough for a free function, but a method call's
-        // receiver may be a dependency value whose same-named method the
-        // index never sees, so a method owner always needs a receiver the
-        // reading ties to its type (#15359 review).
-        let identity = (unique && !owner.item.has_self_param)
-            || test
-                .body
-                .lines()
-                .filter(|line| {
-                    !super::owner_pin::whole_word_offsets(
-                        &crate::analysis::extract::mask_comments_and_strings(line),
-                        &owner.name,
-                    )
-                    .is_empty()
-                })
-                .all(|line| {
-                    super::helper_transfer::receivers_are_entry_type(index, test, owner, line)
-                });
-        identity
-            && !imports_foreign
-            && (selector.some_call_selects(test)
-                || test
-                    .assertions
-                    .iter()
-                    .any(|assertion| selector.lent_selects(test, assertion)))
-    })
+    (unique || inherent_method).then_some(unique)
+}
+
+/// Whether `test`'s mentions of `owner` name it: a unique name is enough for
+/// a free function, but a method call's receiver may be a dependency value
+/// whose same-named method the index never sees, so a method owner always
+/// needs a receiver the reading ties to its type (#15359 review), and a test
+/// file that imports the name from a foreign path may call that item instead.
+fn arm_reading_test_names_owner(
+    context: &super::context::ProbeContext<'_>,
+    index: &crate::analysis::rust_index::RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    unique: bool,
+) -> bool {
+    let imports_foreign = index.files().get(&test.file).is_some_and(|facts| {
+        context.test_file_imports_foreign_callee_name(&test.file, &facts.source, &owner.name)
+    });
+    let identity = (unique && !owner.item.has_self_param)
+        || test
+            .body
+            .lines()
+            .filter(|line| {
+                !super::owner_pin::whole_word_offsets(
+                    &crate::analysis::extract::mask_comments_and_strings(line),
+                    &owner.name,
+                )
+                .is_empty()
+            })
+            .all(|line| super::helper_transfer::receivers_are_entry_type(index, test, owner, line));
+    identity && !imports_foreign
 }
 
 /// The arm reading's answer when every related test's visible input selects

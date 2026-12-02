@@ -1,0 +1,292 @@
+//! The arm a non-arm seam sits in (#15401).
+//!
+//! A `return_value` seam on `(true, false) => return Ordering::Greater,` runs
+//! only when the owner's `match` selects that arm, so a call to the owner is
+//! not activation of it. This module finds the match arm(s) whose body holds
+//! a seam's line and, for the one scrutinee shape the shared
+//! [`super::ArmSelector`] does not read, a tuple of `param.is_empty()` calls,
+//! reads which arm a related test's literal string arguments select. Every
+//! other arm reads through `ArmSelector` at the arm's head line; an arm that
+//! neither reads as selected is unknown, never credited.
+
+use super::{
+    FunctionSummary, TestSummary, is_call_or_plain_value_use, line_starts_of,
+    mask_comments_and_strings, owner_calls_in, owner_has_self_parameter, parameter_declaration,
+    parameter_name, whole_word_offsets,
+};
+use crate::analysis::classify::activation::function_parameters;
+
+/// One match arm whose body holds a seam's line.
+pub(in crate::analysis) struct EnclosingArm {
+    /// The line the arm starts on: the head `ArmSelector` reads.
+    pub(in crate::analysis) head_line: usize,
+    /// The arm's reading as a tuple of emptiness probes, when its match
+    /// scrutinee is one.
+    pub(in crate::analysis) emptiness: Option<EmptinessTupleArm>,
+}
+
+/// An arm of `match (a.is_empty(), b.is_empty()) { (true, false) => .. }`
+/// over string parameters of the owner.
+pub(in crate::analysis) struct EmptinessTupleArm {
+    /// The call-argument index of each tuple slot's parameter.
+    parameters: Vec<usize>,
+    /// The patterns of every arm up to and including this one.
+    patterns: Vec<Vec<Slot>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Is(bool),
+    Any,
+}
+
+impl EmptinessTupleArm {
+    /// Whether some direct owner call of `test` passes string literals that
+    /// the match runs this arm for: its slots all match and no earlier arm's
+    /// slots do. A mention that may rebind the owner's name credits nothing.
+    pub(in crate::analysis) fn some_call_selects(
+        &self,
+        owner: &FunctionSummary,
+        local_roots: &[String],
+        test: &TestSummary,
+    ) -> bool {
+        let masked = mask_comments_and_strings(&test.body);
+        let mentions = whole_word_offsets(&masked, &owner.name);
+        if !mentions
+            .iter()
+            .all(|offset| is_call_or_plain_value_use(&masked, *offset, &owner.name))
+        {
+            return false;
+        }
+        let method = owner.item.has_self_param || owner_has_self_parameter(owner);
+        line_starts_of(&test.body, &mentions)
+            .into_iter()
+            .any(|line_start| {
+                let line_end = test.body[line_start..]
+                    .find('\n')
+                    .map_or(test.body.len(), |offset| line_start + offset);
+                let line = &test.body[line_start..line_end];
+                let calls = owner_calls_in(line, &owner.name, method, local_roots);
+                let line_mentions = mentions
+                    .iter()
+                    .filter(|offset| (line_start..line_end).contains(*offset))
+                    .count();
+                calls.len() == line_mentions
+                    && calls
+                        .iter()
+                        .any(|call| self.selects_arguments(&call.arguments))
+            })
+    }
+
+    fn selects_arguments(&self, arguments: &[&str]) -> bool {
+        let mut empties = Vec::with_capacity(self.parameters.len());
+        for index in &self.parameters {
+            let Some(empty) = arguments.get(*index).and_then(|a| literal_string_empty(a)) else {
+                return false;
+            };
+            empties.push(empty);
+        }
+        let Some((last, earlier)) = self.patterns.split_last() else {
+            return false;
+        };
+        let matches = |slots: &[Slot]| {
+            slots.iter().zip(&empties).all(|(slot, empty)| match slot {
+                Slot::Is(value) => value == empty,
+                Slot::Any => true,
+            })
+        };
+        matches(last) && !earlier.iter().any(|slots| matches(slots))
+    }
+}
+
+/// Whether `argument` is one plain string literal, and if so whether it is
+/// empty. Anything else (a variable, a raw or byte string, a call) is not
+/// read.
+fn literal_string_empty(argument: &str) -> Option<bool> {
+    let inner = argument.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return None,
+            '\\' => {
+                chars.next()?;
+            }
+            _ => {}
+        }
+    }
+    Some(inner.is_empty())
+}
+
+/// The first-segment roots a free owner call may be qualified by: the
+/// crate-relative keywords, the owner's impl type and each workspace
+/// package, as the arm selector reads them.
+pub(in crate::analysis) fn owner_local_roots(
+    owner: &FunctionSummary,
+    package_names: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    let mut roots = ["crate", "self", "super", "Self"]
+        .map(str::to_string)
+        .to_vec();
+    if let crate::analysis::facts::FunctionImplContext::Impl { self_type } = &owner.impl_context
+        && let Some(type_name) = self_type
+            .split('<')
+            .next()
+            .and_then(|path| path.rsplit("::").next())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    {
+        roots.push(type_name.to_string());
+    }
+    for name in package_names {
+        roots.push(name.clone());
+        roots.push(name.replace('-', "_"));
+    }
+    roots
+}
+
+/// Every `match` arm of `owner` whose body holds `line`, outermost first.
+/// Empty when the line sits in no arm, or when the body does not parse.
+#[cfg(feature = "lang-rust")]
+pub(in crate::analysis) fn enclosing_arms(
+    owner: &FunctionSummary,
+    line: usize,
+) -> Vec<EnclosingArm> {
+    use ra_ap_syntax::{AstNode, ast};
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&owner.body) else {
+        return Vec::new();
+    };
+    let tree = parse.tree();
+    let line_at = |offset: ra_ap_syntax::TextSize| {
+        owner.start_line
+            + owner.body[..usize::from(offset)]
+                .bytes()
+                .filter(|b| *b == b'\n')
+                .count()
+    };
+    let mut arms = Vec::new();
+    for node in tree.syntax().descendants() {
+        let Some(arm) = ast::MatchArm::cast(node) else {
+            continue;
+        };
+        let Some(expr) = arm.expr() else {
+            continue;
+        };
+        let range = expr.syntax().text_range();
+        let (first, last) = (line_at(range.start()), line_at(range.end()));
+        if line < first || line > last {
+            continue;
+        }
+        arms.push(EnclosingArm {
+            head_line: line_at(arm.syntax().text_range().start()),
+            emptiness: emptiness_tuple_arm(owner, &arm),
+        });
+    }
+    arms
+}
+
+#[cfg(not(feature = "lang-rust"))]
+pub(in crate::analysis) fn enclosing_arms(
+    _owner: &FunctionSummary,
+    _line: usize,
+) -> Vec<EnclosingArm> {
+    Vec::new()
+}
+
+#[cfg(feature = "lang-rust")]
+fn emptiness_tuple_arm(
+    owner: &FunctionSummary,
+    arm: &ra_ap_syntax::ast::MatchArm,
+) -> Option<EmptinessTupleArm> {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasArgList, HasName},
+    };
+    // The match must sit in the owner itself (the one top-level function of
+    // the parsed body), not in a function nested inside it.
+    let function = arm.syntax().ancestors().find_map(ast::Fn::cast)?;
+    if function.name()?.text() != owner.name
+        || function
+            .syntax()
+            .parent()
+            .and_then(ast::SourceFile::cast)
+            .is_none()
+    {
+        return None;
+    }
+    let list = arm.syntax().parent().and_then(ast::MatchArmList::cast)?;
+    let matched = list.syntax().parent().and_then(ast::MatchExpr::cast)?;
+    let ast::Expr::TupleExpr(scrutinee) = matched.expr()? else {
+        return None;
+    };
+    let declared_parameters = function_parameters(owner);
+    let mut parameters = Vec::new();
+    for field in scrutinee.fields() {
+        let ast::Expr::MethodCallExpr(call) = field else {
+            return None;
+        };
+        if call.name_ref()?.text() != "is_empty" || call.arg_list()?.args().next().is_some() {
+            return None;
+        }
+        let ast::Expr::PathExpr(receiver) = call.receiver()? else {
+            return None;
+        };
+        let name = receiver.path()?.as_single_name_ref()?.text().to_string();
+        let index = declared_parameters
+            .iter()
+            .position(|candidate| parameter_name(candidate) == name)?;
+        let declared = parameter_declaration(owner, &name)?;
+        // Only a string parameter receives the string literals read below.
+        if !declared
+            .type_name
+            .as_deref()
+            .is_some_and(|ty| matches!(ty, "str" | "String"))
+            || declared.qualified
+            || declared.mutable
+            || function.syntax().descendants().any(|node| {
+                // A binding of the name outside the signature (a `let`, a
+                // closure parameter, a pattern) may shadow the parameter.
+                ast::IdentPat::cast(node.clone())
+                    .is_some_and(|pat| pat.name().is_some_and(|n| n.text() == name))
+                    && !node
+                        .ancestors()
+                        .any(|ancestor| ast::ParamList::can_cast(ancestor.kind()))
+            })
+        {
+            return None;
+        }
+        parameters.push(index);
+    }
+    let width = parameters.len();
+    let mut patterns = Vec::new();
+    for candidate in list.arms() {
+        // An earlier arm that cannot be read may take any input first.
+        if candidate.guard().is_some() {
+            return None;
+        }
+        let ast::Pat::TuplePat(tuple) = candidate.pat()? else {
+            return None;
+        };
+        let mut slots = Vec::new();
+        for field in tuple.fields() {
+            slots.push(match field {
+                ast::Pat::WildcardPat(_) => Slot::Any,
+                ast::Pat::LiteralPat(literal) => match literal.literal()?.kind() {
+                    ast::LiteralKind::Bool(value) => Slot::Is(value),
+                    _ => return None,
+                },
+                _ => return None,
+            });
+        }
+        if slots.len() != width {
+            return None;
+        }
+        patterns.push(slots);
+        if candidate.syntax() == arm.syntax() {
+            return Some(EmptinessTupleArm {
+                parameters,
+                patterns,
+            });
+        }
+    }
+    None
+}

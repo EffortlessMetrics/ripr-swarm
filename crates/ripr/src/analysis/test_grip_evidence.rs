@@ -1240,6 +1240,7 @@ fn evidence_for_seam_with_context<'a>(
         &mut activate,
         &mut missing_discriminators,
     );
+    weaken_seam_in_unselected_arm(seam, &related, owner_fn, context.index, &mut activate);
     let pin_syntax = context.pin_syntax();
     let refuse = refuses_other_function_oracle(
         seam,
@@ -2952,6 +2953,7 @@ pub(crate) fn compact_evidence_for_seam(
         &mut activate,
         &mut missing_discriminators,
     );
+    weaken_seam_in_unselected_arm(seam, &every_related, owner_fn, context.index, &mut activate);
     if activate.state == StageState::Yes {
         // #11870: the weak-read start is asked over every test that runs the
         // owner, not the rank-limited slice.
@@ -3595,6 +3597,64 @@ fn weaken_unselected_arm(
         );
     }
 }
+
+/// #15401: a seam on a line inside a `match` arm (a `return` value, a field,
+/// an error variant) runs only when the owner's `match` selects that arm, so
+/// it takes the arm's selection reading instead of the owner call's
+/// activation from a direct owner call. Established activation holds when every
+/// enclosing arm is read as selected by a related test (the arm a test enters
+/// stays credited); otherwise it reads unknown, with no missing value named.
+/// A `match_arm` seam is the arm itself and reads through
+/// [`weaken_unselected_arm`].
+fn weaken_seam_in_unselected_arm(
+    seam: &RepoSeam,
+    related: &[&TestSummary],
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+    activate: &mut StageEvidence,
+) {
+    if seam.kind() == SeamKind::MatchArm || activate.state != StageState::Yes {
+        return;
+    }
+    let Some(owner) = owner_fn else {
+        return;
+    };
+    // Only a direct call of the owner carries an input the arm reading can
+    // judge. A seam activated through a helper's call to the owner, with no
+    // related test calling it directly, has no readable input either way, so
+    // its activation is left as it was.
+    if !related
+        .iter()
+        .any(|test| test.body_calls().any(|call| call.name == owner.name))
+    {
+        return;
+    }
+    if super::classify::repo_seam_enclosing_arms_selected(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        index,
+    ) {
+        return;
+    }
+    *activate = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "{ENCLOSING_ARM_UNREAD_REASON_PREFIX} `{}` of `{}`: no related test input is read as selecting the arm this seam sits in",
+            seam.expression()
+                .lines()
+                .next()
+                .unwrap_or(seam.expression()),
+            owner.name
+        ),
+    );
+}
+
+/// Opens the activation reason of a seam inside a `match` arm that no
+/// related test input is read as selecting (#15401).
+pub(crate) const ENCLOSING_ARM_UNREAD_REASON_PREFIX: &str = "Seam sits inside a match arm";
 
 /// Opens the activation reason of a `match_arm` seam whose related tests
 /// call the owner with no input read as selecting the arm (#15359).

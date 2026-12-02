@@ -1,0 +1,142 @@
+//! A seam inside a `match` arm takes that arm's selection reading (#15401).
+//! A call to the owner runs the `match`, not every arm of it, so a `return`
+//! value in an arm no related test input is read as selecting is activation
+//! unknown, while the arm a test enters stays credited.
+
+use super::*;
+
+/// The `rs_semver_prerelease` agent-eval shape: a tuple of emptiness probes
+/// whose arms each `return` a value.
+const CMP_PRE: &str = "use std::cmp::Ordering;\n\n\
+pub fn cmp_pre(left: &str, right: &str) -> Ordering {\n    \
+match (left.is_empty(), right.is_empty()) {\n        \
+(true, true) => return Ordering::Equal,\n        \
+(true, false) => return Ordering::Greater,\n        \
+(false, true) => return Ordering::Less,\n        \
+(false, false) => {}\n    }\n    \
+left.cmp(right)\n}\n";
+
+/// Arms over an enum the shared reading reads, with the `return` on a later
+/// line than the arm head.
+const PRICES: &str = "pub enum Size {\n    Small,\n    Medium,\n    Large,\n}\n\n\
+pub fn price_cents(size: Size) -> u32 {\n    match size {\n        Size::Small => {\n            \
+return 300;\n        }\n        Size::Medium => {\n            \
+return 450;\n        }\n        Size::Large => 500,\n    }\n}\n";
+
+fn return_evidence(
+    source: &str,
+    tests: &str,
+    returned: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
+    let files: Vec<(PathBuf, &str)> = vec![
+        (PathBuf::from("src/lib.rs"), source),
+        (PathBuf::from("tests/prices.rs"), tests),
+    ];
+    let mut index = index_from_files(&files)?;
+    index.package_names = ["prices".to_string()].into_iter().collect();
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    let seam = seams
+        .iter()
+        .find(|seam| seam.kind() == SeamKind::ReturnValue && seam.expression().contains(returned))
+        .ok_or_else(|| format!("expected the `{returned}` return seam: {seams:?}"))?;
+    let full = evidence_for_seam(seam, &index);
+    let context = CompactGripContext::new(&index);
+    let compact = compact_evidence_for_seam(seam, &context);
+    let classes = [classify_seam(seam, &full), classify_seam(seam, &compact)];
+    Ok((full, compact, classes))
+}
+
+fn cmp_pre_tests(body: &str) -> String {
+    format!(
+        "use prices::cmp_pre;\nuse std::cmp::Ordering;\n\n#[test]\nfn orders() {{\n{body}\n}}\n"
+    )
+}
+
+const CMP_PRE_BODY: &str = "    assert_eq!(cmp_pre(\"alpha\", \"beta\"), Ordering::Less);\n    \
+assert_eq!(cmp_pre(\"\", \"rc.1\"), Ordering::Greater);";
+
+#[test]
+fn a_return_in_an_entered_arm_stays_credited() -> Result<(), String> {
+    let (full, compact, class) =
+        return_evidence(CMP_PRE, &cmp_pre_tests(CMP_PRE_BODY), "Ordering::Greater")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    Ok(())
+}
+
+#[test]
+fn a_return_in_an_arm_no_test_enters_reads_activation_unknown() -> Result<(), String> {
+    for returned in ["Ordering::Equal", "Ordering::Less"] {
+        let (full, compact, class) =
+            return_evidence(CMP_PRE, &cmp_pre_tests(CMP_PRE_BODY), returned)?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state,
+                StageState::Unknown,
+                "{returned}: {evidence:?}"
+            );
+            assert!(
+                evidence
+                    .activate
+                    .summary
+                    .starts_with(super::super::ENCLOSING_ARM_UNREAD_REASON_PREFIX),
+                "{returned}: {evidence:?}"
+            );
+        }
+        assert_eq!(class, [SeamGripClass::ActivationUnknown; 2], "{returned}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_passes_two_empty_tags_credits_the_equal_arm() -> Result<(), String> {
+    let body = format!("{CMP_PRE_BODY}\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);");
+    let (full, compact, class) =
+        return_evidence(CMP_PRE, &cmp_pre_tests(&body), "Ordering::Equal")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    // The arm after it is still not entered.
+    let (_, _, class) = return_evidence(CMP_PRE, &cmp_pre_tests(&body), "Ordering::Less")?;
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
+
+#[test]
+fn an_argument_the_reading_cannot_resolve_credits_no_arm() -> Result<(), String> {
+    let body = "    let tag = std::env::args().next().unwrap_or_default();\n    \
+assert_eq!(cmp_pre(&tag, \"rc.1\"), Ordering::Greater);";
+    let (_, _, class) = return_evidence(CMP_PRE, &cmp_pre_tests(body), "Ordering::Greater")?;
+    assert_ne!(class[0], SeamGripClass::StronglyGripped);
+    assert_ne!(class[1], SeamGripClass::StronglyGripped);
+    Ok(())
+}
+
+fn price_tests(body: &str) -> String {
+    format!("use prices::*;\n\n#[test]\nfn prices() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_return_on_a_later_line_of_a_selected_arm_stays_credited() -> Result<(), String> {
+    let tests = price_tests("    assert_eq!(price_cents(Size::Medium), 450);");
+    let (full, compact, class) = return_evidence(PRICES, &tests, "450")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    Ok(())
+}
+
+#[test]
+fn a_return_on_a_later_line_of_an_unselected_arm_reads_activation_unknown() -> Result<(), String> {
+    let tests = price_tests("    assert_eq!(price_cents(Size::Medium), 450);");
+    let (full, compact, class) = return_evidence(PRICES, &tests, "300")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
