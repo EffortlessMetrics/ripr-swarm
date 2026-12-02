@@ -828,6 +828,11 @@ fn summary_json(out: &mut String, output: &CheckOutput) {
         s.propagation_unknown,
         s.static_unknown
     ));
+    if let Some(count) = s.typescript_repo_scope_excluded_files.filter(|&n| n > 0) {
+        out.push_str(&format!(
+            ",\"typescript_repo_scope_excluded_files\":{count}"
+        ));
+    }
     // Additive (#11554): present only when different probe families gave one
     // expression different classes, so every other document is unchanged.
     if s.conflicting_expressions > 0 {
