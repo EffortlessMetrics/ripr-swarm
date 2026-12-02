@@ -2363,6 +2363,7 @@ fn cargo_vendor_and_generator_header_changes_are_skipped_before_the_line_limit()
 #[test]
 fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(), String> {
     let root = temp_root("repo-ts-handwritten")?;
+    eprintln!("TypeScript repo fixture: {}", root.display());
     write(
         &root.join("dist/handwritten.ts"),
         "export function f(a: number): number {\n  if (a > 0) {\n    return 1;\n  }\n  return 0;\n}\n",
@@ -2415,10 +2416,13 @@ fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(
             .iter()
             .find(|row| row.language == "typescript")
             .ok_or("missing TypeScript repo advisory")?;
-        assert_eq!(
-            result.summary.changed_files_by_language[0].files,
-            expected.len()
-        );
+        let production = result
+            .summary
+            .changed_files_by_language
+            .iter()
+            .find(|row| row.language == "typescript")
+            .ok_or("missing TypeScript production count")?;
+        assert_eq!(production.files, expected.len());
         assert_eq!(advisory.file_count, expected.len());
         assert_eq!(advisory.sample_paths, expected);
     }
