@@ -2933,7 +2933,12 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     let mut preview_advisories = preview_advisories_from_discovered(
         &discovered_preview_files,
         languages,
-        &crate::config::LanguagesConfig::default(),
+        // The TypeScript repo adapter receives these path rules. Other repo
+        // adapters above still select their inputs with default path rules.
+        &crate::config::LanguagesConfig {
+            typescript: language_config.typescript.clone(),
+            ..Default::default()
+        },
     );
     attach_nested_python_packages(&mut preview_advisories, &options.root);
     for outcome in repo_not_selected_outcomes(&discovered_preview_files, languages) {
