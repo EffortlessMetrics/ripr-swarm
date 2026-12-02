@@ -783,11 +783,13 @@ fn an_rstest_case_row_is_folded_with_its_own_literals() -> Result<(), String> {
             .assertions
             .first()
             .ok_or("the rstest test carries its assertion")?;
+        let mut index = RustIndex::default();
+        index.insert_file_only(owner.file.clone(), facts.clone());
         Ok(exact_value_assertion_verdict_for_test(
             Some(owner),
             &assertion.text,
             test,
-            &RustIndex::default(),
+            &index,
         ))
     };
     assert_eq!(
