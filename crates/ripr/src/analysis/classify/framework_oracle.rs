@@ -31,6 +31,8 @@
 //! every RIPR-SPEC-0240 rule it only withholds, so the actionability flip
 //! stays fail-closed.
 
+mod shorthand;
+
 use super::gap_admission::{is_ignored, withhold_gap};
 use crate::analysis::facts::{FunctionFact, TestFact};
 use crate::analysis::rust_index::RustIndex;
@@ -166,7 +168,7 @@ pub(in crate::analysis) fn withhold_framework_oracle_gap(
                 Idiom::ExpectDebug
             } else if direct
                 && let Some((field, reach)) = snapshot_field
-                && let Some(idiom) = insta_field_snapshot_limit(test, field, &owner.name, reach)
+                && let Some(idiom) = field_idiom(test, field, reach, owner, changed_line, index)
             {
                 idiom
             } else if strong
@@ -229,14 +231,32 @@ pub(in crate::analysis) fn withhold_framework_oracle_gap(
 pub(in crate::analysis) fn insta_field_snapshot_limitation(
     test: &TestFact,
     changed_text: &str,
-    owner: &str,
+    owner: &FunctionFact,
+    changed_line: usize,
+    index: &RustIndex,
 ) -> Option<&'static str> {
     // Masking preserves offsets and cannot introduce an absent macro name.
     if !INSTA_MACROS.iter().any(|name| test.body.contains(*name)) {
         return None;
     }
     let (field, reach) = snapshot_initializer_field(changed_text)?;
-    insta_field_snapshot_limit(test, field, owner, reach).map(Idiom::advice)
+    field_idiom(test, field, reach, owner, changed_line, index).map(Idiom::advice)
+}
+
+fn field_idiom(
+    test: &TestFact,
+    field: &str,
+    reach: BindingReach,
+    owner: &FunctionFact,
+    line: usize,
+    index: &RustIndex,
+) -> Option<Idiom> {
+    let idiom = insta_field_snapshot_limit(test, field, &owner.name, reach)?;
+    if reach == BindingReach::BareOwnerCall && !shorthand::eligible(test, field, owner, line, index)
+    {
+        return None;
+    }
+    Some(idiom)
 }
 
 /// Called only for an extracted field-construction expression. Bare identifiers
@@ -788,6 +808,14 @@ fn insta_field_snapshot_limit(
     let code = masked(raw);
     let mut found = None;
     for macro_name in INSTA_MACROS {
+        if reach == BindingReach::BareOwnerCall
+            && !matches!(
+                macro_name,
+                "assert_json_snapshot!" | "assert_compact_json_snapshot!"
+            )
+        {
+            continue;
+        }
         for (at, _) in code.match_indices(macro_name) {
             if !code[..at].chars().next_back().is_none_or(boundary) {
                 continue;

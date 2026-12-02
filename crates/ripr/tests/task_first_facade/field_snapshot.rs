@@ -325,3 +325,80 @@ fn pilot_and_brief_honor_real_field_snapshot_limits_and_preserve_controls() -> R
     }
     Ok(())
 }
+
+/// Every case has a real owner call, the same occupied shorthand field, and
+/// an Insta assertion. Only the healthy assertion snapshots that field.
+#[test]
+fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner()
+-> Result<(), String> {
+    for (case, field_attrs, returned, operand, expected) in [
+        (
+            "healthy",
+            "",
+            "Record { id, items }",
+            "let record = make_record(2);",
+            true,
+        ),
+        (
+            "shadow",
+            "",
+            "Record { id, items }",
+            "let _real = make_record(2); let make_record = |_| Record { id: 0, items: 0 }; let record = make_record(2);",
+            false,
+        ),
+        (
+            "discard",
+            "",
+            "let _unused = Record { id, items }; Record { id: 1, items: 42 }",
+            "let record = make_record(2);",
+            false,
+        ),
+        (
+            "skip",
+            "#[serde(skip_serializing)]",
+            "Record { id, items }",
+            "let record = make_record(2);",
+            false,
+        ),
+    ] {
+        let fixture = Fixture::dir(&format!("shorthand-owner-{case}"))?;
+        let root = &fixture.root;
+        std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+        std::fs::write(root.join("Cargo.toml"),
+            "[package]\nname = \"record_witness\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n[dev-dependencies]\ninsta = { version = \"1\", features = [\"json\"] }\n")
+            .map_err(|e| e.to_string())?;
+        std::fs::write(root.join("src/lib.rs"), format!(
+            "#[derive(serde::Serialize)]\npub struct Record {{ pub id: usize, {field_attrs} pub items: usize }}\n\
+             pub fn make_record(input: usize) -> Record {{\n let id = 1; let items = input + 1;\n {returned}\n}}\n\
+             #[cfg(test)] mod tests {{ use super::*;\n #[test] fn snapshot() {{\n {operand}\n insta::assert_json_snapshot!(record, {{\".id\" => \"[id]\"}});\n }}\n}}\n"
+        )).map_err(|e| e.to_string())?;
+        init_repo(root)?;
+        run_git(root, &["add", "Cargo.toml", "src"])?;
+        git_commit(root, "serialized shorthand field")?;
+        let pilot = run_ripr(root, &["pilot", "--root", ".", "--quiet"])?;
+        assert_exit(&pilot, 0, case);
+        let report = read_json(&root.join("target/ripr/pilot/repo-exposure.json"))?;
+        let mut matches = report["seams"]
+            .as_array()
+            .ok_or("missing seams")?
+            .iter()
+            .filter(|s| {
+                s["kind"] == "field_construction"
+                    && s["expression"] == "items"
+                    && s["owner"]
+                        .as_str()
+                        .is_some_and(|name| name.ends_with("::make_record"))
+            });
+        let seam = matches.next().ok_or("missing shorthand items")?;
+        assert!(matches.next().is_none(), "{case}: {report}");
+        let limits = seam["evidence_record"]["static_limitations"]
+            .as_array()
+            .ok_or("missing limits")?;
+        assert_eq!(
+            limits.iter().any(|l| l["category"] == LIMIT),
+            expected,
+            "{case}: {seam}"
+        );
+    }
+    Ok(())
+}
