@@ -1386,6 +1386,7 @@ fn evidence_for_seam_with_context<'a>(
         seam,
         &mut evidence,
         owner_fn,
+        context.index,
         related_with_reason
             .iter()
             .filter(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
@@ -3047,6 +3048,7 @@ pub(crate) fn compact_evidence_for_seam(
         seam,
         &mut evidence,
         owner_fn,
+        context.index,
         ranked
             .iter()
             .filter(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
