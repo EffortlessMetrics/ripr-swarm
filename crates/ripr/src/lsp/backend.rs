@@ -1009,8 +1009,7 @@ impl Backend {
                         .await;
                     return cancellation_outcome(request);
                 }
-                self.client
-                    .publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
+                self.publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
                     .await;
             }
             // Documents that enter quarantine under this transaction's
@@ -1067,9 +1066,7 @@ impl Backend {
                     .as_ref()
                     .map(|(_, reason)| withdrawn_quarantine_diagnostics(*reason))
                     .unwrap_or_default();
-                self.client
-                    .publish_diagnostics(uri.clone(), items, version)
-                    .await;
+                self.publish_diagnostics(uri.clone(), items, version).await;
             }
         }
         if !self.refresh_request_is_current(request) {
@@ -1156,9 +1153,12 @@ impl Backend {
                     .unwrap_or((None, None));
                 if let Some((_, reason)) = self.disclosed_quarantine(quarantine) {
                     let version = self.negotiated_version(raw_version);
-                    self.client
-                        .publish_diagnostics(uri, withdrawn_quarantine_diagnostics(reason), version)
-                        .await;
+                    self.publish_diagnostics(
+                        uri,
+                        withdrawn_quarantine_diagnostics(reason),
+                        version,
+                    )
+                    .await;
                     continue;
                 }
                 let diagnostics = self.committed_served_diagnostics_for_uri(&uri);
@@ -1167,9 +1167,7 @@ impl Backend {
                 } else {
                     self.negotiated_version(raw_version)
                 };
-                self.client
-                    .publish_diagnostics(uri, diagnostics, version)
-                    .await;
+                self.publish_diagnostics(uri, diagnostics, version).await;
             }
         }
         // #13441: the empty-scope marker is served, not stored, so the plan
@@ -1228,9 +1226,7 @@ impl Backend {
                         } else {
                             self.negotiated_version(raw_version)
                         };
-                        self.client
-                            .publish_diagnostics(uri.clone(), items, version)
-                            .await;
+                        self.publish_diagnostics(uri.clone(), items, version).await;
                     }
                     continue;
                 }
@@ -1240,8 +1236,7 @@ impl Backend {
                 } else {
                     self.negotiated_version(raw_version)
                 };
-                self.client
-                    .publish_diagnostics(uri.clone(), items.clone(), version)
+                self.publish_diagnostics(uri.clone(), items.clone(), version)
                     .await;
                 self.set_last_diagnostics_for_uri(&uri, items);
             }
@@ -1619,9 +1614,7 @@ impl Backend {
             // transaction. Bind no version (fail-closed unknown) rather
             // than sampling a live version the restored content was never
             // analyzed against.
-            self.client
-                .publish_diagnostics(uri, diagnostics, None)
-                .await;
+            self.publish_diagnostics(uri, diagnostics, None).await;
         }
     }
 
@@ -1748,9 +1741,7 @@ impl Backend {
                 }
                 pending.insert(uri.clone(), signature.clone());
             }
-            self.client
-                .publish_diagnostics(uri, items.clone(), version)
-                .await;
+            self.publish_diagnostics(uri, items.clone(), version).await;
         }
     }
 
@@ -2073,6 +2064,29 @@ impl Backend {
             .lock()
             .map(|features| features.clone())
             .unwrap_or_else(|_| ClientFeatureProfile::unsupported())
+    }
+
+    /// Strip unsupported related locations only from the outgoing notification.
+    /// Retained evidence and budget selection use the producer's diagnostics.
+    async fn publish_diagnostics(
+        &self,
+        uri: Uri,
+        mut diagnostics: Vec<Diagnostic>,
+        version: Option<i32>,
+    ) {
+        let related_supported = self
+            .client_features
+            .lock()
+            .map(|features| features.publish_related_information)
+            .unwrap_or(false);
+        if !related_supported {
+            for diagnostic in &mut diagnostics {
+                diagnostic.related_information = None;
+            }
+        }
+        self.client
+            .publish_diagnostics(uri, diagnostics, version)
+            .await;
     }
 
     /// Whether the client negotiated `publishDiagnostics` version support
@@ -3378,8 +3392,7 @@ impl Backend {
             let uris = self.clear_all_diagnostic_uris();
             if !self.pull_diagnostics_enabled() {
                 for uri in uris {
-                    self.client
-                        .publish_diagnostics(uri, Vec::new(), Self::clear_version())
+                    self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
                         .await;
                 }
             }
@@ -4589,13 +4602,12 @@ impl Backend {
                 state.version
             }
         });
-        self.client
-            .publish_diagnostics(
-                uri.clone(),
-                items,
-                self.negotiated_version(version.flatten()),
-            )
-            .await;
+        self.publish_diagnostics(
+            uri.clone(),
+            items,
+            self.negotiated_version(version.flatten()),
+        )
+        .await;
     }
 
     fn last_diagnostics_has_any(&self, uri: &Uri) -> bool {
@@ -4768,8 +4780,7 @@ impl Backend {
             .unwrap_or_default();
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
-            self.client
-                .publish_diagnostics(uri.clone(), items.clone(), version)
+            self.publish_diagnostics(uri.clone(), items.clone(), version)
                 .await;
         }
         self.set_last_diagnostics_for_uri(uri, items);
@@ -4806,9 +4817,7 @@ impl Backend {
                 if let Ok(mut pending) = self.pending_push_marker_uris.lock() {
                     pending.insert(uri.clone(), signature);
                 }
-                self.client
-                    .publish_diagnostics(uri.clone(), items, version)
-                    .await;
+                self.publish_diagnostics(uri.clone(), items, version).await;
                 drop(transition);
                 return;
             }
@@ -4817,8 +4826,7 @@ impl Backend {
         let diagnostics = self.committed_served_diagnostics_for_uri(uri);
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
-            self.client
-                .publish_diagnostics(uri.clone(), diagnostics.clone(), version)
+            self.publish_diagnostics(uri.clone(), diagnostics.clone(), version)
                 .await;
         }
         self.set_last_diagnostics_for_uri(uri, diagnostics);
@@ -4910,13 +4918,10 @@ impl Backend {
             let items = pending_quarantine
                 .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
                 .unwrap_or_default();
-            self.client
-                .publish_diagnostics(uri.clone(), items, version)
-                .await;
+            self.publish_diagnostics(uri.clone(), items, version).await;
             return;
         }
-        self.client
-            .publish_diagnostics(uri.clone(), diagnostics, version)
+        self.publish_diagnostics(uri.clone(), diagnostics, version)
             .await;
     }
 
@@ -7084,8 +7089,7 @@ impl LanguageServer for Backend {
         }
         if !self.pull_diagnostics_enabled() {
             for uri in uris {
-                self.client
-                    .publish_diagnostics(uri, Vec::new(), Self::clear_version())
+                self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
                     .await;
             }
         }
@@ -7256,13 +7260,12 @@ impl LanguageServer for Backend {
                 .iter()
                 .any(is_empty_scope_marker);
         if (pending_marker_was_tracked || marker_was_served) && !self.pull_diagnostics_enabled() {
-            self.client
-                .publish_diagnostics(
-                    params.text_document.uri.clone(),
-                    Vec::new(),
-                    Self::clear_version(),
-                )
-                .await;
+            self.publish_diagnostics(
+                params.text_document.uri.clone(),
+                Vec::new(),
+                Self::clear_version(),
+            )
+            .await;
         }
         self.close_document(params);
         drop(close_guard);
