@@ -47,7 +47,7 @@ use super::refresh_scheduler::{
 use super::state::{
     AnalysisAttemptState, AnalysisFailure, AnalysisFailureKind, AnalysisHealth, AnalysisSnapshot,
     CommittedDiagnostics, ConfigPullCoordinator, ConfigPullState, DocumentStalenessReason,
-    DocumentState, QuarantineLedger, QuarantineTransition, WorkspaceFolderEntry,
+    DocumentState, PullQuarantine, QuarantineLedger, QuarantineTransition, WorkspaceFolderEntry,
     WorkspaceFolderEventRejection, WorkspaceFolderSelection, WorkspaceFolderSet,
     WorkspaceRootAuthority, WorkspaceRootState, content_digest, format_duration,
 };
@@ -4581,6 +4581,24 @@ impl Backend {
         }
     }
 
+    async fn disclose_pull_withdrawal(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        uri: &Uri,
+        marker: &PullQuarantine,
+    ) {
+        if !snapshot.served_diagnostics_for_uri(uri).is_empty()
+            && self.quarantine.claim_pull_disclosure(marker)
+        {
+            self.client
+                .log_message(
+                    MessageType::WARNING,
+                    quarantine_withdrawal_log_message(&marker.path, marker.reason),
+                )
+                .await;
+        }
+    }
+
     /// The diagnostics the committed snapshot serves for one URI under the
     /// stored delivery selection (#1973).
     fn committed_served_diagnostics_for_uri(&self, uri: &Uri) -> Vec<Diagnostic> {
@@ -7621,7 +7639,7 @@ impl Backend {
             let documents = self.quarantine.documents.lock().ok()?;
             let quarantine = documents
                 .state_or_untracked(&uri)
-                .and_then(|state| quarantine_from_state(&state));
+                .and_then(|state| PullQuarantine::capture(&state));
             Some(quarantine)
         }) else {
             // Pre-analysis state (#7774): an empty report here would be
@@ -7661,10 +7679,10 @@ impl Backend {
         // line-local diagnostics no longer match the client's buffer, and
         // the reason-folded id keeps the client from treating the withdrawn
         // state as the previously served one.
-        let quarantine_reason = pull_quarantine_reason(&snapshot, quarantine);
+        let quarantine = project_pull_quarantine(&snapshot, quarantine);
         let mut result_id = result_ids.document_id(&snapshot, &uri);
-        if let Some(reason) = quarantine_reason {
-            result_id = quarantined_document_result_id(&result_id, reason);
+        if let Some(marker) = &quarantine {
+            result_id = quarantined_document_result_id(&result_id, marker.reason);
         }
         if params.previous_result_id.as_deref() == Some(result_id.as_str()) {
             return Ok(DocumentDiagnosticReport::Unchanged(
@@ -7677,17 +7695,16 @@ impl Backend {
             )
             .into());
         }
-        if let Some(reason) = quarantine_reason {
-            if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
-                self.disclose_withdrawal_once(&uri).await;
-            }
+        if let Some(marker) = quarantine {
+            self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
+                .await;
             return Ok(
                 DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
                     related_documents: None,
                     full_document_diagnostic_report:
                         tower_lsp_server::ls_types::FullDocumentDiagnosticReport {
                             result_id: Some(result_id),
-                            items: withdrawn_quarantine_diagnostics(reason),
+                            items: withdrawn_quarantine_diagnostics(marker.reason),
                         },
                 })
                 .into(),
@@ -7750,11 +7767,11 @@ impl Backend {
                 .chain(params.previous_result_ids.iter().map(|entry| &entry.uri))
                 .collect();
             let store = self.quarantine.documents.lock().ok()?;
+            let mut lookup = store.batch_state_lookup();
             let documents = uris
                 .into_iter()
                 .map(|uri| {
-                    let (quarantine, version) = store
-                        .state_or_untracked(uri)
+                    let (quarantine, version) = lookup(uri)
                         .map(|state| {
                             // Workspace reports bind the observed version independently of push negotiation.
                             let version = if state.buffer_authority_unknown {
@@ -7762,7 +7779,7 @@ impl Backend {
                             } else {
                                 state.version
                             };
-                            (quarantine_from_state(&state), version)
+                            (PullQuarantine::capture(&state), version)
                         })
                         .unwrap_or_default();
                     (uri.clone(), quarantine, version)
@@ -7808,15 +7825,15 @@ impl Backend {
         // document; the per-document membership still comes from the stored
         // selection so push and pull agree.
         let mut disclosed = false;
-        for (uri, quarantine_reason, raw_version) in documents {
-            let quarantine_reason = pull_quarantine_reason(&snapshot, quarantine_reason);
+        for (uri, quarantine, raw_version) in documents {
+            let quarantine = project_pull_quarantine(&snapshot, quarantine);
             // Quarantined (dirty-buffer) documents serve one Information
             // marker under a distinct result id, same as the document pull
             // handler (#1970/#7771); other documents are unaffected.
             let version = raw_version.map(i64::from);
             let mut result_id = result_ids.document_id(&snapshot, &uri);
-            if let Some(reason) = quarantine_reason {
-                result_id = quarantined_document_result_id(&result_id, reason);
+            if let Some(marker) = &quarantine {
+                result_id = quarantined_document_result_id(&result_id, marker.reason);
             }
             let previous = params
                 .previous_result_ids
@@ -7843,11 +7860,10 @@ impl Backend {
                 }
                 disclosed = true;
             }
-            let diagnostics = if let Some(reason) = quarantine_reason {
-                if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
-                    self.disclose_withdrawal_once(&uri).await;
-                }
-                withdrawn_quarantine_diagnostics(reason)
+            let diagnostics = if let Some(marker) = quarantine {
+                self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
+                    .await;
+                withdrawn_quarantine_diagnostics(marker.reason)
             } else {
                 result_ids.delivered_diagnostics_for_uri(&snapshot, &uri)
             };
@@ -9209,11 +9225,13 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
 /// The response and its result ID must describe the root that produced the
 /// captured snapshot, even if a folder change has since withdrawn that root.
 /// Resolve path containment only after releasing the snapshot and document locks.
-fn pull_quarantine_reason(
+fn project_pull_quarantine(
     snapshot: &AnalysisSnapshot,
-    quarantine: Option<(PathBuf, DocumentStalenessReason)>,
-) -> Option<DocumentStalenessReason> {
-    quarantine.map(|(path, reason)| disclosed_staleness_reason(Some(&snapshot.root), &path, reason))
+    quarantine: Option<PullQuarantine>,
+) -> Option<PullQuarantine> {
+    let mut marker = quarantine?;
+    marker.reason = disclosed_staleness_reason(Some(&snapshot.root), &marker.path, marker.reason);
+    Some(marker)
 }
 
 /// The quarantine reading for one pre-read document state (#1747): the

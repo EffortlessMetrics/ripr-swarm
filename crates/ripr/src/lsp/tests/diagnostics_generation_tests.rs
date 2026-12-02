@@ -563,12 +563,15 @@ async fn concurrent_pulls_do_not_restore_old_diagnostics_when_a_new_commit_lifts
         .map_err(|e| e.to_string())? = Some((captured.clone(), resume.clone()));
     let commit = async {
         captured.wait().await;
+        backend
+            .did_change(quarantine_change_params(uri, 3, QUARANTINE_TEXT_A_DIRTY))
+            .await;
         std::fs::write(&fixture.path_a, QUARANTINE_TEXT_A_DIRTY).map_err(|e| e.to_string())?;
         let new =
             commit_labeled_generation(backend, &fixture, QUARANTINE_TEXT_A_DIRTY, "snapshot:102")?;
         assert_ne!(old, new);
         eprintln!(
-            "pull overlap: allocation {old} -> {new}, snapshots 101 -> 102, buffer version 2"
+            "pull overlap: allocation {old} -> {new}, snapshots 101 -> 102, buffer version 2 -> 3"
         );
         *backend
             .pull_capture_barriers
@@ -601,7 +604,15 @@ async fn concurrent_pulls_do_not_restore_old_diagnostics_when_a_new_commit_lifts
                 .find(|entry| entry["uri"].as_str() == Some(uri.as_str()))
         })
         .ok_or("fresh workspace pull omitted the edited URI")?;
-    assert_eq!(new_entry["version"], 2);
+    assert_eq!(new_entry["version"], 3);
+    let captured_entry = workspace["items"]
+        .as_array()
+        .and_then(|entries| entries.iter().find(|row| row["uri"] == uri.as_str()))
+        .ok_or("captured workspace pull omitted the edited URI")?;
+    assert_eq!(
+        captured_entry["version"], 2,
+        "version must come from before the barrier"
+    );
     assert_eq!(new_entry["items"], fresh["items"]);
     assert_eq!(new_entry["resultId"], fresh["resultId"]);
     eprintln!(
@@ -748,4 +759,95 @@ async fn review_4998_root_withdrawal_while_pulls_render() -> Result<(), String> 
         "mixed reply: document coherent={doc_coherent}, workspace coherent={workspace_coherent}"
     );
     Ok(())
+}
+
+/// Exercise the document store transition directly so no push or didChange log
+/// can consume the replacement episode before the paused pull resumes.
+async fn old_pull_leaves_new_disclosure_available(workspace: bool) -> Result<(), String> {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+    let fixture = quarantine_fixture("pull-replaced-withdrawal")?;
+    let (service, socket) = LspService::new(|client| Backend::new(client, fixture.root.clone()));
+    drop(socket);
+    let backend = service.inner();
+    let uri = &fixture.uri_a;
+    backend
+        .did_open(quarantine_open_params(uri, QUARANTINE_TEXT_A))
+        .await;
+    commit_labeled_generation(backend, &fixture, QUARANTINE_TEXT_A, "old")?;
+    let change = |version, text| -> Result<(), String> {
+        backend
+            .with_documents_for_test(|store| {
+                store.change(
+                    quarantine_change_params(uri, version, text),
+                    &PositionEncodingKind::UTF16,
+                )
+            })
+            .ok_or("documents lock unavailable")?;
+        Ok(())
+    };
+    let disclosed = || {
+        backend
+            .document_state_for_test(uri)
+            .and_then(|state| state.quarantine.map(|q| q.withdrawal_disclosed))
+    };
+    change(2, QUARANTINE_TEXT_A_DIRTY)?;
+    assert_eq!(disclosed(), Some(false));
+    let captured = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    *backend
+        .pull_capture_barriers
+        .lock()
+        .map_err(|e| e.to_string())? = Some((captured.clone(), resume.clone()));
+    let transition = async {
+        captured.wait().await;
+        change(3, QUARANTINE_TEXT_A)?;
+        assert_eq!(disclosed(), None);
+        change(4, QUARANTINE_TEXT_A_DIRTY)?;
+        assert_eq!(disclosed(), Some(false));
+        *backend
+            .pull_capture_barriers
+            .lock()
+            .map_err(|e| e.to_string())? = None;
+        resume.wait().await;
+        Ok::<_, String>(())
+    };
+    let pull = || async {
+        if workspace {
+            let report = workspace_report(backend).await?;
+            let entry = report["items"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["uri"] == uri.as_str()))
+                .ok_or("missing workspace row")?;
+            Ok::<_, String>(entry.clone())
+        } else {
+            pull_document_json(backend, uri, None).await
+        }
+    };
+    let (old, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::try_join!(pull(), transition)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    assert!(report_is_quarantine_withdrawal(&old));
+    assert_eq!(
+        disclosed(),
+        Some(false),
+        "old pull consumed the new episode"
+    );
+    let fresh = pull().await?;
+    assert!(report_is_quarantine_withdrawal(&fresh));
+    assert_eq!(disclosed(), Some(true));
+    assert_eq!(pull().await?, fresh);
+    Ok(())
+}
+
+#[tokio::test]
+async fn old_document_pull_leaves_new_disclosure_available() -> Result<(), String> {
+    old_pull_leaves_new_disclosure_available(false).await
+}
+
+#[tokio::test]
+async fn old_workspace_pull_leaves_new_disclosure_available() -> Result<(), String> {
+    old_pull_leaves_new_disclosure_available(true).await
 }
