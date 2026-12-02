@@ -44,7 +44,7 @@ fn effective_controls(test: &PythonTest) -> impl Iterator<Item = &PythonActivati
         .filter(|control| match (control.name.as_str(), control.site) {
             ("unittest.expectedFailure", _)
             | (
-                "unittest.skip" | "unittest.skipIf" | "unittest.skipUnless",
+                "unittest.skip" | CASE_SKIP | "unittest.skipIf" | "unittest.skipUnless",
                 DeclarationSite::Class,
             ) => test.framework == PythonFramework::Unittest,
             _ => true,
@@ -89,7 +89,7 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
         .find(|control| match (control.name.as_str(), control.site) {
             ("pytest.skip", _) => true,
             (_, DeclarationSite::Module) => false,
-            ("unittest.skip" | LATER_BINDING, _) => true,
+            ("unittest.skip" | CASE_SKIP | LATER_BINDING, _) => true,
             // A class `__test__ = False` is not counted: the abstract-suite
             // idiom re-enables it in a subclass (`__test__ = True`), in this
             // file or another, which collects the inherited tests.
@@ -117,7 +117,7 @@ pub(super) fn mark_unresolved_class_base(test: &mut PythonTest) {
     if never_runs(test).is_some()
         && !matches!(
             never_runs(test),
-            Some("unittest.skip" | "pytest.skip" | LATER_BINDING)
+            Some("unittest.skip" | CASE_SKIP | "pytest.skip" | LATER_BINDING)
         )
     {
         test.activation_controls.push(PythonActivationControl {
@@ -127,6 +127,7 @@ pub(super) fn mark_unresolved_class_base(test: &mut PythonTest) {
     }
 }
 
+const CASE_SKIP: &str = "unittest.case.skip";
 const SHADOWED_SKIP: &str = "skip decorator whose name the file rebinds";
 
 /// Downgrade a definite skip whose decorator root name (`skip`, `pytest`,
@@ -134,9 +135,14 @@ const SHADOWED_SKIP: &str = "skip decorator whose name the file rebinds";
 /// any depth of module or class blocks (`def skip(...)`, `skip = ...`, under
 /// an `if`): import tracking alone would resolve it to the runner's skip.
 pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTest]) {
+    #[derive(Default)]
+    struct Bindings<'a> {
+        names: std::collections::BTreeSet<&'a str>,
+        possible_case_skip_write: bool,
+    }
     fn collect<'a>(
         body: &'a [Stmt],
-        out: &mut std::collections::BTreeSet<&'a str>,
+        out: &mut Bindings<'a>,
         skip_roots: &mut std::collections::BTreeSet<&'a str>,
     ) {
         let mut names = Vec::new();
@@ -153,7 +159,13 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
                 if matches!(target, Expr::Attribute(_) | Expr::Subscript(_))
                     && let Some(root) = target_root(target)
                 {
-                    out.insert(root);
+                    out.names.insert(root);
+                    // A different root can alias unittest or unittest.case.
+                    // A write to either link defeats the qualified skip proof.
+                    if let Expr::Attribute(attribute) = target {
+                        out.possible_case_skip_write |=
+                            matches!(attribute.attr.as_str(), "skip" | "case");
+                    }
                 }
             }
             if let Stmt::Expr(expr) = stmt
@@ -171,7 +183,7 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
             if !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
                 names.clear();
                 names_rebound_by(stmt, &mut names);
-                out.extend(names.iter().copied());
+                out.names.extend(names.iter().copied());
             }
             match stmt {
                 Stmt::ClassDef(class) => collect(&class.body, out, skip_roots),
@@ -229,15 +241,15 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
             _ => None,
         }
     }
-    let mut bound = std::collections::BTreeSet::new();
+    let mut bound = Bindings::default();
     let mut skip_roots = std::collections::BTreeSet::new();
     collect(statements, &mut bound, &mut skip_roots);
-    if bound.is_empty() {
+    if bound.names.is_empty() {
         return;
     }
     // A module-level call through a rebound root (`pytest = ...`) may not be
     // the runner's `pytest.skip`, so the import may complete.
-    let module_skip_shadowed = skip_roots.iter().any(|root| bound.contains(root));
+    let module_skip_shadowed = skip_roots.iter().any(|root| bound.names.contains(root));
     for test in tests.iter_mut() {
         if module_skip_shadowed {
             for control in &mut test.activation_controls {
@@ -249,13 +261,18 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
     }
     for test in tests {
         let shadowed = test.decorators.iter().any(|decorator| {
-            bound.contains(decorator.split(['.', '(']).next().unwrap_or(decorator))
+            bound
+                .names
+                .contains(decorator.split(['.', '(']).next().unwrap_or(decorator))
         });
-        if !shadowed {
+        if !shadowed && !bound.possible_case_skip_write {
             continue;
         }
         for control in &mut test.activation_controls {
-            if matches!(control.name.as_str(), "unittest.skip" | "pytest.mark.skip") {
+            if (control.name == CASE_SKIP && (shadowed || bound.possible_case_skip_write))
+                || (shadowed
+                    && matches!(control.name.as_str(), "unittest.skip" | "pytest.mark.skip"))
+            {
                 control.name = SHADOWED_SKIP.to_string();
             }
         }
@@ -439,8 +456,10 @@ fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> 
     let Some(import) = imports.iter().rev().find(|import| import.alias == root) else {
         // Unresolved canonical spellings retain conservative unestablished
         // activation; an explicit different import must never be bypassed.
-        return (is_control_name(decorator) || decorator == "unittest.case.skip")
-            .then(|| decorator.to_string());
+        if decorator == CASE_SKIP {
+            return Some("unresolved unittest.case.skip".to_string());
+        }
+        return is_control_name(decorator).then(|| decorator.to_string());
     };
     let mut resolved = if import.source_module.is_empty() {
         import.imported.clone()
@@ -451,12 +470,7 @@ fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> 
         resolved.push('.');
         resolved.push_str(tail);
     }
-    // The stdlib re-exports case.skip as unittest.skip. Only a resolved
-    // import can share its definite-skip proof.
-    if resolved == "unittest.case.skip" {
-        return Some("unittest.skip".to_string());
-    }
-    is_control_name(&resolved).then_some(resolved)
+    (is_control_name(&resolved) || resolved == CASE_SKIP).then_some(resolved)
 }
 
 fn is_control_name(name: &str) -> bool {
