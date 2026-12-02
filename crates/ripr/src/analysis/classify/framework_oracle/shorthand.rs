@@ -95,6 +95,11 @@ fn returned_field(
         || body_scope.defines.contains(binding)
         || body_scope.child_modules.contains(binding)
         || !body_scope.globs.is_empty()
+        || block.statements().any(|statement| match statement {
+            ast::Stmt::Item(ast::Item::MacroCall(_)) => true,
+            ast::Stmt::ExprStmt(expr) => matches!(expr.expr(), Some(ast::Expr::MacroExpr(_))),
+            _ => false,
+        })
     {
         return None;
     }

@@ -494,6 +494,15 @@ pub fn make_wire(input: usize) -> WireRecord {
     Record { id, items }
 }
 
+macro_rules! wire_name { () => { use crate::WireRecord as Record; } }
+
+pub fn make_macro_wire(input: usize) -> WireRecord {
+    wire_name!();
+    let id = 1;
+    let items = input + 1;
+    Record { id, items }
+}
+
 pub fn make_plain(input: usize) -> Record {
     let id = 1;
     let items = input + 1;
@@ -506,6 +515,11 @@ mod tests {
     #[test]
     fn wire() {
         let record = make_wire(2);
+        insta::assert_json_snapshot!(record, {".id" => "[id]"});
+    }
+    #[test]
+    fn macro_wire() {
+        let record = make_macro_wire(2);
         insta::assert_json_snapshot!(record, {".id" => "[id]"});
     }
     #[test]
@@ -533,6 +547,7 @@ mod tests {
     let seams = exposure["seams"].as_array().ok_or("missing pilot seams")?;
     for (owner, withheld) in [
         ("src/lib.rs::make_wire", false),
+        ("src/lib.rs::make_macro_wire", false),
         ("src/lib.rs::make_plain", true),
     ] {
         let mut matches = seams.iter().filter(|s| {
