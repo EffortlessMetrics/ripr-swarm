@@ -140,6 +140,17 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
         names: std::collections::BTreeSet<&'a str>,
         possible_case_skip_write: bool,
     }
+    // A different root can alias unittest or unittest.case. Unpacking writes
+    // each target leaf, including an attribute nested in a tuple or list.
+    fn may_write_case_skip(target: &Expr) -> bool {
+        match target {
+            Expr::Attribute(attr) => matches!(attr.attr.as_str(), "skip" | "case"),
+            Expr::Tuple(tuple) => tuple.elts.iter().any(may_write_case_skip),
+            Expr::List(list) => list.elts.iter().any(may_write_case_skip),
+            Expr::Starred(starred) => may_write_case_skip(&starred.value),
+            _ => false,
+        }
+    }
     fn collect<'a>(
         body: &'a [Stmt],
         out: &mut Bindings<'a>,
@@ -153,19 +164,20 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
                 Stmt::Assign(assign) => assign.targets.iter().collect(),
                 Stmt::AugAssign(assign) => vec![assign.target.as_ref()],
                 Stmt::AnnAssign(assign) => vec![assign.target.as_ref()],
+                Stmt::For(node) => vec![node.target.as_ref()],
+                Stmt::With(node) => node
+                    .items
+                    .iter()
+                    .filter_map(|item| item.optional_vars.as_deref())
+                    .collect(),
                 _ => Vec::new(),
             };
             for target in attribute_targets {
+                out.possible_case_skip_write |= may_write_case_skip(target);
                 if matches!(target, Expr::Attribute(_) | Expr::Subscript(_))
                     && let Some(root) = target_root(target)
                 {
                     out.names.insert(root);
-                    // A different root can alias unittest or unittest.case.
-                    // A write to either link defeats the qualified skip proof.
-                    if let Expr::Attribute(attribute) = target {
-                        out.possible_case_skip_write |=
-                            matches!(attribute.attr.as_str(), "skip" | "case");
-                    }
                 }
             }
             if let Stmt::Expr(expr) = stmt

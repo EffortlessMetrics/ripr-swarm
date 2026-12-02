@@ -665,6 +665,10 @@ fn unittest_case_skip_requires_a_resolved_runner_binding() -> Result<(), String>
             "import unittest\nfrom unittest import case as case_alias\n@unittest.case.skip('off')",
             ExposureClass::WeaklyExposed,
         ),
+        (
+            "import unittest\nfrom unittest import case as case_alias\n(case_alias.skip, marker) = (lambda reason: (lambda fn: fn), 0)\n@unittest.case.skip('off')",
+            ExposureClass::StaticUnknown,
+        ),
         ("", ExposureClass::Exposed),
     ];
     for (declaration, expected) in cases {
