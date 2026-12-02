@@ -7388,13 +7388,19 @@ fn validate_semantic_intent(
         .skip(1)
         .take_while(|line| !line.starts_with("## "))
     {
-        for tail in line.split("<a id=\"").skip(1) {
-            if let Some((anchor, _)) = tail.split_once("\"></a>")
-                && anchor.starts_with("intent-")
-                && !expected.insert(anchor.to_owned())
-            {
-                violations.push(format!("{id} duplicate acceptance anchor {anchor}"));
-            }
+        // Only a literal anchor at the start of an example (including numbered lists)
+        // declares intent. Inline code, indented code and illustrative prose do not.
+        let example = line
+            .split_once(". ")
+            .filter(|(number, _)| is_ascii_digits(number) && !number.is_empty())
+            .map_or(line.as_str(), |(_, item)| item);
+        if let Some((anchor, _)) = example
+            .strip_prefix("<a id=\"")
+            .and_then(|tail| tail.split_once("\"></a>"))
+            && anchor.starts_with("intent-")
+            && !expected.insert(anchor.to_owned())
+        {
+            violations.push(format!("{id} duplicate acceptance anchor {anchor}"));
         }
     }
     if expected.is_empty()

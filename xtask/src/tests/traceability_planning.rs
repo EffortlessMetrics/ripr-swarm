@@ -323,7 +323,7 @@ fn planned_semantics_require_each_declared_control_and_refuse_promotion() -> Res
         let path = root.join(SPEC);
         let spec = fs::read_to_string(&path).map_err(|error| error.to_string())?;
         fs::write(path, spec.replace("Missing proof stays missing.",
-            "<a id=\"intent-non-claim-unknown-reach\"></a>\nScope alone cannot establish reach."))
+            "<a id=\"intent-non-claim-unknown-reach\"></a>\nScope alone cannot establish reach.\nAn inline sample: `<a id=\"intent-negative-inline\"></a>`.\n    <a id=\"intent-negative-indented\"></a>"))
             .map_err(|error| error.to_string())?;
         let path = root.join(".ripr/traceability.toml");
         let manifest = fs::read_to_string(&path).map_err(|error| error.to_string())?;
