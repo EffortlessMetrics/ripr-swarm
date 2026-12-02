@@ -124,7 +124,12 @@ fn partial_pages_identity_and_api_failures_refuse_comparison() -> Result<(), Str
     }
     let mut partial = small_population()?;
     partial["errors"] = json!([{"type":"FORBIDDEN"}]);
-    assert!(observe(|_, _| Ok(partial.clone())).is_err());
+    assert_eq!(
+        observe(|_, _| Ok(partial.clone()))
+            .err()
+            .map(|error| error.kind),
+        Some("partial_observation")
+    );
     Ok(())
 }
 
