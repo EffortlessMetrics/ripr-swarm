@@ -3846,7 +3846,7 @@ pub(super) fn owner_call_identity_unplaceable(index: &RustIndex, owner: &Functio
 /// the owner's crate. Such a binding names another function, so it never
 /// lends owner rows (#9218) and withholds even alone. An unbound,
 /// glob-bound or internally bound name (`crate`/`self`/`super`, the owner's
-/// own crate identifiers, or a module the test file declares itself) keeps
+/// own crate identifiers inside that crate, or a local module) keeps
 /// the historic admission; those spellings either resolve or fail closed
 /// elsewhere.
 pub(super) fn name_bound_outside_owner_crate(
@@ -3930,12 +3930,29 @@ pub(super) fn name_bound_outside_owner_crate(
                 }
                 return true;
             }
-            first != "crate"
-                && first != "self"
-                && first != "super"
-                && !own
-                    .iter()
-                    .any(|name| name == first || name.replace('-', "_") == *first)
+            if matches!(first.as_str(), "crate" | "self" | "super") {
+                return false;
+            }
+            let own_crate = own
+                .iter()
+                .any(|name| name == first || name.replace('-', "_") == *first);
+            if own_crate && !in_owner_crate {
+                // A module in the right crate can export a different function
+                // under this spelling (#16561).
+                let Some((item, module)) = path[1..].split_last() else {
+                    return true;
+                };
+                let Some(owner_path) = identity.definitions.first().and_then(Option::as_deref)
+                else {
+                    return true;
+                };
+                return item != &owner.name
+                    || !owner_crate.as_deref().is_some_and(|krate| {
+                        module == owner_path
+                            || module_reexports_owner(index, owner, owner_path, krate, module, true)
+                    });
+            }
+            !own_crate
         })
     })
 }
@@ -4587,17 +4604,25 @@ fn module_reexports_owner(
     owner_path: &[String],
     owner_crate: &str,
     module: &[String],
+    allow_inline: bool,
 ) -> bool {
-    use ra_ap_syntax::ast;
-    use ra_ap_syntax::ast::{HasModuleItem, HasName, HasVisibility};
+    use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
     let owner_package = package_key_in(index, &owner.file);
     let layout = CrateLayout::new(index, owner_package.as_deref());
     index.files().iter().any(|(file, facts)| {
         if package_key_in(index, file) != owner_package
             || under_tests_dir(file)
             || layout.class(index, file).as_deref() != Some(owner_crate)
-            || file_module_segments_in(index, file).is_none_or(|segments| segments != module)
         {
+            return false;
+        }
+        let Some(file_module) = file_module_segments_in(index, file) else {
+            return false;
+        };
+        let Some(inline) = module.strip_prefix(file_module.as_slice()) else {
+            return false;
+        };
+        if !allow_inline && !inline.is_empty() {
             return false;
         }
         let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&facts.data().source)
@@ -4605,58 +4630,122 @@ fn module_reexports_owner(
             return false;
         };
         let tree = parse.tree();
-        let declared: BTreeSet<String> = tree
-            .items()
-            .filter_map(|item| match item {
-                ast::Item::Module(module) => module.name().map(|name| name.text().to_string()),
-                _ => None,
-            })
-            .collect();
-        // Every top-level `pub use` leaf that binds the owner's name, or a
-        // glob that might: explicit leaves beat globs, so the answer is the
-        // explicit binding when there is one, else the globs together.
-        let mut explicit = Vec::new();
-        let mut globs = Vec::new();
-        for item in tree.items() {
-            let ast::Item::Use(use_item) = item else {
-                continue;
-            };
-            let Some(use_tree) = use_item.use_tree() else {
-                continue;
-            };
-            if use_item.visibility().is_none() {
-                continue;
-            }
-            let mut leaves = Vec::new();
-            expand_use_tree(&use_tree, &[], false, &mut leaves);
-            for (path, alias, external) in leaves {
-                let Some((last, target)) = path.split_last() else {
-                    continue;
-                };
-                let owns = !external
-                    && !super::owner_pin::has_cfg_attr(&use_item)
-                    && alias.is_none()
-                    && target.first().is_some_and(|first| {
-                        let resolved = match first.as_str() {
-                            "crate" | "self" | "super" => keyword_module(target, module),
-                            _ if declared.contains(first) => Some(join(module, target)),
-                            _ => None,
-                        };
-                        resolved.is_some_and(|resolved| resolved == owner_path)
-                    });
-                if last == "*" {
-                    globs.push(owns);
-                } else if alias.as_deref().unwrap_or(last) == owner.name {
-                    explicit.push(owns);
+        let mut items: Vec<_> = tree.items().collect();
+        for (offset, segment) in inline.iter().enumerate() {
+            let mut modules = items.iter().filter_map(|item| match item {
+                ast::Item::Module(module)
+                    if module
+                        .name()
+                        .is_some_and(|name| name.text() == segment.as_str()) =>
+                {
+                    Some(module)
                 }
+                _ => None,
+            });
+            let Some(module_item) = modules.next() else {
+                // A public module alias may spell the owner's module. Match
+                // its export against the owner's path and the remaining suffix.
+                let Some(prefix) = owner_path.strip_suffix(&inline[offset + 1..]) else {
+                    return false;
+                };
+                return exports_binding(
+                    &items,
+                    &module[..file_module.len() + offset],
+                    segment,
+                    prefix,
+                    true,
+                );
+            };
+            if modules.next().is_some() || super::owner_pin::has_cfg_attr(module_item) {
+                return false;
+            }
+            let Some(body) = module_item.item_list() else {
+                return false;
+            };
+            items = body.items().collect();
+        }
+        let target = join(owner_path, std::slice::from_ref(&owner.name));
+        exports_binding(&items, module, &owner.name, &target, allow_inline)
+    })
+}
+
+/// Explicit bindings take precedence over globs. Every possible binding
+/// must deliver the requested path before a direct import can claim it.
+fn exports_binding(
+    items: &[ra_ap_syntax::ast::Item],
+    scope: &[String],
+    export_name: &str,
+    target: &[String],
+    direct_import: bool,
+) -> bool {
+    use ra_ap_syntax::ast::{HasName, HasVisibility};
+    use ra_ap_syntax::{AstNode, ast};
+    if direct_import
+        && items.iter().any(|item| {
+            matches!(item, ast::Item::MacroCall(_))
+                || ast::AnyHasName::cast(item.syntax().clone())
+                    .and_then(|named| named.name())
+                    .is_some_and(|name| name.text() == export_name)
+        })
+    {
+        return false;
+    }
+    let declared: BTreeSet<String> = items
+        .iter()
+        .filter_map(|item| match item {
+            ast::Item::Module(module) => module.name().map(|name| name.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    // Every top-level `pub use` leaf that binds the owner's name, or a
+    // glob that might: explicit leaves beat globs, so the answer is the
+    // explicit binding when there is one, else the globs together.
+    let mut explicit = Vec::new();
+    let mut globs = Vec::new();
+    for item in items {
+        let ast::Item::Use(use_item) = item else {
+            continue;
+        };
+        let Some(use_tree) = use_item.use_tree() else {
+            continue;
+        };
+        if !direct_import && use_item.visibility().is_none() {
+            continue;
+        }
+        let mut leaves = Vec::new();
+        expand_use_tree(&use_tree, &[], false, &mut leaves);
+        for (mut path, alias, external) in leaves {
+            let Some(last) = path.last() else { continue };
+            let glob = last == "*";
+            if !glob && alias.as_deref().unwrap_or(last) != export_name {
+                continue;
+            }
+            if glob {
+                path.pop();
+                path.push(export_name.to_owned());
+            }
+            let resolved = match path.first().map(String::as_str) {
+                Some("crate" | "self" | "super") => keyword_module(&path, scope),
+                Some(first) if declared.contains(first) => Some(join(scope, &path)),
+                _ => None,
+            };
+            let owns = resolved.as_deref() == Some(target)
+                && (direct_import || alias.is_none())
+                && !external
+                && use_item.visibility().is_some()
+                && !super::owner_pin::has_cfg_attr(use_item);
+            if glob {
+                globs.push(owns);
+            } else {
+                explicit.push(owns);
             }
         }
-        if explicit.is_empty() {
-            !globs.is_empty() && globs.iter().all(|owns| *owns)
-        } else {
-            explicit.iter().all(|owns| *owns)
-        }
-    })
+    }
+    if explicit.is_empty() {
+        !globs.is_empty() && globs.iter().all(|owns| *owns)
+    } else {
+        explicit.iter().all(|owns| *owns)
+    }
 }
 
 fn qualified_call_names_owner(
@@ -4717,7 +4806,7 @@ fn qualified_call_names_owner(
         ),
         None => (false, qualifier),
     };
-    anchored && module_reexports_owner(index, owner, &owner_path, &owner_crate, rest)
+    anchored && module_reexports_owner(index, owner, &owner_path, &owner_crate, rest, false)
 }
 
 /// Whether every call of free function `owner`'s name in `test` is a bare

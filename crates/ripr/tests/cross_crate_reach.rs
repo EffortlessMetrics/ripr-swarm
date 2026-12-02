@@ -1371,3 +1371,54 @@ fn dependent_test_host_hint_yields_to_the_facade_witness() -> Result<(), String>
     assert_eq!(actual, expected);
     Ok(())
 }
+
+#[test]
+fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), String> {
+    for (module, expected) in [
+        ("pub mod sub { pub use super::discount; }", NOTICED),
+        ("pub mod sub { pub use super::*; }", NOTICED),
+        (
+            "pub mod sub { pub use super::*; pub const discount: fn(u32) -> u32 = super::other; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub {\n    #[cfg(feature = \"owner\")] pub use super::discount;\n    #[cfg(not(feature = \"owner\"))] pub use super::other as discount;\n}",
+            NOT_NOTICED,
+        ),
+        (
+            "#[cfg(feature = \"owner\")] pub mod sub { pub use super::discount; }\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+    ] {
+        let core =
+            |owner: &str| format!("{owner}pub fn other(price: u32) -> u32 {{ price }}\n{module}\n");
+        let mut case = Case::audit()
+            .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            .with("wscore/Cargo.toml", &format!("{WSCORE_TOML}\n[features]\nowner = []\n"))
+            .with("app/src/lib.rs", "")
+            .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at(module, &check, case.location)?;
+        assert!(check.contains(expected), "{module}: {check}");
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(), String> {
+    let core = |owner: &str| format!("pub mod internal {{ {owner}}}\npub use internal as sub;\n");
+    let mut case = Case::audit()
+        .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+        .with("app/src/lib.rs", "")
+        .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");
+    case.changed.1 = core(WSCORE_NEW);
+    let check = Repo::create(&case)?.check(&[])?;
+    assert_changed_subject_at("module alias", &check, case.location)?;
+    assert!(check.contains(NOTICED), "{check}");
+    Ok(())
+}
