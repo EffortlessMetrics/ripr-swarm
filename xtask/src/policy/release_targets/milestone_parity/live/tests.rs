@@ -3,7 +3,7 @@ use super::*;
 fn captured() -> Result<Value, String> {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fixtures/release_milestone_live/page.json"
+        "/tests/fixtures/release-milestone-live/page.json"
     )))
     .map_err(|e| e.to_string())
 }

@@ -16,7 +16,7 @@ tests = [
   "xtask/src/policy/release_targets/milestone_parity/tests.rs::boolean_alone_and_implicit_terminal_marker_are_refused",
   "xtask/src/policy/release_targets/milestone_parity/tests.rs::incomplete_or_invalid_evidence_cannot_report_parity",
 ]
-fixtures = ["fixtures/release_milestone_live/page.json"]
+fixtures = ["xtask/tests/fixtures/release-milestone-live/page.json"]
 code = [
   "xtask/src/policy/release_targets/milestone_parity/live.rs",
   "xtask/src/release_authority/github_reader.rs",
