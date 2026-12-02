@@ -227,7 +227,7 @@ fn repo_scope_excludes_only_measured_typescript_inputs() -> Result<(), String> {
         let json: serde_json::Value = serde_json::from_str(&crate::output::json::render(&output))
             .map_err(|error| error.to_string())?;
         assert_eq!(
-            json["summary"].get("typescript_repo_scope_excluded_files"),
+            json.get("typescript_repo_scope_excluded_files"),
             excluded
                 .filter(|n| *n > 0)
                 .map(serde_json::Value::from)

@@ -201,6 +201,11 @@
       "type": "array",
       "items": { "type": "string" }
     },
+    "typescript_repo_scope_excluded_files": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Discovered TypeScript/JavaScript inputs refused by role during repo selection (declarations, docs-site files and tool configs). Omitted when zero or unmeasured. Excludes caps and read failures."
+    },
     "preview_languages": {
       "type": "array",
       "items": { "$ref": "#/$defs/preview_language" }
@@ -496,12 +501,7 @@
         "suppressed_by_policy": { "type": "integer", "minimum": 0 },
         "withheld_by_owner_opt_out": { "type": "integer", "minimum": 1 },
         "conflicting_expressions": { "type": "integer", "minimum": 1 },
-        "proof_harness_only": { "type": "integer", "minimum": 1 },
-        "typescript_repo_scope_excluded_files": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Discovered TypeScript/JavaScript inputs refused by role during repo selection (declarations, docs-site files and tool configs). Omitted when zero or unmeasured. Excludes caps and read failures."
-        }
+        "proof_harness_only": { "type": "integer", "minimum": 1 }
       }
     },
     "analysis_outcome_projection": {

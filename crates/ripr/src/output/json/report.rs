@@ -622,6 +622,15 @@ pub(crate) fn render_with_config(
             false,
         );
     }
+    if let Some(count) = output
+        .summary
+        .typescript_repo_scope_excluded_files
+        .filter(|&n| n > 0)
+    {
+        out.push_str(&format!(
+            ",\n  \"typescript_repo_scope_excluded_files\": {count}"
+        ));
+    }
     // Additive advisory field — emitted only when preview-language files were
     // in scope. Absent for pure-Rust diffs (RIPR-SPEC-0082).
     if !output.preview_language_advisories.is_empty() {
@@ -828,11 +837,6 @@ fn summary_json(out: &mut String, output: &CheckOutput) {
         s.propagation_unknown,
         s.static_unknown
     ));
-    if let Some(count) = s.typescript_repo_scope_excluded_files.filter(|&n| n > 0) {
-        out.push_str(&format!(
-            ",\"typescript_repo_scope_excluded_files\":{count}"
-        ));
-    }
     // Additive (#11554): present only when different probe families gave one
     // expression different classes, so every other document is unchanged.
     if s.conflicting_expressions > 0 {
