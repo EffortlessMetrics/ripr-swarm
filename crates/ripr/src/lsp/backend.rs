@@ -310,8 +310,13 @@ pub(super) struct Backend {
     consumed_source_barrier: Mutex<Option<ConsumedSourceBarrier>>,
     #[cfg(test)]
     refresh_publication_barrier: Mutex<Option<RefreshPublicationBarrier>>,
+    #[cfg(test)]
+    pub(super) pull_capture_barriers: Mutex<Option<PullCaptureBarriers>>,
     pub(super) progress: Arc<AnalysisProgressTracker>,
 }
+
+#[cfg(test)]
+type PullCaptureBarriers = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
 
 #[cfg(test)]
 type ConsumedSourceBarrierChannels = (
@@ -442,6 +447,8 @@ impl Backend {
             consumed_source_barrier: Mutex::new(None),
             #[cfg(test)]
             refresh_publication_barrier: Mutex::new(None),
+            #[cfg(test)]
+            pull_capture_barriers: Mutex::new(None),
             progress: Arc::new(AnalysisProgressTracker::new(client.clone())),
             client,
         }
@@ -2219,20 +2226,47 @@ impl Backend {
             .and_then(|last| last.clone())
     }
 
+    #[cfg(test)]
+    async fn pause_after_pull_capture(&self) {
+        let barriers = self
+            .pull_capture_barriers
+            .lock()
+            .ok()
+            .and_then(|b| b.clone());
+        if let Some((captured, resume)) = barriers {
+            captured.wait().await;
+            resume.wait().await;
+        }
+    }
+
     fn latest_pull_snapshot(
         &self,
     ) -> Option<(Arc<AnalysisSnapshot>, Arc<DiagnosticResultIdCache>)> {
+        self.with_pull_snapshot(|_| Some(()))
+            .map(|(snapshot, ids, ())| (snapshot, ids))
+    }
+
+    /// Capture document authority in commit lock order while the chosen snapshot
+    /// is still current. Render and send only after the capture releases its locks.
+    fn with_pull_snapshot<R>(
+        &self,
+        capture: impl FnOnce(&AnalysisSnapshot) -> Option<R>,
+    ) -> Option<(Arc<AnalysisSnapshot>, Arc<DiagnosticResultIdCache>, R)> {
         let latest_analysis = self.latest_analysis.lock().ok()?;
         let snapshot = latest_analysis.as_ref()?.clone();
-        let stored_result_ids = self.diagnostic_result_ids.lock().ok()?;
-        let result_ids = stored_result_ids
+        let result_ids = self
+            .diagnostic_result_ids
+            .lock()
+            .ok()?
             .as_ref()
             .filter(|result_ids| result_ids.matches_snapshot(&snapshot))
-            .cloned()
-            .unwrap_or_else(|| {
-                Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)))
-            });
-        Some((snapshot, result_ids))
+            .cloned();
+        let captured = capture(&snapshot)?;
+        drop(latest_analysis);
+        let result_ids = result_ids.unwrap_or_else(|| {
+            Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)))
+        });
+        Some((snapshot, result_ids, captured))
     }
 
     #[cfg(test)]
@@ -7582,7 +7616,14 @@ impl Backend {
         &self,
         params: DocumentDiagnosticParams,
     ) -> LspResult<DocumentDiagnosticReportResult> {
-        let Some((snapshot, result_ids)) = self.latest_pull_snapshot() else {
+        let uri = params.text_document.uri;
+        let Some((snapshot, result_ids, quarantine)) = self.with_pull_snapshot(|_| {
+            let documents = self.quarantine.documents.lock().ok()?;
+            let quarantine = documents
+                .state_or_untracked(&uri)
+                .and_then(|state| quarantine_from_state(&state));
+            Some(quarantine)
+        }) else {
             // Pre-analysis state (#7774): an empty report here would be
             // indistinguishable from "analysis ran and found nothing",
             // which is a completeness claim the server cannot support
@@ -7612,14 +7653,15 @@ impl Backend {
             )
             .into());
         }
+        #[cfg(test)]
+        self.pause_after_pull_capture().await;
         self.forget_pending_pull_marker_served();
-        let uri = params.text_document.uri;
         // A quarantined (dirty-buffer) document is served one Information
         // marker under a distinct result id (#1970/#7771): saved-state
         // line-local diagnostics no longer match the client's buffer, and
         // the reason-folded id keeps the client from treating the withdrawn
         // state as the previously served one.
-        let quarantine = self.document_quarantine(&uri);
+        let quarantine = self.disclosed_quarantine(quarantine);
         let mut result_id = result_ids.document_id(&snapshot, &uri);
         if let Some((_, reason)) = quarantine {
             result_id = quarantined_document_result_id(&result_id, reason);
@@ -7701,7 +7743,33 @@ impl Backend {
         // set before the URI set clone and per-document scan, and before the
         // snapshot fast path so a missing snapshot cannot skip the bound.
         check_previous_result_ids(&params.previous_result_ids)?;
-        let Some((snapshot, result_ids)) = self.latest_pull_snapshot() else {
+        let Some((snapshot, result_ids, documents)) = self.with_pull_snapshot(|snapshot| {
+            let uris: BTreeSet<_> = snapshot
+                .diagnostics_by_uri
+                .keys()
+                .chain(params.previous_result_ids.iter().map(|entry| &entry.uri))
+                .collect();
+            let store = self.quarantine.documents.lock().ok()?;
+            let documents = uris
+                .into_iter()
+                .map(|uri| {
+                    let (quarantine, version) = store
+                        .state_or_untracked(uri)
+                        .map(|state| {
+                            // Workspace reports bind the observed version independently of push negotiation.
+                            let version = if state.buffer_authority_unknown {
+                                None
+                            } else {
+                                state.version
+                            };
+                            (quarantine_from_state(&state), version)
+                        })
+                        .unwrap_or_default();
+                    (uri.clone(), quarantine, version)
+                })
+                .collect::<Vec<_>>();
+            Some(documents)
+        }) else {
             // Pre-analysis state (#7774): serve the typed pending marker
             // for every document the client already tracks, under the same
             // stable state identity the document pull path uses, promising
@@ -7721,18 +7789,9 @@ impl Backend {
             self.note_pending_pull_marker_served(&recovery);
             return Ok(analysis_pending_workspace_report_withdrawn(&params, recovery).into());
         }
+        #[cfg(test)]
+        self.pause_after_pull_capture().await;
         self.forget_pending_pull_marker_served();
-        let mut uris = snapshot
-            .diagnostics_by_uri
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        uris.extend(
-            params
-                .previous_result_ids
-                .iter()
-                .map(|entry| entry.uri.clone()),
-        );
         // #5276 (PR #5452 review): a workspace whose served set is empty
         // because the profile withheld every finding has no documents to
         // report and may have no previous result ids, so the withholding
@@ -7743,31 +7802,13 @@ impl Backend {
                 .log_message(MessageType::WARNING, disclosure)
                 .await;
         }
-        let mut items = Vec::with_capacity(uris.len());
+        let mut items = Vec::with_capacity(documents.len());
         // Serve the stored delivery selection (#1973). Disclose a partial
         // delivery state once per workspace report rather than once per
         // document; the per-document membership still comes from the stored
         // selection so push and pull agree.
         let mut disclosed = false;
-        for uri in uris {
-            // One projection couples the quarantine decision to the
-            // bound version (#1747): a concurrent edit between them could
-            // otherwise serve analyzed content under a newer version.
-            // Unknown buffer authority binds no version. Pull versions
-            // are unconditional: `versionSupport` governs push
-            // publications only, while the workspace report carries its
-            // version directly (LSP 3.17).
-            let (quarantine_reason, raw_version) = self
-                .with_document_state(&uri, |state| {
-                    let quarantine = quarantine_from_state(state);
-                    let version = if state.buffer_authority_unknown {
-                        None
-                    } else {
-                        state.version
-                    };
-                    (quarantine, version)
-                })
-                .unwrap_or((None, None));
+        for (uri, quarantine_reason, raw_version) in documents {
             let quarantine_reason = self
                 .disclosed_quarantine(quarantine_reason)
                 .map(|(_, reason)| reason);

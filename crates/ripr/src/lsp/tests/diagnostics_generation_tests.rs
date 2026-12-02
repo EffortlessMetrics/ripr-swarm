@@ -491,3 +491,131 @@ fn replacing_shared_clone_with_a_deep_map_clone_fails_the_sharing_control() -> R
     }
     Ok(())
 }
+
+async fn workspace_report(backend: &Backend) -> Result<serde_json::Value, String> {
+    let report = backend
+        .workspace_diagnostic(WorkspaceDiagnosticParams {
+            identifier: None,
+            previous_result_ids: Vec::new(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    serde_json::to_value(report).map_err(|err| err.to_string())
+}
+
+fn commit_labeled_generation(
+    backend: &Backend,
+    fixture: &QuarantineFixture,
+    source: &str,
+    label: &str,
+) -> Result<u64, String> {
+    let mut workspace = quarantine_workspace_diagnostics(fixture, source);
+    workspace.snapshot.refresh.snapshot_id = Some(label.to_owned());
+    for batch in &mut workspace.batches {
+        for diagnostic in &mut batch.diagnostics {
+            diagnostic.message = label.to_owned();
+        }
+        workspace
+            .snapshot
+            .diagnostics_by_uri
+            .to_mut()
+            .insert(batch.uri.clone(), batch.diagnostics.clone());
+    }
+    commit_workspace(backend, workspace)?;
+    backend
+        .last_diagnostics_generation_for_test()
+        .map(|g| g.generation_id())
+        .ok_or_else(|| "missing committed generation".into())
+}
+
+#[tokio::test]
+async fn concurrent_pulls_do_not_restore_old_diagnostics_when_a_new_commit_lifts_quarantine()
+-> Result<(), String> {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+    let fixture = quarantine_fixture("pull-across-commit")?;
+    let (service, socket) = LspService::new(|client| Backend::new(client, fixture.root.clone()));
+    drop(socket);
+    let backend = service.inner();
+    let uri = &fixture.uri_a;
+    backend
+        .did_open(quarantine_open_params(uri, QUARANTINE_TEXT_A))
+        .await;
+    let old = commit_labeled_generation(backend, &fixture, QUARANTINE_TEXT_A, "snapshot:101")?;
+    let clean = pull_document_json(backend, uri, None).await?;
+    assert_eq!(
+        clean.pointer("/items/0/message").and_then(|m| m.as_str()),
+        Some("snapshot:101")
+    );
+    backend
+        .did_change(quarantine_change_params(uri, 2, QUARANTINE_TEXT_A_DIRTY))
+        .await;
+    let withdrawn = pull_document_json(backend, uri, None).await?;
+    assert!(report_is_quarantine_withdrawal(&withdrawn));
+    let old_workspace = workspace_report(backend).await?;
+    let captured = Arc::new(Barrier::new(3));
+    let resume = Arc::new(Barrier::new(3));
+    *backend
+        .pull_capture_barriers
+        .lock()
+        .map_err(|e| e.to_string())? = Some((captured.clone(), resume.clone()));
+    let commit = async {
+        captured.wait().await;
+        std::fs::write(&fixture.path_a, QUARANTINE_TEXT_A_DIRTY).map_err(|e| e.to_string())?;
+        let new =
+            commit_labeled_generation(backend, &fixture, QUARANTINE_TEXT_A_DIRTY, "snapshot:102")?;
+        assert_ne!(old, new);
+        eprintln!(
+            "pull overlap: allocation {old} -> {new}, snapshots 101 -> 102, buffer version 2"
+        );
+        *backend
+            .pull_capture_barriers
+            .lock()
+            .map_err(|e| e.to_string())? = None;
+        resume.wait().await;
+        Ok::<_, String>(())
+    };
+    let (document, workspace, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::try_join!(
+            pull_document_json(backend, uri, None),
+            workspace_report(backend),
+            commit
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let fresh = pull_document_json(backend, uri, None).await?;
+    assert_eq!(
+        fresh.pointer("/items/0/message").and_then(|m| m.as_str()),
+        Some("snapshot:102")
+    );
+    assert_ne!(fresh["resultId"], withdrawn["resultId"]);
+    let new_workspace = workspace_report(backend).await?;
+    let new_entry = new_workspace["items"]
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry["uri"].as_str() == Some(uri.as_str()))
+        })
+        .ok_or("fresh workspace pull omitted the edited URI")?;
+    assert_eq!(new_entry["version"], 2);
+    assert_eq!(new_entry["items"], fresh["items"]);
+    assert_eq!(new_entry["resultId"], fresh["resultId"]);
+    eprintln!(
+        "document result ids before edit={}, withdrawn={}, recovered={}",
+        clean["resultId"], withdrawn["resultId"], fresh["resultId"]
+    );
+    assert_ne!(new_workspace, old_workspace);
+    assert!(
+        workspace == old_workspace || workspace == new_workspace,
+        "mixed workspace response: {workspace}"
+    );
+    assert!(
+        document == withdrawn || document == fresh,
+        "stale document response: {document}"
+    );
+    Ok(())
+}
