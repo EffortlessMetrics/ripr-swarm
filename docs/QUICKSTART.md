@@ -430,13 +430,10 @@ To enable, add to ripr.toml:
 enabled = ["python"]
 ```
 
-When `ripr.toml` already has an `enabled` list, the hint names the line to set
-instead of a block to add, and keeps the languages already listed:
+When `ripr.toml` already has an `enabled` list, the hint names the adapters to append:
 
 ```text
-To enable, set this line under `[languages]` in ripr.toml:
-
-enabled = ["rust", "python"]
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
 ```
 
 Apply it as printed.

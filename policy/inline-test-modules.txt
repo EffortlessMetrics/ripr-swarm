@@ -3,32 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/output/json/mod.rs|1
-crates/ripr/src/output/json/report.rs|3
-crates/ripr/src/output/json/terse.rs|1
-crates/ripr/src/output/kani_report.rs|1
-crates/ripr/src/output/language_capabilities.rs|1
-crates/ripr/src/output/markdown.rs|1
-crates/ripr/src/output/missed_txt.rs|1
-crates/ripr/src/output/mod.rs|1
-crates/ripr/src/output/mutation_calibration.rs|1
-crates/ripr/src/output/mutation_calibration/outcome_records.rs|1
-crates/ripr/src/output/next_action.rs|1
-crates/ripr/src/output/next_step.rs|1
-crates/ripr/src/output/observed_values.rs|1
-crates/ripr/src/output/oracle_phrase.rs|1
-crates/ripr/src/output/outcome/mod.rs|1
-crates/ripr/src/output/path.rs|1
-crates/ripr/src/output/perl_gap_record_projection.rs|1
-crates/ripr/src/output/perl_preview_card.rs|1
-crates/ripr/src/output/pilot/language_routes.rs|1
-crates/ripr/src/output/pilot/render/complete.rs|1
-crates/ripr/src/output/pilot/types.rs|1
-crates/ripr/src/output/placeholder_assertion.rs|1
-crates/ripr/src/output/policy_history.rs|1
-crates/ripr/src/output/policy_operations.rs|1
-crates/ripr/src/output/policy_preview_promotion.rs|1
-crates/ripr/src/output/policy_promotion.rs|1
 crates/ripr/src/output/policy_readiness.rs|1
 crates/ripr/src/output/pr_evidence_ledger.rs|1
 crates/ripr/src/output/pr_review_front_panel.rs|1
