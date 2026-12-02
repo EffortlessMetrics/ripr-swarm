@@ -86,6 +86,25 @@ set is JSON `null`. Findings are deduplicated and ordered by code and detail.
 Reordering equivalent admitted rows, captured pages, or ID lists preserves the
 report bytes.
 
+### Live observation
+
+The explicit `--live` mode reads GitHub through authenticated, fixed GraphQL
+queries. It checks the repository name and immutable node ID on each page.
+[The #3013 decision](https://github.com/EffortlessMetrics/ripr-swarm/issues/3013#issuecomment-6327879118) assigns 0.11.0 to the #2766 selection packet. Its manifest
+row remains an anchor outside the live milestone comparison. Milestones and
+issues include all states. The three title-specific description prefixes accepted
+in [the Slice A decision](https://github.com/EffortlessMetrics/ripr-swarm/issues/3013#issuecomment-5225365340)
+are removed before checking the exact remaining nonclaim. Only open pull requests participate
+in the closing-reference rule. Foreign repository references are excluded by
+identity. Each connection permits 100 pages of 100 rows. Nested label and
+closing-reference connections must fit in one page of 100 rows. A repeated
+cursor, partial response or incomplete count refuses comparison.
+
+JSON and Markdown are written to `target/ripr/reports/release-milestone-live.*`.
+Live reports use `not_proven` when evidence is unavailable. Accepted reports
+include the repository ID, API generation, manifest digests and normalized
+observation digest. Exit status is zero only for a complete, matching comparison.
+
 ## Required Evidence
 
 Use a complete synthetic fixture with nonempty milestone, issue, and PR
@@ -100,7 +119,7 @@ Its coverage depends on the capture preserving the observed links and IDs.
 
 ## Non-Goals
 
-- Live observation, collection, or verification of forge state.
+- GitHub writes or automatic collection during the default or fixture command.
 - Candidate qualification or any publication decision or action.
 
 ## Acceptance Examples
@@ -136,20 +155,3 @@ In [the comparator tests](../../xtask/src/policy/release_targets/milestone_parit
 
 Track `unit_test_pass_rate` for these controls. The report's milestone, issue,
 and PR counts describe the observed fixture population.
-
-### Live observation
-
-The explicit `--live` mode reads GitHub through authenticated, fixed GraphQL
-queries. It checks the repository name and immutable node ID on each page.
-The #3013 decision assigns 0.11.0 to the #2766 selection packet. Its manifest
-row remains an anchor outside the live milestone comparison. Milestones and
-issues include all states. The three title-specific description prefixes accepted
-in [the Slice A decision](https://github.com/EffortlessMetrics/ripr-swarm/issues/3013#issuecomment-5225365340)
-are removed before checking the exact remaining nonclaim. Only open pull requests participate
-in the closing-reference rule. Foreign repository references are excluded by
-identity. Each connection permits 100 pages of 100 rows. Nested label and
-closing-reference connections must fit in one page of 100 rows. A repeated
-cursor, partial response or incomplete count refuses comparison.
-
-JSON and Markdown are written to `target/ripr/reports/release-milestone-live.*`.
-Exit status is zero only for a complete, matching comparison.
