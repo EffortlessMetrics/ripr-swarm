@@ -11,9 +11,7 @@ use crate::cli::CommandError;
 use crate::cli::help;
 use crate::cli::parse::reconcile_root;
 use crate::cli::suggest::{unknown_argument, unknown_value};
-use crate::config::language_detection::{
-    detect_languages, is_skipped_walk_dir, is_walkable_dir, perl_project_detected,
-};
+use crate::config::language_detection::{detect_languages, is_skipped_walk_dir, is_walkable_dir};
 use crate::config::{CONFIG_FILE_NAME, DEFAULT_LSP_SEAM_DIAGNOSTICS, RiprConfig};
 use crate::domain::{LanguageId, LanguageStatus};
 use crate::output;
@@ -303,13 +301,13 @@ impl DoctorEnvironment {
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
         });
         let segment_started = std::time::Instant::now();
-        let test_surfaces = detect_test_surfaces(root, detected);
+        let (test_surfaces, perl_counts) = detect_test_surfaces(root, detected);
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "test_surfaces".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
         });
         let segment_started = std::time::Instant::now();
-        let perl_preview = probe_perl_preview(root, loaded);
+        let perl_preview = perl_counts.map(|counts| probe_perl_preview(root, loaded, counts));
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "perl_preview".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
@@ -1918,11 +1916,12 @@ fn config_entry(id: LanguageId) -> LanguageId {
 fn detect_test_surfaces(
     root: &Path,
     detected: &[LanguageId],
-) -> Vec<output::doctor::DoctorTestSurface> {
+) -> (
+    Vec<output::doctor::DoctorTestSurface>,
+    Option<PerlFileCounts>,
+) {
     use output::doctor::DoctorTestSurface;
-    if detected.is_empty() {
-        return Vec::new();
-    }
+    let mut perl_counts = None;
     let surface = |language: &str, framework: Option<&str>, evidence: String| DoctorTestSurface {
         language: language.to_string(),
         framework: framework.map(str::to_string),
@@ -2010,17 +2009,17 @@ fn detect_test_surfaces(
             }
             LanguageId::Perl => {
                 // Phase D PR 2 (#1408): upgraded Perl doctor diagnostics.
-                let pm_count = count_files(root, "pm");
-                let pl_count = count_files(root, "pl");
-                let t_count = count_files(root, "t");
-                if pm_count > 0 || pl_count > 0 || t_count > 0 {
+                let counts = count_perl_files(root);
+                let PerlFileCounts { pm, pl, t } = counts;
+                perl_counts = Some(counts);
+                if pm > 0 || pl > 0 || t > 0 {
                     let framework = detect_perl_framework(root);
                     surfaces.push(surface(
                         "perl",
                         perl_framework_name(framework),
                         format!(
                             "perl: {} .pm, {} .pl, {} .t; framework: {}",
-                            pm_count, pl_count, t_count, framework
+                            pm, pl, t, framework
                         ),
                     ));
                     // Report adapter availability.
@@ -2068,7 +2067,7 @@ fn detect_test_surfaces(
             }
         }
     }
-    surfaces
+    (surfaces, perl_counts)
 }
 
 /// The framework name a `detect_perl_framework` answer carries, or `None` for
@@ -2081,26 +2080,37 @@ fn perl_framework_name(framework: &str) -> Option<&str> {
     }
 }
 
-fn count_files(root: &Path, ext: &str) -> usize {
-    fn count_recursive(dir: &Path, ext: &str) -> usize {
+#[derive(Clone, Copy, Default)]
+struct PerlFileCounts {
+    pm: usize,
+    pl: usize,
+    t: usize,
+}
+
+fn count_perl_files(root: &Path) -> PerlFileCounts {
+    fn visit(dir: &Path, counts: &mut PerlFileCounts) {
         let Ok(entries) = std::fs::read_dir(dir) else {
-            return 0;
+            return;
         };
-        let mut n = 0;
         for entry in entries.flatten() {
             let path = entry.path();
             if is_walkable_dir(&entry) {
-                if is_skipped_walk_dir(&path) {
-                    continue;
+                if !is_skipped_walk_dir(&path) {
+                    visit(&path, counts);
                 }
-                n += count_recursive(&path, ext);
-            } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
-                n += 1;
+            } else if path.is_file() {
+                match path.extension().and_then(|ext| ext.to_str()) {
+                    Some("pm") => counts.pm += 1,
+                    Some("pl") => counts.pl += 1,
+                    Some("t") => counts.t += 1,
+                    _ => {}
+                }
             }
         }
-        n
     }
-    count_recursive(root, ext)
+    let mut counts = PerlFileCounts::default();
+    visit(root, &mut counts);
+    counts
 }
 
 /// Detect the Perl test framework from .t files (shallow scan).
@@ -2466,22 +2476,17 @@ fn perl_list_display(values: &[&str], empty: &str) -> String {
 fn probe_perl_preview(
     root: &Path,
     config: Option<&RiprConfig>,
-) -> Option<output::doctor::DoctorPerlPreview> {
-    if !perl_project_detected(root) {
-        return None;
-    }
-    let pm_count = count_files(root, "pm");
-    let pl_count = count_files(root, "pl");
-    let t_count = count_files(root, "t");
+    counts: PerlFileCounts,
+) -> output::doctor::DoctorPerlPreview {
     let producer_configured = perl_producer_configured(config);
     let refused_executable =
         config.and_then(|config| config.perl().refused_executable().map(Path::to_path_buf));
     let exporter = probe_perl_exporter(root, config);
     let adapter_compiled = cfg!(feature = "lang-perl");
-    Some(output::doctor::DoctorPerlPreview {
-        pm_files: pm_count,
-        pl_files: pl_count,
-        t_files: t_count,
+    output::doctor::DoctorPerlPreview {
+        pm_files: counts.pm,
+        pl_files: counts.pl,
+        t_files: counts.t,
         adapter_compiled,
         producer: producer_configured.clone(),
         ignored_configured_executable: refused_executable.map(|path| path.display().to_string()),
@@ -2499,7 +2504,7 @@ fn probe_perl_preview(
             producer_configured.as_deref(),
             exporter.compatible_bin(),
         ),
-    })
+    }
 }
 
 fn exporter_typed(exporter: &PerlExporterProbe) -> output::doctor::DoctorPerlExporter {

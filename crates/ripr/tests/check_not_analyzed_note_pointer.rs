@@ -374,6 +374,10 @@ fn apply_additions_and_check(
         .ok_or_else(|| format!("no additions printed:\n{screen}"))?;
     let edited = before.replace(existing, &format!("{existing}, {additions}"));
     repo.write("ripr.toml", &edited)?;
+    validate_and_check(repo)
+}
+
+fn validate_and_check(repo: &Repo) -> Result<String, String> {
     let validate = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(&repo.0)
         .args(["config", "validate"])
@@ -415,6 +419,53 @@ fn the_hint_without_a_list_is_a_block_to_add() -> Result<(), String> {
         "To enable, add to ripr.toml:\n\n[languages]\nenabled = [\"rust\", \"typescript\"]\n",
         true,
     )
+}
+
+/// An adapter-only header leaves the parent table implicit. The printed
+/// block must work at EOF, even if the last table configures another feature.
+#[test]
+fn implicit_languages_parent_accepts_the_printed_block() -> Result<(), String> {
+    check_table_edit(
+        "[languages.rust]\ngenerated_file_patterns = [\"*.example.rs\"]\n[reports]\nmax_related_tests = 3\n",
+        "To enable, add to the configuration listed above:\n\n",
+        "[languages]\nenabled",
+        false,
+    )
+}
+
+#[test]
+fn dotted_language_keys_accept_the_printed_top_level_assignment() -> Result<(), String> {
+    check_table_edit(
+        "languages.rust.generated_file_patterns = [\"*.example.rs\"]\n[reports]\nmax_related_tests = 3\n",
+        "To enable, add this line at the start of the configuration listed above:\n\n",
+        "languages.enabled",
+        true,
+    )
+}
+
+fn check_table_edit(before: &str, hint: &str, key: &str, prepend: bool) -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "over.py"])?;
+    repo.write("ripr.toml", before)?;
+    std::fs::create_dir_all(repo.0.join("scripts/nested")).map_err(|e| e.to_string())?;
+    repo.write("scripts/nested/tool.ts", OLD_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "base"])?;
+    repo.write("scripts/nested/tool.ts", NEW_TS)?;
+    let screen = repo.check_change()?;
+    let (_, block) = screen
+        .split_once(hint)
+        .ok_or_else(|| format!("missing edit:\n{screen}"))?;
+    require(block, &format!("{key} = [\"rust\", \"typescript\"]"), true)?;
+    let edited = if prepend {
+        format!("{block}{before}")
+    } else {
+        format!("{before}{block}")
+    };
+    repo.write("ripr.toml", &edited)?;
+    let after = validate_and_check(&repo)?;
+    require(&after, "File: scripts/nested/tool.ts:1", true)?;
+    require(&after, "Language: typescript", true)
 }
 
 /// #15989: a `[languages]` table written without an `enabled` list is still

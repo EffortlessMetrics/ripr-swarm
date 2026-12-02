@@ -1697,6 +1697,8 @@ fn enable_snippet_advisories(
 }
 
 fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
+    use crate::config::MissingLanguageListEdit;
+
     let target = if config.source_path().is_some() {
         "the configuration listed above"
     } else if config.source_text().is_some() {
@@ -1725,12 +1727,18 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
         );
     }
     let enabled_line = preview_enablement_toml(output);
-    if crate::config::languages_table_is_written(config) {
-        format!(
+    match crate::config::missing_language_list_edit(config) {
+        MissingLanguageListEdit::AppendTable => {
+            format!("\nTo enable, add to {target}:\n\n[languages]\n{enabled_line}\n")
+        }
+        MissingLanguageListEdit::PrependDottedKey => {
+            format!(
+                "\nTo enable, add this line at the start of {target}:\n\nlanguages.{enabled_line}\n"
+            )
+        }
+        MissingLanguageListEdit::SetTableField => format!(
             "\nTo enable, set the `enabled` field of `languages` in {target}:\n\n{enabled_line}\n"
-        )
-    } else {
-        format!("\nTo enable, add to {target}:\n\n[languages]\n{enabled_line}\n")
+        ),
     }
 }
 

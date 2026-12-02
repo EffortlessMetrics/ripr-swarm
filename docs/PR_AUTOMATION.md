@@ -1468,6 +1468,12 @@ only when the local comparison is `in_sync`. The report is evidence about the
 supplied fixture alone. See the [fixture comparison contract](specs/RIPR-SPEC-0452-release-milestone-fixture-parity.md)
 for comparison and refusal rules.
 
+Run `cargo xtask check-release-targets --live` for a bounded read of
+EffortlessMetrics/ripr-swarm through the authenticated GitHub CLI. The live
+report includes all milestones, all issues and open pull requests. A partial
+connection or unavailable repository produces a nonzero exit. Read the result
+in `target/ripr/reports/release-milestone-live.{json,md}`.
+
 ## CI Reports
 
 CI uploads review artifacts from the Rust workflow when reports are present:

@@ -429,12 +429,26 @@ pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
         })
 }
 
-/// TOML permits a table header, dotted keys, or an inline table here.
-pub(crate) fn languages_table_is_written(config: &RiprConfig) -> bool {
-    config
-        .source_text()
-        .and_then(|text| toml::from_str::<toml::Value>(text).ok())
-        .is_some_and(|document| document.get("languages").is_some())
+/// For a missing `languages.enabled`, select an edit TOML accepts in the
+/// exact configuration used for the check. A child header can leave its
+/// parent implicit, while top-level dotted keys already define that parent.
+pub(crate) enum MissingLanguageListEdit {
+    AppendTable,
+    PrependDottedKey,
+    SetTableField,
+}
+
+pub(crate) fn missing_language_list_edit(config: &RiprConfig) -> MissingLanguageListEdit {
+    let Some(text) = config.source_text() else {
+        return MissingLanguageListEdit::AppendTable;
+    };
+    if toml::from_str::<toml::Table>(&format!("{text}\n[languages]\n")).is_ok() {
+        MissingLanguageListEdit::AppendTable
+    } else if toml::from_str::<toml::Table>(&format!("languages.enabled = []\n{text}")).is_ok() {
+        MissingLanguageListEdit::PrependDottedKey
+    } else {
+        MissingLanguageListEdit::SetTableField
+    }
 }
 
 pub(crate) fn load_for_root(root: &Path) -> Result<RiprConfig, String> {

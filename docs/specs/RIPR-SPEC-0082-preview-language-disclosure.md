@@ -308,7 +308,10 @@ hint names only the missing adapters to append to that array. An inherited or
 candidate configuration keeps all of its existing choices, including adapters
 unavailable in this binary. Without an explicit array, the hint supplies the
 field for an existing languages table (including inline tables) or a new table
-when absent. The report identifies the selected configuration. Tests: `the_hint_for_an_existing_list_applies_as_printed` (sets the
+when TOML permits adding its header. A child header such as `[languages.rust]`
+leaves the parent implicit and accepts the new table at the end of the file.
+When top-level dotted keys already define the parent, the hint places a dotted
+assignment at the start of the file. The report identifies the selected configuration. Tests: `the_hint_for_an_existing_list_applies_as_printed` (sets the
 line as printed, runs `ripr config validate`, and reruns the check),
 `the_hint_for_a_table_without_a_list_is_a_line_to_set` and
 `the_hint_without_a_list_is_a_block_to_add` in the same file.

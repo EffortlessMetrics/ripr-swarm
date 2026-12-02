@@ -1527,3 +1527,12 @@ surface = "ci"
 classification = "test"
 reason = "The package smoke runs this stdlib verifier with the pip environment's interpreter and binds its executable to the archived target before launch (#4624)."
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-workflows"]
+
+[[allow]]
+glob = "xtask/tests/fixtures/release-milestone-live/page.json"
+kind = "release_milestone_api_fixture"
+owner = "release-engineering"
+surface = "fixtures"
+classification = "fixture"
+reason = "Captured GitHub milestone, issue and open pull request rows replay the bounded read-only observer offline (#4781)."
+covered_by = ["cargo test -p xtask milestone_parity", "cargo xtask check-file-policy"]
