@@ -261,6 +261,17 @@ class SourceControls(SourceFixture):
         self.assertEqual(json.loads(receipt.read_bytes())["status"], "unavailable")
         self.assertEqual(json.loads(receipt.read_bytes())["reason"], "incomplete_native_build")
 
+    def test_report_requires_artifact_evidence_in_each_phase(self):
+        warm = self.root / "warm.jsonl"
+        empty = self.root / "terminal-only.jsonl"
+        finish = {"reason": "build-finished", "success": True}
+        artifact = {"reason": "compiler-artifact", "package_id": PACKAGE, "fresh": True}
+        warm.write_text(json.dumps(artifact) + "\n" + json.dumps(finish) + "\n")
+        empty.write_text(json.dumps(finish) + "\n")
+        for paths in ([empty, warm], [warm, empty]):
+            with self.subTest(first=paths[0].name), self.assertRaisesRegex(ValueError, "empty_native_artifact_inventory"):
+                SEED.build_observations(paths)
+
     def executable_captures(self):
         paths = [self.root / "without-xtask.jsonl", self.root / "workspace.jsonl"]
         records = []

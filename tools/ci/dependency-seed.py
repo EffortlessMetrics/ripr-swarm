@@ -317,6 +317,7 @@ def build_observations(paths):
             require(type(package) is str and type(row.get("fresh")) is bool, "malformed_native_artifact_record")
             kind = "registry" if package.startswith(SOURCE + "#") else "workspace" if package.startswith("path+file://") else "other"
             counts[kind]["fresh" if row["fresh"] else "rebuilt"] += 1
+        require(any(row["fresh"] or row["rebuilt"] for row in counts.values()), "empty_native_artifact_inventory")
         phases.append({"phase": path.name, "compiler_artifact_records": counts})
     return phases
 
