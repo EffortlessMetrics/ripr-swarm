@@ -3233,6 +3233,25 @@ fn oversized_non_rust_diff_over_changed_line_budget_is_typed_limited() -> Result
     let (limited_status, limited_published) =
         open_save_and_read_terminal_status(&mut limited, &root_uri, &file_uri)?;
     assert_typed_limited_changed_line_budget(&limited_status, &limited_published, &file_uri)?;
+    let root_warning = limited_published.iter().any(|publication| {
+        publication
+            .pointer("/params/uri")
+            .and_then(serde_json::Value::as_str)
+            == Some(&root_uri)
+            && publication
+                .pointer("/params/diagnostics")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["code"] == "ripr-scope-diff-oversized" && item["severity"] == 2
+                    })
+                })
+    });
+    if !root_warning {
+        return Err(format!(
+            "expected the oversized-diff warning at {root_uri}: {limited_published:?}"
+        ));
+    }
     shutdown_exit_and_wait(&mut limited)?;
 
     let mut control = LspSession::spawn_with_env(&[("RIPR_MAX_DIFF_CHANGED_LINES", "1000")])?;
