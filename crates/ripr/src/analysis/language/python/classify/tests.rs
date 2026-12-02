@@ -638,6 +638,51 @@ fn a_test_that_provably_never_runs_leaves_a_gap_not_an_abstention() -> Result<()
     Ok(())
 }
 
+#[test]
+fn unittest_case_skip_requires_a_resolved_runner_binding() -> Result<(), String> {
+    let cases = [
+        (
+            "import unittest\n@unittest.case.skip('off')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "from unittest.case import skip as disabled\n@disabled('off')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "if configured:\n    import unittest\n@unittest.case.skip('off')",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "import unittest\nunittest.case.skip = custom\n@unittest.case.skip('off')",
+            ExposureClass::StaticUnknown,
+        ),
+        ("", ExposureClass::Exposed),
+    ];
+    for (declaration, expected) in cases {
+        let tests = format!(
+            "from src.subject import score\n{declaration}\ndef test_score():\n    assert score(0) == 8\n"
+        );
+        let finding = classify_case(
+            "def score(value):\n    return 8\n",
+            &tests,
+            2,
+            "    return 7",
+            "    return 8",
+        )?;
+        assert_eq!(finding.class, expected, "{declaration}");
+        assert_eq!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line.starts_with("related_test_never_runs:")),
+            expected == ExposureClass::WeaklyExposed,
+            "{declaration}"
+        );
+    }
+    Ok(())
+}
+
 // Review of #13734: forms that look dead but still run. Each must stay an
 // abstention, never a gap.
 #[test]

@@ -439,7 +439,8 @@ fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> 
     let Some(import) = imports.iter().rev().find(|import| import.alias == root) else {
         // Unresolved canonical spellings retain conservative unestablished
         // activation; an explicit different import must never be bypassed.
-        return is_control_name(decorator).then(|| decorator.to_string());
+        return (is_control_name(decorator) || decorator == "unittest.case.skip")
+            .then(|| decorator.to_string());
     };
     let mut resolved = if import.source_module.is_empty() {
         import.imported.clone()
@@ -449,6 +450,11 @@ fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> 
     if !tail.is_empty() {
         resolved.push('.');
         resolved.push_str(tail);
+    }
+    // The stdlib re-exports case.skip as unittest.skip. Only a resolved
+    // import can share its definite-skip proof.
+    if resolved == "unittest.case.skip" {
+        return Some("unittest.skip".to_string());
     }
     is_control_name(&resolved).then_some(resolved)
 }
