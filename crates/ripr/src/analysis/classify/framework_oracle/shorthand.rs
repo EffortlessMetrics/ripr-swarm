@@ -87,12 +87,30 @@ fn snapshot_offsets(body: &ast::BlockExpr, function_start: usize) -> Option<Vec<
         Some(ast::Expr::MacroExpr(expr)) => expr.macro_call(),
         _ => None,
     };
+    let first_return = body.statements().find_map(|statement| {
+        let ast::Stmt::ExprStmt(expr) = statement else {
+            return None;
+        };
+        matches!(expr.expr()?, ast::Expr::ReturnExpr(_)).then(|| expr.syntax().text_range().start())
+    });
     let mut offsets = Vec::new();
     for call in body.statements().filter_map(statement_macro).chain(tail) {
         // Any other statement macro can introduce an alias into this block,
         // including an import that is in scope before its declaration.
         if !is_json_snapshot(&call) {
             return None;
+        }
+        if first_return.is_some_and(|at| at < call.syntax().text_range().start())
+            || call
+                .syntax()
+                .ancestors()
+                .take_while(|node| node != body.syntax())
+                .any(|node| {
+                    node.children()
+                        .any(|child| ast::Attr::can_cast(child.kind()))
+                })
+        {
+            continue;
         }
         let segment = call.path()?.segment()?;
         offsets

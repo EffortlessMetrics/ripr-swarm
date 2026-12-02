@@ -519,6 +519,12 @@ pub fn make_stringified(input: usize) -> Record {
     Record { id, items }
 }
 
+pub fn make_after_return(input: usize) -> Record {
+    let id = 1;
+    let items = input + 1;
+    Record { id, items }
+}
+
 pub fn make_plain(input: usize) -> Record {
     let id = 1;
     let items = input + 1;
@@ -551,6 +557,13 @@ mod tests {
         insta::assert_json_snapshot!(0);
     }
     #[test]
+    fn after_return() {
+        let record = make_after_return(2);
+        insta::assert_json_snapshot!(record.items % 2);
+        return;
+        insta::assert_json_snapshot!(record, {".id" => "[id]"});
+    }
+    #[test]
     fn plain() {
         let record = make_plain(2);
         insta::assert_json_snapshot!(record, {".id" => "[id]"});
@@ -578,6 +591,7 @@ mod tests {
         ("src/lib.rs::make_macro_wire", false),
         ("src/lib.rs::make_unread", false),
         ("src/lib.rs::make_stringified", false),
+        ("src/lib.rs::make_after_return", false),
         ("src/lib.rs::make_plain", true),
     ] {
         let mut matches = seams.iter().filter(|s| {
