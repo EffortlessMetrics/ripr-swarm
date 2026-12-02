@@ -7,7 +7,9 @@ use super::super::owner_pin::{
 use super::Idiom;
 use crate::analysis::facts::{FunctionContainer, FunctionFact, ProbeShapeKind, TestFact};
 use crate::analysis::rust_index::RustIndex;
-use crate::analysis::syntax::{name_scopes_for_fn, parse_clean_source_file_memoized};
+use crate::analysis::syntax::{
+    function_with_name_scopes, name_scopes_for_fn, parse_clean_source_file_memoized,
+};
 use ra_ap_syntax::{
     AstNode, TextSize,
     ast::{self, HasAttrs, HasName},
@@ -22,7 +24,10 @@ pub(super) fn checked_idiom(
     idiom: Idiom,
 ) -> Option<Idiom> {
     let file = index.files().get(&test.file)?;
-    let scopes = name_scopes_for_fn(&file.source, test.start_line, &test.name)?;
+    let (function, scopes) = function_with_name_scopes(&file.source, test.start_line, &test.name)?;
+    if !snapshot_macro_scope_is_known(&function.body()?) {
+        return None;
+    }
     if scopes.scopes.iter().any(|scope| {
         scope.child_modules.contains("insta")
             || scope.defines.contains("insta")
@@ -44,6 +49,55 @@ pub(super) fn checked_idiom(
     } else {
         idiom
     })
+}
+
+fn statement_macro(statement: ast::Stmt) -> Option<ast::MacroCall> {
+    match statement {
+        ast::Stmt::Item(ast::Item::MacroCall(call)) => Some(call),
+        ast::Stmt::ExprStmt(expr) => match expr.expr()? {
+            ast::Expr::MacroExpr(expr) => expr.macro_call(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_json_snapshot(call: &ast::MacroCall) -> bool {
+    call.path().is_some_and(|path| {
+        matches!(
+            path.syntax().text().to_string().as_str(),
+            "insta::assert_json_snapshot" | "insta::assert_compact_json_snapshot"
+        )
+    })
+}
+
+// A statement macro in an enclosing block may introduce an import even
+// after the assertion. An invocation in a sibling block cannot bind its name.
+fn snapshot_macro_scope_is_known(body: &ast::BlockExpr) -> bool {
+    let mut found = false;
+    for call in body
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(is_json_snapshot)
+    {
+        found = true;
+        for block in call
+            .syntax()
+            .ancestors()
+            .take_while(|node| node != body.syntax())
+            .filter_map(ast::StmtList::cast)
+        {
+            if block
+                .statements()
+                .filter_map(statement_macro)
+                .any(|other| !is_json_snapshot(&other))
+            {
+                return false;
+            }
+        }
+    }
+    found
 }
 
 fn returned_field(
@@ -95,11 +149,9 @@ fn returned_field(
         || body_scope.defines.contains(binding)
         || body_scope.child_modules.contains(binding)
         || !body_scope.globs.is_empty()
-        || block.statements().any(|statement| match statement {
-            ast::Stmt::Item(ast::Item::MacroCall(_)) => true,
-            ast::Stmt::ExprStmt(expr) => matches!(expr.expr(), Some(ast::Expr::MacroExpr(_))),
-            _ => false,
-        })
+        || block
+            .statements()
+            .any(|statement| statement_macro(statement).is_some())
     {
         return None;
     }

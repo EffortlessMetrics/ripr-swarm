@@ -503,6 +503,16 @@ pub fn make_macro_wire(input: usize) -> WireRecord {
     Record { id, items }
 }
 
+macro_rules! discard_record { ($($tokens:tt)*) => { () }; }
+mod fake_insta { pub(crate) use discard_record as assert_json_snapshot; }
+macro_rules! install_insta { () => { use crate::fake_insta as insta; } }
+
+pub fn make_unread(input: usize) -> Record {
+    let id = 1;
+    let items = input + 1;
+    Record { id, items }
+}
+
 pub fn make_plain(input: usize) -> Record {
     let id = 1;
     let items = input + 1;
@@ -520,6 +530,12 @@ mod tests {
     #[test]
     fn macro_wire() {
         let record = make_macro_wire(2);
+        insta::assert_json_snapshot!(record, {".id" => "[id]"});
+    }
+    #[test]
+    fn unread() {
+        install_insta!();
+        let record = make_unread(2);
         insta::assert_json_snapshot!(record, {".id" => "[id]"});
     }
     #[test]
@@ -548,6 +564,7 @@ mod tests {
     for (owner, withheld) in [
         ("src/lib.rs::make_wire", false),
         ("src/lib.rs::make_macro_wire", false),
+        ("src/lib.rs::make_unread", false),
         ("src/lib.rs::make_plain", true),
     ] {
         let mut matches = seams.iter().filter(|s| {

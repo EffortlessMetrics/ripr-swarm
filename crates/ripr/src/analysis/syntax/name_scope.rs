@@ -205,10 +205,18 @@ pub(crate) fn name_scopes_for_fn(
     fn_line: usize,
     fn_name: &str,
 ) -> Option<NameScopes> {
-    let parse = parse_clean_source_file(source)?;
-    let line_index = LineIndex::new(source);
-    let tree = parse.tree();
-    name_scopes_in_tree(&tree, &line_index, fn_line, fn_name)
+    function_with_name_scopes(source, fn_line, fn_name).map(|(_, scopes)| scopes)
+}
+
+/// The exact function that supplied the scopes, for callers that also need
+/// to inspect syntax not represented by the scope index.
+pub(crate) fn function_with_name_scopes(
+    source: &str,
+    fn_line: usize,
+    fn_name: &str,
+) -> Option<(ast::Fn, NameScopes)> {
+    let tree = parse_clean_source_file(source)?.tree();
+    scoped_function_in_tree(&tree, &LineIndex::new(source), fn_line, fn_name)
 }
 
 pub(super) fn name_scopes_in_tree(
@@ -217,6 +225,15 @@ pub(super) fn name_scopes_in_tree(
     fn_line: usize,
     fn_name: &str,
 ) -> Option<NameScopes> {
+    scoped_function_in_tree(tree, line_index, fn_line, fn_name).map(|(_, scopes)| scopes)
+}
+
+fn scoped_function_in_tree(
+    tree: &ast::SourceFile,
+    line_index: &LineIndex,
+    fn_line: usize,
+    fn_name: &str,
+) -> Option<(ast::Fn, NameScopes)> {
     let mut functions = tree.syntax().descendants().filter_map(|node| {
         let function = ast::Fn::cast(node)?;
         let token = function.fn_token()?;
@@ -229,9 +246,8 @@ pub(super) fn name_scopes_in_tree(
     if functions.next().is_some() {
         return None;
     }
-    Some(scopes_around_fn(&function, line_index, |node| {
-        item_scope(node).map(Arc::new)
-    }))
+    let scopes = scopes_around_fn(&function, line_index, |node| item_scope(node).map(Arc::new));
+    Some((function, scopes))
 }
 
 /// For the authored function `fn_name` declared at `fn_line`: when every bare
