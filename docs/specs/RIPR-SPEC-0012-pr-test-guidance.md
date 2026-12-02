@@ -133,6 +133,15 @@ They do not prove hosted replay acceptance (#4693), remove the second index
 windows retain their independent contract; a refusal alone does not deliver
 completed guidance for a large downstream workspace.
 
+The in-process streamed inventory can consume an already prepared Rust
+workspace. Before selecting guidance, it checks the concrete root and
+workspace key inputs, rediscovers the analyzable file set, and compares each
+regular source's raw bytes with the digest recorded during preparation. A
+changed production or test file requires a fresh analysis. When the external
+`--check-output` document omits `analysis_index_handoff`, guidance records
+compatibility recomputation if the streamed inventory consumes Rust sources.
+An explicit unsupported handoff is refused.
+
 ### Cooperative analysis budget
 
 `--timeout-ms` defaults to 600000ms, matching `ripr check`'s analysis

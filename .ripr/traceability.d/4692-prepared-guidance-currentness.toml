@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0012"
+tests = [
+  "crates/ripr/src/analysis/seam_inventory/tests/prepared_guidance.rs::prepared_guidance_matches_recompute_and_rejects_source_drift",
+  "crates/ripr/src/analysis/seam_inventory/tests.rs::optional_prepared_streamed_inventory_skips_second_preparation",
+]

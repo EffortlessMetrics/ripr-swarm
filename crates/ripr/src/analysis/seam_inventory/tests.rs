@@ -1,3 +1,5 @@
+mod prepared_guidance;
+
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 

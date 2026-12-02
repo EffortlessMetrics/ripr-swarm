@@ -3007,6 +3007,7 @@ pub(crate) fn inventory_diff_scoped_streamed_seams_with_optional_prepared(
     prepared: Option<&PreparedDiffScopedClassifiedWorkspace>,
 ) -> Result<ScopedClassifiedSeamInventory, String> {
     if let Some(prepared) = prepared {
+        validate_prepared_review_workspace(root, config, prepared)?;
         let absent_changed_files = workspace::changed_source_files_absent_from_worktree(
             root,
             changed_files.iter().map(PathBuf::as_path),
@@ -3032,6 +3033,52 @@ pub(crate) fn inventory_diff_scoped_streamed_seams_with_optional_prepared(
         None,
         Some((consumer, review_evidence_window_size()?)),
     )
+}
+
+/// A borrowed index can outlive the files it describes. Check the same
+/// concrete root, configuration and complete Rust corpus before delivering
+/// any classified seam to a guidance consumer. This reads one source at a
+/// time and never materializes a second index.
+fn validate_prepared_review_workspace(
+    root: &Path,
+    config: &RiprConfig,
+    prepared: &PreparedDiffScopedClassifiedWorkspace,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let stale = || {
+        "prepared review guidance inputs changed or are unavailable; rerun analysis for this root before requesting guidance".to_owned()
+    };
+    let authority = prepared
+        .cached
+        .index
+        .workspace_authority
+        .as_ref()
+        .ok_or_else(stale)?;
+    if root.canonicalize().map_err(|_| stale())? != authority.root {
+        return Err(stale());
+    }
+    let key = &prepared.workspace_cache_key;
+    key.require_reusable()?;
+    if workspace_key_inputs(root, config).cache_key(root, key.files_content_hash.clone()) != *key {
+        return Err(stale());
+    }
+    let corpus = discover_analyzable_rust_corpus(root, config)?.analyzable;
+    if corpus.len() != prepared.total_rust_files {
+        return Err(stale());
+    }
+    for path in corpus {
+        cancellation::checkpoint()?;
+        let expected = prepared.consumed_sources.digest(&path).ok_or_else(stale)?;
+        if !workspace::is_regular_source_below_root(root, &path) {
+            return Err(stale());
+        }
+        let bytes = crate::bounded_input::read(root.join(&path)).map_err(|_| stale())?;
+        if format!("{:x}", Sha256::digest(&bytes)) != expected {
+            return Err(stale());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
