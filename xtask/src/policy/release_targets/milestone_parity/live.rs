@@ -26,7 +26,9 @@ fn malformed(detail: &str) -> Unavailable {
 
 fn identity(repo: &Value) -> Result<(), Unavailable> {
     if repo["id"].as_str() != Some(REPOSITORY_ID)
-        || repo["nameWithOwner"].as_str() != Some(REPOSITORY)
+        || !repo["nameWithOwner"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(REPOSITORY))
     {
         return Err(Unavailable::new(
             "repository_unavailable",

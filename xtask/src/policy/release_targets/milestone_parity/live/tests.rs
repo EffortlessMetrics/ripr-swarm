@@ -64,6 +64,16 @@ fn captured_pages_feed_normalized_comparator() -> Result<(), String> {
 
 #[test]
 fn partial_pages_identity_and_api_failures_refuse_comparison() -> Result<(), String> {
+    let mut case_variant = small_population()?;
+    case_variant["data"]["repository"]["nameWithOwner"] = json!(REPOSITORY.to_ascii_uppercase());
+    observe(|_, _| Ok(case_variant.clone())).map_err(|error| error.detail)?;
+    case_variant["data"]["repository"]["id"] = json!("different");
+    assert_eq!(
+        observe(|_, _| Ok(case_variant.clone()))
+            .err()
+            .map(|error| error.kind),
+        Some("repository_unavailable")
+    );
     let archive = captured()?;
     let failed = observe(|_, cursor| {
         if cursor.is_some() {
