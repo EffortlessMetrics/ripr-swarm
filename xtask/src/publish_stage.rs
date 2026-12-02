@@ -27,6 +27,8 @@
 //! The strip is fail-closed: a file that does not parse before or after the
 //! edit stops the stage, and the rehearsal then compiles the packaged crate.
 
+mod clean_inputs;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -395,6 +397,7 @@ pub(crate) fn verify_rehearsal_stage(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         _ => return Err("clean rehearsal source must not have a publish-stage marker".into()),
     }
+    let paths = clean_inputs::verify(stage, expected_commit)?;
     if !git_raw(
         stage,
         &[
@@ -409,21 +412,11 @@ pub(crate) fn verify_rehearsal_stage(
     {
         return Err("retained clean rehearsal checkout has changed".into());
     }
-    let paths = git_raw(
-        stage,
-        &[
-            "ls-tree",
-            "-r",
-            "-z",
-            "--name-only",
-            "HEAD",
-            "--",
-            STRIPPED_SOURCE_ROOT,
-        ],
-    )?;
-    let mut scanned = 0;
-    for path in paths.split_terminator('\0').filter(|p| p.ends_with(".rs")) {
-        let actual = fs::read_to_string(stage.join(path))
+    if paths.is_empty() {
+        return Err("clean rehearsal has no committed ripr Rust source".into());
+    }
+    for path in paths {
+        let actual = fs::read_to_string(stage.join(&path))
             .map_err(|e| format!("cannot read committed {path}: {e}"))?;
         let stripped = strip_inline_test_modules(&actual).map_err(|e| format!("{path}: {e}"))?;
         if stripped.modules != 0 {
@@ -431,10 +424,6 @@ pub(crate) fn verify_rehearsal_stage(
                 "retained clean rehearsal source has inline tests: {path}"
             ));
         }
-        scanned += 1;
-    }
-    if scanned == 0 {
-        return Err("clean rehearsal has no committed ripr Rust source".into());
     }
     Ok(())
 }
@@ -811,6 +800,150 @@ mod tests {
         verify()?;
         let _ = fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn clean_rehearsal_compares_the_selected_package_inputs() -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let root = std::env::temp_dir().join(format!("ripr-clean-cone-{}", std::process::id()));
+        println!("full-cone fixture: {}", root.display());
+        let inputs = [
+            "Cargo.lock",
+            "crates/notice",
+            "tools/notice",
+            "tools/repo-policy/data/list",
+            "crates/ripr/build.rs",
+            "crates/ripr-contract/examples/input.dat",
+        ];
+        let mut files = vec![
+            ("crates/ripr/src/lib.rs", "pub fn live() {}\n"),
+            ("tools/outside/omitted", "outside\n"),
+        ];
+        files.extend(inputs.iter().map(|name| (*name, "original\n")));
+        let workspace = committed_workspace(&root, &files, &[])?;
+        let stage = root.join("stage");
+        let report = stage_rehearsal_workspace(&workspace, &stage)?;
+        let verify = || verify_rehearsal_stage(&stage, &report.commit, &report.identity());
+        assert!(!stage.join("tools/outside").exists());
+        for name in inputs {
+            let file = stage.join(name);
+            fs::write(&file, "modified\n").map_err(io)?;
+            let err = verify().unwrap_err();
+            assert!(
+                err.contains("bytes differ from Git") && err.contains(name),
+                "{err}"
+            );
+            fs::write(&file, "original\n").map_err(io)?;
+        }
+        let lost = stage.join("Cargo.lock");
+        fs::remove_file(&lost).map_err(io)?;
+        assert!(
+            verify()
+                .unwrap_err()
+                .contains("missing clean stage input: Cargo.lock")
+        );
+        fs::write(lost, "original\n").map_err(io)?;
+        let extra = stage.join("crates/ripr/extra.dat");
+        fs::write(&extra, "extra").map_err(io)?;
+        assert!(
+            verify()
+                .unwrap_err()
+                .contains("unexpected clean stage input")
+        );
+        fs::remove_file(extra).map_err(io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let path = stage.join("crates/notice");
+            let old_mode = fs::symlink_metadata(&path).map_err(io)?.permissions();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).map_err(io)?;
+            assert!(verify().unwrap_err().contains("executable mode differs"));
+            fs::set_permissions(&path, old_mode).map_err(io)?;
+            fs::remove_file(&path).map_err(io)?;
+            symlink("../Cargo.lock", &path).map_err(io)?;
+            assert!(verify().unwrap_err().contains("not a regular file"));
+            fs::remove_file(&path).map_err(io)?;
+            fs::write(path, "original\n").map_err(io)?;
+        }
+        verify()?;
+        fs::remove_dir_all(root).map_err(io)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_rehearsal_checks_committed_modes_and_refuses_tracked_links() -> Result<(), String> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let io = |e: std::io::Error| e.to_string();
+        let root = std::env::temp_dir().join(format!("ripr-clean-modes-{}", std::process::id()));
+        println!("tracked mode fixture: {}", root.display());
+        let work = committed_workspace(
+            &root,
+            &[
+                ("crates/ripr/src/lib.rs", "pub fn live() {}\n"),
+                ("tools/helper", "fixture\n"),
+            ],
+            &[],
+        )?;
+        let commit = || {
+            git_output(
+                &work,
+                &[
+                    "-c",
+                    "user.name=stage-test",
+                    "-c",
+                    "user.email=stage-test@example.invalid",
+                    "commit",
+                    "-qm",
+                    "fixture mode",
+                ],
+            )
+        };
+        git_output(&work, &["update-index", "--chmod=+x", "tools/helper"])?;
+        commit()?;
+        let stage = root.join("stage");
+        let report = stage_rehearsal_workspace(&work, &stage)?;
+        fs::set_permissions(
+            stage.join("tools/helper"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .map_err(io)?;
+        let err = verify_rehearsal_stage(&stage, &report.commit, &report.identity()).unwrap_err();
+        assert!(err.contains("executable mode differs"), "{err}");
+        symlink("helper", work.join("tools/link")).map_err(io)?;
+        git_output(&work, &["add", "--", "tools/link"])?;
+        commit()?;
+        let err = stage_rehearsal_workspace(&work, &root.join("link-stage")).unwrap_err();
+        assert!(
+            err.contains("unsupported tracked input") && err.contains("tools/link"),
+            "{err}"
+        );
+        fs::remove_dir_all(root).map_err(io)
+    }
+
+    #[test]
+    fn clean_rehearsal_refuses_checkout_conversion_of_selected_data() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("ripr-clean-eol-{}", std::process::id()));
+        println!("checkout conversion fixture: {}", root.display());
+        let work = committed_workspace(
+            &root,
+            &[
+                ("crates/ripr/src/lib.rs", "pub fn live() {}\n"),
+                ("crates/ripr/.gitattributes", "*.dat text eol=crlf\n"),
+                ("crates/ripr/data.dat", "one\ntwo\n"),
+            ],
+            &[],
+        )?;
+        let stage = root.join("stage");
+        let err = stage_rehearsal_workspace(&work, &stage).unwrap_err();
+        assert_eq!(
+            fs::read(stage.join("crates/ripr/data.dat")).map_err(|e| e.to_string())?,
+            b"one\r\ntwo\r\n"
+        );
+        assert!(
+            err.contains("size differs from Git") && err.contains("data.dat"),
+            "{err}"
+        );
+        fs::remove_dir_all(root).map_err(|e| e.to_string())
     }
 
     #[test]
