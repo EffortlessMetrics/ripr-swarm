@@ -12,9 +12,10 @@
 //!    fragment entry whose message now has a cue (or was deleted) also fails, so
 //!    fixing a message means deleting its line. This is a presence floor, not a
 //!    judgment that the cue is the right one; the live half and review own that.
-//!    The scan covers all production code in a file (each `#[cfg(test)]` item
-//!    is skipped, not everything after the first one) and reads a message from
-//!    inside its own call, so it cannot borrow a neighbour's cue (#14163).
+//!    The scan covers the facade source tree and its explicitly lowered cache
+//!    owner. Each `#[cfg(test)]` item is skipped, not everything after the first
+//!    one. A message is read from its own call, so it cannot borrow a neighbour's
+//!    cue (#14163).
 //! 2. **Live floor.** A table of real bad invocations of the built binary. Each
 //!    must exit with its documented code, print on stderr, and carry the cue.
 //!
@@ -30,6 +31,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FRAGMENT_DIR: &str = "policy/refusal-next-step.d";
+
+// These production owners moved out of the facade without losing their source
+// floor. Keep the real owner in each key; a same-named facade literal is distinct.
+const LOWERED_SOURCE_OWNERS: &[&str] = &["crates/ripr-contract/src/cache_integrity.rs"];
 
 /// Words that mark a literal as describing a failure or refusal.
 const REASON_CUES: &[&str] = &[
@@ -864,6 +869,20 @@ fn current_offenders(src: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, S
         .collect())
 }
 
+fn current_workspace_offenders(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let mut out = current_offenders(&root.join("crates/ripr/src"))?;
+    for &relative in LOWERED_SOURCE_OWNERS {
+        let path = root.join(relative);
+        let source = std::fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        let keys = offenders_in(relative, &source);
+        if !keys.is_empty() {
+            out.insert(relative.to_string(), keys);
+        }
+    }
+    Ok(out)
+}
+
 fn baseline() -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let dir = workspace_root().join(FRAGMENT_DIR);
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -896,7 +915,7 @@ fn baseline() -> Result<BTreeMap<String, BTreeSet<String>>, String> {
 
 #[test]
 fn error_messages_name_a_next_step_or_are_baselined() -> Result<(), String> {
-    let current = current_offenders(&crate_dir().join("src"))?;
+    let current = current_workspace_offenders(&workspace_root())?;
     let accepted = baseline()?;
     let prune = std::env::var("RIPR_PRUNE_REFUSAL_BASELINE").is_ok_and(|value| value == "1");
 
@@ -1228,6 +1247,65 @@ fn scan_module_fixture(
         std::fs::write(path, body)?;
     }
     Ok(current_offenders(&src)?.into_values().flatten().collect())
+}
+
+#[test]
+fn scan_keeps_lowered_cache_refusals_under_their_actual_owner()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let facade = root.join("crates/ripr/src");
+    let contract = root.join("crates/ripr-contract/src");
+    std::fs::create_dir_all(&facade)?;
+    std::fs::create_dir_all(&contract)?;
+    std::fs::write(
+        facade.join("lib.rs"),
+        r#"fn f() { Err("shared widget is missing"); }"#,
+    )?;
+    let owner = contract.join("cache_integrity.rs");
+    std::fs::write(
+        &owner,
+        r#"
+fn f() { Err("shared widget is missing"); }
+fn added() { Err("new cache widget is missing"); }
+#[cfg(test)]
+fn helper() { Err("test cache widget is missing"); }
+"#,
+    )?;
+    let keys: BTreeSet<_> = current_workspace_offenders(root)?
+        .into_values()
+        .flatten()
+        .collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "crates/ripr/src/lib.rs|shared widget is missing".to_string(),
+            "crates/ripr-contract/src/cache_integrity.rs|shared widget is missing".to_string(),
+            "crates/ripr-contract/src/cache_integrity.rs|new cache widget is missing".to_string(),
+        ])
+    );
+    // Fixing the lower message removes only its own key; the facade cannot
+    // supply continued baseline credit for the previous owner.
+    std::fs::write(
+        &owner,
+        r#"fn f() { Err("shared widget is missing; pass a cache path"); }"#,
+    )?;
+    let keys: BTreeSet<_> = current_workspace_offenders(root)?
+        .into_values()
+        .flatten()
+        .collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from(["crates/ripr/src/lib.rs|shared widget is missing".to_string()])
+    );
+    // An unavailable moved owner is a failed census, never an empty pass.
+    std::fs::remove_file(&owner)?;
+    let error = match current_workspace_offenders(root) {
+        Ok(keys) => return Err(format!("missing lower owner was accepted: {keys:?}").into()),
+        Err(error) => error,
+    };
+    assert!(error.contains("cache_integrity.rs"), "{error}");
+    Ok(())
 }
 
 #[test]

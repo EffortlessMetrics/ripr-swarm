@@ -1396,7 +1396,10 @@ impl Finding {
     /// The one sentence every surface uses to say a finding is not a
     /// candidate edit target (#11905). `None` for a candidate-current finding.
     /// Human, hover and any later renderer take the wording from here so a
-    /// base-side finding reads the same on every surface.
+    /// base-side finding reads the same on every surface. When the producer
+    /// named the old-file line (`base_line`, #15335) the sentence ends with
+    /// it, because the location beside it is a current-file position that
+    /// every line of one removed run shares.
     pub fn source_currentness_disclosure(&self) -> Option<String> {
         if self.is_candidate_actionable() {
             return None;
@@ -1408,8 +1411,12 @@ impl Finding {
         } else {
             "source currentness not established, not a candidate edit target"
         };
+        let old_line = self
+            .base_line
+            .map(|line| format!(" (old line {line})"))
+            .unwrap_or_default();
         Some(format!(
-            "{} \u{2014} {reason}",
+            "{} \u{2014} {reason}{old_line}",
             self.source_currentness.as_str()
         ))
     }

@@ -178,6 +178,63 @@ fn classify_failure(stderr: &str) -> &'static str {
     }
 }
 
+fn milestone_failure(stderr: &str) -> &'static str {
+    let message = stderr.to_ascii_lowercase();
+    if message.contains("rate limit")
+        || message.contains("rate_limit")
+        || message.contains("http 429")
+    {
+        "rate_limited"
+    } else if message.contains("gh auth login")
+        || message.contains("gh_token")
+        || message.contains("http 401")
+    {
+        "not_authenticated"
+    } else if message.contains("forbidden")
+        || message.contains("http 403")
+        || message.contains("not accessible")
+    {
+        "permission_denied"
+    } else {
+        classify_failure(stderr)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MilestoneStream {
+    Milestones,
+    Issues,
+    OpenPullRequests,
+}
+
+impl MilestoneStream {
+    pub(crate) fn field(self) -> &'static str {
+        match self {
+            Self::Milestones => "milestones",
+            Self::Issues => "issues",
+            Self::OpenPullRequests => "pullRequests",
+        }
+    }
+
+    fn query(self) -> String {
+        let (filters, fields) = match self {
+            Self::Milestones => (",states:[OPEN,CLOSED]", "number title description"),
+            Self::Issues => (
+                ",states:[OPEN,CLOSED]",
+                "number closed milestone { number } labels(first:100){totalCount pageInfo{hasNextPage} nodes{name}}",
+            ),
+            Self::OpenPullRequests => (
+                ",states:OPEN",
+                "number closed milestone { number } closingIssuesReferences(first:100){totalCount pageInfo{hasNextPage} nodes{number repository{id nameWithOwner}}}",
+            ),
+        };
+        format!(
+            r#"query($after:String){{repository(owner:"EffortlessMetrics",name:"ripr-swarm"){{id nameWithOwner {}(first:100,after:$after{filters}){{totalCount pageInfo{{hasNextPage endCursor}} nodes{{id {fields}}}}}}}}}"#,
+            self.field()
+        )
+    }
+}
+
 pub(crate) struct LiveReader;
 
 impl LiveReader {
@@ -185,10 +242,56 @@ impl LiveReader {
         Self
     }
 
+    /// One exact Actions attempt, never a latest-run or display-name lookup.
+    pub(super) fn workflow_attempt(
+        &self,
+        repository: &str,
+        run_id: u64,
+        attempt: u64,
+    ) -> Result<Value, String> {
+        if !valid_repository_name(repository) || run_id == 0 || attempt == 0 {
+            return Err("workflow attempt locator is malformed".to_string());
+        }
+        self.get(&format!(
+            "repos/{repository}/actions/runs/{run_id}/attempts/{attempt}"
+        ))
+        .map_err(|error| format!("Actions attempt: {}: {}", error.kind, error.detail))
+    }
+
     fn get(&self, path: &str) -> Result<Value, Unavailable> {
+        self.read(&live_argv(path), &format!("GET {path}"), classify_failure)
+    }
+
+    /// Only these repository connections can be requested; the cursor is a
+    /// GraphQL variable, never part of the operation text.
+    pub(crate) fn milestone_page(
+        &self,
+        stream: MilestoneStream,
+        cursor: Option<&str>,
+    ) -> Result<Value, Unavailable> {
+        let mut args = vec![
+            "api".into(),
+            "graphql".into(),
+            "--hostname".into(),
+            "github.com".into(),
+            "-f".into(),
+            format!("query={}", stream.query()),
+        ];
+        if let Some(cursor) = cursor {
+            args.extend(["-f".into(), format!("after={cursor}")]);
+        }
+        self.read(&args, stream.field(), milestone_failure)
+    }
+
+    fn read(
+        &self,
+        args: &[String],
+        operation: &str,
+        classify: fn(&str) -> &'static str,
+    ) -> Result<Value, Unavailable> {
         let output = crate::run::capture_bytes_in_dir_with_budget(
             Path::new("gh"),
-            &live_argv(path),
+            args,
             (Path::new("."), None),
             &[],
             crate::run::ByteCaptureBudget {
@@ -200,13 +303,16 @@ impl LiveReader {
         )
         .map_err(|e| Unavailable::new("reader_failed", e))?;
         if output.timed_out {
-            return Err(Unavailable::new("timeout", format!("GET {path} timed out")));
+            return Err(Unavailable::new(
+                "timeout",
+                format!("{operation} timed out"),
+            ));
         }
         if !output.status.is_some_and(|status| status.success()) {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Unavailable::new(
-                classify_failure(&stderr),
-                format!("GET {path} failed"),
+                classify(&stderr),
+                format!("{operation} failed"),
             ));
         }
         parse_json(&output.stdout)
@@ -367,6 +473,31 @@ mod tests {
             "created_at": "2026-11-21T00:00:00Z", "updated_at": "2026-11-21T00:00:00Z",
             "user": {"id": 9, "login": "someone"},
         })
+    }
+
+    #[test]
+    fn milestone_parity_transport_binds_query_operations_and_classifies_denials() {
+        for stream in [
+            MilestoneStream::Milestones,
+            MilestoneStream::Issues,
+            MilestoneStream::OpenPullRequests,
+        ] {
+            let query = stream.query();
+            assert!(query.starts_with("query($after:String)"));
+            assert!(query.contains(r#"repository(owner:"EffortlessMetrics",name:"ripr-swarm")"#));
+            assert!(!query.contains("mutation"));
+        }
+        for (stderr, expected) in [
+            ("gh: Bad credentials (HTTP 401)", "not_authenticated"),
+            (
+                "gh: Resource not accessible by integration (HTTP 403)",
+                "permission_denied",
+            ),
+            ("gh: API rate limit exceeded (HTTP 403)", "rate_limited"),
+            ("gh: Too Many Requests (HTTP 429)", "rate_limited"),
+        ] {
+            assert_eq!(milestone_failure(stderr), expected);
+        }
     }
 
     #[test]

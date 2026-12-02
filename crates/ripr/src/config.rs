@@ -318,11 +318,27 @@ fn discover_config_entry(root: &Path) -> Option<(PathBuf, bool)> {
         if config_entry_present(&path) {
             return Some((path, false));
         }
-        if is_repository_boundary(ancestor) {
+        if is_repository_boundary(ancestor) || is_unit_test_temp_root(ancestor) {
             break;
         }
     }
     None
+}
+
+/// Unit tests stage their roots under the process temp dir, which
+/// `.cargo/config.toml` places inside the checkout. The checkout's own
+/// `ripr.toml` is this repository's policy, not a fixture's, so in unit tests
+/// the temp dir bounds discovery the way the checkout's `.git` did before that
+/// file existed (#16130). Integration tests run the real binary and keep the
+/// product walk.
+#[cfg(test)]
+fn is_unit_test_temp_root(directory: &Path) -> bool {
+    std::fs::canonicalize(std::env::temp_dir()).is_ok_and(|temp| temp == directory)
+}
+
+#[cfg(not(test))]
+const fn is_unit_test_temp_root(_directory: &Path) -> bool {
+    false
 }
 
 /// The one refusal for a `ripr.toml` link that leaves its repository
@@ -413,28 +429,26 @@ pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
         })
 }
 
-/// Whether the loaded `ripr.toml` writes a `[languages]` table: an explicit
-/// `enabled` list, or the bare `[languages]` header with other content. A
-/// second `[languages]` header in that file is invalid TOML, so an edit hint
-/// must name a line to set rather than a block to add (#15989). A file that
-/// reaches the table only through a `[languages.<name>]` header has no
-/// `[languages]` header of its own and may still gain one.
-pub(crate) fn languages_table_is_written(config: &RiprConfig) -> bool {
-    languages_enabled_is_explicit(config)
-        || config
-            .source_text()
-            .is_some_and(|text| text.lines().any(line_is_languages_header))
+/// For a missing `languages.enabled`, select an edit TOML accepts in the
+/// exact configuration used for the check. A child header can leave its
+/// parent implicit, while top-level dotted keys already define that parent.
+pub(crate) enum MissingLanguageListEdit {
+    AppendTable,
+    PrependDottedKey,
+    SetTableField,
 }
 
-/// Whether `line` is the `[languages]` table header in any spelling TOML
-/// reads as that table: inner whitespace, a quoted key, a trailing comment.
-/// An array-of-tables or dotted header is another table.
-fn line_is_languages_header(line: &str) -> bool {
-    let code = line.split('#').next().unwrap_or(line).trim();
-    code.strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .map(str::trim)
-        .is_some_and(|key| matches!(key, "languages" | "\"languages\"" | "'languages'"))
+pub(crate) fn missing_language_list_edit(config: &RiprConfig) -> MissingLanguageListEdit {
+    let Some(text) = config.source_text() else {
+        return MissingLanguageListEdit::AppendTable;
+    };
+    if toml::from_str::<toml::Table>(&format!("{text}\n[languages]\n")).is_ok() {
+        MissingLanguageListEdit::AppendTable
+    } else if toml::from_str::<toml::Table>(&format!("languages.enabled = []\n{text}")).is_ok() {
+        MissingLanguageListEdit::PrependDottedKey
+    } else {
+        MissingLanguageListEdit::SetTableField
+    }
 }
 
 pub(crate) fn load_for_root(root: &Path) -> Result<RiprConfig, String> {
@@ -460,11 +474,16 @@ pub(crate) fn load_for_root_failure(root: &Path) -> Result<RiprConfig, ConfigLoa
     let text = crate::bounded_input::read_metadata_toml(&path).map_err(|err| {
         ConfigLoadFailure::Read(config_load_read_error_for_host(&path, &err, cfg!(windows)))
     })?;
-    let mut config =
-        parse_config_diagnostic(&text).map_err(|diagnostic| ConfigLoadFailure::Parse {
+    let uncompiled = match discover_config_entry(root) {
+        Some((_, false)) => UncompiledLanguagePolicy::Omit,
+        _ => UncompiledLanguagePolicy::Refuse,
+    };
+    let mut config = parse_config_diagnostic_with(&text, uncompiled).map_err(|diagnostic| {
+        ConfigLoadFailure::Parse {
             path: path.clone(),
             diagnostic,
-        })?;
+        }
+    })?;
     // Identity stays the discovered canonical path: symlink equality and
     // `source_path` consumers compare filesystem identity, not the display
     // spelling (#7652).
@@ -899,6 +918,29 @@ fn parse_config(text: &str) -> Result<RiprConfig, String> {
 /// The diagnostic is boxed: it is deliberately rich (spans, expected values),
 /// which would otherwise trip `clippy::result_large_err` on every parser hop.
 pub(crate) fn parse_config_diagnostic(text: &str) -> Result<RiprConfig, Box<ConfigDiagnostic>> {
+    parse_config_diagnostic_with(text, UncompiledLanguagePolicy::Refuse)
+}
+
+/// What `[languages].enabled` does with a language whose Cargo feature this
+/// binary was built without.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UncompiledLanguagePolicy {
+    /// Refuse the config and name the missing feature: the file sits in the
+    /// analysis root, so it states what the user asked for there.
+    Refuse,
+    /// Leave the language out of the effective set and record it in
+    /// `uncompiled_configured`. Only for a `ripr.toml` discovered in an
+    /// ancestor (#16130): that file is repository policy written for the
+    /// repository's full build. A reduced build that inherits it still
+    /// analyzes Rust, and the diff pipeline names the language's changed
+    /// files in a limitation, so the run does not read as complete.
+    Omit,
+}
+
+fn parse_config_diagnostic_with(
+    text: &str,
+    uncompiled: UncompiledLanguagePolicy,
+) -> Result<RiprConfig, Box<ConfigDiagnostic>> {
     // Every caller (worktree load, candidate-tree blob, editor transports) goes
     // through here, so the cap holds even when the text did not come from the
     // bounded file read (#11563).
@@ -925,7 +967,7 @@ pub(crate) fn parse_config_diagnostic(text: &str) -> Result<RiprConfig, Box<Conf
             "invalid ripr.toml: {rendered}{hint}"
         )))
     })?;
-    RiprConfig::from_raw(raw, text)
+    RiprConfig::from_raw(raw, text, uncompiled)
 }
 
 /// What a rejected value should have been, in TOML terms rather than the
@@ -1291,7 +1333,11 @@ pub(crate) fn tests_only_parse(text: &str) -> Result<RiprConfig, String> {
 }
 
 impl RiprConfig {
-    fn from_raw(raw: RawConfig, text: &str) -> Result<Self, Box<ConfigDiagnostic>> {
+    fn from_raw(
+        raw: RawConfig,
+        text: &str,
+        uncompiled: UncompiledLanguagePolicy,
+    ) -> Result<Self, Box<ConfigDiagnostic>> {
         let mut config = RiprConfig::default();
         if let Some(analysis) = raw.analysis {
             if let Some(mode) = analysis.mode {
@@ -1398,7 +1444,10 @@ impl RiprConfig {
         }
         if let Some(languages) = raw.languages {
             if let Some(enabled) = languages.enabled {
-                config.languages.enabled = parse_languages_enabled(&enabled)?;
+                (
+                    config.languages.enabled,
+                    config.languages.uncompiled_configured,
+                ) = parse_languages_enabled(&enabled, uncompiled)?;
             }
             if let Some(rust) = languages.rust {
                 if let Some(patterns) = rust.generated_file_patterns {
@@ -1514,7 +1563,10 @@ impl RiprConfig {
     }
 }
 
-fn parse_languages_enabled(values: &[String]) -> Result<Vec<LanguageId>, String> {
+fn parse_languages_enabled(
+    values: &[String],
+    uncompiled: UncompiledLanguagePolicy,
+) -> Result<(Vec<LanguageId>, Vec<LanguageId>), String> {
     if values.iter().any(|value| value == "javascript")
         && values.iter().any(|value| value == "typescript")
     {
@@ -1524,6 +1576,7 @@ fn parse_languages_enabled(values: &[String]) -> Result<Vec<LanguageId>, String>
         );
     }
     let mut parsed = Vec::with_capacity(values.len());
+    let mut omitted = Vec::new();
     for value in values {
         let language = match value.as_str() {
             "rust" => LanguageId::Rust,
@@ -1544,7 +1597,7 @@ fn parse_languages_enabled(values: &[String]) -> Result<Vec<LanguageId>, String>
                 ));
             }
         };
-        if parsed.contains(&language) {
+        if parsed.contains(&language) || omitted.contains(&language) {
             return Err(format!(
                 "languages.enabled lists `{value}` more than once; remove the duplicate"
             ));
@@ -1554,6 +1607,10 @@ fn parse_languages_enabled(values: &[String]) -> Result<Vec<LanguageId>, String>
             ..LanguageAvailabilityInput::for_language(language)
         });
         if let Some(recovery) = unavailable_recovery(&report) {
+            if uncompiled == UncompiledLanguagePolicy::Omit {
+                omitted.push(language);
+                continue;
+            }
             return Err(format!(
                 "languages.enabled lists `{value}`, but this ripr binary was built without Cargo feature `{}`; {recovery}",
                 report.compile_feature,
@@ -1561,7 +1618,7 @@ fn parse_languages_enabled(values: &[String]) -> Result<Vec<LanguageId>, String>
         }
         parsed.push(language);
     }
-    Ok(parsed)
+    Ok((parsed, omitted))
 }
 
 fn parse_generated_file_patterns(values: &[String]) -> Result<Vec<String>, String> {

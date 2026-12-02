@@ -144,6 +144,27 @@ fn a_call_through_another_crate_is_not_a_call_of_the_workspace_function() -> Res
             ),
         ),
         (
+            "an import from a registry dependency inside the body",
+            app_test(
+                "",
+                "    use pricing::discount;\n    assert!(discount(5) > 0);\n",
+            ),
+        ),
+        (
+            "a grouped import from a registry dependency inside the body",
+            app_test(
+                "",
+                "    use pricing::{discount, tax};\n    assert!(discount(tax(5)) > 0);\n",
+            ),
+        ),
+        (
+            "a renamed import from a registry dependency beside its path call",
+            app_test(
+                "",
+                "    use pricing::discount as cut;\n    assert!(cut(5) > pricing::discount(5));\n",
+            ),
+        ),
+        (
             "a std path",
             app_test("", "    assert!(std::cmp::discount(5) > 0);\n"),
         ),
@@ -321,6 +342,44 @@ fn a_reference_to_the_function_keeps_its_relation_beside_a_namesake_call() -> Re
         readings.push(across_packages(ROOT_TOML, APP_DEPENDENCIES, &test)?);
     }
     assert_eq!(readings, vec![t1(), t1()]);
+    Ok(())
+}
+
+/// A `use` inside the body that may bind the workspace function is still a
+/// mention of it: the test keeps its relation beside a namesake call.
+#[test]
+fn a_body_use_that_may_bind_the_function_keeps_its_relation() -> Result<(), String> {
+    let cases = [
+        (
+            "the function renamed by a body import",
+            "    use wscore::discount as cut;\n    assert_eq!(cut(1), 3);\n    assert!(pricing::discount(5) > 0);\n",
+        ),
+        (
+            "the function imported in a nested block",
+            "    {\n        use wscore::discount;\n        assert_eq!(discount(1), 3);\n    }\n    assert!(pricing::discount(5) > 0);\n",
+        ),
+        (
+            "an absolute path import",
+            "    use ::pricing::discount as cut;\n    assert!(cut(5) > pricing::discount(5));\n",
+        ),
+        (
+            "a brace-first import",
+            "    use {pricing::discount as cut};\n    assert!(cut(5) > pricing::discount(5));\n",
+        ),
+        (
+            "a module of the test file named like the dependency",
+            "    mod pricing {\n        pub use wscore::discount;\n    }\n    use pricing::discount as cut;\n    assert!(cut(5) > pricing::discount(5));\n",
+        ),
+    ];
+    let mut dropped = Vec::new();
+    for (case, body) in cases {
+        let related = across_packages(ROOT_TOML, APP_DEPENDENCIES, &app_test("", body))
+            .map_err(|error| format!("{case}: {error}"))?;
+        if related != t1() {
+            dropped.push((case, related));
+        }
+    }
+    assert_eq!(dropped, Vec::new());
     Ok(())
 }
 
