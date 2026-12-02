@@ -476,16 +476,14 @@ fn a_binding_must_reach_the_assertion_to_derive_from_the_owner() {
         at,
         "out",
         "row",
-        BindingReach::OwnerCallInInitializer,
-        None
+        BindingReach::OwnerCallInInitializer
     ));
     assert!(derives_from_owner(
         &code,
         code.len(),
         "out",
         "row",
-        BindingReach::OwnerCallInInitializer,
-        None
+        BindingReach::OwnerCallInInitializer
     ));
 }
 
