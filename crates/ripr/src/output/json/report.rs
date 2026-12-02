@@ -622,6 +622,15 @@ pub(crate) fn render_with_config(
             false,
         );
     }
+    if let Some(count) = output
+        .summary
+        .typescript_repo_scope_excluded_files
+        .filter(|&n| n > 0)
+    {
+        out.push_str(&format!(
+            ",\n  \"typescript_repo_scope_excluded_files\": {count}"
+        ));
+    }
     // Additive advisory field — emitted only when preview-language files were
     // in scope. Absent for pure-Rust diffs (RIPR-SPEC-0082).
     if !output.preview_language_advisories.is_empty() {

@@ -1608,6 +1608,15 @@ count. `summary.changed_rust_files` stays Rust-adapter-only (#2103):
 preview-language files never inflate it, so it is `0` for a Python-only diff
 by design; read `changed_files_by_language` for other languages.
 
+`typescript_repo_scope_excluded_files` is an optional positive count in JSON
+rendered from the repo analysis API. It counts discovered TypeScript/JavaScript
+declarations, docs-site files and tool configs that the adapter excluded by role.
+Declaring an eligible docs-site file or tool config in
+`[languages.typescript] handwritten_files` removes it from that count.
+A missing field can mean zero exclusions or unavailable accounting, including
+truncated discovery. The separate `repo-exposure-json` CLI inventory reports
+TypeScript presence and its diff-first limitation.
+
 `summary.conflicting_expressions` (additive, no `schema_version` bump, #11554)
 counts changed expressions, keyed by file, line and expression text, that
 carry findings of more than one exposure class. It is emitted only when it is
