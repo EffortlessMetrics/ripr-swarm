@@ -3,6 +3,7 @@
 //! These tests exercise the built binary rather than matching help source text,
 //! so parser and dispatch routing are part of the contract.
 
+use std::path::Path;
 use std::process::Output;
 
 #[path = "common/xtask_bin.rs"]
@@ -11,6 +12,13 @@ mod xtask_bin;
 fn run_xtask(args: &[&str]) -> Result<Output, String> {
     xtask_bin::output(|command| {
         command.args(args);
+    })
+    .map_err(|error| format!("failed to run xtask {args:?}: {error}"))
+}
+
+fn run_xtask_in(root: &Path, args: &[&str]) -> Result<Output, String> {
+    xtask_bin::output(|command| {
+        command.args(args).current_dir(root);
     })
     .map_err(|error| format!("failed to run xtask {args:?}: {error}"))
 }
@@ -160,6 +168,179 @@ fn check_fast_is_discoverable_with_its_local_proof_boundary() -> Result<(), Stri
                 "check-fast help lost `{needle}`\nstdout:\n{detail}"
             ));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn global_version_flag_prints_the_workspace_version() -> Result<(), String> {
+    let stdout = normalized(&rendered_help(&["--version"])?);
+    let Some(version) = stdout.strip_prefix("xtask ") else {
+        return Err(format!("version output missing xtask prefix: {stdout}"));
+    };
+    if !version.contains('.') || version == "0.1.0" {
+        return Err(format!(
+            "version output did not use the workspace version: {stdout}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn trailing_informational_flags_render_command_help() -> Result<(), String> {
+    for (args, usage) in [
+        (
+            &["publish-dry-run", "--help"][..],
+            "Usage: cargo xtask publish-dry-run",
+        ),
+        (
+            &["release-github-transaction-plan", "--help"][..],
+            "Usage: cargo xtask release-github-transaction-plan",
+        ),
+        (&["doctor", "--version"][..], "Usage: cargo xtask doctor"),
+        (
+            &["check-pr-shape", "--help"][..],
+            "Usage: cargo xtask check-pr-shape",
+        ),
+        (
+            &["badge-basis", "--help"][..],
+            "Usage: cargo xtask badge-basis",
+        ),
+        (
+            &["proof", "route", "--help"][..],
+            "Usage: cargo xtask proof route",
+        ),
+    ] {
+        let stdout = normalized(&rendered_help(args)?);
+        if !stdout.contains(usage) {
+            return Err(format!(
+                "informational route for {args:?} lost `{usage}`\nstdout:\n{stdout}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn command_owned_help_is_not_replaced_by_catalog_help() -> Result<(), String> {
+    let stdout = normalized(&rendered_help(&["cache", "--help"])?);
+    for needle in [
+        "cargo xtask cache gc [--dry-run]",
+        "Relative paths, parent-directory traversal",
+        "--max-size-gb 20",
+    ] {
+        if !stdout.contains(needle) {
+            return Err(format!(
+                "cache-owned help lost `{needle}`\nstdout:\n{stdout}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn publish_help_and_invalid_input_do_not_touch_the_publish_receipt() -> Result<(), String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("system time before epoch: {error}"))?
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("xtask-meta-receipt-{}-{nanos}", std::process::id()));
+    let receipt = root.join("target/package/publish-receipt.json");
+    let receipt_bytes = b"{\"version\":\"0.11.0\",\"retained\":true}\n";
+    std::fs::create_dir_all(
+        receipt
+            .parent()
+            .ok_or_else(|| "receipt path missing parent".to_string())?,
+    )
+    .map_err(|error| format!("create receipt parent: {error}"))?;
+    std::fs::write(&receipt, receipt_bytes).map_err(|error| format!("write receipt: {error}"))?;
+
+    let result = (|| {
+        for args in [
+            &["publish-dry-run", "--help"][..],
+            &["publish-dry-run", "-h"][..],
+            &["publish-precheck", "--help"][..],
+            &["commands", "--help"][..],
+        ] {
+            let output = run_xtask_in(&root, args)?;
+            if !output.status.success() {
+                return Err(format!(
+                    "xtask {args:?} failed
+stdout:
+{}
+stderr:
+{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if !stdout.contains("Usage: cargo xtask") {
+                return Err(format!(
+                    "xtask {args:?} did not render help
+stdout:
+{stdout}"
+                ));
+            }
+            let retained = std::fs::read(&receipt).map_err(|error| error.to_string())?;
+            if retained.as_slice() != receipt_bytes {
+                return Err(format!("xtask {args:?} changed the publish receipt"));
+            }
+        }
+
+        for args in [
+            &["publish-dry-run", "unexpected"][..],
+            &["publish-precheck", "unexpected"][..],
+            &["commands", "unexpected"][..],
+        ] {
+            let output = run_xtask_in(&root, args)?;
+            if output.status.success() {
+                return Err(format!("xtask {args:?} unexpectedly succeeded"));
+            }
+            let retained = std::fs::read(&receipt).map_err(|error| error.to_string())?;
+            if retained.as_slice() != receipt_bytes {
+                return Err(format!("xtask {args:?} changed the publish receipt"));
+            }
+        }
+
+        let mut target_entries = Vec::new();
+        for entry in std::fs::read_dir(root.join("target")).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            target_entries.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        target_entries.sort();
+        if target_entries != vec!["package".to_string()] {
+            return Err(format!(
+                "informational or invalid input created unexpected target entries: {target_entries:?}"
+            ));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
+fn no_argument_commands_reject_unexpected_trailing_input() -> Result<(), String> {
+    for args in [
+        &["commands", "unexpected"][..],
+        &["publish-dry-run", "unexpected"][..],
+        &["publish-precheck", "unexpected"][..],
+    ] {
+        let stderr = normalized(&rendered_error(args)?);
+        if !stderr.contains("takes no arguments") || !stderr.contains("unexpected") {
+            return Err(format!(
+                "trailing-input refusal for {args:?} lost its cause\noutput:\n{stderr}"
+            ));
+        }
+    }
+
+    let stderr = normalized(&rendered_error(&["version"])?);
+    if !stderr.contains("cargo xtask --version") {
+        return Err(format!(
+            "bare-version refusal lost the supported flag\noutput:\n{stderr}"
+        ));
     }
     Ok(())
 }
