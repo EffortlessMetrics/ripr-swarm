@@ -164,12 +164,6 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
                 Stmt::Assign(assign) => assign.targets.iter().collect(),
                 Stmt::AugAssign(assign) => vec![assign.target.as_ref()],
                 Stmt::AnnAssign(assign) => vec![assign.target.as_ref()],
-                Stmt::For(node) => vec![node.target.as_ref()],
-                Stmt::With(node) => node
-                    .items
-                    .iter()
-                    .filter_map(|item| item.optional_vars.as_deref())
-                    .collect(),
                 _ => Vec::new(),
             };
             for target in attribute_targets {
@@ -221,8 +215,16 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
                         collect(&handler.body, out, skip_roots);
                     }
                 }
-                Stmt::With(node) => collect(&node.body, out, skip_roots),
+                Stmt::With(node) => {
+                    out.possible_case_skip_write |= node
+                        .items
+                        .iter()
+                        .filter_map(|item| item.optional_vars.as_deref())
+                        .any(may_write_case_skip);
+                    collect(&node.body, out, skip_roots);
+                }
                 Stmt::For(node) => {
+                    out.possible_case_skip_write |= may_write_case_skip(&node.target);
                     collect(&node.body, out, skip_roots);
                     collect(&node.orelse, out, skip_roots);
                 }
