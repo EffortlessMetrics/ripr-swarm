@@ -536,7 +536,6 @@ fn confined_typescript_package_directory(
     workspace_root: &std::path::Path,
     record: &serde_json::Value,
 ) -> Option<std::path::PathBuf> {
-    use std::path::Component;
     let rel = typescript_package_root_from_gap_record(record).or_else(|| {
         record
             .get("verify_cwd")
@@ -545,10 +544,18 @@ fn confined_typescript_package_directory(
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     })?;
+    confined_nested_directory(workspace_root, &rel)
+}
+
+pub(crate) fn confined_nested_directory(
+    workspace_root: &std::path::Path,
+    rel: &str,
+) -> Option<std::path::PathBuf> {
+    use std::path::Component;
     if rel == "." {
         return None;
     }
-    let rel_path = std::path::Path::new(&rel);
+    let rel_path = std::path::Path::new(rel);
     if rel_path.is_absolute()
         || rel_path
             .components()

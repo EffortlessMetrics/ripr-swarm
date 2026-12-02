@@ -190,8 +190,13 @@ gap-ledger projection path (`gap_record_comment_json` in
 — `not_pr_comment_eligible`, `not_pr_local_repairable`,
 `policy_state_not_commentable`, `missing_anchor`,
 `missing_dedupe_fingerprint`, `duplicate_dedupe_fingerprint`,
-`missing_repair_route`, and `missing_verification_command` — and
-the same closure rule applies to that set.
+`missing_repair_route`, `missing_verification_command`, and
+`unavailable_typescript_package_root` — and the same closure rule
+applies to that set. The last reason means the ledger's nested TypeScript
+package directory cannot be resolved safely under the selected root.
+Withhold Verify and retain the gap identity. Tell the user to restore the
+package directory under the selected root and regenerate the gap ledger.
+First-action reports stale evidence and the gate keeps the gap suppressed.
 
 ### Scope honesty
 
