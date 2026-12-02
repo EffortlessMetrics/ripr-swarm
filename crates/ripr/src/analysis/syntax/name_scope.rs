@@ -1248,6 +1248,8 @@ fn flatten_use_tree(
             }
             _ => None,
         };
+    } else {
+        absolute |= tree.coloncolon_token().is_some();
     }
     if let Some(list) = tree.use_tree_list() {
         for child in list.use_trees() {

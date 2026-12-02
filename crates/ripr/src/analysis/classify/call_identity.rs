@@ -4652,7 +4652,7 @@ fn module_reexports_owner(
     use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
     let owner_package = package_key_in(index, &owner.file);
     let layout = CrateLayout::new(index, owner_package.as_deref());
-    index.files().iter().any(|(file, facts)| {
+    index.files().keys().any(|file| {
         if package_key_in(index, file) != owner_package
             || under_tests_dir(file)
             || layout.class(index, file).as_deref() != Some(owner_crate)
@@ -4684,18 +4684,20 @@ fn module_reexports_owner(
                 return false;
             }
         }
-        let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&facts.data().source)
+        let Some(tree) = index
+            .source_syntax
+            .get(index, file)
+            .and_then(|snapshot| snapshot.tree())
         else {
             return false;
         };
-        let tree = parse.tree();
         let mut items: Vec<_> = tree.items().collect();
         for (offset, segment) in inline.iter().enumerate() {
             let mut modules = items.iter().filter_map(|item| match item {
                 ast::Item::Module(module)
-                    if module
-                        .name()
-                        .is_some_and(|name| name.text() == segment.as_str()) =>
+                    if module.name().is_some_and(|name| {
+                        name.text().trim_start_matches("r#") == segment.trim_start_matches("r#")
+                    }) =>
                 {
                     Some(module)
                 }
@@ -4712,7 +4714,7 @@ fn module_reexports_owner(
                     &module[..file_module.len() + offset],
                     segment,
                     prefix,
-                    true,
+                    ExportKind::Module,
                 );
             };
             if modules.next().is_some() || super::owner_pin::has_cfg_attr(module_item) {
@@ -4724,8 +4726,20 @@ fn module_reexports_owner(
             items = body.items().collect();
         }
         let target = join(owner_path, std::slice::from_ref(&owner.name));
-        exports_binding(&items, module, &owner.name, &target, allow_inline)
+        let kind = if allow_inline {
+            ExportKind::Function
+        } else {
+            ExportKind::Qualified
+        };
+        exports_binding(&items, module, &owner.name, &target, kind)
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportKind {
+    Qualified,
+    Function,
+    Module,
 }
 
 /// Explicit bindings take precedence over globs. Every possible binding
@@ -4735,16 +4749,19 @@ fn exports_binding(
     scope: &[String],
     export_name: &str,
     target: &[String],
-    direct_import: bool,
+    kind: ExportKind,
 ) -> bool {
     use ra_ap_syntax::ast::{HasName, HasVisibility};
     use ra_ap_syntax::{AstNode, ast};
+    let direct_import = kind != ExportKind::Qualified;
     if direct_import
         && items.iter().any(|item| {
             matches!(item, ast::Item::MacroCall(_))
                 || ast::AnyHasName::cast(item.syntax().clone())
                     .and_then(|named| named.name())
-                    .is_some_and(|name| name.text() == export_name)
+                    .is_some_and(|name| {
+                        name.text().trim_start_matches("r#") == export_name.trim_start_matches("r#")
+                    })
         })
     {
         return false;
@@ -4752,7 +4769,9 @@ fn exports_binding(
     let declared: BTreeSet<String> = items
         .iter()
         .filter_map(|item| match item {
-            ast::Item::Module(module) => module.name().map(|name| name.text().to_string()),
+            ast::Item::Module(module) => module
+                .name()
+                .map(|name| name.text().trim_start_matches("r#").to_string()),
             _ => None,
         })
         .collect();
@@ -4774,9 +4793,19 @@ fn exports_binding(
         let mut leaves = Vec::new();
         expand_use_tree(&use_tree, &[], false, &mut leaves);
         for (mut path, alias, external) in leaves {
+            if path.len() > 1 && path.last().is_some_and(|last| last == "self") {
+                // A grouped self imports its prefix in the type namespace.
+                if kind != ExportKind::Module {
+                    continue;
+                }
+                path.pop();
+            }
             let Some(last) = path.last() else { continue };
             let glob = last == "*";
-            if !glob && alias.as_deref().unwrap_or(last) != export_name {
+            if !glob
+                && alias.as_deref().unwrap_or(last).trim_start_matches("r#")
+                    != export_name.trim_start_matches("r#")
+            {
                 continue;
             }
             if glob {
@@ -4785,11 +4814,17 @@ fn exports_binding(
             }
             let resolved = match path.first().map(String::as_str) {
                 Some("crate" | "self" | "super") => keyword_module(&path, scope),
-                Some(first) if declared.contains(first) => Some(join(scope, &path)),
+                Some(first) if declared.contains(first.trim_start_matches("r#")) => {
+                    Some(join(scope, &path))
+                }
                 _ => None,
             };
-            let owns = resolved.as_deref() == Some(target)
-                && (direct_import || alias.is_none())
+            let owns = resolved.as_ref().is_some_and(|resolved| {
+                resolved
+                    .iter()
+                    .map(|name| name.trim_start_matches("r#"))
+                    .eq(target.iter().map(|name| name.trim_start_matches("r#")))
+            }) && (direct_import || alias.is_none())
                 && !external
                 && use_item.visibility().is_some()
                 && !super::owner_pin::has_cfg_attr(use_item);
