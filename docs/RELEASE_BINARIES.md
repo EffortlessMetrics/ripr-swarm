@@ -172,9 +172,18 @@ macOS ARM64, Windows x64), with no ripr on `PATH`:
 
 The wheel tags live in `wheel_platform_tag` in `policy/distribution.toml` and
 are pinned by `check-release-targets`. Nothing here uploads to a registry.
-Publication stays with the release operator in `EffortlessMetrics/ripr`: upload
-the five wheels to PyPI, and publish the five native npm packages before the
-launcher that references them, all with a non-`latest` tag for a prerelease.
+Publication stays with the release operator in `EffortlessMetrics/ripr`.
+The [source PyPI publisher](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/.github/scripts/pypi_admission.py)
+admits one `py3-none-manylinux_2_34_x86_64` wheel from a source-owned
+qualification run and attempt, for an alpha, beta or release candidate. Shipping
+a stable version or the five-wheel family requires a reviewed publisher change
+and qualification of the exact source candidate under that contract.
+The [source npm runbook](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/docs/NPM_BOOTSTRAP.md)
+covers one qualified Linux x86-64 native `@effortlessmetrics/ripr` tarball.
+The workflow stages those exact bytes for `next`. A maintainer separately
+inspects and approves the staged package before it becomes public.
+For a future five-platform npm release, publish the five exact-version native
+packages first, then the launcher that depends on them.
 
 ## Exact-candidate qualification (read-only)
 
