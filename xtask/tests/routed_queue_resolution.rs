@@ -402,6 +402,10 @@ fn queued_squash_of_the_live_head_is_accepted_whether_the_ref_names_head_or_base
             ],
         )?;
         assert!(
+            objects.lines().any(|oid| oid == world.head),
+            "the object listing must include the admitted PR head"
+        );
+        assert!(
             !objects.lines().any(|oid| oid == world.other_head),
             "queue admission fetched the unrelated branch's commit"
         );
