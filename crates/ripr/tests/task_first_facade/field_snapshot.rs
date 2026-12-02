@@ -368,6 +368,13 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
             true,
         ),
         (
+            "opaque_manual",
+            "",
+            "Record { id, items }",
+            "let record = make_record(2);",
+            true,
+        ),
+        (
             "manual",
             "",
             "Record { id, items }",
@@ -397,6 +404,8 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
             "macro_rules! discard { ($($t:tt)*) => { () }; } mod foreign { pub(crate) use discard as assert_json_snapshot; } #[derive(serde::Serialize)]"
         } else if case == "unrelated_manual" {
             "struct Other; type Alias = Other; impl serde::Serialize for Alias { fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_unit() } } #[derive(serde::Serialize)]"
+        } else if case == "opaque_manual" {
+            "macro_rules! implement { () => { impl serde::Serialize for Record { fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_unit() } } }; } implement!();"
         } else if case == "manual" {
             "impl serde::Serialize for Record { fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> { serializer.serialize_u64(self.id as u64) } }"
         } else {
@@ -434,6 +443,19 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
             expected,
             "{case}: {seam}"
         );
+        if expected {
+            let reason = limits
+                .iter()
+                .find(|limit| limit["category"] == LIMIT)
+                .and_then(|limit| limit["reason"].as_str())
+                .ok_or("missing field limitation reason")?;
+            assert_eq!(
+                reason
+                    .contains("cannot establish whether its serializer includes the changed field"),
+                case == "opaque_manual",
+                "{case}: {reason}"
+            );
+        }
     }
     Ok(())
 }

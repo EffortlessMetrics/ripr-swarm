@@ -4,6 +4,7 @@
 use super::super::owner_pin::{
     OwnerPinSyntax, targeted_free_call_reaches_owner, targeted_name_is_alias,
 };
+use super::Idiom;
 use crate::analysis::facts::{FunctionContainer, FunctionFact, ProbeShapeKind, TestFact};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::{name_scopes_for_fn, parse_clean_source_file_memoized};
@@ -12,19 +13,16 @@ use ra_ap_syntax::{
     ast::{self, HasAttrs, HasName},
 };
 
-pub(super) fn eligible(
+pub(super) fn checked_idiom(
     test: &TestFact,
     field: &str,
     owner: &FunctionFact,
     line: usize,
     index: &RustIndex,
-) -> bool {
-    let Some(file) = index.files().get(&test.file) else {
-        return false;
-    };
-    let Some(scopes) = name_scopes_for_fn(&file.source, test.start_line, &test.name) else {
-        return false;
-    };
+    idiom: Idiom,
+) -> Option<Idiom> {
+    let file = index.files().get(&test.file)?;
+    let scopes = name_scopes_for_fn(&file.source, test.start_line, &test.name)?;
     if scopes.scopes.iter().any(|scope| {
         scope.child_modules.contains("insta")
             || scope.defines.contains("insta")
@@ -35,13 +33,25 @@ pub(super) fn eligible(
                 .iter()
                 .any(|path| !path.as_ref().is_some_and(|p| p.as_slice() == ["super"]))
     }) {
-        return false;
+        return None;
     }
-    returned_field(field, owner, line, index).is_some()
-        && targeted_free_call_reaches_owner(test, owner, None, index, &OwnerPinSyntax::default())
+    let derived = returned_field(field, owner, line, index)?;
+    if !targeted_free_call_reaches_owner(test, owner, None, index, &OwnerPinSyntax::default()) {
+        return None;
+    }
+    Some(if !derived && idiom == Idiom::InstaSnapshot {
+        Idiom::InstaSerializerUnknown
+    } else {
+        idiom
+    })
 }
 
-fn returned_field(field: &str, owner: &FunctionFact, line: usize, index: &RustIndex) -> Option<()> {
+fn returned_field(
+    field: &str,
+    owner: &FunctionFact,
+    line: usize,
+    index: &RustIndex,
+) -> Option<bool> {
     let file = index.files().get(&owner.file)?;
     let mut sites = file.probe_shapes.iter().filter(|shape| {
         shape.kind == ProbeShapeKind::FieldConstruction
@@ -98,7 +108,12 @@ fn returned_field(field: &str, owner: &FunctionFact, line: usize, index: &RustIn
     let derives_serialize = declaration
         .attrs()
         .filter(|attr| attr.simple_name().is_some_and(|n| n == "derive"))
-        .filter_map(|attr| attr.token_tree())
+        .filter_map(|attr| {
+            let ast::Meta::TokenTreeMeta(meta) = attr.meta()? else {
+                return None;
+            };
+            meta.token_tree()
+        })
         .any(|args| {
             args.syntax()
                 .text()
@@ -133,5 +148,5 @@ fn returned_field(field: &str, owner: &FunctionFact, line: usize, index: &RustIn
     target
         .attrs()
         .all(|attr| attr.simple_name().is_some_and(|n| n == "doc"))
-        .then_some(())
+        .then_some(derives_serialize)
 }

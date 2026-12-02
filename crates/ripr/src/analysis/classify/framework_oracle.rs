@@ -58,6 +58,7 @@ enum Idiom {
     MockClosure,
     ExpectDebug,
     InstaSnapshot,
+    InstaSerializerUnknown,
     InstaSettings,
     FixtureReceiver,
     RecordingDouble,
@@ -78,6 +79,9 @@ impl Idiom {
             }
             Idiom::InstaSnapshot => {
                 "compares the owner's result with an insta snapshot kept outside the source, and no redaction names the changed field"
+            }
+            Idiom::InstaSerializerUnknown => {
+                "snapshots the owner’s returned record, but ripr cannot establish whether its serializer includes the changed field"
             }
             Idiom::InstaSettings => {
                 "compares the owner's result with an insta snapshot under settings or redactions that ripr does not read"
@@ -252,9 +256,8 @@ fn field_idiom(
     index: &RustIndex,
 ) -> Option<Idiom> {
     let idiom = insta_field_snapshot_limit(test, field, &owner.name, reach)?;
-    if reach == BindingReach::BareOwnerCall && !shorthand::eligible(test, field, owner, line, index)
-    {
-        return None;
+    if reach == BindingReach::BareOwnerCall {
+        return shorthand::checked_idiom(test, field, owner, line, index, idiom);
     }
     Some(idiom)
 }
