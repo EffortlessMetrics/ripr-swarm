@@ -79,36 +79,36 @@ fn read_remote_commit(root: &Path, remote: &str, oid: &str) -> Result<String, St
     read()
 }
 
-/// A remote-tracking base selects the advertised branch, even when this
-/// checkout's tracking ref lags. Explicit local revisions select a snapshot.
+/// REMOTE/BRANCH names a destination directly: a custom fetch refspec or
+/// single-branch clone need not store it under refs/remotes/REMOTE/BRANCH.
+/// Fully qualified local refs, revision expressions and OIDs select snapshots.
 pub(crate) fn preflight_base(root: &Path, revision: &str) -> Result<String, String> {
-    // A single-branch checkout may not yet have the default tracking ref.
-    let symbolic = if revision == "origin/main" {
-        "refs/remotes/origin/main".to_string()
-    } else {
-        git(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--symbolic-full-name",
-                "--end-of-options",
-                revision,
-            ],
-        )?
-    };
-    if let Some((remote, branch)) = symbolic
-        .trim()
-        .strip_prefix("refs/remotes/")
-        .and_then(|r| r.split_once('/'))
-    {
+    let remotes = git(root, &["remote"])?;
+    let destination = remotes
+        .lines()
+        .chain(["origin"])
+        .filter_map(|remote| {
+            revision
+                .strip_prefix(remote)?
+                .strip_prefix('/')
+                .map(|branch| (remote, branch))
+        })
+        .max_by_key(|(remote, _)| remote.len());
+    if let Some((remote, branch)) = destination {
         let reference = format!("refs/heads/{branch}");
-        let listing = git(root, &["ls-remote", "--refs", "--", remote, &reference])?;
-        let oid = advertised_oid(remote, &listing, &reference)?;
-        read_remote_commit(root, remote, oid)?;
-        return Ok(oid.to_string());
+        if git(root, &["check-ref-format", &reference]).is_ok() {
+            // HEAD is the remote's default branch selector.
+            let reference = if branch == "HEAD" { "HEAD" } else { &reference };
+            let listing = git(root, &["ls-remote", "--", remote, reference])
+                .map_err(|_| format!("could not read {reference} from remote {remote}; verify the target and remote access"))?;
+            let oid = advertised_oid(remote, &listing, reference)?;
+            read_remote_commit(root, remote, oid)
+                .map_err(|_| format!("could not read advertised commit {oid} from remote {remote}; fetch the target and retry"))?;
+            println!("Evidence target: {remote} advertised {reference} at {oid}");
+            return Ok(oid.to_string());
+        }
     }
-    git(
+    let commit = git(
         root,
         &[
             "rev-parse",
@@ -116,8 +116,10 @@ pub(crate) fn preflight_base(root: &Path, revision: &str) -> Result<String, Stri
             "--end-of-options",
             &format!("{revision}^{{commit}}"),
         ],
-    )
-    .map(|value| value.trim().to_owned())
+    )?;
+    let oid = commit.trim();
+    println!("Evidence target: local snapshot {revision} at {oid}");
+    Ok(oid.to_owned())
 }
 
 pub(crate) fn check_preflight_composition(
@@ -439,6 +441,15 @@ does_not_prove = "Corpus currentness."
                 assert_eq!(blocked["overall_status"], "blocked");
                 assert_eq!(blocked["commands"], serde_json::json!([]));
                 assert!(blocked["reuse_binding"].is_null());
+                crate::reports::proof(&[
+                    "preflight".into(),
+                    "--base".into(),
+                    "refs/remotes/origin/main".into(),
+                ])?;
+                assert_eq!(
+                    read_receipt()?.pointer("/base/sha").and_then(Value::as_str),
+                    Some(old.trim())
+                );
                 capture("1.2")?;
                 commit(root, "current capture fixture")?;
                 run()?;

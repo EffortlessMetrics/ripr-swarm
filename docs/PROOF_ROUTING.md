@@ -62,10 +62,10 @@ are forbidden by this model.
 
 Before running the routed commands, `cargo xtask proof preflight` checks
 the evidence reports on the clean Git composition of the selected base and
-the committed local head. A remote-tracking base such as the default
-`origin/main` uses the branch tip advertised by that remote and fetches
-the commit if needed. To replay an offline snapshot, pass its full commit
-ID with `--base`. Local revisions select only that snapshot.
+the committed local head. A base written as `REMOTE/BRANCH`, including the default `origin/main`,
+selects the branch tip advertised by that remote and fetches the commit if
+needed. For an offline snapshot, pass a full commit ID or a fully qualified
+local ref such as `refs/remotes/origin/main` with `--base`.
 
 The command prints the base, head and composed tree. A conflict, unavailable
 remote target or stale unpinned report stops preflight before a proof pack
