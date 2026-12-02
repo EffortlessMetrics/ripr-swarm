@@ -34,14 +34,10 @@ fn project(source_name: &str) -> TestResult<(PathBuf, DeclaredHunkScratch)> {
 fn run(cwd: &Path, root: &str, args: &[&str]) -> TestResult<String> {
     let mut args = args.to_vec();
     args.extend(["--root", root, "--diff", "../change.diff", "--mode", "fast"]);
-    cli(cwd, &args)
-}
-
-fn cli(cwd: &Path, args: &[&str]) -> TestResult<String> {
     let output = run_command_with_env(
         env!("CARGO_BIN_EXE_ripr"),
         cwd,
-        args,
+        &args,
         &[("RIPR_CACHE_DIR", "")],
     )?;
     assert!(
@@ -88,22 +84,15 @@ fn relative_root_human_file_opens_from_subdirectory() -> TestResult {
 
 #[test]
 fn condition_only_hint_opens_from_subdirectory() -> TestResult {
-    let root = workspace_root().join("fixtures/rust_long_expression_display_bound/input");
+    let fixture = workspace_root().join("fixtures/rust_long_expression_display_bound");
+    let root = unique_external_workspace("condition-only-hint")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
     let cwd = root.join("src");
-    let report = cli(
-        &cwd,
-        &[
-            "check",
-            "--format",
-            "human-full",
-            "--root",
-            "..",
-            "--diff",
-            "../../diff.patch",
-            "--mode",
-            "fast",
-        ],
-    )?;
+    fs::create_dir_all(&cwd)?;
+    fs::copy(fixture.join("input/src/lib.rs"), cwd.join("lib.rs"))?;
+    fs::copy(fixture.join("input/Cargo.toml"), root.join("Cargo.toml"))?;
+    fs::copy(fixture.join("diff.patch"), root.join("change.diff"))?;
+    let report = run(&cwd, "..", &["check", "--format", "human-full"])?;
     let location = report
         .lines()
         .find_map(|line| {
