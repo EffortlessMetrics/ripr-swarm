@@ -7661,9 +7661,9 @@ impl Backend {
         // line-local diagnostics no longer match the client's buffer, and
         // the reason-folded id keeps the client from treating the withdrawn
         // state as the previously served one.
-        let quarantine = self.disclosed_quarantine(quarantine);
+        let quarantine_reason = pull_quarantine_reason(&snapshot, quarantine);
         let mut result_id = result_ids.document_id(&snapshot, &uri);
-        if let Some((_, reason)) = quarantine {
+        if let Some(reason) = quarantine_reason {
             result_id = quarantined_document_result_id(&result_id, reason);
         }
         if params.previous_result_id.as_deref() == Some(result_id.as_str()) {
@@ -7677,7 +7677,7 @@ impl Backend {
             )
             .into());
         }
-        if let Some((_, reason)) = quarantine {
+        if let Some(reason) = quarantine_reason {
             if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
                 self.disclose_withdrawal_once(&uri).await;
             }
@@ -7809,9 +7809,7 @@ impl Backend {
         // selection so push and pull agree.
         let mut disclosed = false;
         for (uri, quarantine_reason, raw_version) in documents {
-            let quarantine_reason = self
-                .disclosed_quarantine(quarantine_reason)
-                .map(|(_, reason)| reason);
+            let quarantine_reason = pull_quarantine_reason(&snapshot, quarantine_reason);
             // Quarantined (dirty-buffer) documents serve one Information
             // marker under a distinct result id, same as the document pull
             // handler (#1970/#7771); other documents are unaffected.
@@ -9206,6 +9204,16 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
         reason.description(),
         reason.as_str(),
     )
+}
+
+/// The response and its result ID must describe the root that produced the
+/// captured snapshot, even if a folder change has since withdrawn that root.
+/// Resolve path containment only after releasing the snapshot and document locks.
+fn pull_quarantine_reason(
+    snapshot: &AnalysisSnapshot,
+    quarantine: Option<(PathBuf, DocumentStalenessReason)>,
+) -> Option<DocumentStalenessReason> {
+    quarantine.map(|(path, reason)| disclosed_staleness_reason(Some(&snapshot.root), &path, reason))
 }
 
 /// The quarantine reading for one pre-read document state (#1747): the
