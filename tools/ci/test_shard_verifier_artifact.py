@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -145,8 +146,7 @@ else:
         workflow = (ROOT / '.github/workflows/rust-test-shards.yml').read_text()
         job = workflow.split('\n  rust-test-shards-verify:\n', 1)[1]
         checkout = job.split('      - uses:', 2)[1]
-        inputs = dict(line.strip().split(': ', 1) for line in checkout.splitlines()
-                      if line.startswith('          ') and not line.lstrip().startswith('#'))
+        inputs = dict(re.findall(r'^          ([a-z-]+): ([^\n]+)$', checkout, re.MULTILINE))
         self.assertEqual(inputs['sparse-checkout-cone-mode'], 'false')
         self.assertEqual(inputs['persist-credentials'], 'false')
         (self.bin / 'git').unlink()  # Exercise the workflow's real HEAD lookup.
