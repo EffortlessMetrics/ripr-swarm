@@ -1398,6 +1398,9 @@ fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), Stri
             |owner: &str| format!("{owner}pub fn other(price: u32) -> u32 {{ price }}\n{module}\n");
         let mut case = Case::audit()
             .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            // This tracked file has the right spelling but no mod declaration
+            // loads it: sub is inline.
+            .with("wscore/src/sub.rs", "pub use super::discount;\n")
             .with("wscore/Cargo.toml", &format!("{WSCORE_TOML}\n[features]\nowner = []\n"))
             .with("app/src/lib.rs", "")
             .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");

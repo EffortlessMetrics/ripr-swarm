@@ -4625,6 +4625,17 @@ fn module_reexports_owner(
         if !allow_inline && !inline.is_empty() {
             return false;
         }
+        if allow_inline && file != &owner.file {
+            // A tracked src/sub.rs can coexist with an inline mod sub. Only
+            // files actually composed into the owner's target supply exports.
+            let roots = BTreeSet::new();
+            let Some(root) = super::owner_pin::target_root(file, index, &roots) else {
+                return false;
+            };
+            if super::owner_pin::target_root(&owner.file, index, &roots) != Some(root) {
+                return false;
+            }
+        }
         let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&facts.data().source)
         else {
             return false;
