@@ -208,7 +208,12 @@ conditional_issues = []
     pr["milestone"] = Value::Null;
     let missing = compare(&response)?;
     assert_eq!(missing.findings.len(), 1);
-    assert_eq!(missing.findings[0].code, "pull_request_milestone");
+    assert!(
+        missing
+            .findings
+            .iter()
+            .any(|f| f.code == "pull_request_milestone")
+    );
     let reference_path =
         "/data/repository/pullRequests/nodes/0/closingIssuesReferences/nodes/0/repository";
     *response
