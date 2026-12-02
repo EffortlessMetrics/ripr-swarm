@@ -4632,7 +4632,12 @@ fn module_reexports_owner(
             let Some(root) = super::owner_pin::target_root(file, index, &roots) else {
                 return false;
             };
-            if super::owner_pin::target_root(&owner.file, index, &roots) != Some(root) {
+            if super::owner_pin::target_root(&owner.file, index, &roots) != Some(root)
+                || index
+                    .call_identity_memos
+                    .receiver_pin_syntax
+                    .file_cfg_gated(index, file)
+            {
                 return false;
             }
         }
