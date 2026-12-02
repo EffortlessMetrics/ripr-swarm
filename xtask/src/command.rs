@@ -2950,10 +2950,10 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
         command_entry(
             "check-release-targets [--fixture <path> | --live]",
             "non_mutating_check",
-            "target/ripr/reports/release-targets.{json,md} or release-milestone-fixture.{json,md}",
+            "target/ripr/reports/release-targets.{json,md}, release-milestone-fixture.{json,md}, or release-milestone-live.{json,md}",
             false,
             true,
-            "Checks release graph integrity offline. With --fixture, compares the checked graph with a local milestone snapshot.",
+            "Checks release graph integrity offline by default. --fixture compares a local snapshot offline. --live reads GitHub milestones, issues, and open pull requests. All modes write local reports and leave GitHub unchanged.",
         ),
         command_entry(
             "package-qualification-gate --receipt <path>",

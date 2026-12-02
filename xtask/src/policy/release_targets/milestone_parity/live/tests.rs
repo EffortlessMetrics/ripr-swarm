@@ -190,6 +190,12 @@ conditional_issues = []
         let snapshot = observe(|_, _| Ok(response.clone())).map_err(|e| e.detail)?;
         live_report(MANIFEST, &snapshot)
     };
+    let pr = &mut response["data"]["repository"]["pullRequests"]["nodes"][0];
+    pr["milestone"] = json!({"number":2});
+    pr["closingIssuesReferences"] = json!({
+        "totalCount":1,"pageInfo":{"hasNextPage":false},
+        "nodes":[{"number":17,"repository":{"id":REPOSITORY_ID,"nameWithOwner":REPOSITORY}}]
+    });
     let clean = compare(&response)?;
     assert_eq!(
         clean.status,
@@ -197,6 +203,28 @@ conditional_issues = []
         "{}",
         clean.markdown()
     );
+    let pr_path = "/data/repository/pullRequests/nodes/0";
+    let pr = response.pointer_mut(pr_path).ok_or("missing PR")?;
+    pr["milestone"] = Value::Null;
+    let missing = compare(&response)?;
+    assert_eq!(missing.findings.len(), 1);
+    assert_eq!(missing.findings[0].code, "pull_request_milestone");
+    let reference_path =
+        "/data/repository/pullRequests/nodes/0/closingIssuesReferences/nodes/0/repository";
+    *response
+        .pointer_mut(reference_path)
+        .ok_or("missing reference")? = json!({"id":"foreign","nameWithOwner":"other/repo"});
+    assert_eq!(compare(&response)?.status, super::super::Status::InSync);
+    response
+        .pointer_mut(reference_path)
+        .ok_or("missing reference")?["id"] = json!(REPOSITORY_ID);
+    assert_eq!(
+        observe(|_, _| Ok(response.clone())).err().map(|e| e.kind),
+        Some("repository_unavailable")
+    );
+    response
+        .pointer_mut(reference_path)
+        .ok_or("missing reference")?["nameWithOwner"] = json!(REPOSITORY);
     response["data"]["repository"]["issues"]["nodes"][0]["milestone"] = Value::Null;
     let drift = compare(&response)?;
     assert_eq!(drift.status, super::super::Status::Drift);
