@@ -167,7 +167,6 @@ conditional_issues = []
 "#;
     let mut response = small_population()?;
     let repo = &mut response["data"]["repository"];
-    repo["milestones"]["nodes"][1]["description"] = json!(super::super::CANDIDATE_DESCRIPTION);
     let goal = &mut repo["issues"]["nodes"][0];
     goal["milestone"] = json!({"number":2});
     goal["labels"] =
@@ -186,6 +185,14 @@ conditional_issues = []
     response["data"]["repository"]["issues"]["nodes"][0]["milestone"] = Value::Null;
     let drift = compare(&response)?;
     assert_eq!(drift.status, super::super::Status::Drift);
+    response["data"]["repository"]["milestones"]["nodes"][1]["description"] =
+        json!("Compatibility-preserving patch. Source: #3004. Completion authorizes publication.");
+    assert!(
+        compare(&response)?
+            .findings
+            .iter()
+            .any(|finding| finding.code == "milestone_nonclaim")
+    );
     Ok(())
 }
 

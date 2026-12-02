@@ -74,7 +74,19 @@ fn normalize(stream: MilestoneStream, row: &Value) -> Result<Value, Unavailable>
             Some(Value::String(s)) => s,
             _ => return Err(malformed("missing description")),
         };
-        return Ok(json!({"number":n,"title":text(row,"title")?,"description":description}));
+        let title = text(row, "title")?;
+        // #3013 records these three descriptions as carrying the canonical
+        // nonclaim. Only strip the exact approved prefix for its own title.
+        let prefix = match title {
+            "0.11.1 candidate" => Some("Compatibility-preserving patch. Source: #3004. "),
+            "0.12.0 candidate" => Some("One durable repair transaction. Source: #3005. "),
+            "0.13.0 candidate" => Some("Agent-native LSP. Source: #3006. "),
+            _ => None,
+        };
+        let description = prefix
+            .and_then(|prefix| description.strip_prefix(prefix))
+            .unwrap_or(description);
+        return Ok(json!({"number":n,"title":title,"description":description}));
     }
     let milestone = match row.get("milestone") {
         Some(Value::Null) => None,
