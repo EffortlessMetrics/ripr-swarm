@@ -185,6 +185,13 @@ inspects and approves the staged package before it becomes public.
 For a future five-platform npm release, publish the five exact-version native
 packages first, then the launcher that depends on them.
 
+Each publisher checks which top-level workflow was dispatched on public
+`EffortlessMetrics/ripr` main. PyPI requires `python-wheel-qualification.yml`.
+npm requires `npm-package-qualification.yml`. The npm workflow calls the Python
+workflow in the same run and attempt. Its top-level identity remains npm, so
+that run cannot qualify a PyPI upload. The swarm rehearsal supplies install
+evidence only. Both publishers require their own public-source run.
+
 ## Exact-candidate qualification (read-only)
 
 Use `.github/workflows/server-archive-qualification.yml` when archive shape
