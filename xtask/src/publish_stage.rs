@@ -98,6 +98,23 @@ pub(crate) struct StripIdentity {
 /// `crates/ripr/src` and write the marker. Only committed content is staged:
 /// an uncommitted edit in the checkout is not packaged.
 pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageReport, String> {
+    prepare_workspace(workspace, stage, false)
+}
+
+/// A rehearsal may retain the committed checkout itself when the archive
+/// producer would find no inline test module to strip.
+pub(crate) fn stage_rehearsal_workspace(
+    workspace: &Path,
+    stage: &Path,
+) -> Result<StageReport, String> {
+    prepare_workspace(workspace, stage, true)
+}
+
+fn prepare_workspace(
+    workspace: &Path,
+    stage: &Path,
+    allow_clean: bool,
+) -> Result<StageReport, String> {
     if stage.exists() {
         return Err(format!(
             "publish stage {} already exists; refusing to stage over it",
@@ -149,7 +166,12 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
     };
     strip_tree(stage, &stage.join(STRIPPED_SOURCE_ROOT), &mut report)?;
     if report.stripped_files == 0 {
-        // The ripr source always holds inline test modules; staging none
+        if allow_clean {
+            report.strip_digest = clean_digest(&commit);
+            verify_rehearsal_stage(stage, &commit, &report.identity())?;
+            return Ok(report);
+        }
+        // The strict transform API requires something to strip; staging none
         // means the strip did not run on it, not that there was nothing to do.
         return Err(format!(
             "no inline #[cfg(test)] module was stripped under {STRIPPED_SOURCE_ROOT}; the stage would package every test"
@@ -336,6 +358,83 @@ pub(crate) fn verify_stage_matches(stage: &Path, expected: &StripIdentity) -> Re
             "publish stage strip is {} modules / {} bytes, the rehearsal recorded {} / {}",
             actual.modules, actual.bytes, expected.modules, expected.bytes
         ));
+    }
+    Ok(())
+}
+
+/// Domain-separate the clean receipt from every digest of transformed files.
+fn clean_digest(commit: &str) -> String {
+    sha256_hex(format!("ripr-clean-source-v1\0{commit}").as_bytes())
+}
+
+/// Revalidate the retained source, not the caller's working tree. A legacy
+/// transformed receipt can only pass the original exact-strip verifier.
+pub(crate) fn verify_rehearsal_stage(
+    stage: &Path,
+    expected_commit: &str,
+    expected: &StripIdentity,
+) -> Result<(), String> {
+    if !git_raw(stage, &["rev-parse", "--show-prefix"])?
+        .trim_end_matches(['\r', '\n'])
+        .is_empty()
+        || git_output(stage, &["rev-parse", "--verify", "HEAD"])? != expected_commit
+    {
+        return Err("retained rehearsal root or commit does not match the receipt".into());
+    }
+    if expected.files != 0 {
+        return verify_stage_matches(stage, expected);
+    }
+    if expected.modules != 0
+        || expected.bytes != 0
+        || expected.digest != clean_digest(expected_commit)
+    {
+        return Err("invalid clean rehearsal identity".into());
+    }
+    let marker = stage.join("crates/ripr").join(PUBLISH_STAGE_MARKER);
+    match fs::symlink_metadata(&marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        _ => return Err("clean rehearsal source must not have a publish-stage marker".into()),
+    }
+    if !git_raw(
+        stage,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+    )?
+    .is_empty()
+    {
+        return Err("retained clean rehearsal checkout has changed".into());
+    }
+    let paths = git_raw(
+        stage,
+        &[
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "HEAD",
+            "--",
+            STRIPPED_SOURCE_ROOT,
+        ],
+    )?;
+    let mut scanned = 0;
+    for path in paths.split_terminator('\0').filter(|p| p.ends_with(".rs")) {
+        let actual = fs::read_to_string(stage.join(path))
+            .map_err(|e| format!("cannot read committed {path}: {e}"))?;
+        let stripped = strip_inline_test_modules(&actual).map_err(|e| format!("{path}: {e}"))?;
+        if stripped.modules != 0 {
+            return Err(format!(
+                "retained clean rehearsal source has inline tests: {path}"
+            ));
+        }
+        scanned += 1;
+    }
+    if scanned == 0 {
+        return Err("clean rehearsal has no committed ripr Rust source".into());
     }
     Ok(())
 }
@@ -656,6 +755,60 @@ mod tests {
             matches!(refused, Err(ref e) if e.contains("restored to its HEAD content")),
             "a restored stripped file must be refused against the recorded strip: {refused:?}"
         );
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn clean_rehearsal_is_bound_to_an_unchanged_marker_free_commit() -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let root =
+            std::env::temp_dir().join(format!("ripr-rehearsal-clean-{}", std::process::id()));
+        let lib = "#[cfg(test)]\nmod tests;\n";
+        let companion = "pub const VERSION: u8 = 3;\n";
+        let workspace = committed_workspace(
+            &root,
+            &[
+                ("crates/ripr/src/lib.rs", lib),
+                ("crates/ripr/src/tests.rs", "#[test] fn works() {}\n"),
+                ("crates/ripr-contract/src/lib.rs", companion),
+            ],
+            &[],
+        )?;
+        let stage = root.join("stage");
+        let report = stage_rehearsal_workspace(&workspace, &stage)?;
+        let id = report.identity();
+        assert_eq!(
+            report.commit,
+            git_output(&workspace, &["rev-parse", "HEAD"])?
+        );
+        assert_eq!((id.files, id.modules, id.bytes), (0, 0, 0));
+        assert_eq!(
+            fs::read(stage.join("crates/ripr-contract/src/lib.rs")).map_err(io)?,
+            companion.as_bytes()
+        );
+        let verify = || verify_rehearsal_stage(&stage, &report.commit, &id);
+        verify()?;
+        assert!(verify_rehearsal_stage(&stage, &"0".repeat(40), &id).is_err());
+        let mut wrong = id.clone();
+        wrong.digest = "0".repeat(64);
+        assert!(verify_rehearsal_stage(&stage, &report.commit, &wrong).is_err());
+        assert!(verify_rehearsal_stage(&stage.join("crates/ripr"), &report.commit, &id).is_err());
+        for path in [
+            stage.join("crates/ripr").join(PUBLISH_STAGE_MARKER),
+            stage.join("crates/ripr/src/untracked.rs"),
+        ] {
+            assert!(!path.exists());
+            fs::write(&path, &report.commit).map_err(io)?;
+            assert!(verify().is_err(), "accepted {}", path.display());
+            fs::remove_file(path).map_err(io)?;
+            verify()?;
+        }
+        let path = stage.join("crates/ripr/src/lib.rs");
+        fs::write(&path, "pub fn changed() {}\n").map_err(io)?;
+        assert!(verify().is_err());
+        fs::write(path, lib).map_err(io)?;
+        verify()?;
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }

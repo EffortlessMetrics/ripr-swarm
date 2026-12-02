@@ -73,7 +73,9 @@ pub(crate) fn run() -> Result<(), String> {
             Path::new(PUBLISH_STAGE_DIR),
             Path::new(PUBLISH_RECEIPT),
             &receipt,
-            |kept| crate::publish_stage::verify_stage_matches(kept, &identity),
+            |kept| {
+                crate::publish_stage::verify_rehearsal_stage(kept, &receipt.stage_commit, &identity)
+            },
         )
     });
     if result.is_ok() {
@@ -157,7 +159,7 @@ fn staged_crates_with_report(
     // them must be absolute; `release-readiness` passes a relative scratch.
     let scratch = workspace.join(scratch);
     let stage = scratch.join("stage");
-    let report = crate::publish_stage::stage_workspace(&workspace, &stage)?;
+    let report = crate::publish_stage::stage_rehearsal_workspace(&workspace, &stage)?;
     println!(
         "publish stage: HEAD {} checked out; {} inline #[cfg(test)] modules ({} bytes) stripped from {} ripr source files",
         report.commit, report.stripped_modules, report.stripped_bytes, report.stripped_files
@@ -177,7 +179,7 @@ fn staged_crates_with_report(
     // prove it is still HEAD plus the exact strip the report recorded before
     // anyone consumes them. A count alone would accept a stage whose stripped
     // file was restored to HEAD, because Git stops reporting that path.
-    crate::publish_stage::verify_stage_matches(&stage, &report.identity())?;
+    crate::publish_stage::verify_rehearsal_stage(&stage, &report.commit, &report.identity())?;
     Ok((contract_crate, ripr_crate, report))
 }
 
@@ -341,7 +343,11 @@ pub(crate) fn precheck() -> Result<(), String> {
     }
     // The stage must still be the strip the archives were built from, not a
     // self-consistent one whose stripped file was restored to HEAD.
-    crate::publish_stage::verify_stage_matches(stage, &receipt.stage_identity())?;
+    crate::publish_stage::verify_rehearsal_stage(
+        stage,
+        &receipt.stage_commit,
+        &receipt.stage_identity(),
+    )?;
     let target = std::env::current_dir()
         .map_err(|e| format!("cannot read the current directory: {e}"))?
         .join("target")
