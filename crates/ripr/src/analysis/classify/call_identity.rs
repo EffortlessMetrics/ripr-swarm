@@ -4652,7 +4652,7 @@ fn module_reexports_owner(
     use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
     let owner_package = package_key_in(index, &owner.file);
     let layout = CrateLayout::new(index, owner_package.as_deref());
-    index.files().keys().any(|file| {
+    index.files().iter().any(|(file, _)| {
         if package_key_in(index, file) != owner_package
             || under_tests_dir(file)
             || layout.class(index, file).as_deref() != Some(owner_crate)
