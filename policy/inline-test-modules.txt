@@ -3,30 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/output/doctor_binary.rs|1
-crates/ripr/src/output/evidence_health.rs|1
-crates/ripr/src/output/evidence_health/markdown.rs|1
-crates/ripr/src/output/executed_control.rs|1
-crates/ripr/src/output/feedback.rs|1
-crates/ripr/src/output/first_pr/freshness.rs|1
-crates/ripr/src/output/first_pr/preflight.rs|1
-crates/ripr/src/output/first_pr/rendering.rs|1
-crates/ripr/src/output/first_pr/run_chain.rs|1
-crates/ripr/src/output/first_pr/validation.rs|1
-crates/ripr/src/output/first_useful_action/selection/gap_command_projection.rs|1
-crates/ripr/src/output/flow_sink_line.rs|1
-crates/ripr/src/output/format.rs|1
-crates/ripr/src/output/gap_decision_ledger.rs|3
-crates/ripr/src/output/gap_decision_ledger/markdown.rs|1
-crates/ripr/src/output/gap_decision_ledger_live.rs|1
-crates/ripr/src/output/gap_source_subject.rs|1
-crates/ripr/src/output/gap_source_subject/corpus.rs|1
-crates/ripr/src/output/gate/causal.rs|1
-crates/ripr/src/output/gate/exception_policy.rs|1
-crates/ripr/src/output/gate/presentation.rs|1
-crates/ripr/src/output/gate/repair_route.rs|1
-crates/ripr/src/output/gate/structured_acknowledgements.rs|1
-crates/ripr/src/output/github.rs|1
 crates/ripr/src/output/human.rs|2
 crates/ripr/src/output/human/evidence_lines.rs|1
 crates/ripr/src/output/human/explain.rs|1
