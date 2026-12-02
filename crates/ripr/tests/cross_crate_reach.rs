@@ -1433,10 +1433,12 @@ fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(
 
 #[test]
 fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), String> {
-    for (prefix, export, expected) in [
-        ("", "discount", NOT_NOTICED),
-        ("::", "discount", NOTICED),
-        ("::", "other as discount", NOT_NOTICED),
+    for (prefix, export, nested_import, expected) in [
+        ("", "discount", None, NOT_NOTICED),
+        ("", "discount", Some(""), NOTICED),
+        ("", "discount", Some("use super::wscore;"), NOT_NOTICED),
+        ("::", "discount", None, NOTICED),
+        ("::", "other as discount", None, NOT_NOTICED),
     ] {
         let core = |owner: &str| {
             format!(
@@ -1444,7 +1446,14 @@ fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), Strin
             )
         };
         let test = format!(
-            "mod wscore {{ pub mod sub {{ pub use ::wscore::other as discount; }} }}\nuse {prefix}wscore::sub::discount;\n#[test]\nfn boundary() {{\n    assert_eq!(discount(100), 100);\n}}\n"
+            "use {prefix}wscore::sub::discount;\n#[test]\nfn boundary() {{\n    assert_eq!(discount(100), 100);\n}}\n"
+        );
+        let test = match nested_import {
+            Some(import) => format!("mod nested {{\n{import}\n{test}}}\n"),
+            None => test,
+        };
+        let test = format!(
+            "mod wscore {{ pub mod sub {{ pub use ::wscore::other as discount; }} }}\n{test}"
         );
         let mut case = Case::audit()
             .with("wscore/src/lib.rs", &core(WSCORE_OLD))

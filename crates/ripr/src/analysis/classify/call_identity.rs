@@ -3954,10 +3954,7 @@ pub(super) fn name_bound_outside_owner_crate(
             let own_crate = names_own_crate(first);
             if own_crate && !in_owner_crate {
                 if import.absolute_path.is_none()
-                    && scopes.scopes[position..].iter().any(|scope| {
-                        scope.child_modules.contains(first)
-                            || (first != &owner.name && crate_name_rebound(scope, first))
-                    })
+                    && dependency_name_shadowed(&scopes.scopes[position..], first, &owner.name)
                 {
                     return true;
                 }
@@ -3979,6 +3976,28 @@ pub(super) fn name_bound_outside_owner_crate(
             !own_crate && import.absolute_path.is_none()
         })
     })
+}
+
+/// Rust imports can see the enclosing module from a function body. Crossing
+/// into a parent module requires an import there as well (`use super::*`).
+fn dependency_name_shadowed(scopes: &[Arc<NameScope>], first: &str, imported: &str) -> bool {
+    for scope in scopes {
+        if scope.child_modules.contains(first)
+            || (first != imported && crate_name_rebound(scope, first))
+        {
+            return true;
+        }
+        if !scope.fn_body
+            && !scope
+                .globs
+                .iter()
+                .flatten()
+                .any(|path| path.as_slice() == ["super"])
+        {
+            break;
+        }
+    }
+    false
 }
 
 /// Whether the bare spelling of the owner's name around `test` is bound to
