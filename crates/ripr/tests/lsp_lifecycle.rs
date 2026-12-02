@@ -51,6 +51,9 @@
 #[path = "lsp_lifecycle/gap_corpus_currentness.rs"]
 mod gap_corpus_currentness;
 
+#[path = "lsp_lifecycle/configuration_permutation.rs"]
+mod configuration_permutation;
+
 #[path = "common/printed_words.rs"]
 mod printed_words;
 
@@ -1729,10 +1732,13 @@ fn check_workspace_status_envelope(payload: &serde_json::Value, phase: &str) -> 
     Ok(())
 }
 
-fn write_compat_journey_receipt(receipt: &serde_json::Value) -> Result<PathBuf, String> {
+fn write_journey_receipt(
+    relative_path: &str,
+    receipt: &serde_json::Value,
+) -> Result<PathBuf, String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join(COMPAT_JOURNEY_RECEIPT);
+        .join(relative_path);
     let parent = path
         .parent()
         .ok_or_else(|| format!("receipt path has no parent: {}", path.display()))?;
@@ -1994,7 +2000,7 @@ fn compat_journey_collect_workspace_status_over_real_wire() -> Result<(), String
         },
         "limits_note": "Test-harness receipt under git-ignored target/; records harness identity, not a committed artifact.",
     });
-    let receipt_path = write_compat_journey_receipt(&receipt)?;
+    let receipt_path = write_journey_receipt(COMPAT_JOURNEY_RECEIPT, &receipt)?;
     println!(
         "compat journey receipt written to {}",
         receipt_path.display()
