@@ -34,10 +34,14 @@ fn project(source_name: &str) -> TestResult<(PathBuf, DeclaredHunkScratch)> {
 fn run(cwd: &Path, root: &str, args: &[&str]) -> TestResult<String> {
     let mut args = args.to_vec();
     args.extend(["--root", root, "--diff", "../change.diff", "--mode", "fast"]);
+    cli(cwd, &args)
+}
+
+fn cli(cwd: &Path, args: &[&str]) -> TestResult<String> {
     let output = run_command_with_env(
         env!("CARGO_BIN_EXE_ripr"),
         cwd,
-        &args,
+        args,
         &[("RIPR_CACHE_DIR", "")],
     )?;
     assert!(
@@ -79,6 +83,41 @@ fn relative_root_human_file_opens_from_subdirectory() -> TestResult {
             serde_json::from_str(&run(&cwd, "..", &["context", "--at", &selector])?)?;
         assert_eq!(context["probe"]["id"], json["findings"][0]["probe"]["id"]);
     }
+    Ok(())
+}
+
+#[test]
+fn condition_only_hint_opens_from_subdirectory() -> TestResult {
+    let root = workspace_root().join("fixtures/rust_long_expression_display_bound/input");
+    let cwd = root.join("src");
+    let report = cli(
+        &cwd,
+        &[
+            "check",
+            "--format",
+            "human-full",
+            "--root",
+            "..",
+            "--diff",
+            "../../diff.patch",
+            "--mode",
+            "fast",
+        ],
+    )?;
+    let location = report
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("(condition only; before is the whole old line; open ")?
+                .strip_suffix(" to read the new line)")
+        })
+        .ok_or_else(|| format!("missing condition-only hint:\n{report}"))?;
+    let (path, line) = location.rsplit_once(':').ok_or("missing hint line")?;
+    assert_eq!((path, line), ("../src/lib.rs", "10"));
+    assert_eq!(
+        fs::canonicalize(cwd.join(path))?,
+        fs::canonicalize(root.join("src/lib.rs"))?
+    );
     Ok(())
 }
 

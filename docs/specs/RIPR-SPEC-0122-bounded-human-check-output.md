@@ -226,8 +226,8 @@ unrooted relative paths retain the shared renderer's fallback spelling and
 encoding. This presentation rule also applies when no finding is selected;
 it does not re-coordinate base-side findings or change their currentness.
 
-From a directory below the analysis root, human `File:`, arm-head, owner
-opt-out, suppression and triage rows give the path from the invocation
+From a directory below the analysis root, human `File:`, arm-head, condition-only,
+owner opt-out, suppression and triage rows give the path from the invocation
 directory. For example, from `py/`, both an absolute root and `--root ..`
 show `../src/price%tax.rs:2` for the file named `price%tax.rs`. A literal
 percent stays literal in these rows. Non-UTF-8 bytes keep their escapes.
