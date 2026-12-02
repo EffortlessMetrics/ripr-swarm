@@ -354,6 +354,13 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
             false,
         ),
         (
+            "manual",
+            "",
+            "Record { id, items }",
+            "let record = make_record(2);",
+            false,
+        ),
+        (
             "skip",
             "#[serde(skip_serializing)]",
             "Record { id, items }",
@@ -365,10 +372,15 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
         let root = &fixture.root;
         std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
         std::fs::write(root.join("Cargo.toml"),
-            "[package]\nname = \"record_witness\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n[dev-dependencies]\ninsta = { version = \"1\", features = [\"json\"] }\n")
+            "[package]\nname = \"record_witness\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n[dev-dependencies]\ninsta = { version = \"1\", features = [\"json\", \"redactions\"] }\n")
             .map_err(|e| e.to_string())?;
+        let serializer = if case == "manual" {
+            "impl serde::Serialize for Record { fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> { serializer.serialize_u64(self.id as u64) } }"
+        } else {
+            "#[derive(serde::Serialize)]"
+        };
         std::fs::write(root.join("src/lib.rs"), format!(
-            "#[derive(serde::Serialize)]\npub struct Record {{ pub id: usize, {field_attrs} pub items: usize }}\n\
+            "{serializer}\npub struct Record {{ pub id: usize, {field_attrs} pub items: usize }}\n\
              pub fn make_record(input: usize) -> Record {{\n let id = 1; let items = input + 1;\n {returned}\n}}\n\
              #[cfg(test)] mod tests {{ use super::*;\n #[test] fn snapshot() {{\n {operand}\n insta::assert_json_snapshot!(record, {{\".id\" => \"[id]\"}});\n }}\n}}\n"
         )).map_err(|e| e.to_string())?;

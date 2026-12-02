@@ -1,8 +1,10 @@
 //! A shorthand expression names a local. Tie its occupied source position to
 //! a field of the record returned by the resolved, directly called owner.
 
-use super::super::owner_pin::{OwnerPinSyntax, targeted_free_call_reaches_owner};
-use crate::analysis::facts::{FunctionFact, ProbeShapeKind, TestFact};
+use super::super::owner_pin::{
+    OwnerPinSyntax, targeted_free_call_reaches_owner, targeted_name_is_alias,
+};
+use crate::analysis::facts::{FunctionContainer, FunctionFact, ProbeShapeKind, TestFact};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
@@ -71,6 +73,21 @@ fn returned_field(field: &str, owner: &FunctionFact, line: usize, index: &RustIn
                 .is_some_and(|n| matches!(n.as_str(), "derive" | "doc"))
         })
     {
+        return None;
+    }
+    // The trait may itself be imported under an alias. Its method still has
+    // the name serialize. An aliased receiver cannot establish a plain field.
+    if index.functions().iter().any(|function| {
+        let FunctionContainer::TraitImpl { self_ty, .. } = &function.item.container else {
+            return false;
+        };
+        if function.name != "serialize" {
+            return false;
+        }
+        let path = self_ty.split('<').next().unwrap_or(self_ty).trim();
+        let receiver = path.rsplit("::").next().unwrap_or(path).trim();
+        receiver == name || targeted_name_is_alias(index, receiver)
+    }) {
         return None;
     }
     let ast::FieldList::RecordFieldList(fields) = declaration.field_list()? else {
