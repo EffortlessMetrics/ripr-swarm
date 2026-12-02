@@ -99,11 +99,12 @@ pub(crate) fn preflight_base(root: &Path, revision: &str) -> Result<String, Stri
         if git(root, &["check-ref-format", &reference]).is_ok() {
             // HEAD is the remote's default branch selector.
             let reference = if branch == "HEAD" { "HEAD" } else { &reference };
+            // Transport diagnostics can contain remote credentials and are not receipt data.
             let listing = git(root, &["ls-remote", "--", remote, reference])
-                .map_err(|_| format!("could not read {reference} from remote {remote}; verify the target and remote access"))?;
+                .map_err(|_transport_diagnostic| format!("could not read {reference} from remote {remote}; verify the target and remote access"))?;
             let oid = advertised_oid(remote, &listing, reference)?;
             read_remote_commit(root, remote, oid)
-                .map_err(|_| format!("could not read advertised commit {oid} from remote {remote}; fetch the target and retry"))?;
+                .map_err(|_transport_diagnostic| format!("could not read advertised commit {oid} from remote {remote}; fetch the target and retry"))?;
             println!("Evidence target: {remote} advertised {reference} at {oid}");
             return Ok(oid.to_string());
         }
