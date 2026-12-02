@@ -513,6 +513,12 @@ pub fn make_unread(input: usize) -> Record {
     Record { id, items }
 }
 
+pub fn make_stringified(input: usize) -> Record {
+    let id = 1;
+    let items = input + 1;
+    Record { id, items }
+}
+
 pub fn make_plain(input: usize) -> Record {
     let id = 1;
     let items = input + 1;
@@ -537,6 +543,12 @@ mod tests {
         install_insta!();
         let record = make_unread(2);
         insta::assert_json_snapshot!(record, {".id" => "[id]"});
+    }
+    #[test]
+    fn stringified() {
+        let record = make_stringified(2);
+        let _text = stringify!(insta::assert_json_snapshot!(record, {".id" => "[id]"}));
+        insta::assert_json_snapshot!(0);
     }
     #[test]
     fn plain() {
@@ -565,6 +577,7 @@ mod tests {
         ("src/lib.rs::make_wire", false),
         ("src/lib.rs::make_macro_wire", false),
         ("src/lib.rs::make_unread", false),
+        ("src/lib.rs::make_stringified", false),
         ("src/lib.rs::make_plain", true),
     ] {
         let mut matches = seams.iter().filter(|s| {

@@ -92,7 +92,8 @@ mod tests {
             &test_named(match_operand, "snap")?,
             items_change,
             owner,
-            BindingReach::OwnerCallInInitializer
+            BindingReach::OwnerCallInInitializer,
+            None
         )
         .is_some(),
         "match arms in the operand must not masquerade as a redaction map"
@@ -121,7 +122,8 @@ fn insta_withholds_an_unredacted_field_and_keeps_the_gap_for_a_redacted_one() ->
                 &test_named(source, "snap")?,
                 id_change,
                 owner,
-                BindingReach::OwnerCallInInitializer
+                BindingReach::OwnerCallInInitializer,
+                None
             )
             .is_none(),
             "a redacted field keeps its gap"
@@ -135,7 +137,8 @@ fn insta_withholds_an_unredacted_field_and_keeps_the_gap_for_a_redacted_one() ->
                 &test_named(source, "snap")?,
                 items_change,
                 owner,
-                BindingReach::OwnerCallInInitializer
+                BindingReach::OwnerCallInInitializer,
+                None
             )
             .is_some(),
             "an unredacted field is withheld"
@@ -473,14 +476,16 @@ fn a_binding_must_reach_the_assertion_to_derive_from_the_owner() {
         at,
         "out",
         "row",
-        BindingReach::OwnerCallInInitializer
+        BindingReach::OwnerCallInInitializer,
+        None
     ));
     assert!(derives_from_owner(
         &code,
         code.len(),
         "out",
         "row",
-        BindingReach::OwnerCallInInitializer
+        BindingReach::OwnerCallInInitializer,
+        None
     ));
 }
 

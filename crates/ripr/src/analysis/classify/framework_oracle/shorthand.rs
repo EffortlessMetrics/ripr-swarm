@@ -21,13 +21,22 @@ pub(super) fn checked_idiom(
     owner: &FunctionFact,
     line: usize,
     index: &RustIndex,
-    idiom: Idiom,
 ) -> Option<Idiom> {
     let file = index.files().get(&test.file)?;
     let (function, scopes) = function_with_name_scopes(&file.source, test.start_line, &test.name)?;
-    if !snapshot_macro_scope_is_known(&function.body()?) {
+    let start = usize::from(function.fn_token()?.text_range().start());
+    let end = usize::from(function.syntax().text_range().end());
+    if file.source.get(start..end)? != test.body.as_str() {
         return None;
     }
+    let offsets = snapshot_offsets(&function.body()?, start)?;
+    let idiom = super::insta_field_snapshot_limit(
+        test,
+        field,
+        &owner.name,
+        super::BindingReach::BareOwnerCall,
+        Some(&offsets),
+    )?;
     if scopes.scopes.iter().any(|scope| {
         scope.child_modules.contains("insta")
             || scope.defines.contains("insta")
@@ -71,33 +80,25 @@ fn is_json_snapshot(call: &ast::MacroCall) -> bool {
     })
 }
 
-// A statement macro in an enclosing block may introduce an import even
-// after the assertion. An invocation in a sibling block cannot bind its name.
-fn snapshot_macro_scope_is_known(body: &ast::BlockExpr) -> bool {
-    let mut found = false;
-    for call in body
-        .syntax()
-        .descendants()
-        .filter_map(ast::MacroCall::cast)
-        .filter(is_json_snapshot)
-    {
-        found = true;
-        for block in call
-            .syntax()
-            .ancestors()
-            .take_while(|node| node != body.syntax())
-            .filter_map(ast::StmtList::cast)
-        {
-            if block
-                .statements()
-                .filter_map(statement_macro)
-                .any(|other| !is_json_snapshot(&other))
-            {
-                return false;
-            }
+// Bind the selector and operand reader to the very same authored invocation.
+// Macro argument tokens can contain identical text without executing it.
+fn snapshot_offsets(body: &ast::BlockExpr, function_start: usize) -> Option<Vec<usize>> {
+    let tail = match body.tail_expr() {
+        Some(ast::Expr::MacroExpr(expr)) => expr.macro_call(),
+        _ => None,
+    };
+    let mut offsets = Vec::new();
+    for call in body.statements().filter_map(statement_macro).chain(tail) {
+        // Any other statement macro can introduce an alias into this block,
+        // including an import that is in scope before its declaration.
+        if !is_json_snapshot(&call) {
+            return None;
         }
+        let segment = call.path()?.segment()?;
+        offsets
+            .push(usize::from(segment.syntax().text_range().start()).checked_sub(function_start)?);
     }
-    found
+    (!offsets.is_empty()).then_some(offsets)
 }
 
 fn returned_field(

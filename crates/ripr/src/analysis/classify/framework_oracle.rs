@@ -255,11 +255,10 @@ fn field_idiom(
     line: usize,
     index: &RustIndex,
 ) -> Option<Idiom> {
-    let idiom = insta_field_snapshot_limit(test, field, &owner.name, reach)?;
     if reach == BindingReach::BareOwnerCall {
-        return shorthand::checked_idiom(test, field, owner, line, index, idiom);
+        return shorthand::checked_idiom(test, field, owner, line, index);
     }
-    Some(idiom)
+    insta_field_snapshot_limit(test, field, &owner.name, reach, None)
 }
 
 /// Called only for an extracted field-construction expression. Bare identifiers
@@ -806,6 +805,7 @@ fn insta_field_snapshot_limit(
     field: &str,
     owner: &str,
     reach: BindingReach,
+    assertion_offsets: Option<&[usize]>,
 ) -> Option<Idiom> {
     let raw: &str = &test.body;
     let code = masked(raw);
@@ -820,6 +820,9 @@ fn insta_field_snapshot_limit(
             continue;
         }
         for (at, _) in code.match_indices(macro_name) {
+            if assertion_offsets.is_some_and(|offsets| !offsets.contains(&at)) {
+                continue;
+            }
             if reach == BindingReach::BareOwnerCall {
                 let Some(prefix) = code[..at].strip_suffix("insta::") else {
                     continue;
