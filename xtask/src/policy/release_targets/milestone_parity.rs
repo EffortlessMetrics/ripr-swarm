@@ -1,6 +1,9 @@
 //! Fixture comparison for #4781. The checked graph supplies policy, and an
 //! explicitly supplied local snapshot supplies observations.
 
+mod live;
+pub(crate) use live::check_live;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -106,6 +109,8 @@ struct Counts {
 struct Report {
     schema_version: u32,
     evidence: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live: Option<live::ObservationIdentity>,
     manifest_sha256: Option<String>,
     observed: Option<Counts>,
     status: Status,
@@ -117,6 +122,7 @@ impl Report {
         Self {
             schema_version: 1,
             evidence: "local_fixture",
+            live: None,
             manifest_sha256: None,
             observed: None,
             status: Status::NotComparable,
@@ -129,12 +135,28 @@ impl Report {
     }
 
     fn markdown(&self) -> String {
+        let (mode, evidence) = if self.evidence == "local_fixture" {
+            ("fixture", "local fixture")
+        } else {
+            ("live", "GitHub API")
+        };
         let mut body = format!(
-            "# Release milestone fixture comparison\n\nEvidence: local fixture\n\nStatus: `{}`\n",
+            "# Release milestone {mode} comparison\n\nEvidence: {evidence}\n\nStatus: `{}`\n",
             self.status.as_str()
         );
         if let Some(digest) = &self.manifest_sha256 {
             let _ = writeln!(body, "\nManifest SHA-256: `{digest}`");
+        }
+        if let Some(identity) = &self.live {
+            let _ = writeln!(
+                body,
+                "\nRepository: {} ({}), API: {}, manifest semantics SHA-256: {}, observation SHA-256: {}",
+                REPOSITORY,
+                identity.repository_id,
+                identity.api,
+                identity.manifest_semantic_sha256,
+                identity.observation_sha256
+            );
         }
         if let Some(counts) = &self.observed {
             let _ = writeln!(
@@ -174,12 +196,16 @@ pub(crate) fn check_fixture(path: &str) -> Result<(), String> {
         }
     }
 
+    write_result(report, REPORT_STEM, "fixture")
+}
+
+fn write_result(report: Report, stem: &str, mode: &str) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&report)
         .map_err(|error| format!("serialize milestone fixture report: {error}"))?;
-    crate::write_report(&format!("{REPORT_STEM}.json"), &format!("{json}\n"))?;
-    crate::write_report(&format!("{REPORT_STEM}.md"), &report.markdown())?;
+    crate::write_report(&format!("{stem}.json"), &format!("{json}\n"))?;
+    crate::write_report(&format!("{stem}.md"), &report.markdown())?;
     println!(
-        "Release milestone fixture: {} ({} findings). Reports: target/ripr/reports/{REPORT_STEM}.{{json,md}}",
+        "Release milestone {mode}: {} ({} findings). Reports: target/ripr/reports/{stem}.{{json,md}}",
         report.status.as_str(),
         report.findings.len()
     );
@@ -187,7 +213,7 @@ pub(crate) fn check_fixture(path: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "release milestone fixture: {}",
+            "release milestone {mode}: {}",
             report.status.as_str()
         ))
     }

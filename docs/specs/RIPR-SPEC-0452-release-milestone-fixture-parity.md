@@ -136,3 +136,16 @@ In [the comparator tests](../../xtask/src/policy/release_targets/milestone_parit
 
 Track `unit_test_pass_rate` for these controls. The report's milestone, issue,
 and PR counts describe the observed fixture population.
+
+### Live observation
+
+The explicit `--live` mode reads GitHub through authenticated, fixed GraphQL
+queries. It checks the repository name and immutable node ID on each page.
+Milestones and issues include all states. Only open pull requests participate
+in the closing-reference rule. Foreign repository references are excluded by
+identity. Each connection permits 100 pages of 100 rows. Nested label and
+closing-reference connections must fit in one page of 100 rows. A repeated
+cursor, partial response or incomplete count refuses comparison.
+
+JSON and Markdown are written to `target/ripr/reports/release-milestone-live.*`.
+Exit status is zero only for a complete, matching comparison.

@@ -3,6 +3,10 @@ id = "RIPR-SPEC-0452"
 name = "Offline release milestone fixture comparison"
 spec = "docs/specs/RIPR-SPEC-0452-release-milestone-fixture-parity.md"
 tests = [
+  "xtask/src/policy/release_targets/milestone_parity/live/tests.rs::live_normalization_distinguishes_clean_membership_from_drift",
+  "xtask/src/policy/release_targets/milestone_parity/live/tests.rs::cursor_chain_preserves_tail_and_refuses_repeated_cursor",
+  "xtask/src/policy/release_targets/milestone_parity/live/tests.rs::captured_pages_feed_normalized_comparator",
+  "xtask/src/policy/release_targets/milestone_parity/live/tests.rs::partial_pages_identity_and_api_failures_refuse_comparison",
   "xtask/src/policy/release_targets/milestone_parity/tests.rs::complete_fixture_has_nonzero_subjects_and_clean_parity",
   "xtask/src/policy/release_targets/milestone_parity/tests.rs::comparable_drift_pins_each_role_and_both_renderings",
   "xtask/src/policy/release_targets/milestone_parity/tests.rs::exact_titles_and_unique_milestone_numbers_define_candidates",
@@ -11,8 +15,10 @@ tests = [
   "xtask/src/policy/release_targets/milestone_parity/tests.rs::boolean_alone_and_implicit_terminal_marker_are_refused",
   "xtask/src/policy/release_targets/milestone_parity/tests.rs::incomplete_or_invalid_evidence_cannot_report_parity",
 ]
-fixtures = []
+fixtures = ["fixtures/release_milestone_live/page.json"]
 code = [
+  "xtask/src/policy/release_targets/milestone_parity/live.rs",
+  "xtask/src/release_authority/github_reader.rs",
   "xtask/src/dispatch.rs",
   "xtask/src/policy/release_targets.rs",
   "xtask/src/policy/release_targets/milestone_parity.rs",

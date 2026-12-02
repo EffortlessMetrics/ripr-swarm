@@ -1,0 +1,190 @@
+use super::*;
+
+fn captured() -> Result<Value, String> {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/release_milestone_live/page.json"
+    )))
+    .map_err(|e| e.to_string())
+}
+
+// The archive contains one genuine page per connection. For a success
+// control, declare a small population consisting of exactly the captured rows.
+fn small_population() -> Result<Value, String> {
+    let mut response = captured()?;
+    for field in ["issues", "pullRequests"] {
+        let connection = &mut response["data"]["repository"][field];
+        connection["totalCount"] = json!(2);
+        connection["pageInfo"]["hasNextPage"] = json!(false);
+    }
+    Ok(response)
+}
+
+#[test]
+fn captured_pages_feed_normalized_comparator() -> Result<(), String> {
+    let mut response = small_population()?;
+    let snapshot = observe(|_, _| Ok(response.clone())).map_err(|e| e.detail)?;
+    assert_eq!(snapshot["milestones"].as_array().map(Vec::len), Some(5));
+    assert_eq!(snapshot["issues"].as_array().map(Vec::len), Some(2));
+    assert_eq!(snapshot["pull_requests"].as_array().map(Vec::len), Some(2));
+    let before = live_report(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../policy/release-targets.toml"
+        )),
+        &snapshot,
+    )?;
+    assert!(
+        before
+            .findings
+            .iter()
+            .any(|finding| finding.code == "issue_unavailable")
+    );
+    for key in ["milestones", "issues", "pullRequests"] {
+        response["data"]["repository"][key]["nodes"]
+            .as_array_mut()
+            .ok_or("nodes")?
+            .reverse();
+    }
+    let reordered = observe(|_, _| Ok(response.clone())).map_err(|e| e.detail)?;
+    let after = live_report(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../policy/release-targets.toml"
+        )),
+        &reordered,
+    )?;
+    assert_eq!(before.markdown(), after.markdown());
+    assert_eq!(
+        serde_json::to_value(&before).ok(),
+        serde_json::to_value(&after).ok()
+    );
+    Ok(())
+}
+
+#[test]
+fn partial_pages_identity_and_api_failures_refuse_comparison() -> Result<(), String> {
+    let archive = captured()?;
+    let failed = observe(|_, cursor| {
+        if cursor.is_some() {
+            return Err(Unavailable::new("rate_limited", "capture interrupted"));
+        }
+        Ok(archive.clone())
+    });
+    assert_eq!(failed.err().map(|e| e.kind), Some("rate_limited"));
+    for (pointer, value, reason) in [
+        (
+            "/data/repository/id",
+            json!("different"),
+            "repository_unavailable",
+        ),
+        (
+            "/data/repository/nameWithOwner",
+            json!("other/ripr-swarm"),
+            "repository_unavailable",
+        ),
+        (
+            "/data/repository/issues/nodes/0/id",
+            Value::Null,
+            "malformed_live_state",
+        ),
+        (
+            "/data/repository/issues/totalCount",
+            json!(3),
+            "partial_observation",
+        ),
+        (
+            "/data/repository/issues/nodes/0/labels/pageInfo/hasNextPage",
+            json!(true),
+            "partial_observation",
+        ),
+        (
+            "/data/repository/pullRequests/nodes/0/closingIssuesReferences/pageInfo/hasNextPage",
+            json!(true),
+            "partial_observation",
+        ),
+    ] {
+        let mut response = small_population()?;
+        *response.pointer_mut(pointer).ok_or(pointer)? = value;
+        assert_eq!(
+            observe(|_, _| Ok(response.clone())).err().map(|e| e.kind),
+            Some(reason),
+            "{pointer}"
+        );
+    }
+    let mut partial = small_population()?;
+    partial["errors"] = json!([{"type":"FORBIDDEN"}]);
+    assert!(observe(|_, _| Ok(partial.clone())).is_err());
+    Ok(())
+}
+
+#[test]
+fn cursor_chain_preserves_tail_and_refuses_repeated_cursor() -> Result<(), String> {
+    let archive = small_population()?;
+    let issues = &archive["data"]["repository"]["issues"];
+    let next_cursor = text(&issues["pageInfo"], "endCursor").map_err(|e| e.detail)?;
+    let read = |stream: MilestoneStream, cursor: Option<&str>, repeat| {
+        let mut response = archive.clone();
+        if matches!(stream, MilestoneStream::Issues) {
+            let conn = &mut response["data"]["repository"]["issues"];
+            let index = match cursor {
+                None => 0,
+                Some(actual) if actual == next_cursor => 1,
+                _ => return Err(malformed("wrong cursor forwarded")),
+            };
+            conn["nodes"] = json!([issues["nodes"][index]]);
+            conn["pageInfo"]["hasNextPage"] = json!(repeat || index == 0);
+        }
+        Ok(response)
+    };
+    let snapshot = observe(|s, c| read(s, c, false)).map_err(|e| e.detail)?;
+    assert_eq!(snapshot["pagination"]["issues"][0]["next_page"], json!(2));
+    assert_eq!(
+        snapshot["pagination"]["issues"][1]["ids"],
+        json!([issues["nodes"][1]["number"]])
+    );
+    assert_eq!(
+        observe(|s, c| read(s, c, true)).err().map(|e| e.kind),
+        Some("partial_observation")
+    );
+    Ok(())
+}
+
+#[test]
+fn live_normalization_distinguishes_clean_membership_from_drift() -> Result<(), String> {
+    const MANIFEST: &str = r#"schema_version = "0.1"
+non_claim = "no publication"
+control_issue = 9000
+
+[[release]]
+version = "0.11.1"
+milestone = "0.11.1 candidate"
+goal_issue = 17
+claim_blockers = []
+proof_blockers = []
+companions = []
+conditional_issues = []
+"#;
+    let mut response = small_population()?;
+    let repo = &mut response["data"]["repository"];
+    repo["milestones"]["nodes"][1]["description"] = json!(super::super::CANDIDATE_DESCRIPTION);
+    let goal = &mut repo["issues"]["nodes"][0];
+    goal["milestone"] = json!({"number":2});
+    goal["labels"] =
+        json!({"totalCount":1,"nodes":[{"name":"target/0.11.1"}],"pageInfo":{"hasNextPage":false}});
+    let compare = |response: &Value| {
+        let snapshot = observe(|_, _| Ok(response.clone())).map_err(|e| e.detail)?;
+        live_report(MANIFEST, &snapshot)
+    };
+    let clean = compare(&response)?;
+    assert_eq!(
+        clean.status,
+        super::super::Status::InSync,
+        "{}",
+        clean.markdown()
+    );
+    response["data"]["repository"]["issues"]["nodes"][0]["milestone"] = Value::Null;
+    let drift = compare(&response)?;
+    assert_eq!(drift.status, super::super::Status::Drift);
+    Ok(())
+}
