@@ -76,12 +76,36 @@ pub enum LanguageId {
 /// Language identities reserved for preview consumers outside the analyzer registry.
 /// A preview token cannot be used as the language of a finding.
 #[cfg(feature = "go-identity-preview")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 #[non_exhaustive]
 pub enum PreviewLanguageId {
     /// Reserved Go identity, serialized as the lowercase token `go`.
     #[serde(rename = "go")]
     Go,
+}
+
+#[cfg(feature = "go-identity-preview")]
+impl<'de> serde::Deserialize<'de> for PreviewLanguageId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PreviewToken;
+
+        impl serde::de::Visitor<'_> for PreviewToken {
+            type Value = PreviewLanguageId;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("the string \"go\"")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "go" => Ok(PreviewLanguageId::Go),
+                    other => Err(E::unknown_variant(other, &["go"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(PreviewToken)
+    }
 }
 
 #[cfg(feature = "go-identity-preview")]
