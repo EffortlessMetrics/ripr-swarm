@@ -31,7 +31,7 @@ pub(super) fn checked_idiom(
             || scope
                 .globs
                 .iter()
-                .any(|path| !path.as_ref().is_some_and(|p| p.as_slice() == ["super"]))
+                .any(|path| path.as_ref().is_none_or(|p| p.as_slice() != ["super"]))
     }) {
         return None;
     }
