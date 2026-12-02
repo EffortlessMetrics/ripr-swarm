@@ -1,7 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0008"
 tests = [
-  "crates/ripr/src/output/sarif.rs::tests::anchored_sarif_uris_name_member_root_files_from_the_checkout_top_level",
+  "crates/ripr/src/output/sarif/tests.rs::anchored_sarif_uris_name_member_root_files_from_the_checkout_top_level",
   "crates/ripr/src/output/path/tests.rs::anchored_display_path_names_the_file_from_the_checkout_top_level",
   "crates/ripr/src/output/path/tests.rs::anchored_paths_never_climb_or_invent_a_location",
   "crates/ripr/src/output/path/tests.rs::checkout_anchor_discovers_a_member_root_below_the_git_top_level",
