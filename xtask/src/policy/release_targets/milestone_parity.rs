@@ -80,6 +80,7 @@ enum Status {
     InSync,
     Drift,
     NotComparable,
+    NotProven,
 }
 
 impl Status {
@@ -88,6 +89,7 @@ impl Status {
             Self::InSync => "in_sync",
             Self::Drift => "drift",
             Self::NotComparable => "not_comparable",
+            Self::NotProven => "not_proven",
         }
     }
 }

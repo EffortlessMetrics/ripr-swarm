@@ -2,7 +2,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    FIXTURE_SCHEMA_VERSION, RELEASE_TARGETS_MANIFEST_PATH, REPOSITORY, Report, evaluate,
+    FIXTURE_SCHEMA_VERSION, RELEASE_TARGETS_MANIFEST_PATH, REPOSITORY, Report, Status, evaluate,
     write_result,
 };
 use crate::release_authority::{LiveReader, MilestoneStream, Unavailable};
@@ -245,6 +245,9 @@ pub(crate) fn check_live() -> Result<(), String> {
                 Err(error) => report.finding(error.kind, error.detail),
             }
         }
+    }
+    if report.status == Status::NotComparable {
+        report.status = Status::NotProven;
     }
     report.evidence = "github_api";
     write_result(report, "release-milestone-live", "live")
