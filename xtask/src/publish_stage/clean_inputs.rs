@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{STAGED_DIRECTORIES, STRIPPED_SOURCE_ROOT, git_raw};
+use super::{STAGED_DIRECTORIES, STRIPPED_SOURCE_ROOT, git_bytes, git_raw};
 
 struct Blob<'a> {
     name: &'a str,
@@ -12,18 +12,28 @@ struct Blob<'a> {
     size: u64,
 }
 
-fn in_stage_cone(path: &Path) -> bool {
+fn in_stage_cone(name: &[u8]) -> bool {
+    let Some(slash) = name.iter().rposition(|&byte| byte == b'/') else {
+        return true; // All root files are selected.
+    };
+    let parent = &name[..slash];
+    // Git tree paths always use '/'. Match whole components, independently of host paths.
+    let at_or_below = |path: &[u8], dir: &[u8]| {
+        path == dir
+            || path
+                .strip_prefix(dir)
+                .is_some_and(|tail| tail.starts_with(b"/"))
+    };
     STAGED_DIRECTORIES.iter().any(|root| {
-        // A cone also materializes files directly in the root and in each ancestor.
-        let root = Path::new(root);
-        path.starts_with(root) || path.parent().is_some_and(|parent| root.starts_with(parent))
+        let root = root.as_bytes();
+        at_or_below(parent, root) || at_or_below(root, parent)
     })
 }
 
 /// Verify the manifest, lockfile, both crates and every other selected input. Return the
 /// committed product Rust paths for the separate zero-inline-test check.
 pub(super) fn verify(stage: &Path, commit: &str) -> Result<Vec<String>, String> {
-    let tree = git_raw(
+    let tree = git_bytes(
         stage,
         &[
             "--no-replace-objects",
@@ -44,14 +54,24 @@ pub(super) fn verify(stage: &Path, commit: &str) -> Result<Vec<String>, String> 
         .collect())
 }
 
-fn committed_inputs(tree: &str) -> Result<BTreeMap<&Path, Blob<'_>>, String> {
+fn committed_inputs(tree: &[u8]) -> Result<BTreeMap<&Path, Blob<'_>>, String> {
     let mut blobs = BTreeMap::new();
-    for entry in tree.split_terminator('\0') {
-        let (header, name) = entry.split_once('\t').ok_or("invalid Git tree entry")?;
-        let path = Path::new(name);
-        if !in_stage_cone(path) {
+    for record in tree.split_inclusive(|&byte| byte == 0) {
+        let entry = record
+            .strip_suffix(b"\0")
+            .ok_or("unterminated Git tree entry")?;
+        let tab = entry
+            .iter()
+            .position(|&byte| byte == b'\t')
+            .ok_or("invalid Git tree entry")?;
+        let name = &entry[tab + 1..];
+        if !in_stage_cone(name) {
             continue;
         }
+        let name = std::str::from_utf8(name)
+            .map_err(|_| format!("selected Git path is not UTF-8: {}", name.escape_ascii()))?;
+        let path = Path::new(name);
+        let header = std::str::from_utf8(&entry[..tab]).map_err(|_| "invalid Git tree header")?;
         let fields: Vec<_> = header.split_ascii_whitespace().collect();
         let [mode @ ("100644" | "100755"), "blob", oid, size] = fields.as_slice() else {
             return Err(format!(

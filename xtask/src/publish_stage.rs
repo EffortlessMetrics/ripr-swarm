@@ -238,11 +238,17 @@ fn git_output(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// Run `git` with fixed arguments in `dir` and return its stdout unchanged.
+fn git_raw(dir: &Path, args: &[&str]) -> Result<String, String> {
+    String::from_utf8(git_bytes(dir, args)?)
+        .map_err(|e| format!("git {} printed non-UTF-8 output: {e}", args.join(" ")))
+}
+
+/// Keep Git path records as bytes until their membership in the sparse cone is known.
 /// An inherited `GIT_DIR`-style variable (set by a hook or wrapper) would
 /// point every command here at the caller's repository instead of `dir`, and
 /// the sparse checkout would then rewrite the real checkout, so they are
 /// cleared.
-fn git_raw(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -260,8 +266,7 @@ fn git_raw(dir: &Path, args: &[&str]) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    String::from_utf8(output.stdout)
-        .map_err(|e| format!("git {} printed non-UTF-8 output: {e}", args.join(" ")))
+    Ok(output.stdout)
 }
 
 /// Prove that `stage` is its `HEAD` with only the publish-stage edits: every
@@ -918,6 +923,59 @@ mod tests {
             "{err}"
         );
         fs::remove_dir_all(root).map_err(io)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_rehearsal_decodes_only_selected_git_names() -> Result<(), String> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = std::env::temp_dir().join(format!("ripr-cone-name-{}", std::process::id()));
+        println!("filename fixture: {}", root.display());
+        let work = committed_workspace(
+            &root,
+            &[("crates/ripr/src/lib.rs", "pub fn live() {}\n")],
+            &[],
+        )?;
+        let name = OsStr::from_bytes(b"caf\xe9.txt");
+        let commit_file = |dir: &str| -> Result<(), String> {
+            let directory = work.join(dir);
+            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            fs::write(directory.join(name), b"fixture\n").map_err(|e| e.to_string())?;
+            git_output(&work, &["add", "--force", "--", dir])?;
+            git_output(
+                &work,
+                &[
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "-qm",
+                    "filename fixture",
+                ],
+            )?;
+            Ok(())
+        };
+        commit_file("docs")?;
+        commit_file("crates/ripr-extra")?;
+        let stage = root.join("excluded");
+        let staged = stage_rehearsal_workspace(&work, &stage);
+        for omitted in ["docs", "crates/ripr-extra"] {
+            assert!(!stage.join(omitted).join(name).exists());
+        }
+        let report = staged?;
+        assert_eq!(report.stripped_files, 0);
+        verify_rehearsal_stage(&stage, &report.commit, &report.identity())?;
+
+        // Direct files of the ancestor crates/ are selected, including this same basename.
+        commit_file("crates")?;
+        let stage = root.join("selected");
+        let error = stage_rehearsal_workspace(&work, &stage).unwrap_err();
+        assert!(stage.join("crates").join(name).is_file());
+        assert_eq!(error, r"selected Git path is not UTF-8: crates/caf\xe9.txt");
+        fs::remove_dir_all(root).map_err(|e| e.to_string())
     }
 
     #[test]
