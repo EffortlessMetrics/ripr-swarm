@@ -3,16 +3,6 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/output/human.rs|2
-crates/ripr/src/output/human/evidence_lines.rs|1
-crates/ripr/src/output/human/explain.rs|1
-crates/ripr/src/output/human/sections.rs|4
-crates/ripr/src/output/human/triage.rs|1
-crates/ripr/src/output/human/triage/removal_action.rs|1
-crates/ripr/src/output/intervention_study.rs|1
-crates/ripr/src/output/json/context_packet.rs|1
-crates/ripr/src/output/json/finding_alignment.rs|1
-crates/ripr/src/output/json/formatter.rs|1
 crates/ripr/src/output/json/mod.rs|1
 crates/ripr/src/output/json/report.rs|3
 crates/ripr/src/output/json/terse.rs|1
