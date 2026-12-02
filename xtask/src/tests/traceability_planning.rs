@@ -385,3 +385,30 @@ fn pilot_examples_still_require_registration_when_anchor_and_row_are_both_absent
         );
     }
 }
+
+#[test]
+fn pilot_list_items_require_an_anchor_and_a_registered_row() {
+    for prefix in ["- ", "* ", "+ "] {
+        for (item, diagnostic) in [
+            (
+                "**Unbound receive.** No reach.",
+                "missing its semantic anchor",
+            ),
+            (
+                "<a id=\"intent-negative-unbound-receive\"></a> **Unbound receive.** No reach.",
+                "missing semantic intent intent-negative-unbound-receive",
+            ),
+        ] {
+            let spec = format!("## Acceptance Examples\n{prefix}{item}\n");
+            let mut errors = Vec::new();
+            crate::validate_semantic_intent(
+                &Default::default(),
+                "RIPR-SPEC-0397",
+                &spec,
+                &mut errors,
+                &mut Vec::new(),
+            );
+            assert!(errors.iter().any(|error| error.contains(diagnostic)));
+        }
+    }
+}

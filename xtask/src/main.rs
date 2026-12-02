@@ -7394,16 +7394,22 @@ fn validate_semantic_intent(
         .take_while(|line| !line.starts_with("## "))
         .filter(|line| !line.trim().is_empty())
     {
-        let numbered = line
+        let list_item = line
             .split_once(". ")
-            .filter(|(number, _)| !number.is_empty() && is_ascii_digits(number));
-        let example = numbered.map_or(line.as_str(), |(_, item)| item);
+            .filter(|(number, _)| !number.is_empty() && is_ascii_digits(number))
+            .map(|(_, item)| item)
+            .or_else(|| {
+                ["- ", "* ", "+ "]
+                    .into_iter()
+                    .find_map(|prefix| line.strip_prefix(prefix))
+            });
+        let example = list_item.unwrap_or(&line);
         let marker = example
             .strip_prefix("<a id=\"")
             .and_then(|tail| tail.split_once("\"></a>"))
             .filter(|(anchor, _)| anchor.starts_with("intent-"));
         if pilot
-            && ((numbered.is_some() && marker.is_none())
+            && ((list_item.is_some() && marker.is_none())
                 || (line.starts_with("### ") && !preceding_anchor))
         {
             violations.push(format!(
@@ -7411,7 +7417,7 @@ fn validate_semantic_intent(
             ));
         }
         preceding_anchor =
-            numbered.is_none() && marker.is_some_and(|(_, rest)| rest.trim().is_empty());
+            list_item.is_none() && marker.is_some_and(|(_, rest)| rest.trim().is_empty());
         if let Some((anchor, _)) = marker
             && !expected.insert(anchor.to_owned())
         {
