@@ -61,6 +61,20 @@ fn pilot_and_brief_honor_real_field_snapshot_limits_and_preserve_controls() -> R
             [true, false],
             2,
         ),
+        (
+            "literal-shorthand",
+            LITERAL,
+            [false, true],
+            [true, false],
+            2,
+        ),
+        (
+            "literal-shorthand-lossy",
+            "let count = make_record(\"ord\", &[1, 2]).items % 2; insta::assert_json_snapshot!(count);",
+            [false, false],
+            [true, true],
+            3,
+        ),
         ("literal-reversed", LITERAL, [false, true], [true, false], 2),
         (
             "literal-inline-record",
@@ -134,6 +148,10 @@ fn pilot_and_brief_honor_real_field_snapshot_limits_and_preserve_controls() -> R
         let source_path = root.join("src/lib.rs");
         let source = std::fs::read_to_string(&source_path).map_err(|error| error.to_string())?;
         let changed = match name {
+            "literal-shorthand" | "literal-shorthand-lossy" => source.replace(
+                "Record {\n        id: format!(\"{}-1\", prefix),\n        items: items.iter().count(),\n    }",
+                "let id = format!(\"{}-1\", prefix);\n    let items = items.iter().count();\n    Record { id, items }",
+            ),
             "literal-same-line" => source.replace("prefix),\n        items:", "prefix), items:"),
             "literal-reversed" => source.replace(
                 "id: format!(\"{}-1\", prefix),\n        items: items.iter().count(),",
@@ -183,6 +201,11 @@ fn pilot_and_brief_honor_real_field_snapshot_limits_and_preserve_controls() -> R
             (0, "id: format!(\"{}-1\", prefix)"),
             (1, "items: items.iter().count()"),
         ] {
+            let expression = if name.starts_with("literal-shorthand") {
+                ["id", "items"][index]
+            } else {
+                expression
+            };
             let matches: Vec<_> = seams
                 .iter()
                 .filter(|entry| {
