@@ -1975,8 +1975,10 @@ fn compare_golden_for_host(
     windows: bool,
 ) -> Result<GoldenComparison, String> {
     let expected_text = read_text_lossy(expected)?;
-    let expected_text = if surface != "check.json" {
-        project_windows_python_verify_expected(fixture, &expected_text, windows)
+    let expected_text = if windows && fixture == SHADOW_FIXTURE && surface == "check.json" {
+        project_shadow_verify_json(&expected_text)
+    } else if surface != "check.json" {
+        project_windows_python_verify_expected(fixture, surface, &expected_text, windows)
     } else {
         expected_text
     };
@@ -2010,10 +2012,39 @@ fn compare_golden_for_host(
     })
 }
 
+const SHADOW_FIXTURE: &str = "python_parent_collected_test_shadow";
+const SHADOW_SELECTOR: &str = "tests/unit/test_x.py::test_price";
+
+/// The producer keeps the Windows pytest command relative to the selected root.
+/// Match each canonical command together with its declared project directory;
+/// the rest of the JSON stays under the ordinary byte comparison.
+fn project_shadow_verify_json(text: &str) -> String {
+    let cmd = format!("python -m pytest {SHADOW_SELECTOR}");
+    let rooted = format!("python -m pytest svc/a/{SHADOW_SELECTOR}");
+    text.replace(
+        &format!(r#""suggested_verify_command: {cmd}", "suggested_verify_command_confidence: high", "suggested_verify_cwd: svc/a""#),
+        &format!(r#""suggested_verify_command: {rooted}", "suggested_verify_command_confidence: high""#),
+    ).replace(
+        &format!(r#""test_verify_command: {cmd} (test_price)""#),
+        &format!(r#""test_verify_command: {rooted} (test_price)""#),
+    ).replace(
+        &format!("\"verify_command\": \"{cmd}\",\n        \"verify_cwd\": \"svc/a\","),
+        &format!("\"verify_command\": \"{rooted}\","),
+    ).replace(
+        &format!("\"verify\": {{\n          \"command\": \"{cmd}\",\n          \"cwd\": \"svc/a\","),
+        &format!("\"verify\": {{\n          \"command\": \"{rooted}\","),
+    )
+}
+
 /// Fixture goldens pin the Bash action. On Windows the product instead gives
 /// manual guidance; project only exact, simple fixture-owned actions, keeping
 /// the selected test token and requiring the expected fixture root.
-fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bool) -> String {
+fn project_windows_python_verify_expected(
+    fixture: &str,
+    surface: &str,
+    text: &str,
+    windows: bool,
+) -> String {
     if !windows {
         return text.to_string();
     }
@@ -2042,6 +2073,13 @@ fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bo
             let Some(selector) = selector.strip_suffix(") (high)") else {
                 return line.to_string();
             };
+            if fixture == SHADOW_FIXTURE
+                && matches!(surface, "human.txt" | "human-full.txt")
+                && declared_root == format!("{root}/svc/a")
+                && selector == SHADOW_SELECTOR
+            {
+                return format!("{replacement}python -m pytest svc/a/{selector}{newline}");
+            }
             if declared_root != root
                 || selector.is_empty()
                 || !selector
@@ -3959,32 +3997,101 @@ mod tests {
         let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         assert_eq!(
-            super::project_windows_python_verify_expected("py", bash, true),
+            super::project_windows_python_verify_expected("py", "human.txt", bash, true),
             manual
         );
         assert_eq!(
-            super::project_windows_python_verify_expected("py", bash, false),
+            super::project_windows_python_verify_expected("py", "human.txt", bash, false),
             bash
         );
         assert_eq!(
-            super::project_windows_python_verify_expected("other", bash, true),
+            super::project_windows_python_verify_expected("other", "human.txt", bash, true),
             bash
         );
         let hostile = bash.replace("test_one", "$(touch x)");
         assert_eq!(
-            super::project_windows_python_verify_expected("py", &hostile, true),
+            super::project_windows_python_verify_expected("py", "human.txt", &hostile, true),
             hostile
         );
         let other = bash.replace("test_one", "test_two");
         assert_ne!(
-            super::project_windows_python_verify_expected("py", &other, true),
+            super::project_windows_python_verify_expected("py", "human.txt", &other, true),
             manual
         );
         let full = bash.replace("Verify command (Bash)", "verify (Bash)");
         assert_eq!(
-            super::project_windows_python_verify_expected("py", &full, true),
+            super::project_windows_python_verify_expected("py", "human-full.txt", &full, true),
             manual.replace("Suggested command", "suggested command")
         );
+    }
+
+    #[test]
+    fn shadow_fixture_projects_only_the_selected_windows_verify_route() -> Result<(), String> {
+        let expected = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures")
+            .join(super::SHADOW_FIXTURE)
+            .join("expected");
+        let dir = unique_temp_path("shadow-platform");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let command = "python -m pytest svc/a/tests/unit/test_x.py::test_price";
+        for surface in ["check.json", "human.txt", "human-full.txt"] {
+            let golden = expected.join(surface);
+            let actual = dir.join(surface);
+            let canonical = fs::read_to_string(&golden).map_err(|e| e.to_string())?;
+            let compares = |fixture, windows| {
+                super::compare_golden_for_host(fixture, surface, &golden, &actual, windows)
+                    .map(|c| c.matches)
+            };
+            fs::write(&actual, &canonical).map_err(|e| e.to_string())?;
+            assert!(compares(super::SHADOW_FIXTURE, false)?);
+            assert!(!compares(super::SHADOW_FIXTURE, true)?);
+            let projected = if surface == "check.json" {
+                let projected = super::project_shadow_verify_json(&canonical);
+                let report: serde_json::Value =
+                    serde_json::from_str(&projected).map_err(|e| e.to_string())?;
+                let finding = &report["findings"][0];
+                assert_eq!(finding["repair_placement"]["verify_command"], command);
+                assert!(finding["repair_placement"].get("verify_cwd").is_none());
+                assert_eq!(finding["python_repair_card"]["verify"]["command"], command);
+                assert!(finding["python_repair_card"]["verify"].get("cwd").is_none());
+                let lines = finding["evidence"].as_array().ok_or("missing evidence")?;
+                assert!(lines.contains(&format!("suggested_verify_command: {command}").into()));
+                assert!(
+                    lines.contains(&format!("test_verify_command: {command} (test_price)").into())
+                );
+                assert!(!lines.iter().any(|line| {
+                    line.as_str()
+                        .is_some_and(|s| s.starts_with("suggested_verify_cwd:"))
+                }));
+                projected
+            } else {
+                let label = if surface == "human.txt" {
+                    "Suggested"
+                } else {
+                    "suggested"
+                };
+                let line = canonical
+                    .lines()
+                    .find(|line| line.contains(" (Bash): "))
+                    .ok_or("missing Bash action")?;
+                canonical.replace(line, &format!("  {label} command (unverified; inspect and run from the selected root): {command}"))
+            };
+            fs::write(&actual, &projected).map_err(|e| e.to_string())?;
+            assert!(compares(super::SHADOW_FIXTURE, true)?);
+            assert!(!compares(super::SHADOW_FIXTURE, false)?);
+            assert!(!compares("other", true)?);
+            fs::write(
+                &actual,
+                projected.replacen(
+                    command,
+                    "python -m pytest svc/b/tests/unit/test_x.py::test_price",
+                    1,
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+            assert!(!compares(super::SHADOW_FIXTURE, true)?);
+        }
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())
     }
 
     // #8421: the precommit goldens trigger and gap classification.
