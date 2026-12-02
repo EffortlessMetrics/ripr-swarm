@@ -3,35 +3,3 @@
 # Counts only fall: move a module out of line (`#[cfg(test)] mod tests;` + `<stem>/tests.rs`),
 # then lower or delete its entry. Do not raise a ceiling or add a file.
 crates/ripr-contract/src/domain/executed_control.rs|1
-crates/ripr/src/output/ripr_zero_status.rs|1
-crates/ripr/src/output/sarif.rs|1
-crates/ripr/src/output/schemas.rs|1
-crates/ripr/src/output/shared_grip_consumer_matrix_tests.rs|1
-crates/ripr/src/output/stage_rows.rs|1
-crates/ripr/src/output/start_here_state.rs|1
-crates/ripr/src/output/suppression_health.rs|1
-crates/ripr/src/output/suppressions.rs|2
-crates/ripr/src/output/suppressions_confined.rs|1
-crates/ripr/src/output/swarm_ingest.rs|1
-crates/ripr/src/output/test_oracle_assistant_proof.rs|1
-crates/ripr/src/output/typescript_false_actionable.rs|1
-crates/ripr/src/output/typescript_limitations.rs|1
-crates/ripr/src/output/typescript_packet_projection.rs|1
-crates/ripr/src/output/typescript_preview_card.rs|1
-crates/ripr/src/output/value_path.rs|1
-crates/ripr/src/output/waiver_aging.rs|1
-crates/ripr/src/output/workflow_escape.rs|1
-crates/ripr/src/process_owner.rs|1
-crates/ripr/src/repair_card_budget.rs|1
-crates/ripr/src/repair_card_digest.rs|1
-crates/ripr/src/repair_guidance.rs|1
-crates/ripr/src/ripr_error.rs|1
-crates/ripr/src/startup.rs|1
-crates/ripr/src/terminal_text.rs|1
-crates/ripr/src/testing/cwd_placeholder.rs|1
-crates/ripr/src/testing/fixture_git.rs|1
-crates/ripr/src/testing/fixture_workspace.rs|1
-crates/ripr/src/testing/rebless.rs|1
-crates/ripr/src/testing/scale.rs|1
-crates/ripr/src/work_tree_route.rs|1
-crates/ripr/src/workspace_status.rs|1
