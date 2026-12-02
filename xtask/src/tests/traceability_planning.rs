@@ -388,7 +388,7 @@ fn pilot_examples_still_require_registration_when_anchor_and_row_are_both_absent
 
 #[test]
 fn pilot_list_items_require_an_anchor_and_a_registered_row() {
-    for prefix in ["- ", "* ", "+ "] {
+    for prefix in ["- ", "* ", "+ ", " - ", "   + ", "9) ", "23.  ", "-\t"] {
         for (item, diagnostic) in [
             (
                 "**Unbound receive.** No reach.",

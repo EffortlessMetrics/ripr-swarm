@@ -7394,23 +7394,22 @@ fn validate_semantic_intent(
         .take_while(|line| !line.starts_with("## "))
         .filter(|line| !line.trim().is_empty())
     {
-        let list_item = line
-            .split_once(". ")
-            .filter(|(number, _)| !number.is_empty() && is_ascii_digits(number))
-            .map(|(_, item)| item)
-            .or_else(|| {
-                ["- ", "* ", "+ "]
-                    .into_iter()
-                    .find_map(|prefix| line.strip_prefix(prefix))
-            });
-        let example = list_item.unwrap_or(&line);
+        // Up to three leading spaces are allowed on Markdown list markers and
+        // ATX headings. Four spaces (or a leading tab) can introduce code.
+        let start = line.trim_start_matches(' ');
+        if line.len() - start.len() > 3 || start.starts_with('\t') {
+            preceding_anchor = false;
+            continue;
+        }
+        let list_item = acceptance_list_item(start);
+        let example = list_item.unwrap_or(start);
         let marker = example
             .strip_prefix("<a id=\"")
             .and_then(|tail| tail.split_once("\"></a>"))
             .filter(|(anchor, _)| anchor.starts_with("intent-"));
         if pilot
             && ((list_item.is_some() && marker.is_none())
-                || (line.starts_with("### ") && !preceding_anchor))
+                || (start.starts_with("### ") && !preceding_anchor))
         {
             violations.push(format!(
                 "{id} acceptance example is missing its semantic anchor: {line}"
@@ -7486,6 +7485,20 @@ fn validate_semantic_intent(
     for reference in format_only {
         advisories.push(format!("{id} {reference} spec_format_only"));
     }
+}
+
+fn acceptance_list_item(line: &str) -> Option<&str> {
+    let rest = if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+        rest
+    } else {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) {
+            return None;
+        }
+        line[digits..].strip_prefix(['.', ')'])?
+    };
+    rest.starts_with([' ', '\t'])
+        .then(|| rest.trim_start_matches([' ', '\t']))
 }
 
 fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
