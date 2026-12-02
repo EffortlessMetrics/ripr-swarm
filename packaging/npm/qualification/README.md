@@ -62,7 +62,9 @@ receipt.
 7. Controls: after an `--omit=optional` install, launching must fail with the
    exact package name, version and reinstall advice. A tampered native version
    must be refused, and so must a native whose metadata names another
-   target. `npm ci` from the lockfile must restore identical bytes. `npm
+   target. Truncating the installed executable must make the project version
+   script exit 1 with empty stdout and recovery advice for the selected package.
+   Offline `npm ci` from the lockfile must restore identical bytes. `npm
    uninstall` must remove the launcher, the payload and the bin shim. The
    decoy must never run.
 
