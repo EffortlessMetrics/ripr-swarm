@@ -3,6 +3,7 @@ id = "RIPR-SPEC-0452"
 name = "Offline release milestone fixture comparison"
 spec = "docs/specs/RIPR-SPEC-0452-release-milestone-fixture-parity.md"
 tests = [
+  "xtask/src/release_authority/github_reader.rs::milestone_parity_transport_binds_query_operations_and_classifies_denials",
   "xtask/src/policy/release_targets/milestone_parity/live/tests.rs::live_normalization_distinguishes_clean_membership_from_drift",
   "xtask/src/policy/release_targets/milestone_parity/live/tests.rs::cursor_chain_preserves_tail_and_refuses_repeated_cursor",
   "xtask/src/policy/release_targets/milestone_parity/live/tests.rs::captured_pages_feed_normalized_comparator",

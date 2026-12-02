@@ -476,6 +476,31 @@ mod tests {
     }
 
     #[test]
+    fn milestone_parity_transport_binds_query_operations_and_classifies_denials() {
+        for stream in [
+            MilestoneStream::Milestones,
+            MilestoneStream::Issues,
+            MilestoneStream::OpenPullRequests,
+        ] {
+            let query = stream.query();
+            assert!(query.starts_with("query($after:String)"));
+            assert!(query.contains(r#"repository(owner:"EffortlessMetrics",name:"ripr-swarm")"#));
+            assert!(!query.contains("mutation"));
+        }
+        for (stderr, expected) in [
+            ("gh: Bad credentials (HTTP 401)", "not_authenticated"),
+            (
+                "gh: Resource not accessible by integration (HTTP 403)",
+                "permission_denied",
+            ),
+            ("gh: API rate limit exceeded (HTTP 403)", "rate_limited"),
+            ("gh: Too Many Requests (HTTP 429)", "rate_limited"),
+        ] {
+            assert_eq!(milestone_failure(stderr), expected);
+        }
+    }
+
+    #[test]
     fn release_authorization_record_reader_only_issues_closed_get_requests() -> Result<(), String> {
         let argv = live_argv("repos/EffortlessMetrics/ripr/issues/comments/7");
         if argv.first().map(String::as_str) != Some("api")
