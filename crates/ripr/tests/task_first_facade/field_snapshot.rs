@@ -354,6 +354,20 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
             false,
         ),
         (
+            "foreign_macro",
+            "",
+            "Record { id, items }",
+            "let record = make_record(2);",
+            false,
+        ),
+        (
+            "unrelated_manual",
+            "",
+            "Record { id, items }",
+            "let record = make_record(2);",
+            true,
+        ),
+        (
             "manual",
             "",
             "Record { id, items }",
@@ -374,7 +388,16 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
         std::fs::write(root.join("Cargo.toml"),
             "[package]\nname = \"record_witness\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n[dev-dependencies]\ninsta = { version = \"1\", features = [\"json\", \"redactions\"] }\n")
             .map_err(|e| e.to_string())?;
-        let serializer = if case == "manual" {
+        let macro_path = if case == "foreign_macro" {
+            "foreign"
+        } else {
+            "insta"
+        };
+        let serializer = if case == "foreign_macro" {
+            "macro_rules! discard { ($($t:tt)*) => { () }; } mod foreign { pub(crate) use discard as assert_json_snapshot; } #[derive(serde::Serialize)]"
+        } else if case == "unrelated_manual" {
+            "struct Other; type Alias = Other; impl serde::Serialize for Alias { fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_unit() } } #[derive(serde::Serialize)]"
+        } else if case == "manual" {
             "impl serde::Serialize for Record { fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> { serializer.serialize_u64(self.id as u64) } }"
         } else {
             "#[derive(serde::Serialize)]"
@@ -382,7 +405,7 @@ fn shorthand_snapshot_requires_the_returned_serialized_field_of_the_called_owner
         std::fs::write(root.join("src/lib.rs"), format!(
             "{serializer}\npub struct Record {{ pub id: usize, {field_attrs} pub items: usize }}\n\
              pub fn make_record(input: usize) -> Record {{\n let id = 1; let items = input + 1;\n {returned}\n}}\n\
-             #[cfg(test)] mod tests {{ use super::*;\n #[test] fn snapshot() {{\n {operand}\n insta::assert_json_snapshot!(record, {{\".id\" => \"[id]\"}});\n }}\n}}\n"
+             #[cfg(test)] mod tests {{ use super::*;\n #[test] fn snapshot() {{\n {operand}\n {macro_path}::assert_json_snapshot!(record, {{\".id\" => \"[id]\"}});\n }}\n}}\n"
         )).map_err(|e| e.to_string())?;
         init_repo(root)?;
         run_git(root, &["add", "Cargo.toml", "src"])?;

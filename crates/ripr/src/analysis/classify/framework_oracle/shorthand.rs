@@ -6,7 +6,7 @@ use super::super::owner_pin::{
 };
 use crate::analysis::facts::{FunctionContainer, FunctionFact, ProbeShapeKind, TestFact};
 use crate::analysis::rust_index::RustIndex;
-use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::analysis::syntax::{name_scopes_for_fn, parse_clean_source_file_memoized};
 use ra_ap_syntax::{
     AstNode, TextSize,
     ast::{self, HasAttrs, HasName},
@@ -19,6 +19,24 @@ pub(super) fn eligible(
     line: usize,
     index: &RustIndex,
 ) -> bool {
+    let Some(file) = index.files().get(&test.file) else {
+        return false;
+    };
+    let Some(scopes) = name_scopes_for_fn(&file.source, test.start_line, &test.name) else {
+        return false;
+    };
+    if scopes.scopes.iter().any(|scope| {
+        scope.child_modules.contains("insta")
+            || scope.defines.contains("insta")
+            || scope.block_binds("insta")
+            || scope.imports_of("insta").next().is_some()
+            || scope
+                .globs
+                .iter()
+                .any(|path| !path.as_ref().is_some_and(|p| p.as_slice() == ["super"]))
+    }) {
+        return false;
+    }
     returned_field(field, owner, line, index).is_some()
         && targeted_free_call_reaches_owner(test, owner, None, index, &OwnerPinSyntax::default())
 }
@@ -75,19 +93,35 @@ fn returned_field(field: &str, owner: &FunctionFact, line: usize, index: &RustIn
     {
         return None;
     }
-    // The trait may itself be imported under an alias. Its method still has
-    // the name serialize. An aliased receiver cannot establish a plain field.
-    if index.functions().iter().any(|function| {
-        let FunctionContainer::TraitImpl { self_ty, .. } = &function.item.container else {
-            return false;
-        };
-        if function.name != "serialize" {
-            return false;
-        }
-        let path = self_ty.split('<').next().unwrap_or(self_ty).trim();
-        let receiver = path.rsplit("::").next().unwrap_or(path).trim();
-        receiver == name || targeted_name_is_alias(index, receiver)
-    }) {
+    // A canonical derive rules out a competing hand-written implementation
+    // for this type. Without it an opaque receiver or type alias is ambiguous.
+    let derives_serialize = declaration
+        .attrs()
+        .filter(|attr| attr.simple_name().is_some_and(|n| n == "derive"))
+        .filter_map(|attr| attr.token_tree())
+        .any(|args| {
+            args.syntax()
+                .text()
+                .to_string()
+                .trim_matches(['(', ')'])
+                .split(',')
+                .any(|path| path.trim() == "serde::Serialize")
+        });
+    if !derives_serialize
+        && index.functions().iter().any(|function| {
+            let FunctionContainer::TraitImpl { self_ty, .. } = &function.item.container else {
+                return false;
+            };
+            if function.name != "serialize" {
+                return false;
+            }
+            let path = self_ty.split('<').next().unwrap_or(self_ty).trim();
+            let receiver = path.rsplit("::").next().unwrap_or(path).trim();
+            receiver == name
+                || !super::is_ident(receiver)
+                || targeted_name_is_alias(index, receiver)
+        })
+    {
         return None;
     }
     let ast::FieldList::RecordFieldList(fields) = declaration.field_list()? else {

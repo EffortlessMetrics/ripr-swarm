@@ -817,6 +817,16 @@ fn insta_field_snapshot_limit(
             continue;
         }
         for (at, _) in code.match_indices(macro_name) {
+            if reach == BindingReach::BareOwnerCall {
+                let Some(prefix) = code[..at].strip_suffix("insta::") else {
+                    continue;
+                };
+                if prefix.trim_end().ends_with("::")
+                    || prefix.chars().next_back().is_some_and(|ch| !boundary(ch))
+                {
+                    continue;
+                }
+            }
             if !code[..at].chars().next_back().is_none_or(boundary) {
                 continue;
             }
