@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn complete_manifest_is_healthy_and_keeps_visibility() -> Result<(), String> {
-        let report = build_suppression_health_report(input(Some(Ok(r#"schema_version = 1
+        let mut fixture = input(Some(Ok(r#"schema_version = 1
 
 [[suppressions]]
 kind = "exposure_gap"
@@ -637,7 +637,9 @@ review_by = "2026-12-01"
 expected_visibility = "suppressed_visible"
 static_class = "weakly_exposed"
 language = "rust"
-"#))));
+"#)));
+        fixture.today = "2026-12-01".to_string();
+        let report = build_suppression_health_report(fixture.clone());
         assert_eq!(report.status, "healthy");
         assert_eq!(report.summary.suppressions, 1);
         assert_eq!(report.summary.healthy, 1);
@@ -645,6 +647,17 @@ language = "rust"
         let rendered = render_suppression_health_json(&report)?;
         assert!(rendered.contains("\"kind\": \"suppression_health\""));
         assert!(rendered.contains("\"still_visible\": true"));
+        fixture.today = "2026-12-02".to_string();
+        let overdue = build_suppression_health_report(fixture);
+        assert_eq!(overdue.status, "warning");
+        assert_eq!(overdue.summary.stale, 1);
+        let record = &overdue.records[0];
+        assert_eq!(record.identity, "probe:src/pricing.rs:88:predicate");
+        assert!(record.still_visible);
+        assert_eq!(record.findings.len(), 1);
+        let finding = &record.findings[0];
+        assert_eq!(finding.kind, "stale_suppression");
+        assert_eq!(finding.message, "suppression review_by date is in the past");
         Ok(())
     }
 
