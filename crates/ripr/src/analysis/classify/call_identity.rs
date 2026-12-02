@@ -3900,17 +3900,35 @@ pub(super) fn name_bound_outside_owner_crate(
     let in_owner_crate = scope.file_segments.is_some();
     // Mirror `resolve_bare`: the nearest scope binding the name wins, and
     // only an explicit path it cannot place counts against admission.
-    let Some(scope) = scopes.scopes.iter().find(|scope| {
-        scope
-            .imports_of(&owner.name)
-            .any(|binding| !matches!(binding, UseBinding::Opaque))
+    let names_own_crate = |first: &str| {
+        own.iter()
+            .any(|name| name == first || name.replace('-', "_") == first)
+    };
+    let Some((position, scope)) = scopes.scopes.iter().enumerate().find(|(_, scope)| {
+        scope.imports.iter().any(|import| {
+            import.bound == owner.name
+                && (!matches!(import.binding, UseBinding::Opaque)
+                    || import
+                        .absolute_path
+                        .as_ref()
+                        .and_then(|p| p.first())
+                        .is_some_and(|first| names_own_crate(first)))
+        })
     }) else {
         return false;
     };
-    scope.imports_of(&owner.name).any(|binding| {
+    let mut imports = scope
+        .imports
+        .iter()
+        .filter(|import| import.bound == owner.name);
+    imports.any(|import| {
+        let binding = &import.binding;
         let path = match binding {
             UseBinding::Path(path) | UseBinding::Renamed(path) => path,
-            UseBinding::Opaque => return false,
+            UseBinding::Opaque => match &import.absolute_path {
+                Some(path) => path,
+                None => return false,
+            },
         };
         path.first().is_some_and(|first| {
             // `crate::`/`self::` name the owner's modules only from a file
@@ -3933,10 +3951,16 @@ pub(super) fn name_bound_outside_owner_crate(
             if matches!(first.as_str(), "crate" | "self" | "super") {
                 return false;
             }
-            let own_crate = own
-                .iter()
-                .any(|name| name == first || name.replace('-', "_") == *first);
+            let own_crate = names_own_crate(first);
             if own_crate && !in_owner_crate {
+                if import.absolute_path.is_none()
+                    && scopes.scopes[position..].iter().any(|scope| {
+                        scope.child_modules.contains(first)
+                            || (first != &owner.name && crate_name_rebound(scope, first))
+                    })
+                {
+                    return true;
+                }
                 // A module in the right crate can export a different function
                 // under this spelling (#16561).
                 let Some((item, module)) = path[1..].split_last() else {
@@ -3952,7 +3976,7 @@ pub(super) fn name_bound_outside_owner_crate(
                             || module_reexports_owner(index, owner, owner_path, krate, module, true)
                     });
             }
-            !own_crate
+            !own_crate && import.absolute_path.is_none()
         })
     })
 }

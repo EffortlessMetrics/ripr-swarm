@@ -111,6 +111,9 @@ pub(crate) struct UseImport {
     /// The name the leaf binds in its scope.
     pub(crate) bound: String,
     pub(crate) binding: UseBinding,
+    /// A leading `::` bypasses local crate-name shadows. Readers without
+    /// dependency-root resolution still see an opaque binding.
+    pub(crate) absolute_path: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1129,7 +1132,7 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
     match item {
         ast::Item::Use(item_use) => {
             if let Some(tree) = item_use.use_tree() {
-                flatten_use_tree(&tree, Some(Vec::new()), scope);
+                flatten_use_tree(&tree, Some(Vec::new()), false, scope);
             }
         }
         ast::Item::ExternCrate(item) => {
@@ -1141,6 +1144,7 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
                 scope.imports.push(UseImport {
                     bound,
                     binding: UseBinding::Opaque,
+                    absolute_path: None,
                 });
             }
         }
@@ -1185,12 +1189,16 @@ pub(crate) fn name_scope_for_items(items: &[ast::Item]) -> NameScope {
 /// `::`, a generic argument list, a `<T as Tr>` anchor, or a segment with
 /// no name.
 pub(crate) fn path_segments(path: &ast::Path) -> Option<Vec<String>> {
+    if path.segments().next()?.coloncolon_token().is_some() {
+        return None;
+    }
+    plain_segments(path)
+}
+
+fn plain_segments(path: &ast::Path) -> Option<Vec<String>> {
     let mut segments = Vec::new();
-    for (position, segment) in path.segments().enumerate() {
-        if (position == 0 && segment.coloncolon_token().is_some())
-            || segment.generic_arg_list().is_some()
-            || segment.type_anchor().is_some()
-        {
+    for segment in path.segments() {
+        if segment.generic_arg_list().is_some() || segment.type_anchor().is_some() {
             return None;
         }
         segments.push(unraw(segment.name_ref()?.text()));
@@ -1209,14 +1217,19 @@ fn unraw(text: &str) -> String {
 pub(crate) fn use_item_bindings(item: &ast::Use) -> NameScope {
     let mut scope = NameScope::default();
     if let Some(tree) = item.use_tree() {
-        flatten_use_tree(&tree, Some(Vec::new()), &mut scope);
+        flatten_use_tree(&tree, Some(Vec::new()), false, &mut scope);
     }
     scope
 }
 
 /// `prefix` is `None` once an enclosing tree's path could not be read: its
 /// leaves still bind their names, but opaquely.
-fn flatten_use_tree(tree: &ast::UseTree, prefix: Option<Vec<String>>, scope: &mut NameScope) {
+fn flatten_use_tree(
+    tree: &ast::UseTree,
+    prefix: Option<Vec<String>>,
+    mut absolute: bool,
+    scope: &mut NameScope,
+) {
     let mut full = prefix;
     let mut last_text = None;
     if let Some(path) = tree.path() {
@@ -1224,7 +1237,11 @@ fn flatten_use_tree(tree: &ast::UseTree, prefix: Option<Vec<String>>, scope: &mu
             .segment()
             .and_then(|segment| segment.name_ref())
             .map(|name| unraw(name.text()));
-        full = match (full, path_segments(&path)) {
+        absolute |= path
+            .segments()
+            .next()
+            .is_some_and(|s| s.coloncolon_token().is_some());
+        full = match (full, plain_segments(&path)) {
             (Some(mut full), Some(segments)) => {
                 full.extend(segments);
                 Some(full)
@@ -1234,12 +1251,12 @@ fn flatten_use_tree(tree: &ast::UseTree, prefix: Option<Vec<String>>, scope: &mu
     }
     if let Some(list) = tree.use_tree_list() {
         for child in list.use_trees() {
-            flatten_use_tree(&child, full.clone(), scope);
+            flatten_use_tree(&child, full.clone(), absolute, scope);
         }
         return;
     }
     if tree.star_token().is_some() {
-        scope.globs.push(full);
+        scope.globs.push(if absolute { None } else { full });
         return;
     }
     // `a::{self}` binds `a`.
@@ -1260,12 +1277,17 @@ fn flatten_use_tree(tree: &ast::UseTree, prefix: Option<Vec<String>>, scope: &mu
     let Some(bound) = bound else {
         return;
     };
+    let absolute_path = if absolute { full.take() } else { None };
     let binding = match full {
         Some(path) if path.last() == Some(&bound) => UseBinding::Path(path),
         Some(path) if !path.is_empty() => UseBinding::Renamed(path),
         _ => UseBinding::Opaque,
     };
-    scope.imports.push(UseImport { bound, binding });
+    scope.imports.push(UseImport {
+        bound,
+        binding,
+        absolute_path,
+    });
 }
 
 #[cfg(test)]

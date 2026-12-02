@@ -1430,3 +1430,33 @@ fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(
     assert!(check.contains(NOTICED), "{check}");
     Ok(())
 }
+
+#[test]
+fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), String> {
+    for (prefix, export, expected) in [
+        ("", "discount", NOT_NOTICED),
+        ("::", "discount", NOTICED),
+        ("::", "other as discount", NOT_NOTICED),
+    ] {
+        let core = |owner: &str| {
+            format!(
+                "{owner}pub fn other(price: u32) -> u32 {{ price }}\npub mod sub {{ pub use super::{export}; }}\n"
+            )
+        };
+        let test = format!(
+            "mod wscore {{ pub mod sub {{ pub use ::wscore::other as discount; }} }}\nuse {prefix}wscore::sub::discount;\n#[test]\nfn boundary() {{\n    assert_eq!(discount(100), 100);\n}}\n"
+        );
+        let mut case = Case::audit()
+            .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            .with("app/src/lib.rs", "")
+            .with("app/tests/t.rs", &test);
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at("consumer shadow", &check, case.location)?;
+        assert!(
+            check.contains(expected),
+            "{prefix}wscore with {export}: {check}"
+        );
+    }
+    Ok(())
+}
