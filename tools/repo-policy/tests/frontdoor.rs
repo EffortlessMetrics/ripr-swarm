@@ -1271,3 +1271,146 @@ fn doc_roles_frontdoor_rejects_changed_implementation_and_wrong_source() -> Resu
     assert!(fixture.run("check-doc-roles")?.status.success());
     Ok(())
 }
+
+#[test]
+fn upload_inventory_decodes_unused_composite_and_reusable_workflow_steps() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let action = ".github/actions/inventory-probe/action.yaml";
+    let dir = fixture.0.join(".github/actions/inventory-probe");
+    std::fs::create_dir(dir).map_err(|e| e.to_string())?;
+    let text = r#"name: local sample
+description: inventory probe
+runs:
+  using: composite
+  steps:
+    - {shell: bash, run: "echo uses: actions/upload-artifact@decoy"}
+    - {"us\u0065s": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", with: {name: probe, path: sample.txt}}
+"#;
+    std::fs::write(fixture.0.join(action), text).map_err(|e| e.to_string())?;
+    let workflow = ".github/workflows/package-family-qualification.yml";
+    let path = fixture.0.join(workflow);
+    let original = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let job = r#"  inventory-probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          # uses: actions/upload-artifact@decoy
+      - 'uses' : >-
+          actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: {name: 'probe-${{ github.sha }}', path: sample.txt}
+"#;
+    std::fs::write(&path, format!("{original}\n{job}")).map_err(|e| e.to_string())?;
+    let out = fixture.run("check-workflows")?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = std::fs::read_to_string(fixture.0.join("target/ripr/reports/workflows.md"))
+        .map_err(|e| e.to_string())?;
+    let sources = report
+        .lines()
+        .filter_map(|line| line.strip_prefix("- {").map(|json| format!("{{{json}")))
+        .map(|json| serde_json::from_str::<serde_json::Value>(&json))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let source = |path: &str| -> Result<&serde_json::Value, String> {
+        let found = sources
+            .iter()
+            .filter(|item| item["path"] == path)
+            .collect::<Vec<_>>();
+        match found.as_slice() {
+            [one] => Ok(*one),
+            _ => Err(format!(
+                "expected one inventory record for {path}, found {}",
+                found.len()
+            )),
+        }
+    };
+    let composite = source(action)?;
+    assert_eq!(
+        composite["sha256"],
+        "8d1e26bd358631ff2f8f2f32f1315f5e813faa7589d045d27c97225f500fd379"
+    );
+    assert_eq!(
+        composite["uploads"],
+        serde_json::json!([{
+            "owner":"runs","step":1,"line":7,"column":21,
+            "uses":"actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+            "with":{"name":"probe","path":"sample.txt"}
+        }])
+    );
+    let steps = source(workflow)?["uploads"]
+        .as_array()
+        .ok_or("missing workflow steps")?
+        .iter()
+        .filter(|row| row["owner"] == "inventory-probe")
+        .collect::<Vec<_>>();
+    assert_eq!(steps.len(), 1);
+    let row = steps[0];
+    assert_eq!(row["step"], 1);
+    assert_eq!(
+        row["uses"],
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+    );
+    assert_eq!(
+        row["with"],
+        serde_json::json!({"name":"probe-${{ github.sha }}","path":"sample.txt"})
+    );
+    Ok(())
+}
+
+#[test]
+fn upload_inventory_rejects_malformed_unbudgeted_source_before_filtering() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let dir = fixture.0.join(".github/workflows/nested");
+    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("sample.yaml");
+    for (text, diagnostic) in [
+        ("", "empty YAML stream"),
+        ("jobs: {}", "empty jobs mapping"),
+        (
+            "jobs: {sample: {steps: wrong}}",
+            "expected a steps sequence",
+        ),
+        ("jobs: {}\njobs: {}", "duplicate mapping key \"jobs\""),
+        ("jobs: {j: {}, j: {}}", "duplicate mapping key \"j\""),
+        (
+            "jobs: {j: {steps: [{run: a, \"r\\u0075n\": b}]}}",
+            "duplicate mapping key \"run\"",
+        ),
+        (
+            "jobs: {j: {steps: [{with: {name: a, name: b}}]}}",
+            "duplicate mapping key \"name\"",
+        ),
+        ("env: {nested: &x value}", "unsupported YAML anchor"),
+        ("env: {nested: *missing}", "anchor"),
+        ("env: {nested: !custom value}", "unsupported YAML tag"),
+        ("env: {nested: {<<: {a: b}}}", "unsupported merge key"),
+        ("env: {[a,b]: value}", "unsupported complex"),
+        ("jobs: {}\n---\njobs: {}", "multiple YAML documents"),
+        ("jobs: {}\0tail", "invalid YAML source character"),
+        ("jobs: [unterminated", "while parsing a flow sequence"),
+    ] {
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+        let out = fixture.run("check-workflows")?;
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && error.contains(".github/workflows/nested/sample.yaml:")
+                && error.contains(diagnostic),
+            "{text:?}: {error}"
+        );
+    }
+    let report = std::fs::read_to_string(fixture.0.join("target/ripr/reports/workflows.md"))
+        .map_err(|e| e.to_string())?;
+    assert!(report.contains("Status: fail") && report.contains("refused 1,"));
+    std::fs::write(&path, [0xff]).map_err(|e| e.to_string())?;
+    let out = fixture.run("check-workflows")?;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("failed to read .github/workflows/nested/sample.yaml as UTF-8")
+    );
+    Ok(())
+}

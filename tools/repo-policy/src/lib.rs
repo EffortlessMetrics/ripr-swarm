@@ -21,6 +21,7 @@ pub mod qualification_scope;
 #[path = "../../../xtask/src/policy/user_text.rs"]
 pub mod user_text;
 mod workflow_comments;
+mod workflow_inventory;
 pub mod workflow_lifecycle;
 pub use identity::{enter_workspace_root, preflight, verify_executable_identity, verify_preflight};
 pub const ROUTED_RUST_REQUIRED_RESULT_NAME: &str = "Ripr Rust Small Result";
@@ -426,43 +427,33 @@ pub fn check_workflows_impl() -> Result<(), String> {
 
     // Share only this invocation's YAML inputs; unbudgeted files still reach
     // scratch validation. Preflight identity reads remain independent.
-    let mut workflows = Vec::new();
-    for path in collect_files(Path::new(".github/workflows"))? {
-        let normalized = normalize_path(&path);
-        if !(normalized.ends_with(".yml") || normalized.ends_with(".yaml")) {
-            continue;
-        }
-        let text = read_text_lossy(&path)?;
-        workflows.push((normalized.clone(), text.clone()));
-        violations.extend(workflow_lifecycle::violations(&normalized, &text));
-        let Some(budget) = budgets.get(&normalized) else {
+    let workflows = workflow_sources(Path::new(".github/workflows"), false)?;
+    let actions = action_sources()?;
+    let inventory = workflow_inventory::disclosure(&workflows, &actions, &mut violations)?;
+    for (normalized, text) in &workflows {
+        violations.extend(workflow_lifecycle::violations(normalized, text));
+        let Some(budget) = budgets.get(normalized) else {
             violations.push(format!(
                 "missing workflow budget for {normalized} in policy/workflow_allowlist.txt"
             ));
             continue;
         };
         violations.extend(workflow_runtime_violations(
-            &normalized,
-            &text,
+            normalized,
+            text,
             &runtime_allowlist,
         ));
-        violations.extend(workflow_review_thread_mutation_violations(
-            &normalized,
-            &text,
-        ));
-        violations.extend(workflow_bare_self_hosted_violations(&normalized, &text));
-        violations.extend(workflow_plain_scalar_comment_violations(&normalized, &text));
+        violations.extend(workflow_review_thread_mutation_violations(normalized, text));
+        violations.extend(workflow_bare_self_hosted_violations(normalized, text));
+        violations.extend(workflow_plain_scalar_comment_violations(normalized, text));
         violations.extend(workflow_unpinned_action_violations(
-            &normalized,
-            &text,
+            normalized,
+            text,
             &unpinned_allowlist,
         ));
-        violations.extend(workflow_level_write_permission_violations(
-            &normalized,
-            &text,
-        ));
-        violations.extend(scratch_gc_concurrency_violations(&normalized, &text));
-        for block in extract_workflow_run_blocks(&text) {
+        violations.extend(workflow_level_write_permission_violations(normalized, text));
+        violations.extend(scratch_gc_concurrency_violations(normalized, text));
+        for block in extract_workflow_run_blocks(text) {
             if block.non_empty_lines > budget.max_non_empty_lines {
                 violations.push(format!(
                     "{normalized}:{} run block has {} non-empty line(s), allowed {} ({})",
@@ -492,15 +483,23 @@ pub fn check_workflows_impl() -> Result<(), String> {
         &unpinned_allowlist,
         &workflow_paths,
     ));
-    violations.extend(composite_action_run_block_violations(&budgets)?);
-    violations.extend(repository_owned_review_thread_mutation_violations()?);
+    violations.extend(action_run_block_violations(&budgets, &actions));
+    violations.extend(review_thread_violations_with_sources(&actions)?);
     validate_assistant_loop_health_fixture_corpus(&mut violations)?;
-    violations.extend(routed_rust_workflow_contract_violations_for_repo()?);
-    violations.extend(ci_scratch::scratch_lease_contract_violations_for_workflows(
-        &workflows,
-    )?);
+    if let Some(workflow) = cached_source(&workflows, ".github/workflows/routed-rust.yml")? {
+        let reusable = if workflow.contains(ROUTED_RUST_REUSABLE_WORKFLOW_REF) {
+            cached_source(&workflows, ROUTED_RUST_REUSABLE_WORKFLOW_PATH)?
+        } else {
+            None
+        };
+        violations.extend(routed_rust_repo_violations(workflow, reusable)?);
+    }
+    let action = cached_source(&actions, ci_scratch::SCRATCH_LEASE_ACTION_PATH)?;
+    violations.extend(ci_scratch::scratch_lease_contract_violations(
+        &workflows, action,
+    ));
 
-    finish_policy_report(
+    finish_policy_report_with_disclosures(
         PolicyReportSpec {
             report_file: "workflows.md",
             check: "check-workflows",
@@ -519,7 +518,69 @@ pub fn check_workflows_impl() -> Result<(), String> {
             ),
         },
         &violations,
+        &[inventory],
     )
+}
+
+fn workflow_sources(root: &Path, actions: bool) -> Result<Vec<(String, String)>, String> {
+    let mut paths = collect_files(root)?;
+    if !root.is_dir() {
+        return Err(format!(
+            "failed to inspect {}: expected a directory",
+            root.display()
+        ));
+    }
+    paths.sort();
+    let mut sources = Vec::new();
+    for path in paths {
+        let normalized = normalize_path(&path);
+        let owned = if actions {
+            matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("action.yml" | "action.yaml")
+            )
+        } else {
+            normalized.ends_with(".yaml") || normalized.ends_with(".yml")
+        };
+        if owned {
+            let text = fs::read_to_string(&path)
+                .map_err(|err| format!("failed to read {} as UTF-8: {err}", path.display()))?;
+            sources.push((normalized, text));
+        }
+    }
+    Ok(sources)
+}
+
+fn action_sources() -> Result<Vec<(String, String)>, String> {
+    let root = Path::new(".github/actions");
+    if root
+        .try_exists()
+        .map_err(|err| format!("failed to inspect {}: {err}", root.display()))?
+    {
+        workflow_sources(root, true)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+fn cached_source<'a>(
+    sources: &'a [(String, String)],
+    path: &str,
+) -> Result<Option<&'a str>, String> {
+    if let Some((_, text)) = sources.iter().find(|(name, _)| name == path) {
+        return Ok(Some(text));
+    }
+    // A directory in place of a named policy input is an error, just as it
+    // was when the individual policy owner opened the path directly.
+    if Path::new(path)
+        .try_exists()
+        .map_err(|err| format!("failed to inspect {path}: {err}"))?
+    {
+        return Err(format!(
+            "failed to read {path}: expected a collected YAML file"
+        ));
+    }
+    Ok(None)
 }
 
 /// Budget composite-action run blocks like workflow run blocks.
@@ -531,22 +592,20 @@ pub fn check_workflows_impl() -> Result<(), String> {
 pub fn composite_action_run_block_violations(
     budgets: &BTreeMap<String, WorkflowBudget>,
 ) -> Result<Vec<String>, String> {
-    let root = Path::new(".github/actions");
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
+    Ok(action_run_block_violations(budgets, &action_sources()?))
+}
+
+fn action_run_block_violations(
+    budgets: &BTreeMap<String, WorkflowBudget>,
+    actions: &[(String, String)],
+) -> Vec<String> {
     let mut violations = Vec::new();
-    for path in collect_files(root)? {
-        let normalized = normalize_path(&path);
-        if !(normalized.ends_with("/action.yml") || normalized.ends_with("/action.yaml")) {
-            continue;
-        }
-        let text = read_text_lossy(&path)?;
-        let blocks = extract_workflow_run_blocks(&text);
+    for (normalized, text) in actions {
+        let blocks = extract_workflow_run_blocks(text);
         if blocks.is_empty() {
             continue;
         }
-        let Some(budget) = budgets.get(&normalized) else {
+        let Some(budget) = budgets.get(normalized) else {
             violations.push(format!(
                 "missing composite action run-block budget for {normalized} in policy/workflow_allowlist.txt"
             ));
@@ -564,7 +623,7 @@ pub fn composite_action_run_block_violations(
             }
         }
     }
-    Ok(violations)
+    violations
 }
 
 /// Keep the scratch-GC matrix isolated by pool.
@@ -708,6 +767,12 @@ pub fn review_thread_mutation_token() -> String {
 }
 
 pub fn repository_owned_review_thread_mutation_violations() -> Result<Vec<String>, String> {
+    review_thread_violations_with_sources(&[])
+}
+
+fn review_thread_violations_with_sources(
+    actions: &[(String, String)],
+) -> Result<Vec<String>, String> {
     let mut violations = Vec::new();
 
     for root in [
@@ -725,7 +790,14 @@ pub fn repository_owned_review_thread_mutation_violations() -> Result<Vec<String
             if normalized.ends_with("xtask/src/tests.rs") {
                 continue;
             }
-            let text = read_text_lossy(&path)?;
+            let loaded;
+            let text = if let Some((_, text)) = actions.iter().find(|(name, _)| name == &normalized)
+            {
+                text
+            } else {
+                loaded = read_text_lossy(&path)?;
+                &loaded
+            };
             if text.lines().any(review_thread_mutation_line) {
                 violations.push(format!(
                     "{normalized}: repository-owned automation contains a review-thread resolution mutation; review-thread resolution requires explicit adjudication outside automated workflow mutation"
@@ -1022,12 +1094,19 @@ pub fn routed_rust_workflow_contract_violations_for_repo() -> Result<Vec<String>
     } else {
         None
     };
+    routed_rust_repo_violations(&workflow, reusable_workflow.as_deref())
+}
+
+fn routed_rust_repo_violations(
+    workflow: &str,
+    reusable_workflow: Option<&str>,
+) -> Result<Vec<String>, String> {
     let settings = optional_policy_text(".github/settings.yml")?;
     let lane_whitelist = optional_policy_text("policy/ci-lane-whitelist.toml")?;
 
     Ok(routed_rust_workflow_contract_violations_with_reusable(
-        &workflow,
-        reusable_workflow.as_deref(),
+        workflow,
+        reusable_workflow,
         settings.as_deref(),
         lane_whitelist.as_deref(),
     ))
