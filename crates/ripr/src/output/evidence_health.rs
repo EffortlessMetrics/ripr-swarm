@@ -222,6 +222,15 @@ fn check_calibration_context_shape(source: &str, value: &Value) -> Result<(), St
         Some(Value::String(version))
             if READABLE_CALIBRATION_SCHEMAS.contains(&version.as_str()) => {}
         Some(found) => {
+            let mut found = found.to_string();
+            if found.len() > 64 {
+                let cut = (0..=64)
+                    .rev()
+                    .find(|i| found.is_char_boundary(*i))
+                    .unwrap_or(0);
+                found.truncate(cut);
+                found.push_str("...");
+            }
             return Err(format!(
                 "mutation calibration context {source} has schema_version {found}; evidence-health reads `ripr calibrate` output at schema {readable}; {REGENERATE}"
             ));
