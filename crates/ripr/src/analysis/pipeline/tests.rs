@@ -2394,11 +2394,35 @@ fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(
             config,
         )
     };
-    let with_decl = run(&declared);
-    let without_decl = run(&crate::config::LanguagesConfig::default());
+    let with_decl = run(&declared)?;
+    let without_decl = run(&crate::config::LanguagesConfig::default())?;
+    assert!(!with_decl.findings.is_empty());
+    assert!(without_decl.findings.is_empty());
+
+    write(&root.join("src/lib.ts"), "export const limit = 1;\n")?;
+    write(&root.join("jest.config.ts"), "export const config = {};\n")?;
+    declared.typescript.handwritten_files = vec!["jest.config.ts".to_string()];
+    for (config, expected) in [
+        (
+            crate::config::LanguagesConfig::default(),
+            vec!["src/lib.ts"],
+        ),
+        (declared, vec!["jest.config.ts", "src/lib.ts"]),
+    ] {
+        let result = run(&config)?;
+        let advisory = result
+            .preview_language_advisories
+            .iter()
+            .find(|row| row.language == "typescript")
+            .ok_or("missing TypeScript repo advisory")?;
+        assert_eq!(
+            result.summary.changed_files_by_language[0].files,
+            expected.len()
+        );
+        assert_eq!(advisory.file_count, expected.len());
+        assert_eq!(advisory.sample_paths, expected);
+    }
     let _ = std::fs::remove_dir_all(&root);
-    assert!(!with_decl?.findings.is_empty());
-    assert!(without_decl?.findings.is_empty());
     Ok(())
 }
 
