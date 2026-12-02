@@ -1697,14 +1697,40 @@ fn enable_snippet_advisories(
 }
 
 fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
-    let enabled_line = preview_enablement_toml(output, config);
-    // ripr.toml already writes a `[languages]` table: a second one is
-    // invalid TOML, so the hint names the line to set instead of a block to
-    // add (#15989).
-    if crate::config::languages_table_is_written(config) {
-        format!("\nTo enable, set this line under `[languages]` in ripr.toml:\n\n{enabled_line}\n")
+    let target = if config.source_path().is_some() {
+        "the configuration listed above"
+    } else if config.source_text().is_some() {
+        "the candidate tree's ripr.toml"
     } else {
-        format!("\nTo enable, add to ripr.toml:\n\n[languages]\n{enabled_line}\n")
+        "ripr.toml"
+    };
+    if crate::config::languages_enabled_is_explicit(config) {
+        let mut additions = Vec::new();
+        for advisory in enable_snippet_advisories(output) {
+            let language = match advisory.language.as_str() {
+                "javascript" => "typescript",
+                language => language,
+            };
+            if !additions.contains(&language) {
+                additions.push(language);
+            }
+        }
+        let items = additions
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            "\nTo enable, append {items} to the existing `languages.enabled` array in {target}.\n"
+        );
+    }
+    let enabled_line = preview_enablement_toml(output);
+    if crate::config::languages_table_is_written(config) {
+        format!(
+            "\nTo enable, set the `enabled` field of `languages` in {target}:\n\n{enabled_line}\n"
+        )
+    } else {
+        format!("\nTo enable, add to {target}:\n\n[languages]\n{enabled_line}\n")
     }
 }
 
@@ -1756,18 +1782,8 @@ fn nested_python_root_hint(
 /// below it (#7648): a root with `backend/Cargo.toml` has its Rust files
 /// analyzed, and a list without `rust` would switch that off.
 ///
-/// A configuration that sets `[languages].enabled` is the list being
-/// replaced, so the line starts from it, as the `ripr doctor` tip does
-/// (#15989): a list that leaves `rust` out keeps it out, and a preview
-/// language it enables stays even when this diff has no file of that
-/// language. `config` is the one the analysis ran under, so a candidate-tree
-/// check reads the candidate's list, not the checkout's.
-fn preview_enablement_toml(output: &CheckOutput, config: &RiprConfig) -> String {
-    let explicit = crate::config::languages_enabled_is_explicit(config)
-        .then(|| config.languages().enabled().to_vec());
-    // An explicit list is kept as written, `rust` included; otherwise `rust`
-    // is named only where Rust markers are found.
-    let keep_rust = explicit.is_some() || crate::domain::enablement_tip_keeps_rust(&output.root);
+fn preview_enablement_toml(output: &CheckOutput) -> String {
+    let keep_rust = crate::domain::enablement_tip_keeps_rust(&output.root);
     // Keep the preview languages this diff shows are already on (their
     // advisories say so), then add every language still off, so one edit
     // enables them all (#15288).
@@ -1775,10 +1791,10 @@ fn preview_enablement_toml(output: &CheckOutput, config: &RiprConfig) -> String 
         Some(crate::domain::LanguageId::JavaScript) => Some(crate::domain::LanguageId::TypeScript),
         other => other,
     };
-    let mut enabled: Vec<crate::domain::LanguageId> = match explicit {
-        Some(configured) => configured,
-        None if keep_rust => vec![crate::domain::LanguageId::Rust],
-        None => Vec::new(),
+    let mut enabled: Vec<crate::domain::LanguageId> = if keep_rust {
+        vec![crate::domain::LanguageId::Rust]
+    } else {
+        Vec::new()
     };
     for advisory in output
         .preview_language_advisories
