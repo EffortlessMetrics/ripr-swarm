@@ -15,6 +15,7 @@ impl Fixture {
             .as_nanos();
         let root = std::env::temp_dir().join(format!("ripr-handwritten-{label}-{stamp}"));
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        eprintln!("Handwritten recovery fixture: {}", root.display());
         Ok(Self(root))
     }
     fn write(&self, relative: &str, text: &str) -> Result<(), String> {
@@ -24,10 +25,9 @@ impl Fixture {
         }
         fs::write(path, text).map_err(|e| e.to_string())
     }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+
+    fn cleanup(self) -> Result<(), String> {
+        fs::remove_dir_all(&self.0).map_err(|error| format!("remove {}: {error}", self.0.display()))
     }
 }
 
@@ -114,7 +114,7 @@ fn handwritten_files_diff_recovery_indexes_effective_test_without_renaming() -> 
             .and_then(serde_json::Value::as_bool),
         Some(false)
     );
-    Ok(())
+    fixture.cleanup()
 }
 
 #[test]
@@ -179,6 +179,7 @@ fn handwritten_files_recovery_serializes_bounded_ascii_and_unicode_paths() -> Re
             Some(false)
         );
         assert!(crate::output::human::render(&output).contains("handwritten_files"));
+        fixture.cleanup()?;
     }
     Ok(())
 }
@@ -246,5 +247,5 @@ fn repo_scope_excludes_only_measured_typescript_inputs() -> Result<(), String> {
             }));
         }
     }
-    Ok(())
+    fixture.cleanup()
 }
