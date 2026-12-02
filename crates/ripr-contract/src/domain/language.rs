@@ -73,6 +73,27 @@ pub enum LanguageId {
     Perl,
 }
 
+/// Language identities reserved for preview consumers outside the analyzer registry.
+/// A preview token cannot be used as the language of a finding.
+#[cfg(feature = "go-identity-preview")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub enum PreviewLanguageId {
+    /// Reserved Go identity, serialized as the lowercase token `go`.
+    #[serde(rename = "go")]
+    Go,
+}
+
+#[cfg(feature = "go-identity-preview")]
+impl PreviewLanguageId {
+    /// Human-facing name of the reserved language.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Go => "Go",
+        }
+    }
+}
+
 impl LanguageId {
     /// Every language id, in declaration order.
     pub const ALL: [LanguageId; 5] = [
