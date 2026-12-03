@@ -476,10 +476,7 @@ pub(super) fn compare(def: &MetricDef, row: &Value, base_row: &Value) -> Value {
     };
     let allowed = allowed_worsening(def, fraction(&old));
     result["comparable"] = json!(true);
-    result["value"] = json!(base);
-    result["delta"] = json!(round(fraction(&new) - fraction(&old)));
-    result["current"] = json!(current);
-    result["allowed_worsening"] = json!(round(allowed));
+    result["allowed_worsening"] = json!(allowed);
     // Cross-multiply contributions and normalized decimal margins exactly.
     // Floating subtraction or scaling can falsely reject equality at a margin.
     let sum = |cases: &[&Contribution]| -> (u128, u128) {
@@ -503,6 +500,17 @@ pub(super) fn compare(def: &MetricDef, row: &Value, base_row: &Value) -> Value {
             result["comparison_failed"] = json!(true);
             result["reason"] = json!(reason);
         }
+    }
+    if result["regressed"] == true && base == current {
+        // The gate judged exact counts. Publishing these rounded rates as a
+        // numeric regression would make a genuine change look like equality.
+        result["reason"] = json!(format!(
+            "common cases regressed from {bn}/{bd} to {cn}/{cd} (allowed worsening {allowed})"
+        ));
+    } else {
+        result["value"] = json!(base);
+        result["delta"] = json!(round(fraction(&new) - fraction(&old)));
+        result["current"] = json!(current);
     }
     result
 }

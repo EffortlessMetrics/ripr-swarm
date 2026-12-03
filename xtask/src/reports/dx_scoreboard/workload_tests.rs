@@ -397,6 +397,42 @@ fn repository_identity_accepts_git_remote_and_local_forms() -> Result<(), String
 }
 
 #[test]
+fn regression_keeps_the_precision_of_a_supplied_baseline() -> Result<(), String> {
+    let mut config = parse_config(MINIMAL)?;
+    let def = config
+        .metric
+        .iter_mut()
+        .find(|def| def.id == WARM)
+        .ok_or("missing warm check")?;
+    def.regression_pct = 0.0;
+    def.regression_floor = 0.000001;
+    let ctx = pinned_context("r", &["a"]);
+    let samples = warm(&[("a", 1000.0)]);
+    let mut baseline = report(&config, &samples, &ctx, None);
+    let row = baseline["metrics"]
+        .as_array_mut()
+        .and_then(|rows| rows.iter_mut().find(|row| row["id"] == WARM))
+        .ok_or("missing baseline metric")?;
+    row["value"] = json!(999.99999);
+    row["samples"][0]["value"] = json!(999.99999);
+    let current = report(&config, &samples, &ctx, Some(&baseline));
+    let entry = &current["gate"]["regressions"][0];
+    assert_eq!(entry["metric"], WARM);
+    for evidence in [entry, &entry["regressed_repos"][0]] {
+        assert_eq!(evidence["baseline"], 999.99999);
+        assert_eq!(evidence["current"], 1000.0);
+        assert_eq!(evidence["allowed_worsening"], json!(0.000001));
+    }
+    assert!(
+        metric(&current, WARM)?["baseline"]["delta"]
+            .as_f64()
+            .is_some_and(|delta| delta > 0.0)
+    );
+    assert!(render_markdown(&current).contains("999.99999 → 1000.0 (allowed worsening "));
+    Ok(())
+}
+
+#[test]
 fn incomplete_run_reports_only_compared_regression_values() -> Result<(), String> {
     let config = parse_config(MINIMAL)?;
     let baseline = report(
@@ -432,10 +468,18 @@ fn incomplete_run_reports_only_compared_regression_values() -> Result<(), String
         assert_eq!(repos[0]["repo"], "c");
         assert!(repos[0]["current"].is_null());
         let markdown = render_markdown(&current);
-        assert!(markdown.contains("c: new in this run and did not complete"));
-        assert!(!markdown.contains("(Δ --) **regressed**"));
+        let baseline_cell = markdown
+            .lines()
+            .find(|line| line.starts_with("| Warm check (`speed.warm_check_ms`) |"))
+            .and_then(|line| line.strip_suffix(" |")?.rsplit_once(" | "))
+            .map(|(_, cell)| cell)
+            .ok_or("missing warm-check baseline cell")?;
+        assert!(baseline_cell.contains("a sample did not complete; no aggregate value comparison"));
+        assert!(!baseline_cell.contains("(Δ"), "{baseline_cell}");
+        assert!(baseline_cell.contains("c: new in this run and did not complete"));
         assert_eq!(
-            markdown.contains("a: baseline 1000.0 -> current 2000.0 (allowed worsening 500.0)"),
+            baseline_cell
+                .contains("a: baseline 1000.0 -> current 2000.0 (allowed worsening 500.0)"),
             numeric
         );
         if numeric {

@@ -2919,9 +2919,9 @@ fn repo_regressions(
             (worsening(def, *before, current) > allowed).then(|| {
                 json!({
                     "repo": repo,
-                    "baseline": round(*before),
-                    "current": round(current),
-                    "allowed_worsening": round(allowed),
+                    "baseline": before,
+                    "current": current,
+                    "allowed_worsening": allowed,
                 })
             })
         })
@@ -3280,9 +3280,9 @@ pub(crate) fn compare_with_baseline(
     let regressed = aggregate_regressed || !by_repo.is_empty();
     let mut comparison = json!({
         "comparable": true,
-        "value": round(base),
+        "value": base,
         "delta": round(current - base),
-        "allowed_worsening": round(allowed),
+        "allowed_worsening": allowed,
         "regressed": regressed,
         "regressed_repos": by_repo,
         "new_repos": new_repos,
@@ -3290,7 +3290,10 @@ pub(crate) fn compare_with_baseline(
         "recovered_repos": recovered,
     });
     if aggregate_regressed {
-        comparison["current"] = json!(round(current));
+        comparison["current"] = json!(current);
+        if comparison["delta"] == 0.0 {
+            comparison["delta"] = json!(current - base);
+        }
     } else if regressed {
         comparison["reason"] = json!("a repository exceeded its own regression allowance");
     }
@@ -3793,16 +3796,17 @@ fn baseline_cell(baseline: &Value) -> String {
         let new_note = repo_note(baseline, "new_repos", "not in baseline")
             + &repo_note(baseline, "recovered_repos", "completed again")
             + &workloads::comparison_note(baseline);
-        let mut summary = baseline["reason"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                format!(
-                    "{} (Δ {}) {verdict}",
-                    display_value(&baseline["value"]),
-                    display_value(&baseline["delta"])
-                )
-            });
+        let base = display_value(&baseline["value"]);
+        let mut summary = if let Some(reason) = baseline["reason"].as_str() {
+            reason.to_owned()
+        } else if baseline["current"].is_number() && base == display_value(&baseline["current"]) {
+            format!(
+                "{} → {} (allowed worsening {}) {verdict}",
+                baseline["value"], baseline["current"], baseline["allowed_worsening"]
+            )
+        } else {
+            format!("{base} (Δ {}) {verdict}", display_value(&baseline["delta"]))
+        };
         for repo in baseline["regressed_repos"].as_array().into_iter().flatten() {
             summary.push_str("; ");
             summary.push_str(&repo_regression_message(repo));

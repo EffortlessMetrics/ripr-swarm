@@ -406,6 +406,10 @@ baseline cell names the same failure. If a matched repository also exceeded
 its own allowance, both formats retain that repository's compared values and
 allowance. Runner-dependent values require matching runner classes.
 
+If a regression between common-case rates is smaller than the report's
+four-decimal precision and the displayed rates coincide, the gate gives the
+two fractions and their allowance. The Markdown table shows the same counts.
+
 Built-in measured per-repository metrics pair numeric samples only when the
 retained `corpus` entries agree on URL, full head SHA, effective base,
 language and `expected_partial` (#13177). The producer records `HEAD~1`
