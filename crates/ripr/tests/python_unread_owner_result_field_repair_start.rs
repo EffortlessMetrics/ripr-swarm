@@ -205,7 +205,8 @@ fn a_gap_that_cannot_start_reports_not_ready_on_a_dirty_tree() -> Result<(), Str
     let repo = Repo::create(READ_TEST)?;
     dirty_production(&repo)?;
     let (dirty_code, dirty) = repo.repair_before()?;
-    if dirty.contains("source changes committed first")
+    if dirty_code == Some(0)
+        || dirty.contains("source changes committed first")
         || !dirty.contains("repair packet is not ready")
     {
         return Err(format!(
