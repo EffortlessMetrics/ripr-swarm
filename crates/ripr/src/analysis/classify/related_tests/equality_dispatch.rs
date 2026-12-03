@@ -337,34 +337,149 @@ pub(super) fn type_scope_is_clear(
         || file_declares_value_named(test, source, impl_type, index))
 }
 
-/// [`declares_value_named`] over the test file's masked source. A file whose
-/// raw text has no candidate declaration is answered without masking, and
-/// the masked copy is the file snapshot's memoized one (the same copy
-/// `test_module_shadows_type` reads), so no reading re-masks a large test
-/// file on every check (#12947).
+/// Whether the test file binds `name` as a value: [`declares_value_named`]
+/// over its masked source, or a pattern binder ([`binds_pattern_named`]). A
+/// file whose raw text has no candidate declaration skips the keyword reading
+/// without masking, and the masked copy and the pattern binders are the file
+/// snapshot's memoized ones (the masked copy is the one
+/// `test_module_shadows_type` reads), so no reading re-masks or re-walks a
+/// large test file on every check (#12947).
 fn file_declares_value_named(
     test: &TestSummary,
     source: &str,
     name: &str,
     index: &RustIndex,
 ) -> bool {
-    if !may_declare_value_named(source, name) {
+    if name.is_empty() || !source.contains(name) {
         return false;
     }
     // A caller supplying different source bytes must never borrow the
     // indexed snapshot.
-    let snapshot = index
+    let indexed = index
         .files()
         .get(&test.file)
         .filter(|facts| std::ptr::eq(facts.source.as_ref(), source))
         .and_then(|_| index.source_syntax.get(index, &test.file));
-    match snapshot {
-        Some(snapshot) => declares_value_named(
-            snapshot.masked_source(|| mask_comments_and_strings(source)),
-            name,
-        ),
-        None => declares_value_named(&mask_comments_and_strings(source), name),
+    let unindexed;
+    let snapshot: &crate::analysis::syntax::SourceSnapshot = match &indexed {
+        Some(snapshot) => snapshot,
+        None => {
+            unindexed = crate::analysis::syntax::SourceSnapshot::new(source);
+            &unindexed
+        }
+    };
+    let masked = || snapshot.masked_source(|| mask_comments_and_strings(source));
+    (may_declare_value_named(source, name) && declares_value_named(masked(), name))
+        || binds_pattern_named(snapshot.pattern_binders(), masked(), name)
+}
+
+/// Whether a pattern may bind `name` as a local value somewhere in the file
+/// (#15801). A braced struct lives only in the type namespace, so a closure
+/// or function parameter, a `for`, `match`, `if let` or `while let` binding,
+/// or a `let` pattern such as `let (a, Name)` or `let ref Name` can carry its
+/// name, and `Name(..)` in that scope then calls the local value.
+///
+/// Parsed code is read exactly: any identifier pattern of that name refuses.
+/// Macro arguments stay tokens, so a binder there is read from the text
+/// ([`binder_like_use`]), as is the whole file when it has no clean parse.
+/// The textual reading is skipped when the file declares a tuple or unit
+/// struct of the name: that struct owns the value name wherever the type is
+/// in scope (a binder of the name is then a compile error), and a unit
+/// struct's bare value (`assert_eq!(a, Name)`) must not read as a binder.
+/// Over-refusal only withholds the relation.
+fn binds_pattern_named(
+    binders: Option<&crate::analysis::syntax::PatternBinders>,
+    masked: &str,
+    name: &str,
+) -> bool {
+    if binders.is_some_and(|binders| binders.names.contains(name)) {
+        return true;
     }
+    if declares_value_struct(masked, name) {
+        return false;
+    }
+    masked.match_indices(name).any(|(at, _)| {
+        binders.is_none_or(|binders| {
+            let after = binders
+                .macro_ranges
+                .partition_point(|range| range.end <= at);
+            binders
+                .macro_ranges
+                .get(after)
+                .is_some_and(|range| range.start <= at)
+        }) && binder_like_use(masked, at, name)
+    })
+}
+
+/// Whether the masked source declares `struct name(..)` or `struct name;`,
+/// whose constructor or value owns `name` in the value namespace.
+fn declares_value_struct(masked: &str, name: &str) -> bool {
+    masked.match_indices(name).any(|(at, _)| {
+        ident_boundary(masked, at, at + name.len())
+            && masked[..at]
+                .strip_suffix("r#")
+                .unwrap_or(&masked[..at])
+                .trim_end()
+                .strip_suffix("struct")
+                .is_some_and(|head| !head.bytes().last().is_some_and(is_ident_byte))
+            && masked[at + name.len()..]
+                .trim_start()
+                .starts_with(['(', ';'])
+    })
+}
+
+/// Whether the whole-word `name` at `at` in masked text sits where a pattern
+/// could bind it: it is not the head of a call, literal, path, macro or
+/// generic (`Name(`, `Name {`, `Name::`, `Name!`, `Name<`), a field base
+/// (`Name.`) or a generic argument (`.., Name>`), and it follows `|`, `,`,
+/// `(`, `[`, `{`, `&`, `mut`, `ref`, `for` or `let`, is a braced `field: Name`
+/// before `}` or `,`, or is followed by `@`. This
+/// is a superset of the binder shapes a macro argument can hold (`|Name|`,
+/// `|a, Name: T|`, `Some(Name) =>`, `for Name in`, `(a, Name)`, `[Name, ..]`,
+/// `ref Name`, `mut Name`, `Name @ ..`); it also takes a bare value or type
+/// use in the same position, which only over-refuses.
+fn binder_like_use(masked: &str, at: usize, name: &str) -> bool {
+    if !ident_boundary(masked, at, at + name.len()) {
+        return false;
+    }
+    let after = masked[at + name.len()..].trim_start();
+    if after.starts_with('@') {
+        return true;
+    }
+    if after.starts_with(['(', '{', '!', '<', '.', '>']) || after.starts_with("::") {
+        return false;
+    }
+    let before = masked[..at].strip_suffix("r#").unwrap_or(&masked[..at]);
+    let before = before.trim_end();
+    before.ends_with(['|', ',', '(', '[', '&', '{'])
+        || ["mut", "ref", "for", "let"].iter().any(|keyword| {
+            before
+                .strip_suffix(keyword)
+                .is_some_and(|head| !head.bytes().last().is_some_and(is_ident_byte))
+        })
+        || (before.ends_with(':')
+            && !before.ends_with("::")
+            && after.starts_with(['}', ','])
+            && innermost_open_bracket(before) == Some('{'))
+}
+
+/// The bracket still open at the end of `text`, if any. A `field: Name`
+/// inside braces may be a struct pattern's binder; inside parentheses or
+/// after a closure's `|` it is a type annotation.
+fn innermost_open_bracket(text: &str) -> Option<char> {
+    let mut depth = 0usize;
+    text.chars().rev().find(|ch| match ch {
+        ')' | ']' | '}' => {
+            depth += 1;
+            false
+        }
+        '(' | '[' | '{' if depth == 0 => true,
+        '(' | '[' | '{' => {
+            depth -= 1;
+            false
+        }
+        _ => false,
+    })
 }
 
 /// Keywords that bind `name` in the value namespace right before it: a `fn`,
@@ -875,321 +990,4 @@ fn signature_returns(masked: &str, line: usize, ty: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn macros(body: &str) -> Vec<(bool, Vec<String>)> {
-        comparison_macros(body)
-            .into_iter()
-            .map(|call| {
-                (
-                    call.negated,
-                    call.operands.iter().map(|a| a.to_string()).collect(),
-                )
-            })
-            .collect()
-    }
-
-    #[test]
-    fn comparison_macros_split_top_level_operands() {
-        let found = macros("assert_eq!(a, f(b, c), \"msg {}\", x);");
-        assert_eq!(found.len(), 1);
-        assert!(!found[0].0);
-        assert_eq!(&found[0].1[..2], ["a", "f(b, c)"]);
-        let found = macros("assert_ne!(Key::new(1, 2), Key { id: 3, n: 4 });");
-        assert_eq!(found.len(), 1);
-        assert!(found[0].0);
-        assert_eq!(found[0].1, ["Key::new(1, 2)", "Key { id: 3, n: 4 }"]);
-    }
-
-    #[test]
-    fn comparison_macros_ignore_other_macros_and_unbalanced_input() {
-        assert!(macros("my_assert_eq!(a, b);").is_empty());
-        assert!(macros("assert!(a == b);").is_empty());
-        assert!(macros("assert_eq!(a, b").is_empty());
-        assert_eq!(macros("debug_assert_ne!(a, b);").len(), 1);
-        assert_eq!(macros("std::assert_eq!(a, b);").len(), 1);
-        assert!(macros("other::assert_eq!(a, b);").is_empty());
-        assert!(macros("foo_std::assert_eq!(a, b);").is_empty());
-        assert!(macros("x::std::assert_eq!(a, b);").is_empty());
-    }
-
-    #[test]
-    fn operands_resolve_only_to_syntactically_established_types() {
-        let before = "let a = Key::new(1);\nlet b: Key = make();\nlet c = make();\nlet d = Key::new(1).id();\nlet e = Key::other(1);\n";
-        let ctor = |name: &str| (name == "new").then_some(true);
-        for typed in [
-            "a",
-            "&a",
-            "b",
-            "Key::new(2)",
-            "Key { id: 1 }",
-            "Key(1)",
-            "Key",
-            "Key::Circle(1)",
-        ] {
-            assert!(operand_has_type(typed, "Key", before, &ctor), "{typed}");
-        }
-        for untyped in [
-            "c",
-            "d",
-            "other",
-            "make()",
-            "Key::new(1).id()",
-            "Key::make_other()",
-            "Key::default()",
-            "e",
-            "a::Key { id: 1 }",
-            "Other::new(1)",
-            "String::from(\"x\")",
-            "1",
-            "Key::<u8>::new(1)",
-            "",
-        ] {
-            assert!(
-                !operand_has_type(untyped, "Key", before, &ctor),
-                "{untyped}"
-            );
-        }
-        // A declared associated function decides by its return type even
-        // when its name is variant-cased; only an undeclared name may be a
-        // variant constructor.
-        let declared = |name: &str| (name == "Boiling").then_some(false);
-        assert!(!operand_has_type("Key::Boiling()", "Key", "", &declared));
-        assert!(operand_has_type("Key::Circle(1)", "Key", "", &declared));
-    }
-
-    #[test]
-    fn an_async_or_foreign_return_is_no_self_return() {
-        assert!(signature_returns("    fn new() -> Self {", 1, "Key"));
-        assert!(signature_returns(
-            "    pub fn new(v: u8) -> Key {",
-            1,
-            "Key"
-        ));
-        assert!(!signature_returns("    async fn new() -> Self {", 1, "Key"));
-        assert!(!signature_returns(
-            "    pub async fn new() -> Key {",
-            1,
-            "Key"
-        ));
-        assert!(!signature_returns("    fn new() -> Other {", 1, "Key"));
-        assert!(signature_returns("    fn asyncish() -> Self {", 1, "Key"));
-    }
-
-    #[test]
-    fn a_later_shadowing_let_decides_the_binding_type() {
-        let before = "let a = Key::new(1);\nlet a = make();\n";
-        assert!(!operand_has_type("a", "Key", before, &|_| Some(true)));
-    }
-
-    #[test]
-    fn user_macro_definitions_are_found_by_exact_name() {
-        assert!(defines_macro(
-            "macro_rules! assert_eq { () => {} }",
-            "assert_eq"
-        ));
-        assert!(defines_macro("macro_rules!   assert_eq{}", "assert_eq"));
-        assert!(!defines_macro(
-            "macro_rules! assert_eq_all { () => {} }",
-            "assert_eq"
-        ));
-        assert!(!defines_macro("fn assert_eq() {}", "assert_eq"));
-    }
-
-    fn eq_owner(id: &str) -> FunctionSummary {
-        use crate::analysis::facts::FunctionSourceRole;
-        FunctionSummary {
-            id: crate::domain::SymbolId(id.to_string()),
-            name: "eq".to_string(),
-            file: std::path::PathBuf::from("src/lib.rs"),
-            start_line: 1,
-            end_line: 3,
-            body: String::new().into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-
-    #[test]
-    fn an_impl_nested_in_another_impl_names_no_single_type() {
-        let single = eq_owner("src/lib.rs::impl PartialEq for Key::eq");
-        assert_eq!(partial_eq_impl_type(&single), Some("Key"));
-        // Two `::impl ` segments: the id cannot say which impl owns `eq`.
-        let nested =
-            eq_owner("src/lib.rs::impl PartialEq for Outer::eq::impl PartialEq for Key::eq");
-        assert_eq!(partial_eq_impl_type(&nested), None);
-        let nested_other = eq_owner("src/lib.rs::impl Outer::run::impl PartialEq for Key::eq");
-        assert_eq!(partial_eq_impl_type(&nested_other), None);
-    }
-
-    #[test]
-    fn plain_type_names_reject_paths_generics_and_references() {
-        for plain in ["Key", "Key<'k>", "Key<'_>", "Key<'a, 'b>"] {
-            assert_eq!(plain_type_name(plain), Some("Key"), "{plain}");
-        }
-        for other in [
-            "",
-            "key",
-            "a::Key",
-            "Key<T>",
-            "Key<u8>",
-            "Key<'a, T>",
-            "Key<>",
-            "&Key",
-            "Key ",
-            "Key<'a",
-        ] {
-            assert_eq!(plain_type_name(other), None, "{other:?}");
-        }
-    }
-
-    #[test]
-    fn a_format_message_with_commas_never_changes_the_operands() {
-        let masked = mask_comments_and_strings("assert_eq!(a, b, \"x,y,{}\", z);");
-        let found = comparison_macros(&masked);
-        assert_eq!(found.len(), 1);
-        assert_eq!(&found[0].operands[..2], ["a", "b"]);
-    }
-
-    #[test]
-    fn imports_that_may_name_another_key_are_refused() {
-        let file = std::path::Path::new("src/inner.rs");
-        for refused in [
-            "struct Key; use super::b::Key;",
-            "struct Key; use crate::b::Key;",
-            "struct Key; use other::Key;",
-            "struct Key; use super::{Key, X};",
-            "struct Key; use super::b::*;",
-            "struct Key; use other::*;",
-            "struct Key; use crate::Key;",
-            "use super::Key;",
-            "struct Key; mod m { struct Key; }",
-            "struct Key; enum Key {}",
-        ] {
-            assert!(imports_other_type(refused, "Key", file), "{refused}");
-        }
-        for allowed in [
-            "struct Key; use super::*;",
-            "struct Key; use super::Key;",
-            "struct Key; use std::collections::HashMap;",
-            "struct Key; use super::other::Thing;",
-            "struct KeyOther; struct Key;",
-        ] {
-            assert!(!imports_other_type(allowed, "Key", file), "{allowed}");
-        }
-        let root = std::path::Path::new("src/lib.rs");
-        assert!(!imports_other_type(
-            "struct Key; use crate::Key;",
-            "Key",
-            root
-        ));
-        assert!(imports_other_type("use crate::Key;", "Key", root));
-    }
-
-    #[test]
-    fn pattern_and_closure_rebindings_make_a_let_unreliable() {
-        for rebound in [
-            "let a = Key::new(1); for a in xs { ",
-            "let a = Key::new(1); if let Some(a) = f() { ",
-            "let a = Key::new(1); let (a, c) = f(); ",
-            "let a = Key::new(1); xs.map(|a| a + 1); ",
-            "let a = Key::new(1); let Wrap { a, .. } = w; ",
-            "let a = Key::new(1); if let Foo { a } = x { ",
-            "let a = Key::new(1); for S { a } in xs { ",
-        ] {
-            assert!(rebound_by_pattern(rebound, "a"), "{rebound}");
-            assert!(
-                !operand_has_type("a", "Key", rebound, &|_| Some(true)),
-                "{rebound}"
-            );
-        }
-        for plain in [
-            "let a = Key::new(1); let b = Key::new(a); ",
-            "let mut a = Key::new(1); f(a); ",
-            "let a: Key = make(); for x in a.items() { ",
-            "let a = Key::new(1); let b = Wrap { a }; ",
-        ] {
-            assert!(!rebound_by_pattern(plain, "a"), "{plain}");
-        }
-    }
-
-    #[test]
-    fn match_arm_patterns_and_repeated_lets_are_ambiguous() {
-        assert!(rebound_by_pattern(
-            "match x { Some(a) => 1, None => 2 }; ",
-            "a"
-        ));
-        assert!(!rebound_by_pattern("let a = K::new(); foo(a); ", "a"));
-        assert_eq!(
-            count_lets("let a = 1; { let mut a = 2; } let ab = 3;", "a"),
-            2
-        );
-        assert_eq!(count_lets("let a = 1;", "a"), 1);
-    }
-
-    #[test]
-    fn a_value_item_of_the_type_name_shadows_its_constructor() {
-        assert!(declares_value_named(
-            "fn Key(v: i32) -> Other { Other(v) }",
-            "Key"
-        ));
-        assert!(declares_value_named(
-            "    const Key: Other = Other(1);",
-            "Key"
-        ));
-        assert!(declares_value_named("static mut Key: u8 = 0;", "Key"));
-        assert!(declares_value_named(
-            "pub const fn Key() -> u8 { 0 }",
-            "Key"
-        ));
-        assert!(declares_value_named("fn r#Key() {}", "Key"));
-        // A `let` binding of the name shadows a braced struct's call
-        // spelling: `Key(1)` then calls the local closure.
-        assert!(declares_value_named("let Key = |x: i32| Other(x);", "Key"));
-        assert!(declares_value_named("let mut Key = make;", "Key"));
-        assert!(may_declare_value_named("let Key = make;", "Key"));
-        assert!(!declares_value_named("letKey = 1;", "Key"));
-        // A destructuring pattern binds nothing named `Key`, and `'static`
-        // is a lifetime, not a `static` item.
-        assert!(!declares_value_named("let Key(v) = k;", "Key"));
-        assert!(!declares_value_named("if let Key(v) = k {}", "Key"));
-        assert!(!declares_value_named("let Key { v } = k;", "Key"));
-        assert!(!declares_value_named("if let Key::Circle(r) = k {}", "Key"));
-        assert!(!declares_value_named(
-            "let Key::A = k else { return };",
-            "Key"
-        ));
-        assert!(!declares_value_named("while let Key :: A = k {}", "Key"));
-        assert!(!declares_value_named("let r: &'static Key = &K;", "Key"));
-        assert!(declares_value_named(
-            "let Key: fn(i32) -> Other = mk;",
-            "Key"
-        ));
-        // A type item, a call, a longer name or another keyword is no value
-        // item of that name.
-        assert!(!declares_value_named("pub struct Key(pub i32);", "Key"));
-        assert!(!declares_value_named("let k = Key(1);", "Key"));
-        assert!(!declares_value_named("fn KeyMaker() {}", "Key"));
-        assert!(!declares_value_named("fn make() -> Key { Key(1) }", "Key"));
-        assert!(!declares_value_named("let myfn Key = 1;", "Key"));
-        // The raw prefilter keeps every masked hit, a comment between the
-        // keyword and the name included, and drops a file with no candidate.
-        assert!(may_declare_value_named("fn /* c */ Key() {}", "Key"));
-        assert!(may_declare_value_named("fn // c\n    Key() {}", "Key"));
-        assert!(may_declare_value_named("static mut Key: u8 = 0;", "Key"));
-        assert!(!may_declare_value_named(
-            "let k = Key(1);\nstruct Key;",
-            "Key"
-        ));
-        assert!(!may_declare_value_named("fn make() {}", "Key"));
-    }
-}
+mod tests;

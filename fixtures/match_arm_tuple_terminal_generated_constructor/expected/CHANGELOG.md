@@ -436,3 +436,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_tuple_terminal_generated_constructor (35)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_terminal_generated_constructor --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — match_arm_tuple_terminal_generated_constructor (36)
+
+Reason:
+RIPR-SPEC-0151: the human-full source line names the old-file line of removed code (#15335)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_terminal_generated_constructor --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

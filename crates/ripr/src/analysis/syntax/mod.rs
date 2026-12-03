@@ -78,8 +78,8 @@ pub(crate) use macro_scope::{
 pub(crate) use module_tree::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
 pub(crate) use name_scope::{
     NameScope, NameScopes, UseBinding, expansion_declares_items, file_exports_a_std_macro,
-    fn_call_has_local_binding, function_type_param_names, name_scope_for_file,
-    name_scope_for_items, name_scopes_for_fn, use_item_bindings,
+    fn_call_has_local_binding, function_type_param_names, function_with_name_scopes,
+    name_scope_for_file, name_scope_for_items, name_scopes_for_fn, use_item_bindings,
 };
 #[cfg(test)]
 pub(crate) use nesting::nesting_parse_calls;
@@ -104,5 +104,5 @@ pub(crate) use ra::{
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{
-    ItemNesting, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
+    ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
 };

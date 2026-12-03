@@ -634,6 +634,63 @@ fn a_switch_clause_some_test_input_can_select_keeps_exposed() -> Result<(), Stri
     Ok(())
 }
 
+const SHAPE: &str = "export function size(x: unknown): number {\n  if (Array.isArray(x)) {\n    return 1;\n  }\n  return 2;\n}\n";
+
+fn shape_arm(
+    label: &str,
+    source: &str,
+    line: usize,
+    removed: &str,
+    calls: &[(&str, &str)],
+) -> Result<Finding, String> {
+    let added = removed.replace("1", "99");
+    let source = source.replace(removed.trim(), added.trim());
+    let test = format!(
+        "import {{ size }} from \"../src/price\";\ntest(\"size\", () => {{\n{}}});\n",
+        calls
+            .iter()
+            .map(|(call, expected)| format!("  expect({call}).toBe({expected});\n"))
+            .collect::<String>()
+    );
+    finding_at(label, &source, line, removed, &added, &test)
+}
+
+#[test]
+fn array_is_array_and_typeof_guards_withdraw_exposed_for_other_inputs() -> Result<(), String> {
+    let typeof_source = SHAPE.replace("Array.isArray(x)", "typeof x === 'object'");
+    for (label, source) in [("is-array", SHAPE), ("typeof", typeof_source.as_str())] {
+        let skipped = shape_arm(
+            &format!("{label}-skipped"),
+            source,
+            3,
+            "    return 1;",
+            &[("size(5)", "2")],
+        )?;
+        assert_eq!(skipped.class, ExposureClass::ReachableUnrevealed, "{label}");
+        let entered = shape_arm(
+            &format!("{label}-entered"),
+            source,
+            3,
+            "    return 1;",
+            &[("size([1])", "1")],
+        )?;
+        assert_eq!(entered.class, ExposureClass::Exposed, "{label}");
+        let computed = shape_arm(
+            &format!("{label}-computed"),
+            source,
+            3,
+            "    return 1;",
+            &[("size(make())", "2")],
+        )?;
+        assert_ne!(
+            computed.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
 /// #16435: a test registered through a renamed root reads like its `test`
 /// spelling. The outer registration callee is the runner; any other call
 /// through the alias inside the test is still unread.
@@ -712,6 +769,177 @@ fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<
             "{label}: {:?}",
             finding.missing
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
+    let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
+    for (label, argument, expected, class) in [
+        (
+            "skipped",
+            "{ kind: 7 }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "trailing-comma",
+            "{ kind: 7, }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("entered", "{ kind: 'paper' }", "5", ExposureClass::Exposed),
+        ("binding", "opts", "2", ExposureClass::Exposed),
+        ("missing-key", "{}", "2", ExposureClass::Exposed),
+        (
+            "spread",
+            "{ kind: 7, ...opts }",
+            "2",
+            ExposureClass::Exposed,
+        ),
+        ("computed-key", "{ [key]: 7 }", "2", ExposureClass::Exposed),
+        (
+            "getter",
+            "{ get kind() { return 'paper'; } }",
+            "5",
+            ExposureClass::Exposed,
+        ),
+        (
+            "undefined-binding",
+            "{ kind: undefined }",
+            "2",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = test_with(&[(&format!("price({argument})"), expected)]).replace(
+            "  expect(",
+            "  const opts = { kind: 7 };\n  const key = 'kind';\n  expect(",
+        );
+        let finding = finding_at(
+            &format!("member-{label}"),
+            source,
+            3,
+            "    return opts.kind.length;",
+            "    return opts.kind.length + 1;",
+            &test,
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+
+    let commented = source.replace("  if", "  /* type check */ if");
+    let skipped = finding_at(
+        "member-comment-before-if",
+        &commented,
+        3,
+        "    return opts.kind.length;",
+        "    return opts.kind.length + 1;",
+        &test_with(&[("price({ kind: 7 })", "2")]),
+    )?;
+    assert_eq!(skipped.class, ExposureClass::ReachableUnrevealed);
+
+    // A prior statement can mutate the literal through an alias. Even the
+    // same guard text at entry cannot prove the value at its second read.
+    for prefix in [
+        "  const alias = opts;\n  alias.kind = 'paper';\n",
+        "  `${opts.kind = 'paper'}`\n",
+        "  if (typeof opts.kind === 'string') {}\n  Object.assign(opts, { kind: 'paper' });\n",
+    ] {
+        let mutated = source.replacen("  if", &format!("{prefix}  if"), 1);
+        let finding = finding_at(
+            "member-after-write",
+            &mutated,
+            3 + prefix.lines().count(),
+            "    return opts.kind.length;",
+            "    return opts.kind.length + 1;",
+            &test_with(&[("price({ kind: 7 })", "5")]),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{prefix}");
+    }
+    Ok(())
+}
+
+#[test]
+fn first_guard_reads_its_input_before_later_writes() -> Result<(), String> {
+    let derived = "  const k = x && x.kind;\n  if (k === 'a') {\n";
+    let rebound = "  if (typeof x === 'object') {\n    x = x.kind;\n";
+    for (label, before_guard, guarded, argument, expected, class) in [
+        (
+            "derived-skips",
+            "",
+            derived,
+            "{ kind: 'b' }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "derived-enters",
+            "",
+            derived,
+            "{ kind: 'a' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "derived-prior-write",
+            "  x.kind = 'a';\n",
+            derived,
+            "{ kind: 'b' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "derived-other-receiver",
+            "  const other = { kind: 'a' };\n",
+            "  const k = x && other.kind;\n  if (k === 'a') {\n",
+            "{ kind: 'b' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "rebound-skips",
+            "",
+            rebound,
+            "7",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "rebound-enters",
+            "",
+            rebound,
+            "{ kind: 'a' }",
+            "1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "rebound-earlier",
+            "  x = { kind: 'a' };\n",
+            rebound,
+            "7",
+            "1",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let old = if guarded == rebound {
+            "    return x.length;"
+        } else {
+            "    return x.kind.length;"
+        };
+        let new = old.replace(".length;", ".length + 1;");
+        let source = format!(
+            "export function price(x: any): number {{\n{before_guard}{guarded}{new}\n  }}\n  return 2;\n}}\n"
+        );
+        let line = before_guard.lines().count() + guarded.lines().count() + 2;
+        let finding = finding_at(
+            label,
+            &source,
+            line,
+            old,
+            &new,
+            &test_with(&[(&format!("price({argument})"), expected)]),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
     }
     Ok(())
 }
