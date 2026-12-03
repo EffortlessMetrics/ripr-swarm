@@ -1,14 +1,19 @@
 mod assertion_call_kind;
+mod associated_import_affinity;
 mod boolean_owner_pin;
 mod boundary_input_limit;
+mod enclosing_arm;
 mod framework_snapshot;
 mod module_extraction;
 pub(super) mod panic_marker;
+mod pool_relation;
+mod predicate_boundary_pairing;
 mod rebound_assertion_macro;
 mod shared_execution_context;
 mod unread_owner_result_field;
 mod unselected_arm;
 mod warm_entrypoint;
+mod whole_value_field_pin;
 
 use super::related_tests::context::*;
 use super::related_tests::*;
@@ -1618,6 +1623,203 @@ fn given_strict_boundary_seam_when_tests_skip_equal_value_then_grip_names_missin
     Ok(())
 }
 
+/// #14487: a test line that calls a free owner twice supplies both inputs to
+/// the seam, as it already does to the diff-scoped probe path (#13373).
+/// `assert_eq!(ok(12), true); assert_eq!(ok(11), false);` on one line covers `n > 11` at its
+/// equality boundary, so `ripr check` reads the probe `exposed`; the seam
+/// used to read only the line's first call, name `11 (equality boundary)`
+/// missing, and send a weak-grip gap to the gate. The negatives keep the
+/// expansion bounded: a line without the boundary input still names it, a
+/// boundary call no assertion observes directly (`!ok(11)`, `let _ =
+/// ok(11)`) lends no input, and neither does a same-line call that resolves
+/// to a rival module's `ok`.
+#[test]
+fn given_two_owner_calls_on_one_test_line_when_second_hits_boundary_then_seam_reads_it()
+-> Result<(), String> {
+    // (test file source, expected missing equality boundary)
+    let cases = [
+        (
+            "#[test]\nfn b() { assert_eq!(ok(12), true); assert_eq!(ok(11), false); }\n",
+            false,
+        ),
+        (
+            "#[test]\nfn b() { assert_eq!(ok(11), false); assert_eq!(ok(12), true); }\n",
+            false,
+        ),
+        (
+            "#[test]\nfn b() { assert_eq!(ok(12), true); assert_eq!(ok(13), true); }\n",
+            true,
+        ),
+        (
+            "#[test]\nfn b() { assert_eq!(ok(12), true); assert_eq!(!ok(11), true); }\n",
+            true,
+        ),
+        (
+            "#[test]\nfn b() { assert_eq!(ok(12), true); let _ = ok(11); }\n",
+            true,
+        ),
+        (
+            "mod other { pub fn ok(_: u32) -> bool { false } }\n#[test]\nfn b() { assert_eq!(ok(12), true); assert_eq!(other::ok(11), false); }\n",
+            true,
+        ),
+    ];
+    for (tests_src, expect_missing) in cases {
+        let prod_src = "pub fn ok(n: u32) -> bool { n > 11 }\n";
+        let index = index_from_files(&[
+            (PathBuf::from("src/lib.rs"), prod_src),
+            (PathBuf::from("tests/t.rs"), tests_src),
+        ])?;
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+        let predicate = seams
+            .iter()
+            .find(|seam| seam.kind() == SeamKind::PredicateBoundary)
+            .ok_or_else(|| "expected a predicate seam for `n > 11`".to_string())?;
+        if predicate.expression().trim() != "n > 11" {
+            return Err(format!(
+                "fixture parsed the wrong subject: `{}`",
+                predicate.expression()
+            ));
+        }
+        let evidence = evidence_for_seam(predicate, &index);
+        if evidence.related_tests.is_empty() {
+            return Err(format!("fixture should relate test `b`: {tests_src}"));
+        }
+        let missing: Vec<&str> = evidence
+            .missing_discriminators
+            .iter()
+            .map(|fact| fact.value.as_str())
+            .collect();
+        let class = classify_seam(predicate, &evidence);
+        if expect_missing {
+            if missing != ["11 (equality boundary)"] || class == SeamGripClass::StronglyGripped {
+                return Err(format!(
+                    "{tests_src:?} must keep `11 (equality boundary)` missing, got {} {missing:?}",
+                    class.as_str()
+                ));
+            }
+        } else if !missing.is_empty() || class != SeamGripClass::StronglyGripped {
+            return Err(format!(
+                "{tests_src:?} should be strongly gripped with nothing missing, got {} {missing:?}",
+                class.as_str()
+            ));
+        }
+    }
+    // The rival negative must fail on the identity guard, not on the shape
+    // reading: the observed-call reader does list `other::ok(11)`'s row, so
+    // only `qualified_owner_calls_resolve` keeps it from the seam.
+    let rival_src = "mod other { pub fn ok(_: u32) -> bool { false } }\n#[test]\nfn b() { assert_eq!(ok(12), true); assert_eq!(other::ok(11), false); }\n";
+    let index = index_from_files(&[
+        (
+            PathBuf::from("src/lib.rs"),
+            "pub fn ok(n: u32) -> bool { n > 11 }\n",
+        ),
+        (PathBuf::from("tests/t.rs"), rival_src),
+    ])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| {
+            function.name == "ok" && function.file.as_path() == Path::new("src/lib.rs")
+        })
+        .ok_or_else(|| "rival fixture lost the owner `ok`".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "b")
+        .ok_or_else(|| "rival fixture lost test `b`".to_string())?;
+    let (call_line, call_text) = test
+        .body_calls()
+        .find(|call| call.name == "ok")
+        .map(|call| (call.line, call.text.to_string()))
+        .ok_or_else(|| "rival fixture lost its owner call".to_string())?;
+    let rows = crate::analysis::classify::observed_owner_call_rows_on_line(
+        test, call_line, &call_text, owner, &index,
+    );
+    if !rows
+        .iter()
+        .any(|row| row.len() == 1 && row.first().map(|value| value.trim()) == Some("11"))
+    {
+        return Err(format!(
+            "the rival line's observed rows should list `other::ok(11)`, so the guard is what refuses it: {rows:?}"
+        ));
+    }
+    given_same_line_boundary_call_the_seam_cannot_trust_then_boundary_stays_missing()
+}
+
+/// #14487 review (PR #15517): three same-line shapes whose second boundary
+/// call must not reach the seam. Each fixture's premise is asserted (its
+/// owner-call line holds the shape) before the seam's verdict is read.
+fn given_same_line_boundary_call_the_seam_cannot_trust_then_boundary_stays_missing()
+-> Result<(), String> {
+    // (label, test file source, text the owner-call line must hold)
+    let cases = [
+        (
+            "unexecuted branch",
+            "#[test]\nfn b() { assert_eq!(ok(12), true); if false { assert_eq!(ok(11), false); } }\n",
+            "if false { assert_eq!(ok(11), false); }",
+        ),
+        (
+            "uncalled closure",
+            "#[test]\nfn b() { assert_eq!(ok(12), true); let _f = || assert_eq!(ok(11), false); }\n",
+            "|| assert_eq!(ok(11), false)",
+        ),
+        (
+            "multi-line rival assertion",
+            "mod other { pub fn ok(_: u32) -> bool { false } }\n#[test]\nfn b() { assert_eq!(ok(12), true); assert_eq!(ok(13), true); assert_eq!(\n    other::ok(\n        11), false);\n}\n",
+            "assert_eq!(ok(13), true); assert_eq!(",
+        ),
+        (
+            "field argument reassigned on the line",
+            "struct Case { n: u32 }\n#[test]\nfn b() { let mut case = Case { n: 11 }; assert_eq!(ok(12), true); case.n = 13; assert_eq!(ok(case.n), true); }\n",
+            "assert_eq!(ok(case.n), true)",
+        ),
+    ];
+    for (label, tests_src, premise) in cases {
+        let index = index_from_files(&[
+            (
+                PathBuf::from("src/lib.rs"),
+                "pub fn ok(n: u32) -> bool { n > 11 }\n",
+            ),
+            (PathBuf::from("tests/t.rs"), tests_src),
+        ])?;
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.name == "b")
+            .ok_or_else(|| format!("{label}: fixture lost test `b`"))?;
+        if !test
+            .body_calls()
+            .any(|call| call.name == "ok" && call.text.contains(premise))
+        {
+            return Err(format!(
+                "{label}: no owner-call line holds the intended shape `{premise}`"
+            ));
+        }
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+        let predicate = seams
+            .iter()
+            .find(|seam| seam.kind() == SeamKind::PredicateBoundary)
+            .ok_or_else(|| format!("{label}: expected a predicate seam for `n > 11`"))?;
+        let evidence = evidence_for_seam(predicate, &index);
+        if evidence.related_tests.is_empty() {
+            return Err(format!("{label}: fixture should relate test `b`"));
+        }
+        let missing: Vec<&str> = evidence
+            .missing_discriminators
+            .iter()
+            .map(|fact| fact.value.as_str())
+            .collect();
+        let class = classify_seam(predicate, &evidence);
+        if missing != ["11 (equality boundary)"] || class == SeamGripClass::StronglyGripped {
+            return Err(format!(
+                "{label}: must keep `11 (equality boundary)` missing, got {} {missing:?}",
+                class.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// #4228: a reversed literal (`100 < amount`) or a local boundary
 /// (`let limit = 100;`) names its boundary and closes only when a test
 /// passes the boundary value. The same shapes close in `check`
@@ -3052,6 +3254,7 @@ fn shared_grips_keep_each_path_spelling() -> Result<(), String> {
     let index = index_from_files(&[(PathBuf::from("src/lib.rs"), "pub fn f() {}\n")])?;
     let context = CompactGripContext::new(&index);
     let grip = |file: &str| RelatedTestGrip {
+        assertion_targets_non_function: None,
         test_name: "f_works".to_string(),
         file: PathBuf::from(file),
         line: 3,
@@ -3084,6 +3287,7 @@ fn window_boundaries_release_only_unheld_shared_grips() -> Result<(), String> {
     let index = index_from_files(&[(PathBuf::from("src/lib.rs"), "pub fn f() {}\n")])?;
     let context = CompactGripContext::new(&index);
     let grip = |test_name: &str| RelatedTestGrip {
+        assertion_targets_non_function: None,
         test_name: test_name.to_string(),
         file: PathBuf::from("tests/f.rs"),
         line: 3,
@@ -3115,6 +3319,7 @@ fn shared_grips_keep_every_semantic_field_distinct() -> Result<(), String> {
     let index = index_from_files(&[(PathBuf::from("src/lib.rs"), "pub fn f() {}\n")])?;
     let context = CompactGripContext::new(&index);
     let base = RelatedTestGrip {
+        assertion_targets_non_function: None,
         test_name: "f_works".to_string(),
         file: PathBuf::from("tests/f.rs"),
         line: 3,
@@ -3246,6 +3451,7 @@ fn shared_grips_retain_one_record_per_distinct_grip_at_high_fan_out() -> Result<
     let index = index_from_files(&[(PathBuf::from("src/lib.rs"), "pub fn f() {}\n")])?;
     let context = CompactGripContext::new(&index);
     let grip = |test_name: &str| RelatedTestGrip {
+        assertion_targets_non_function: None,
         test_name: test_name.to_string(),
         file: PathBuf::from("tests/f.rs"),
         line: 3,
@@ -3280,6 +3486,7 @@ fn window_boundaries_keep_a_held_second_spelling_shared() -> Result<(), String> 
     let index = index_from_files(&[(PathBuf::from("src/lib.rs"), "pub fn f() {}\n")])?;
     let context = CompactGripContext::new(&index);
     let grip = |file: &str| RelatedTestGrip {
+        assertion_targets_non_function: None,
         test_name: "f_works".to_string(),
         file: PathBuf::from(file),
         line: 3,
@@ -3320,6 +3527,7 @@ fn cancelled_evidence_pass_releases_provisional_shared_grips() -> Result<(), Str
         .ok_or("fixture must build a context")?;
     let provisional: Weak<RelatedTestGrip> = {
         let shared = context.share_grip(RelatedTestGrip {
+            assertion_targets_non_function: None,
             test_name: "below_threshold_has_no_discount".to_string(),
             file: PathBuf::from("tests/pricing_tests.rs"),
             line: 12,
@@ -3410,6 +3618,103 @@ fn evidence_pass_output_is_identical_on_one_and_many_threads() -> Result<(), Str
     if serial.matches("seam_id").count() != seams.len() {
         return Err("every seam must produce evidence".into());
     }
+    Ok(())
+}
+
+#[test]
+fn direct_candidate_walk_observes_cancellation() -> Result<(), String> {
+    use crate::analysis::cancellation::{self, AnalysisAbortKind, AnalysisCancellationToken};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    let prod = PathBuf::from("src/value.rs");
+    let tests = (0..65)
+        .map(|i| format!("#[test] fn case_{i}() {{ assert_eq!(value(), 1); }}\n"))
+        .collect::<String>();
+    let index = index_from_files(&[
+        (prod.clone(), "pub fn value() -> i32 { 1 }"),
+        (PathBuf::from("tests/value.rs"), &tests),
+    ])?;
+    let seams = inventory_seams_from_index(&[prod], &index);
+    let seam = seams.first().ok_or("fixture needs a return seam")?;
+    let context = CompactGripContext::new(&index);
+    let owner = related_tests::OwnerContext::resolve(seam, &context);
+    let mut complete = BTreeMap::new();
+    related_tests::match_direct_owner_call(&mut complete, &context, None, &owner, None);
+    assert_eq!(complete.len(), 65);
+    let started = Instant::now();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let clock_calls = Arc::clone(&calls);
+    let token = AnalysisCancellationToken::with_budget(
+        started,
+        Duration::from_secs(1),
+        Arc::new(move || {
+            if clock_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                started
+            } else {
+                started + Duration::from_secs(1)
+            }
+        }),
+    );
+    let mut interrupted = BTreeMap::new();
+    cancellation::with_token(&token, || {
+        related_tests::match_direct_owner_call(&mut interrupted, &context, None, &owner, None);
+    });
+    assert_eq!(
+        interrupted.len(),
+        32,
+        "a live first batch must stop at the next periodic checkpoint"
+    );
+    assert_eq!(
+        token.observed_abort(),
+        Some(AnalysisAbortKind::DeadlineExceeded)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[test]
+fn evidence_pass_discards_seam_when_deadline_expires_during_relation_walk() -> Result<(), String> {
+    use crate::analysis::cancellation::{self, AnalysisAbortKind, AnalysisCancellationToken};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let (index, seams) = parallel_evidence_fixture()?;
+    let pass = EvidencePass::new(&index);
+    let context = pass.context.as_ref().ok_or("fixture context must build")?;
+    let seam = seams
+        .iter()
+        .find(|seam| {
+            find_related_tests_with_context(seam, context)
+                .iter()
+                .any(|(_, reason)| *reason == RelationReason::DirectOwnerCall)
+        })
+        .ok_or("fixture needs a directly related test")?;
+    assert_eq!(pass.evidence_for(std::slice::from_ref(seam)).len(), 1);
+    let started = Instant::now();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let clock_calls = Arc::clone(&calls);
+    let token = AnalysisCancellationToken::with_budget(
+        started,
+        Duration::from_secs(1),
+        Arc::new(move || {
+            if clock_calls.fetch_add(1, Ordering::SeqCst) >= 2 {
+                started + Duration::from_secs(1)
+            } else {
+                started
+            }
+        }),
+    );
+    let evidence =
+        cancellation::with_token(&token, || pass.evidence_for(std::slice::from_ref(seam)));
+    assert!(
+        evidence.is_empty(),
+        "the interrupted seam must not become evidence"
+    );
+    assert_eq!(
+        token.observed_abort(),
+        Some(AnalysisAbortKind::DeadlineExceeded)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     Ok(())
 }
 
@@ -13159,6 +13464,42 @@ fn given_assertion_target_token_in_test_assertion_when_related_tests_are_ranked_
         grip.relation_reason,
         RelationReason::AssertionTargetAffinity
     );
+    if grip.assertion_targets_non_function != Some(false) {
+        return Err(format!(
+            "function affinity acquired module authority: {grip:?}"
+        ));
+    }
+    // Exercise the same full producer on a supplied non-function seam. The
+    // Rust inventory does not currently emit predicate seams for const items.
+    let path = PathBuf::from("src/pricing.rs");
+    let expression = "6 >= discount_threshold";
+    let source = "const discount_threshold: i32 = 5;
+pub const DISCOUNTED: bool = 6 >= discount_threshold;";
+    let index = index_from_files(&[(path.clone(), source), (PathBuf::from(test.0), test.1)])?;
+    let seam = RepoSeam::new(
+        path,
+        "DISCOUNTED",
+        SeamKind::PredicateBoundary,
+        source.find(expression).ok_or("missing const expression")?,
+        2,
+        expression,
+        RequiredDiscriminator::BoundaryValue {
+            description: expression.into(),
+        },
+        ExpectedSink::ReturnValue,
+    );
+    let evidence = evidence_for_seam(&seam, &index);
+    let module = evidence
+        .related_tests
+        .first()
+        .ok_or("missing module assertion-target row")?;
+    if module.relation_reason != RelationReason::AssertionTargetAffinity
+        || module.assertion_targets_non_function != Some(true)
+    {
+        return Err(format!(
+            "indexed module assertion target lost owner authority: {module:?}"
+        ));
+    }
     assert_eq!(grip.relation_confidence, RelationConfidence::Medium);
     Ok(())
 }
@@ -19221,7 +19562,9 @@ fn observes_items() {
 
 /// #5411: the reach stage and grip class for the `amount > 100` seam in
 /// `src/lib.rs`, given the crate's sources.
-fn unresolved_reach_case(files: &[(&str, &str)]) -> Result<(StageEvidence, SeamGripClass), String> {
+fn unresolved_reach_case(
+    files: &[(&str, &str)],
+) -> Result<(TestGripEvidence, SeamGripClass), String> {
     let files: Vec<(PathBuf, &str)> = files
         .iter()
         .map(|(path, source)| (PathBuf::from(path), *source))
@@ -19241,12 +19584,12 @@ fn unresolved_reach_case(files: &[(&str, &str)]) -> Result<(StageEvidence, SeamG
         evidence.related_tests
     );
     let class = crate::analysis::seam_classification::classify_seam(seam, &evidence);
-    Ok((evidence.reach, class))
+    Ok((evidence, class))
 }
 
 #[test]
 fn seam_reached_by_no_test_path_stays_ungripped() -> Result<(), String> {
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub fn total(n: u32) -> u32 { n + 1 }\n\
@@ -19257,8 +19600,10 @@ fn seam_reached_by_no_test_path_stays_ungripped() -> Result<(), String> {
             "#[test] fn totals() { assert_eq!(ripr_fixture::total(1), 2); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::No, "{reach:?}");
+    assert_eq!(evidence.reach.state, StageState::No, "{:?}", evidence.reach);
     assert_eq!(class, SeamGripClass::Ungripped);
+    // An established `no` names no unresolved-reach limit (#5492).
+    assert_eq!(evidence.unresolved_reach_limit, None, "{evidence:?}");
     Ok(())
 }
 
@@ -19266,7 +19611,7 @@ fn seam_reached_by_no_test_path_stays_ungripped() -> Result<(), String> {
 fn seam_behind_a_helper_chain_past_five_hops_is_opaque_not_ungripped() -> Result<(), String> {
     // RIPR-SPEC-0230 rule 5 with RIPR-SPEC-0114 step 5 (#8047): the test
     // enters a chain six helper hops from the owner, past the bounded walk.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub fn checkout(amount: u32) -> u32 { h5(amount) }
@@ -19284,11 +19629,16 @@ fn seam_behind_a_helper_chain_past_five_hops_is_opaque_not_ungripped() -> Result
 ",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     // Pin the full seam summary, not a substring of the witness: a wording
     // or location regression must fail (#8106).
     assert_eq!(
-        reach.summary,
+        evidence.reach.summary,
         "Reach unresolved (rust_integration_public_api_path_unresolved): `checks_out` (tests/checkout.rs:1) calls `checkout`, which may lead to `surcharge` through a call path ripr does not fully trace; no gap is reported"
     );
     assert_eq!(class, SeamGripClass::Opaque);
@@ -19299,7 +19649,7 @@ fn seam_behind_a_helper_chain_past_five_hops_is_opaque_not_ungripped() -> Result
 fn seam_reach_past_five_hops_does_not_displace_a_macro_witness() -> Result<(), String> {
     // RIPR-SPEC-0114 step 5 (#8047): the walk past the bound is the last
     // seam reach witness, so the one-macro-hop path stays named.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "macro_rules! check_surcharge { ($a:expr) => { surcharge($a) }; }
@@ -19320,13 +19670,18 @@ fn seam_reach_past_five_hops_does_not_displace_a_macro_witness() -> Result<(), S
 ",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach.summary.contains("macro `check_surcharge!`")
-            && reach.summary.contains("`quotes`")
-            && !reach.summary.contains("`checks_out`"),
+        evidence.reach.summary.contains("macro `check_surcharge!`")
+            && evidence.reach.summary.contains("`quotes`")
+            && !evidence.reach.summary.contains("`checks_out`"),
         "the macro witness stays named: {}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
@@ -19334,7 +19689,7 @@ fn seam_reach_past_five_hops_does_not_displace_a_macro_witness() -> Result<(), S
 
 #[test]
 fn seam_behind_an_unresolved_transitive_path_is_opaque_not_ungripped() -> Result<(), String> {
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub fn checkout(amount: u32) -> u32 { if surcharge(amount) { amount + 5 } else { amount } }\n\
@@ -19345,18 +19700,30 @@ fn seam_behind_an_unresolved_transitive_path_is_opaque_not_ungripped() -> Result
             "#[test] fn checks_out() { let total = ripr_fixture::checkout(150); assert_eq!(total, 155); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach
+        evidence
+            .reach
             .summary
             .contains("rust_integration_public_api_path_unresolved")
-            && reach
+            && evidence
+                .reach
                 .summary
                 .contains("`checks_out` (tests/checkout.rs:1) calls `checkout`"),
         "the limit and its witness are named: {}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
+    assert_eq!(
+        evidence.unresolved_reach_limit,
+        Some(crate::domain::StaticLimitKind::RustIntegrationPublicApiPathUnresolved),
+        "{evidence:?}"
+    );
     Ok(())
 }
 
@@ -19529,7 +19896,7 @@ fn unresolved_reach_for_owner_file(
 
 #[test]
 fn trait_method_of_a_type_tests_use_is_opaque_not_ungripped() -> Result<(), String> {
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -19553,23 +19920,37 @@ fn trait_method_of_a_type_tests_use_is_opaque_not_ungripped() -> Result<(), Stri
              #[test] fn send() { assert_send::<ripr_fixture::Amount>(); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach.summary.contains("(trait dispatch)")
-            && reach.summary.contains("trait method of `Amount`")
-            && reach
+        evidence
+            .reach
+            .summary
+            .contains("rust_trait_dispatch_unresolved")
+            && evidence.reach.summary.contains("trait method of `Amount`")
+            && evidence
+                .reach
                 .summary
                 .contains("test `renders` (tests/amount.rs:2) uses `Amount`"),
         "the limit and its witness are named: {}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
+    assert_eq!(
+        evidence.unresolved_reach_limit,
+        Some(crate::domain::StaticLimitKind::RustTraitDispatchUnresolved),
+        "{evidence:?}"
+    );
     Ok(())
 }
 
 #[test]
 fn trait_method_of_a_type_no_test_reaches_stays_ungripped() -> Result<(), String> {
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub fn total(n: u32) -> u32 { n + 1 }\n\
@@ -19586,14 +19967,14 @@ fn trait_method_of_a_type_no_test_reaches_stays_ungripped() -> Result<(), String
             "#[test] fn totals() { assert_eq!(ripr_fixture::total(1), 2); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::No, "{reach:?}");
+    assert_eq!(evidence.reach.state, StageState::No, "{:?}", evidence.reach);
     assert_eq!(class, SeamGripClass::Ungripped);
     Ok(())
 }
 
 #[test]
 fn helper_run_only_through_trait_dispatch_is_opaque_not_ungripped() -> Result<(), String> {
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -19610,14 +19991,23 @@ fn helper_run_only_through_trait_dispatch_is_opaque_not_ungripped() -> Result<()
              #[test] fn renders() { assert_eq!(Amount(150).to_string(), \"large\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach.summary.contains("(trait dispatch)")
-            && reach
+        evidence
+            .reach
+            .summary
+            .contains("rust_trait_dispatch_unresolved")
+            && evidence
+                .reach
                 .summary
                 .contains("`label` may run from `fmt` (src/lib.rs:3)"),
         "the dispatch root is named: {}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
@@ -19626,7 +20016,7 @@ fn helper_run_only_through_trait_dispatch_is_opaque_not_ungripped() -> Result<()
 #[test]
 fn trait_method_reached_only_by_delegation_is_opaque_not_ungripped() -> Result<(), String> {
     // No test or test-reached body names `Inner`; `Outer::fmt` delegates to it.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "#[derive(Default)]\n\
@@ -19651,14 +20041,23 @@ fn trait_method_reached_only_by_delegation_is_opaque_not_ungripped() -> Result<(
              #[test] fn renders() { assert_eq!(Outer::default().to_string(), \"small\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach.summary.contains("(trait dispatch)")
-            && reach
+        evidence
+            .reach
+            .summary
+            .contains("rust_trait_dispatch_unresolved")
+            && evidence
+                .reach
                 .summary
                 .contains("`fmt` may run from `fmt` (src/lib.rs:12), a trait method of `Outer`"),
         "the delegating root is named: {}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
@@ -19667,7 +20066,7 @@ fn trait_method_reached_only_by_delegation_is_opaque_not_ungripped() -> Result<(
 #[test]
 fn helper_shared_by_two_dispatch_roots_names_the_root_that_sorts_first() -> Result<(), String> {
     // `Beta::fmt` sorts after `Alpha::fmt`, so `Alpha::fmt` claims `label`.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Alpha(pub u32);\n\
@@ -19690,13 +20089,19 @@ fn helper_shared_by_two_dispatch_roots_names_the_root_that_sorts_first() -> Resu
              #[test] fn renders() { assert_eq!(Beta(1).to_string(), Alpha(150).to_string()); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach
+        evidence
+            .reach
             .summary
             .contains("`label` may run from `fmt` (src/lib.rs:3), a trait method of `Alpha`"),
         "the first root in path order is named: {}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
@@ -19706,7 +20111,7 @@ fn helper_shared_by_two_dispatch_roots_names_the_root_that_sorts_first() -> Resu
 fn dispatch_callees_record_mentions_in_path_order_not_call_order() -> Result<(), String> {
     // `Outer::fmt` calls `late` before `early`; both name `Inner`. The
     // mention credited for `Inner` is the callee that sorts first by path.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "struct Inner(u32);\n\
@@ -19733,13 +20138,18 @@ fn dispatch_callees_record_mentions_in_path_order_not_call_order() -> Result<(),
              #[test] fn renders() { assert_eq!(Outer::default().to_string(), \"smallsmall\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach.summary.contains(
+        evidence.reach.summary.contains(
             "`early` (src/lib.rs:8), which may itself run through trait dispatch, uses `Inner`"
         ),
         "the path-first callee is the witness: {}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
@@ -20131,6 +20541,7 @@ fn debug_impl_case(test_body: &str) -> Result<(StageEvidence, SeamGripClass), St
         ),
         ("tests/amount.rs", test_source.as_str()),
     ])
+    .map(|(evidence, class)| (evidence.reach, class))
 }
 
 #[test]
@@ -20163,7 +20574,7 @@ fn debug_impl_of_a_type_a_test_debug_formats_is_opaque() -> Result<(), String> {
 
 #[test]
 fn display_impl_names_the_syntax_that_runs_it() -> Result<(), String> {
-    let (reach, _) = unresolved_reach_case(&[
+    let (evidence, _) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20181,11 +20592,12 @@ fn display_impl_names_the_syntax_that_runs_it() -> Result<(), String> {
         ),
     ])?;
     assert!(
-        reach
+        evidence
+            .reach
             .summary
             .contains("uses `to_string`, which runs `Display`"),
         "{}",
-        reach.summary
+        evidence.reach.summary
     );
     Ok(())
 }
@@ -20194,7 +20606,7 @@ fn display_impl_names_the_syntax_that_runs_it() -> Result<(), String> {
 fn display_delegation_does_not_reach_an_unused_debug_impl() -> Result<(), String> {
     // `Outer::fmt` calls `.fmt(f)`. Name matching reaches every `fmt`, but
     // nothing test-reached debug-formats, so `Inner`'s `Debug` stays a gap.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "struct Inner(u32);\n\
@@ -20218,7 +20630,7 @@ fn display_delegation_does_not_reach_an_unused_debug_impl() -> Result<(), String
              #[test] fn renders() { assert_eq!(Outer::new().to_string(), \"\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::No, "{reach:?}");
+    assert_eq!(evidence.reach.state, StageState::No, "{:?}", evidence.reach);
     assert_eq!(class, SeamGripClass::Ungripped);
     Ok(())
 }
@@ -20226,7 +20638,7 @@ fn display_delegation_does_not_reach_an_unused_debug_impl() -> Result<(), String
 #[test]
 fn trait_impl_for_a_primitive_is_opaque_when_test_reached_code_names_the_trait()
 -> Result<(), String> {
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub trait Encode { fn encode(&self) -> u8; }\n\
@@ -20240,11 +20652,16 @@ fn trait_impl_for_a_primitive_is_opaque_when_test_reached_code_names_the_trait()
             "#[test] fn bulk() { let items: [u32; 1] = [150]; assert_eq!(ripr_fixture::encode_all(&items), vec![1]); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach.summary.contains("trait method of `u32`"),
+        evidence.reach.summary.contains("trait method of `u32`"),
         "{}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
@@ -20252,7 +20669,7 @@ fn trait_impl_for_a_primitive_is_opaque_when_test_reached_code_names_the_trait()
 
 #[test]
 fn trait_impl_for_a_primitive_stays_ungripped_when_nothing_names_the_trait() -> Result<(), String> {
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub trait Encode { fn encode(&self) -> u8; }\n\
@@ -20266,7 +20683,7 @@ fn trait_impl_for_a_primitive_stays_ungripped_when_nothing_names_the_trait() -> 
             "#[test] fn doubles() { assert_eq!(ripr_fixture::double(2u32), 4); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::No, "{reach:?}");
+    assert_eq!(evidence.reach.state, StageState::No, "{:?}", evidence.reach);
     assert_eq!(class, SeamGripClass::Ungripped);
     Ok(())
 }
@@ -20274,7 +20691,7 @@ fn trait_impl_for_a_primitive_stays_ungripped_when_nothing_names_the_trait() -> 
 #[test]
 fn a_test_does_not_call_a_helper_that_shares_its_name() -> Result<(), String> {
     // The test `check`'s own signature is not a call to the helper `check`.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub fn check(amount: u32) -> bool { surcharge(amount) }\n\
@@ -20286,7 +20703,7 @@ fn a_test_does_not_call_a_helper_that_shares_its_name() -> Result<(), String> {
             "#[test] fn check() { assert_eq!(ripr_fixture::total(1), 2); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::No, "{reach:?}");
+    assert_eq!(evidence.reach.state, StageState::No, "{:?}", evidence.reach);
     assert_eq!(class, SeamGripClass::Ungripped);
     Ok(())
 }
@@ -20295,7 +20712,7 @@ fn a_test_does_not_call_a_helper_that_shares_its_name() -> Result<(), String> {
 fn display_impl_run_through_a_generic_helper_is_opaque() -> Result<(), String> {
     // #6662 review: `render<T: Display>` names no `Amount`, but runs its
     // `Display` for whatever type the test passes.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20314,13 +20731,19 @@ fn display_impl_run_through_a_generic_helper_is_opaque() -> Result<(), String> {
              #[test] fn renders() { let value = Amount::new(150); assert_eq!(render(&value), \"large\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach
+        evidence
+            .reach
             .summary
             .contains("`render` (src/lib.rs:9) uses `to_string`"),
         "{}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
@@ -20337,7 +20760,7 @@ fn debug_impl_a_snapshot_macro_formats_is_opaque() -> Result<(), String> {
 #[test]
 fn serde_impl_a_test_file_imports_a_format_crate_for_is_opaque() -> Result<(), String> {
     // The test body says only `to_string`; the file's `use` says serde.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20356,14 +20779,19 @@ fn serde_impl_a_test_file_imports_a_format_crate_for_is_opaque() -> Result<(), S
              #[test] fn encodes() { assert_eq!(to_string(&Amount::new(150)).ok(), Some(\"\\\"large\\\"\".into())); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
 
 #[test]
 fn serde_impl_no_test_serializes_stays_ungripped() -> Result<(), String> {
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20381,7 +20809,7 @@ fn serde_impl_no_test_serializes_stays_ungripped() -> Result<(), String> {
              #[test] fn reads() { assert_eq!(Amount::new(150).get(), 150); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::No, "{reach:?}");
+    assert_eq!(evidence.reach.state, StageState::No, "{:?}", evidence.reach);
     assert_eq!(class, SeamGripClass::Ungripped);
     Ok(())
 }
@@ -20390,7 +20818,7 @@ fn serde_impl_no_test_serializes_stays_ungripped() -> Result<(), String> {
 fn display_impl_a_method_runs_on_self_is_opaque() -> Result<(), String> {
     // #6662 review: `render` calls `self.to_string()` and names no type, but
     // runs `Amount`'s own `Display`.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20408,13 +20836,19 @@ fn display_impl_a_method_runs_on_self_is_opaque() -> Result<(), String> {
              #[test] fn renders() { assert_eq!(Amount::new(150).render(), \"large\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert!(
-        reach
+        evidence
+            .reach
             .summary
             .contains("`render` (src/lib.rs:2) uses `to_string`"),
         "{}",
-        reach.summary
+        evidence.reach.summary
     );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
@@ -20424,7 +20858,7 @@ fn display_impl_a_method_runs_on_self_is_opaque() -> Result<(), String> {
 fn debug_impl_of_a_field_type_a_method_formats_is_opaque() -> Result<(), String> {
     // #6662 review: `describe` formats `self.inner`, an `Amount`, without
     // naming it; `Wrapper`'s fields say what it holds.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20443,7 +20877,12 @@ fn debug_impl_of_a_field_type_a_method_formats_is_opaque() -> Result<(), String>
              #[test] fn renders() { assert_eq!(Wrapper::new(Amount(150)).describe(), \"large\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -20452,7 +20891,7 @@ fn debug_impl_of_a_field_type_a_method_formats_is_opaque() -> Result<(), String>
 fn debug_impl_of_a_parameters_field_type_is_opaque() -> Result<(), String> {
     // #6662 review: `describe` formats `item.inner`, an `Amount`, through a
     // parameter; only `Wrapper` is named.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20471,7 +20910,12 @@ fn debug_impl_of_a_parameters_field_type_is_opaque() -> Result<(), String> {
              #[test] fn renders() { assert_eq!(describe(&Wrapper { inner: Amount(150) }), \"large\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -20509,6 +20953,7 @@ fn held_depth_case(levels: usize) -> Result<(StageEvidence, SeamGripClass), Stri
         ("src/lib.rs", source.as_str()),
         ("tests/wrapper.rs", test.as_str()),
     ])
+    .map(|(evidence, class)| (evidence.reach, class))
 }
 
 #[test]
@@ -20768,7 +21213,7 @@ fn debug_callee_deferred_until_a_later_root_uses_its_syntax_is_opaque() -> Resul
     // in the same round, formats its `Hidden` field with `{:?}`, and the
     // retry then reaches it. No reached body names `Hidden`, so it never
     // becomes a dispatch root itself.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Hidden(pub u32);\n\
@@ -20793,7 +21238,12 @@ fn debug_callee_deferred_until_a_later_root_uses_its_syntax_is_opaque() -> Resul
              #[test] fn renders() { assert_eq!(Outer(150).to_string(), \"150\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -20827,7 +21277,7 @@ fn uncalled_sibling_named_by_a_doctest_keeps_weak_reach() -> Result<(), String> 
 fn debug_impl_a_method_does_not_hold_stays_ungripped() -> Result<(), String> {
     // Negative control: `describe` formats a `u32` field, so building an
     // `Amount` elsewhere does not run `Amount`'s `Debug`.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20846,7 +21296,7 @@ fn debug_impl_a_method_does_not_hold_stays_ungripped() -> Result<(), String> {
              #[test] fn renders() { let _amount = Amount(150); assert_eq!(Counter::new(3).describe(), \"3\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::No, "{reach:?}");
+    assert_eq!(evidence.reach.state, StageState::No, "{:?}", evidence.reach);
     assert_eq!(class, SeamGripClass::Ungripped);
     Ok(())
 }
@@ -20855,7 +21305,7 @@ fn debug_impl_a_method_does_not_hold_stays_ungripped() -> Result<(), String> {
 fn display_impl_another_display_impl_delegates_to_is_opaque() -> Result<(), String> {
     // #6662 review: `Outer`'s `Display` passes its gate through `to_string`
     // and delegates to `Inner`'s, which no test-reached body names.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Inner(pub u32);\n\
@@ -20877,7 +21327,12 @@ fn display_impl_another_display_impl_delegates_to_is_opaque() -> Result<(), Stri
              #[test] fn renders() { assert_eq!(describe(&Outer(ripr_fixture::Inner(150))), \"large\"); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -20886,7 +21341,7 @@ fn display_impl_another_display_impl_delegates_to_is_opaque() -> Result<(), Stri
 fn partial_ord_impl_a_test_compares_without_spaces_is_opaque() -> Result<(), String> {
     // #6662 review: `Amount(1)<Amount(2)` runs `PartialOrd` as much as a
     // spaced `<` does.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "#[derive(PartialEq)]\n\
@@ -20904,7 +21359,12 @@ fn partial_ord_impl_a_test_compares_without_spaces_is_opaque() -> Result<(), Str
              #[test] fn ordered() { assert!(Amount(1)<Amount(2)); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -20912,7 +21372,7 @@ fn partial_ord_impl_a_test_compares_without_spaces_is_opaque() -> Result<(), Str
 #[test]
 fn partial_eq_impl_a_test_looks_up_in_a_hash_map_is_opaque() -> Result<(), String> {
     // #6662 review: a `HashMap` lookup compares keys with `PartialEq`.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "#[derive(Hash, Eq)]\n\
@@ -20931,7 +21391,12 @@ fn partial_eq_impl_a_test_looks_up_in_a_hash_map_is_opaque() -> Result<(), Strin
              #[test] fn found() { let mut m = HashMap::new(); m.insert(Amount(1), 1); assert!(m.get(&Amount(1)).is_some()); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -20940,7 +21405,7 @@ fn partial_eq_impl_a_test_looks_up_in_a_hash_map_is_opaque() -> Result<(), Strin
 fn debug_impl_a_should_panic_test_formats_in_its_panic_is_opaque() -> Result<(), String> {
     // #6662 review: a `#[should_panic]` test passes by panicking, so its
     // panic message formats `Amount` with `Debug`.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20959,7 +21424,12 @@ fn debug_impl_a_should_panic_test_formats_in_its_panic_is_opaque() -> Result<(),
              fn reports() { panic!(\"{:?}\", Amount(150)); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -20968,7 +21438,7 @@ fn debug_impl_a_should_panic_test_formats_in_its_panic_is_opaque() -> Result<(),
 fn debug_impl_a_passing_test_formats_only_in_its_panic_stays_ungripped() -> Result<(), String> {
     // Negative control: without `#[should_panic]` the panic message formats
     // only when the test fails.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -20987,7 +21457,7 @@ fn debug_impl_a_passing_test_formats_only_in_its_panic_stays_ungripped() -> Resu
              fn reports() { let a = Amount(150); if a.get() != 150 { panic!(\"{:?}\", a); } }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::No, "{reach:?}");
+    assert_eq!(evidence.reach.state, StageState::No, "{:?}", evidence.reach);
     assert_eq!(class, SeamGripClass::Ungripped);
     Ok(())
 }
@@ -20996,7 +21466,7 @@ fn debug_impl_a_passing_test_formats_only_in_its_panic_stays_ungripped() -> Resu
 fn debug_impl_a_catch_unwind_test_formats_in_its_panic_is_opaque() -> Result<(), String> {
     // #6662 review: a comment line above `catch_unwind` must not hide it,
     // and the caught panic formats `Amount` with `Debug`.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -21018,7 +21488,12 @@ fn debug_impl_a_catch_unwind_test_formats_in_its_panic_is_opaque() -> Result<(),
              }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -21028,7 +21503,7 @@ fn debug_impl_production_code_a_should_panic_test_reaches_formats_is_opaque() ->
 {
     // A `#[should_panic]` test passes through `check`'s panic, whose message
     // formats `Amount` with `Debug`; the test's own body formats nothing.
-    let (reach, class) = unresolved_reach_case(&[
+    let (evidence, class) = unresolved_reach_case(&[
         (
             "src/lib.rs",
             "pub struct Amount(pub u32);\n\
@@ -21048,7 +21523,12 @@ fn debug_impl_production_code_a_should_panic_test_reaches_formats_is_opaque() ->
              fn rejects() { check(&Amount(150)); }\n",
         ),
     ])?;
-    assert_eq!(reach.state, StageState::Opaque, "{reach:?}");
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
     assert_eq!(class, SeamGripClass::Opaque);
     Ok(())
 }
@@ -22680,6 +23160,46 @@ fn whole_body_match_reads_arms_past_quotes_in_comments() -> Result<(), String> {
     Ok(())
 }
 
+/// A generated lookup: one `match` of 5,000 literal arms, each on its own
+/// line. Every arm is a seam that asks whether a test passing its literal
+/// runs it. Reading the match again per arm, and recounting lines from the
+/// top of the body per arm inside each read, cost the arm count cubed: 8,000
+/// arms kept a release `ripr check` busy for 135 seconds after its analysis
+/// had finished. The table is read once per owner and answers by index.
+#[test]
+fn every_arm_of_a_long_match_is_answered_in_linear_time() -> Result<(), String> {
+    const ARMS: usize = 5_000;
+    let mut source = String::from("pub fn rate(kind: u32) -> u32 {\n    match kind {\n");
+    for arm in 0..ARMS {
+        source.push_str(&format!("        {arm} => {},\n", arm + 1));
+    }
+    source.push_str("        _ => 0,\n    }\n}\n");
+    let index = index_from_files(&[(PathBuf::from("src/lib.rs"), source.as_str())])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "rate")
+        .ok_or("fixture must hold `rate`")?;
+    let _scope = crate::analysis::syntax::run_memo::enter();
+    let started = Instant::now();
+    for arm in 0..ARMS {
+        let table = whole_body_match::owner_arm_table(owner);
+        let table = table.as_ref().as_ref().ok_or("the match must be read")?;
+        // Arm `arm` sits on file line `arm + 3`.
+        if !table.arm_runs_first(arm + 3, &arm.to_string()) {
+            return Err(format!("arm {arm} must be the first to take its literal"));
+        }
+        if table.arm_runs_first(arm + 4, &arm.to_string()) {
+            return Err(format!("arm {arm} is not on the next line"));
+        }
+    }
+    let elapsed = started.elapsed();
+    if elapsed > Duration::from_secs(20) {
+        return Err(format!("{ARMS} arms took {elapsed:?}"));
+    }
+    Ok(())
+}
+
 /// Earlier-arm duplicates compare integer values, not spellings.
 #[test]
 fn same_literal_value_compares_integers_by_value() {
@@ -23029,6 +23549,83 @@ fn given_integration_test_when_local_module_shadows_library_crate_then_owner_get
         related.is_empty(),
         "#10855: a test-local module rival must not relate the production owner: {related:?}"
     );
+    Ok(())
+}
+
+/// Relation reasons of the `discounted_total` boundary seam's related tests
+/// in a crate root whose inline test module is `tests_src`, beside a
+/// differently named production `other`.
+fn relation_reasons_for_inline_boundary_seam(
+    tests_src: &str,
+) -> Result<Vec<(String, RelationReason)>, String> {
+    let prod_src = format!(
+        "pub fn discounted_total(amount: i32, threshold: i32) -> i32 {{\n    if amount >= threshold {{ amount - 10 }} else {{ amount }}\n}}\n\npub fn other(amount: i32, _threshold: i32) -> i32 {{\n    amount\n}}\n\n{tests_src}"
+    );
+    let index = index_from_files(&[(PathBuf::from("src/lib.rs"), prod_src.as_str())])?;
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    let seam = seams
+        .iter()
+        .find(|seam| {
+            seam.kind() == SeamKind::PredicateBoundary && seam.owner().ends_with("discounted_total")
+        })
+        .ok_or_else(|| "expected the discounted_total predicate boundary seam".to_string())?;
+    let evidence = evidence_for_seam(seam, &index);
+    Ok(evidence
+        .related_tests
+        .iter()
+        .map(|test| (test.test_name.clone(), test.relation_reason))
+        .collect())
+}
+
+/// #14069 (#14179): a renaming import binds the bare `discounted_total` to
+/// `other`, so the seam path must not credit a direct call of the owner, as
+/// the finding-level relation already refuses. The control calls the owner
+/// through `super::` beside the same rename and keeps the direct call.
+#[test]
+fn given_inline_tests_when_a_renaming_import_binds_the_owner_name_then_no_direct_owner_call()
+-> Result<(), String> {
+    let renamed = "#[cfg(test)]\nmod tests {\n    use super::other as discounted_total;\n\n    #[test]\n    fn renamed_other() {\n        assert_eq!(discounted_total(100, 100), 100);\n    }\n}\n";
+    let related = relation_reasons_for_inline_boundary_seam(renamed)?;
+    assert_eq!(
+        related,
+        vec![("renamed_other".to_string(), RelationReason::SameTestFile)],
+        "#14069: a renamed other function is not a direct owner call; the test keeps its proximity row"
+    );
+    let control = "#[cfg(test)]\nmod tests {\n    use super::other as discounted_total;\n\n    #[test]\n    fn qualified_owner() {\n        assert_eq!(super::discounted_total(100, 100), 90);\n    }\n}\n";
+    let related = relation_reasons_for_inline_boundary_seam(control)?;
+    assert_eq!(
+        related,
+        vec![(
+            "qualified_owner".to_string(),
+            RelationReason::DirectOwnerCall
+        )],
+        "{control}"
+    );
+    Ok(())
+}
+
+/// #14179: the rename refusal runs after the private-visibility record, so a
+/// test that cannot reach a private owner in a sibling module is not
+/// related to it through the same-file fallback either.
+#[test]
+fn given_private_owner_in_sibling_module_when_a_renaming_import_binds_its_name_then_no_related_test()
+-> Result<(), String> {
+    let source = "mod pricing {\n    fn discounted_total(amount: i32, threshold: i32) -> i32 {\n        if amount >= threshold { amount - 10 } else { amount }\n    }\n}\n\npub fn other(amount: i32, _threshold: i32) -> i32 {\n    amount\n}\n\n#[cfg(test)]\nmod tests {\n    use super::other as discounted_total;\n\n    #[test]\n    fn renamed_other() {\n        assert_eq!(discounted_total(100, 100), 100);\n    }\n}\n";
+    let index = index_from_files(&[(PathBuf::from("src/lib.rs"), source)])?;
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    let seam = seams
+        .iter()
+        .find(|seam| {
+            seam.kind() == SeamKind::PredicateBoundary && seam.owner().ends_with("discounted_total")
+        })
+        .ok_or_else(|| "expected the private discounted_total boundary seam".to_string())?;
+    let evidence = evidence_for_seam(seam, &index);
+    let related: Vec<&str> = evidence
+        .related_tests
+        .iter()
+        .map(|test| test.test_name.as_str())
+        .collect();
+    assert!(related.is_empty(), "{related:?}");
     Ok(())
 }
 
@@ -24358,6 +24955,59 @@ fn branch_local_return_value_seam_record_agrees_with_the_stage() -> Result<(), S
     Ok(())
 }
 
+#[test]
+fn tuple_field_guard_agrees_with_the_per_test_oracle_grade() -> Result<(), String> {
+    let path = PathBuf::from("src/lib.rs");
+    let missed =
+        include_str!("../../../../../fixtures/rust_tuple_guard_other_branch/input/src/lib.rs");
+    let taken = missed.replace(
+        "f(Money(2), Money(3)), Money(0)",
+        "f(Money(102), Money(3)), Money(105)",
+    );
+    let custom_eq = missed.replace(", PartialEq", "")
+        + r#"
+impl PartialEq for crate::Money {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0 && f(Money(102), Money(3)).0 == 105
+    }
+}
+"#;
+    let custom_drop = missed.replace("Clone, Copy, ", "")
+        + r#"
+impl Drop for crate::Money {
+    fn drop(&mut self) {
+        if self.0 == 2 { assert_eq!(f(Money(102), Money(3)).0, 105); }
+    }
+}
+"#;
+    for (source, expected) in [
+        (missed, OracleStrength::Weak),
+        (taken.as_str(), OracleStrength::Strong),
+        (custom_eq.as_str(), OracleStrength::Strong),
+        (custom_drop.as_str(), OracleStrength::Strong),
+    ] {
+        let index = index_from_files(&[(path.clone(), source)])?;
+        let seams = inventory_seams_from_index(std::slice::from_ref(&path), &index);
+        let seam = seams
+            .iter()
+            .find(|seam| {
+                seam.kind() == SeamKind::ReturnValue && seam.expression() == "Money(b.0 + a.0)"
+            })
+            .ok_or("missing edited return seam")?;
+        let evidence = evidence_for_seam(seam, &index);
+        let [record] = evidence.related_tests.as_slice() else {
+            return Err("expected the one assertion on the owner".into());
+        };
+        assert_eq!(record.test_name, "observes");
+        assert_eq!(record.oracle_strength, expected);
+        assert_eq!(
+            evidence.discriminate.state == StageState::Yes,
+            expected == OracleStrength::Strong
+        );
+    }
+    Ok(())
+}
+
 /// #14496: a value-transparent wrapper around the call is the sibling
 /// convention, so the gate reads through it. `block_on(owner(..))` from the
 /// else branch must not strongly grip the then-branch return.
@@ -24843,6 +25493,54 @@ fn related_tests_name_the_owner_caller_test_before_name_order_neighbours() -> Re
     // Nearness only breaks ties: a stronger oracle still leads.
     let weaker = related_rows_for_clamp("assert!(score(3) > 0);")?;
     assert_ne!(weaker[0].0, "z_score", "{weaker:?}");
+    Ok(())
+}
+
+/// #11726 item 2: a field write in a method has no returned struct, so its
+/// upgrade suggestion names where the written field is read, by receiver
+/// mode. A struct-literal field keeps the returned-struct wording.
+#[test]
+fn a_field_write_upgrade_suggestion_names_where_the_field_is_read() -> Result<(), String> {
+    let upgrade_for = |signature: &str, body: &str, pick: &dyn Fn(&RepoSeam) -> bool| {
+        let prod = PathBuf::from("src/upgrade_wording.rs");
+        let prod_src = format!(
+            "pub struct Counter {{\n    pub count: u32,\n    pub other: u32,\n}}\n\nimpl Counter {{\n    {signature} {{\n        {body}\n    }}\n}}\n"
+        );
+        let index = index_from_files(&[(prod, prod_src.as_str())])?;
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/upgrade_wording.rs")], &index);
+        let seam = seams
+            .iter()
+            .find(|seam| seam.kind() == SeamKind::FieldConstruction && pick(seam))
+            .ok_or_else(|| format!("expected a field seam for `{signature}`: {seams:?}"))?;
+        Ok::<_, String>(
+            oracle_semantics_for_seam(&OracleKind::Unknown, &OracleStrength::None, seam)
+                .upgrade_suggestion,
+        )
+    };
+    let writes_count = |seam: &RepoSeam| seam.expression().contains("self.count");
+    let receiver = upgrade_for("pub fn bump(&mut self)", "self.count = 2;", &writes_count)?;
+    assert_eq!(
+        receiver.as_deref(),
+        Some("assert the changed field on the value the method was called on")
+    );
+    let by_value = upgrade_for(
+        "pub fn with_count(mut self) -> Self",
+        "self.count = 2;\n        self",
+        &writes_count,
+    )?;
+    assert_eq!(
+        by_value.as_deref(),
+        Some("assert the changed field on the value the method call returns")
+    );
+    let literal = upgrade_for(
+        "pub fn make() -> Counter",
+        "Counter { count: 2, other: 0 }",
+        &|seam: &RepoSeam| !seam.expression().contains("self."),
+    )?;
+    assert_eq!(
+        literal.as_deref(),
+        Some("assert the specific output field that carries the changed behavior")
+    );
     Ok(())
 }
 

@@ -101,6 +101,12 @@ not a declaration that the most recently started run is current. A publication
 failure makes the command fail. Failure before the first marker can leave an
 older alias; no consumer may interpret mere file presence as the new run's proof.
 
+The run-owned checkpoint pair is the authoritative record for a journal run.
+The default outputs of `ripr reports kani` are `target/ripr/reports/kani-import.json`
+and `target/ripr/reports/kani-import.md`. They describe an external, unattested
+import. Readers of earlier imports at `kani.json` or `kani.md` should switch to
+the new paths when rerunning the importer.
+
 The existing workflow's artifact includes the self-contained JSON and Markdown
 aliases. Inline Markdown and captured text make the JSON inspectable without
 uploading every historical checkpoint. Checkpoints remain local diagnostic
@@ -155,6 +161,10 @@ complete bounded execution programme or close #14472 on that basis.
 
 ## Maintenance and validation
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 Use the repository-pinned toolchain. First exercise the new pure observation
 controls, the unchanged parser/native-fixture controls and the actual synthetic
 process tests:
@@ -163,7 +173,6 @@ process tests:
 cargo test --locked -p xtask --bin xtask kani_lane::
 cargo test --locked -p xtask --test kani_lane_process --test kani_machine_report
 cargo clippy --locked -p xtask --bin xtask -- -D warnings
-cargo fmt --check
 cargo xtask check-traceability
 cargo xtask check-process-policy
 cargo xtask check-workflows

@@ -181,19 +181,24 @@ fn project() -> Result<Scratch, String> {
 
 /// Runs a hook entry as pre-commit would: split on whitespace, the first word
 /// resolved from PATH (here the binary under test), from the repository root.
+/// Force immediate progress so `--quiet` must suppress a real stream on every
+/// host; the two-second human-pipe hold is covered by the fake-clock tests.
 fn run_entry(root: &Path, entry: &str) -> Result<Output, String> {
     let mut words = entry.split_whitespace();
     let program = words.next().ok_or("empty entry")?;
     if program != "ripr" {
         return Err(format!("entry must start with `ripr`: {entry}"));
     }
-    without_git_selectors(
-        Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(root)
-            .args(words),
-    )
-    .output()
-    .map_err(|error| format!("spawn {entry}: {error}"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command
+        .current_dir(root)
+        .args(words)
+        .env("RIPR_PROGRESS", "1")
+        .env_remove("RIPR_QUIET")
+        .env_remove("RIPR_VERBOSE");
+    without_git_selectors(&mut command)
+        .output()
+        .map_err(|error| format!("spawn {entry}: {error}"))
 }
 
 fn hook<'a>(hooks: &'a [Hook], id: &str) -> Result<&'a Hook, String> {
@@ -263,7 +268,14 @@ fn without_quiet_the_same_entry_writes_progress_lines() -> Result<(), String> {
     let out = run_entry(&scratch.0, &entry)?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert!(stderr.contains("ripr progress"), "{stderr}");
+    assert!(
+        stderr.contains("ripr progress: loading_input [worktree]"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ripr progress: completed [worktree]"),
+        "{stderr}"
+    );
     Ok(())
 }
 
