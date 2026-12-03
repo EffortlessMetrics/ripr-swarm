@@ -283,8 +283,14 @@ impl super::GoAdapter {
                     }
                     facts.read_declaration(node, &lookup, &cancelled)?;
                 }
-                "package_clause" => facts.limit(Limitation::MalformedSyntax(node.byte_range())),
-                _ => declarations_seen = true,
+                "const_declaration"
+                | "var_declaration"
+                | "type_declaration"
+                | "function_declaration"
+                | "method_declaration" => declarations_seen = true,
+                // The grammar also admits top-level statements for snippets.
+                // A clean CST alone does not make the source an admitted Go file.
+                _ => facts.limit(Limitation::MalformedSyntax(node.byte_range())),
             }
         }
         if !package_seen {
