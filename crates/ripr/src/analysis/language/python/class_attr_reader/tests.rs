@@ -281,3 +281,110 @@ fn a_dunder_binding_reads_its_protocol_and_not_implicit_truthiness() -> Result<(
     }
     Ok(())
 }
+
+fn classify_binding(
+    source: &str,
+    old_line: Option<&str>,
+    new_line: &str,
+    tests: &str,
+) -> Result<Finding, String> {
+    let line = source
+        .lines()
+        .position(|text| text == new_line)
+        .map(|index| index + 1)
+        .ok_or("fixture must hold the changed binding")?;
+    let file = Path::new("delta.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_delta.py"), tests);
+    classify_change_with_source(
+        file,
+        line,
+        new_line,
+        old_line,
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the binding change must produce a finding".to_string())
+}
+
+const N_TEST: &str = "from delta import Delta\n\n\ndef test_n():\n    assert Delta(1).n == 1\n";
+
+#[test]
+fn an_added_or_renamed_dunder_binding_is_a_dynamic_dispatch_limit() -> Result<(), String> {
+    // dateutil 4448b02bd1: `__nonzero__ = __bool__` is a new line.
+    let added = DELTA.replace(
+        "    __bool__ = empty\n",
+        "    __bool__ = empty\n    __nonzero__ = __bool__\n",
+    );
+    let finding = classify_binding(&added, None, "    __nonzero__ = __bool__", N_TEST)?;
+    assert!(names_dunder_binding_limit(&finding), "{finding:?}");
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("added `__nonzero__ = __bool__`")),
+        "{finding:?}"
+    );
+    // The issue's rename: `__bool__ = nonempty` became `__nonzero__ = empty`.
+    let renamed = DELTA.replace("    __bool__ = empty\n", "    __nonzero__ = empty\n");
+    let finding = classify_binding(
+        &renamed,
+        Some("    __bool__ = nonempty"),
+        "    __nonzero__ = empty",
+        N_TEST,
+    )?;
+    assert!(names_dunder_binding_limit(&finding), "{finding:?}");
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("`__bool__ = nonempty` -> `__nonzero__ = empty`")),
+        "{finding:?}"
+    );
+    // An unchanged binding is not an edit this limit reads.
+    let finding = classify_binding(
+        DELTA,
+        Some("    __bool__ = empty"),
+        "    __bool__ = empty",
+        N_TEST,
+    )?;
+    assert!(!names_dunder_binding_limit(&finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_equality_dunder_binding_needs_its_name_not_any_comparison() -> Result<(), String> {
+    // Every oracle test spells `==`; that compares `Delta(1).n`, not two
+    // `Delta` values, so it does not show dispatch through `__eq__`.
+    let source = DELTA.replace("    __bool__ = empty\n", "    __eq__ = empty\n");
+    let finding = classify_binding(
+        &source,
+        Some("    __eq__ = nonempty"),
+        "    __eq__ = empty",
+        N_TEST,
+    )?;
+    assert!(names_dunder_binding_limit(&finding), "{finding:?}");
+    // Spelling the dunder keeps the reading.
+    let finding = classify_binding(
+        &source,
+        Some("    __eq__ = nonempty"),
+        "    __eq__ = empty",
+        "from delta import Delta\n\n\ndef test_eq():\n    assert Delta(1).__eq__(Delta(1)) == 0\n",
+    )?;
+    assert!(!names_dunder_binding_limit(&finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_dunder_binding_mention_in_a_comment_or_string_is_not_dispatch() -> Result<(), String> {
+    for tests in [
+        "from delta import Delta\n\n\ndef test_n():\n    # bool(Delta(1)) and __bool__ are not checked here\n    assert Delta(1).n == 1\n",
+        "from delta import Delta\n\n\ndef test_n():\n    assert Delta(1).n == 1, \"bool(Delta(1)) via __bool__\"\n",
+        "from delta import Delta\n\n\ndef test_n():\n    \"\"\"Not about __bool__ or bool(x).\"\"\"\n    assert Delta(1).n == 1\n",
+    ] {
+        let finding = classify_delta(tests)?;
+        assert!(names_dunder_binding_limit(&finding), "{tests}: {finding:?}");
+    }
+    Ok(())
+}

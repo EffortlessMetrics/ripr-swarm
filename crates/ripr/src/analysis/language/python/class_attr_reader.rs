@@ -40,6 +40,7 @@
 
 use super::admission::mentions_word;
 use super::class_attr_pin::ClassAttrPinGap;
+use super::related_tests::PythonHiddenCode;
 use super::related_tests::PythonRelatedCandidate;
 use super::related_tests::body_exercises_dunder_protocol;
 use super::source_facts::parse_module_result;
@@ -131,9 +132,12 @@ pub(super) fn python_class_attr_reader_gap(
 /// dunder nor uses a protocol the adapter reads for it (`len(..)` for
 /// `__len__`, `x[k]` for `__getitem__`, `bool(..)` for `__bool__`) does not
 /// establish that it observes the binding, so the edit reads as a static
-/// limit instead of `exposed`. Fails open (returns `None`) when the line is
-/// not a plain same-name dunder rebinding in a class, when no related test
-/// has an oracle, or when one names the dunder or exercises its protocol.
+/// limit instead of `exposed`. An added or renamed binding reads the same
+/// way. Fails open (returns `None`) when the line is not a plain dunder
+/// binding directly in the owner's class body (a decorated, nested or
+/// conditionally defined class is not read), when the binding did not
+/// change, when no related test has an oracle, or when one names the dunder
+/// in code or exercises a protocol specific enough to show dispatch.
 pub(super) fn python_dunder_alias_dispatch_limit(
     line_text: &str,
     old_line_text: Option<&str>,
@@ -143,10 +147,28 @@ pub(super) fn python_dunder_alias_dispatch_limit(
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<PythonStaticLimit> {
     let (name, new_value) = assigned_value(line_text)?;
-    let (old_name, old_value) = assigned_value(old_line_text?)?;
-    if name != old_name || old_value == new_value || !is_dunder(&name) {
+    if !is_dunder(&name) {
         return None;
     }
+    // An added binding (`__nonzero__ = __bool__` with no old line) or a
+    // renamed one (`__bool__ = x` -> `__nonzero__ = double`) changes dispatch
+    // as much as a rebinding does; only an unchanged binding is not an edit.
+    let old_binding = old_line_text.and_then(assigned_value);
+    if old_binding
+        .as_ref()
+        .is_some_and(|(old_name, old_value)| *old_name == name && *old_value == new_value)
+    {
+        return None;
+    }
+    let change = match &old_binding {
+        Some((old_name, old_value)) if *old_name == name => {
+            format!("`{old_value}` -> `{new_value}`")
+        }
+        Some((old_name, old_value)) => {
+            format!("`{old_name} = {old_value}` -> `{name} = {new_value}`")
+        }
+        None => format!("added `{name} = {new_value}`"),
+    };
     let source = owner_source?;
     let header = source.lines().nth(owner.start_line.checked_sub(1)?)?;
     if !header.trim_start().starts_with("class ") {
@@ -170,24 +192,45 @@ pub(super) fn python_dunder_alias_dispatch_limit(
     oracle_tests.peek()?;
     let protocol = std::slice::from_ref(&name);
     let truthiness = matches!(name.as_str(), "__bool__" | "__nonzero__");
+    // `==`, `!=`, `hash(..)` and `str(..)` appear in nearly every test on any
+    // value, so their syntax does not show dispatch through this class; those
+    // dunders keep the reading only when a test spells the name.
+    let protocol_reads_class =
+        !matches!(name.as_str(), "__eq__" | "__ne__" | "__hash__" | "__str__");
     if oracle_tests.any(|candidate| {
-        let body = &candidate.test.body_text;
-        mentions_word(body, &name)
-            || body_exercises_dunder_protocol(body, protocol)
-            || truthiness && calls_bool(body)
+        // Comments, strings and docstrings are not dispatch.
+        let body = visible_code(&candidate.test.body_text);
+        mentions_word(&body, &name)
+            || protocol_reads_class && body_exercises_dunder_protocol(&body, protocol)
+            || truthiness && calls_bool(&body)
     }) {
         return None;
     }
     Some(PythonStaticLimit {
         kind: StaticLimitKind::DynamicDispatch,
         evidence: format!(
-            "static_limit dynamic_dispatch: class dunder binding `{name}` changed `{old_value}` -> `{new_value}` and no related test spells `{name}` or its protocol"
+            "static_limit dynamic_dispatch: class dunder binding `{name}` changed {change} and no related test spells `{name}` or its protocol"
         ),
         missing: format!(
-            "Static limit `dynamic_dispatch`: `{name}` on `{}` is a dunder Python invokes through syntax on an instance; the related tests reach the class but neither name `{name}` nor use a protocol the preview adapter reads for it, so it does not claim they observe the change `{old_value}` -> `{new_value}`.",
+            "Static limit `dynamic_dispatch`: `{name}` on `{}` is a dunder Python invokes through syntax on an instance; the related tests reach the class but neither name `{name}` nor use a protocol the preview adapter reads for it, so it does not claim they observe the change {change}.",
             owner.name
         ),
     })
+}
+
+/// `body` with every byte inside a comment, string or docstring replaced by
+/// a space (newlines kept), so word and call scans read code only.
+fn visible_code(body: &str) -> String {
+    let mut hidden = PythonHiddenCode::new(body);
+    body.char_indices()
+        .map(|(at, ch)| {
+            if ch != '\n' && hidden.hides(at) {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 /// Whether `body` calls the `bool` builtin: `bool(` not preceded by an
