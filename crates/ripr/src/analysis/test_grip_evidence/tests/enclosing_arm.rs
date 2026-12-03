@@ -325,3 +325,17 @@ fn a_dead_selecting_call_beside_a_live_one_on_one_line_credits_no_arm() -> Resul
     assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
     Ok(())
 }
+
+#[test]
+fn an_assertion_spelling_the_file_may_rebind_credits_no_arm() -> Result<(), String> {
+    // #16907 review: a test-local `macro_rules! assert_eq` that drops its
+    // input leaves the two-empty call unexecuted, though it reads as an
+    // assertion operand by spelling.
+    let tests = "use prices::cmp_pre;\nuse std::cmp::Ordering;\n\n#[test]\nfn orders() {\n    assert!(cmp_pre(\"\", \"rc.1\") == Ordering::Greater);\n    macro_rules! assert_eq {\n        ($($tt:tt)*) => {};\n    }\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);\n}\n";
+    let (full, compact, class) = return_evidence(CMP_PRE, tests, "Ordering::Equal")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}

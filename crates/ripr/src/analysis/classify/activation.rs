@@ -4759,9 +4759,33 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
             );
             related_tests.iter().any(|test| {
                 arm_reading_test_names_owner(&context, index, owner, test, unique)
+                    && !test_file_may_rebind_assertions(index, test)
                     && emptiness.some_call_selects(owner, &roots, test)
             })
         })
+}
+
+/// #15401: whether the file of `test` may bind `assert`, `assert_eq` or
+/// `assert_ne` to something other than the standard macro (a local
+/// `macro_rules!`, an import, a glob or `#[macro_use]` import that may bring
+/// one). The emptiness arm reading credits a call only as an operand of
+/// those assertions, which it reads by spelling, so a file where the
+/// spelling may name another macro credits nothing. An unindexed file may.
+fn test_file_may_rebind_assertions(
+    index: &crate::analysis::rust_index::RustIndex,
+    test: &TestSummary,
+) -> bool {
+    let Some(facts) = index.files().get(&test.file) else {
+        return true;
+    };
+    !crate::analysis::syntax::trusted_macro_binding_sites(
+        &facts.source,
+        &std::collections::BTreeSet::new(),
+        &["assert", "assert_eq", "assert_ne"],
+        &|_, _| false,
+        &|_| false,
+    )
+    .is_empty()
 }
 
 /// #15401: whether some related test's mentions of `owner` name it by the
