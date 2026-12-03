@@ -23,6 +23,10 @@ struct Repo(PathBuf);
 
 impl Repo {
     fn new() -> Result<Self, String> {
+        Self::with_preview(POLICY, "member/tools/over.py", PY, DIFF)
+    }
+
+    fn with_preview(policy: &str, path: &str, source: &str, diff: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let repo = Self(std::env::temp_dir().join(format!(
             "ripr-inherited-config-reduced-build-{}-{}",
@@ -33,11 +37,11 @@ impl Repo {
             "[package]\nname = \"member\"\nversion = \"0.0.0\"\nedition = \"2024\"\n".to_string();
         for (relative, text) in [
             (".git/HEAD", "ref: refs/heads/main\n"),
-            ("ripr.toml", POLICY),
+            ("ripr.toml", policy),
             ("member/Cargo.toml", manifest.as_str()),
             ("member/src/lib.rs", LIB),
-            ("member/tools/over.py", PY),
-            ("member/diff.patch", DIFF),
+            (path, source),
+            ("member/diff.patch", diff),
         ] {
             let path = repo.0.join(relative);
             if let Some(parent) = path.parent() {
@@ -134,6 +138,93 @@ fn direct_policy_still_names_the_missing_feature() -> Result<(), String> {
             error.contains("built without Cargo feature `lang-python`"),
             "{error}"
         );
+    }
+    Ok(())
+}
+
+fn mixed_go_repo() -> Result<Repo, String> {
+    let policy = "[languages]\nenabled = [\"rust\", \"go\"]\n";
+    let source = "package calc\nfunc over(\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn over(amount: i32) -> bool {\n-    amount > 0\n+    amount > 1\n }\ndiff --git a/calc.go b/calc.go\n--- a/calc.go\n+++ b/calc.go\n@@ -1,2 +1,2 @@\n package calc\n-func over() {}\n+func over(\n";
+    Repo::with_preview(policy, "member/calc.go", source, diff)
+}
+
+#[test]
+fn inherited_go_selection_preserves_rust_evidence() -> Result<(), String> {
+    let repo = mixed_go_repo()?;
+    let report = repo.check(&repo.0.join("member"))?;
+    assert_mixed_go_outcome(&report)
+}
+
+#[test]
+fn local_go_selection_runs_or_names_the_missing_feature() -> Result<(), String> {
+    let repo = mixed_go_repo()?;
+    let root = repo.0.join("member");
+    std::fs::rename(repo.0.join("ripr.toml"), root.join("ripr.toml"))
+        .map_err(|error| error.to_string())?;
+    let direct = repo.check(&root);
+    if cfg!(feature = "lang-go") {
+        assert_mixed_go_outcome(&direct?)
+    } else {
+        let error = direct
+            .err()
+            .ok_or("a reduced build must refuse local Go selection")?;
+        assert!(
+            error.contains("built without Cargo feature `lang-go`"),
+            "{error}"
+        );
+        Ok(())
+    }
+}
+
+fn assert_mixed_go_outcome(report: &serde_json::Value) -> Result<(), String> {
+    assert_eq!(report["analysis_outcome"]["analysis_complete"], false);
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert!(!findings.is_empty(), "Rust sibling yielded no evidence");
+    assert!(
+        findings
+            .iter()
+            .all(|f| f["canonical_gap"]["language"] == "rust")
+    );
+    let counts = report["summary"]["changed_files_by_language"]
+        .as_array()
+        .ok_or("missing changed file counts")?;
+    assert!(
+        counts
+            .iter()
+            .any(|r| r["language"] == "rust" && r["files"] == 1)
+    );
+    if cfg!(feature = "lang-go") {
+        assert!(
+            counts
+                .iter()
+                .any(|r| r["language"] == "go" && r["files"] == 1)
+        );
+        let runs = report["language_runs"]
+            .as_array()
+            .ok_or("missing language runs")?;
+        assert!(
+            runs.iter()
+                .any(|r| r["language"] == "go" && r["status"] == "partial")
+        );
+    } else {
+        let limits = report["analysis_outcome"]["outcome"]["limitations"]
+            .as_array()
+            .ok_or("missing limitations")?;
+        let unavailable = limits
+            .iter()
+            .filter(|limit| {
+                limit["kind"] == "language_adapter_unavailable"
+                    && limit["affected_items"] == 1
+                    && limit["bounded_detail"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("calc.go"))
+                    && limit["recovery"]["detail"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("lang-go"))
+            })
+            .count();
+        assert_eq!(unavailable, 1, "{limits:?}");
     }
     Ok(())
 }
