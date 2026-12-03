@@ -52,8 +52,11 @@
           "minLength": 1
         },
         "probe": {
-          "type": "string",
-          "minLength": 1
+          "enum": [
+            null,
+            "return_value",
+            "predicate"
+          ]
         },
         "base_span": {
           "$ref": "#/$defs/span"
@@ -97,15 +100,27 @@
           ]
         },
         "expected_class": {
-          "type": "string",
-          "minLength": 1
+          "enum": [
+            "equivalent_result",
+            "exact_exposure",
+            "limited",
+            "missing_activation",
+            "missing_discriminator",
+            "missing_relation",
+            "zero_behavioral_probes"
+          ]
         },
         "limitation": {
-          "type": [
-            "null",
-            "string"
-          ],
-          "minLength": 1
+          "enum": [
+            null,
+            "go_assembly_or_linkname",
+            "go_cgo_boundary",
+            "go_dynamic_table_or_subtest",
+            "go_excluded_by_context",
+            "go_interface_dispatch",
+            "opaque_custom_assertion_helper",
+            "unsupported_syntax"
+          ]
         },
         "evidence": {
           "type": "object",
@@ -200,7 +215,35 @@
             ]
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "expected_class": {
+                "const": "zero_behavioral_probes"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "probe": {
+                "type": "null"
+              },
+              "expected_direction": {
+                "const": "should_stay_quiet"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "probe": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
     },
     "span": {
       "type": "object",

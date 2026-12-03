@@ -185,7 +185,7 @@
       "diff_sha256": "76aaf936e8bb7cf9c87c8b1c1fbfd25158c542d0426bbb4601d477497e408b9d",
       "changed_path": "subject.go",
       "owner": "go:example.invalid/complete-zero/.::seed::Value",
-      "probe": "non_behavioral_comment",
+      "probe": null,
       "base_span": {
         "text": "original wording",
         "bytes": [
