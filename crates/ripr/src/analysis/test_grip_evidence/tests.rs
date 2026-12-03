@@ -1,4 +1,5 @@
 mod assertion_call_kind;
+mod associated_import_affinity;
 mod boolean_owner_pin;
 mod boundary_input_limit;
 mod enclosing_arm;

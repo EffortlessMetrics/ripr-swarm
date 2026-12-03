@@ -2372,6 +2372,62 @@ fn review_comments_gap_ledger_card_runs_a_nested_verify_command_from_its_directo
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn typescript_review_verify_uses_the_confined_package_root() -> Result<(), String> {
+    let workspace = tempfile::tempdir().map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(workspace.path().join("web/price app"))
+        .map_err(|err| err.to_string())?;
+    let outside = tempfile::tempdir().map_err(|err| err.to_string())?;
+    std::os::unix::fs::symlink(outside.path(), workspace.path().join("linked"))
+        .map_err(|err| err.to_string())?;
+    let raw = "npx --no-install vitest run test/price.test.ts";
+    let nested = "(cd -- './web/price app' && npx --no-install vitest run test/price.test.ts)";
+    for (package, expected) in [
+        ("web/price app", Some(nested)),
+        (".", Some(raw)),
+        ("web/missing", None),
+        ("../outside", None),
+        ("linked", None),
+    ] {
+        let mut record = eligible_gap_record_json("gap:ts", "dedupe:ts");
+        record["language"] = json!("typescript");
+        record["typescript_package_root"] = json!(package);
+        record["verification_commands"] = json!([raw]);
+        let records = crate::output::gap_decision_ledger::parse_gap_records_json(
+            &json!({"records": [record]}).to_string(),
+        )?;
+        let rendered = render_gap_record_review_comments_json(
+            workspace.path(),
+            "main",
+            "HEAD",
+            &Mode::Draft,
+            "ledger.json",
+            &records,
+        )?;
+        let value: Value = serde_json::from_str(&rendered).map_err(|err| err.to_string())?;
+        if let Some(command) = expected {
+            let card = &value["comments"][0];
+            assert_eq!(card["repair_card"]["verification_commands"], json!([raw]));
+            assert_eq!(card["repair_card"]["verify_command"], command);
+            assert_eq!(card["llm_guidance"]["verify_command"], command);
+            assert!(
+                card["llm_guidance"]["prompt"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&code_span(command))
+            );
+        } else {
+            assert_eq!(value["comments"], json!([]));
+            assert_eq!(
+                value["suppressed"][0]["reason"],
+                "unavailable_typescript_package_root"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Eligibility does not require a related test or target file, so an
 /// eligible card projects null test-navigation fields. The published
 /// schema's gap-ledger branch admits exactly this shape
