@@ -274,7 +274,19 @@ fn calibration_input_promotes_baseline_check_to_calibrated_gate() {
     input.recommendation_calibration_json = Some(Ok(r#"{"schema_version":"0.1"}"#.to_string()));
     input.mutation_calibration_path =
         Some("target/ripr/reports/mutation-calibration.json".to_string());
-    input.mutation_calibration_json = Some(Ok(r#"{"schema_version":"0.1"}"#.to_string()));
+    input.mutation_calibration_json =
+        Some(Ok(r#"{"schema_version":"0.1","summary":{}}"#.to_string()));
+
+    let mut wrong = input.clone();
+    wrong.mutation_calibration_json = Some(Ok(r#"{"schema_version":"0.1"}"#.to_string()));
+    let refused = build_policy_readiness_report(wrong);
+    assert_eq!(refused.status, "config_error");
+    assert!(!refused.summary.calibrated_gate_ready);
+    assert!(
+        supplied_input_failures(&refused)
+            .iter()
+            .any(|reason| reason.contains("has no metrics object"))
+    );
 
     let report = build_policy_readiness_report(input);
 

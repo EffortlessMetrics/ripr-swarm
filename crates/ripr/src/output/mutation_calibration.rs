@@ -10,6 +10,43 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const MUTATION_CALIBRATION_SCHEMA_VERSION: &str = "0.3";
 
+const READABLE_CALIBRATION_SCHEMAS: [&str; 3] = ["0.1", "0.2", MUTATION_CALIBRATION_SCHEMA_VERSION];
+
+/// Check the version and totals container shared by all calibration readers.
+pub(crate) fn check_calibration_context_shape(value: &Value) -> Result<(), String> {
+    match value.get("schema_version") {
+        Some(Value::String(version))
+            if READABLE_CALIBRATION_SCHEMAS.contains(&version.as_str()) => {}
+        Some(found) => {
+            let readable = READABLE_CALIBRATION_SCHEMAS.join(", ");
+            let mut found = found.to_string();
+            if found.len() > 64 {
+                let cut = (0..=64)
+                    .rev()
+                    .find(|i| found.is_char_boundary(*i))
+                    .unwrap_or(0);
+                found.truncate(cut);
+                found.push_str("...");
+            }
+            return Err(format!(
+                "has schema_version {found}; supported schemas are {readable}; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun"
+            ));
+        }
+        None => {
+            return Err(
+                "has no schema_version; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun".to_string());
+        }
+    }
+    let has_totals = ["metrics", "summary"]
+        .iter()
+        .any(|section| value.get(*section).is_some_and(Value::is_object));
+    if !has_totals {
+        return Err(
+            "has no metrics object to read calibration totals from; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun".to_string());
+    }
+    Ok(())
+}
+
 const STATIC_WITHOUT_RUNTIME_SAMPLE_LIMIT: usize = 50;
 const AGREEMENT_SAMPLE_LIMIT: usize = 50;
 const ZERO_MUTANT_RECORDS_ERROR: &str = concat!(

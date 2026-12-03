@@ -167,6 +167,49 @@ fn policy_operations_calibrated_gate_accepts_missing_optional_mutation() {
 }
 
 #[test]
+fn wrong_mutation_calibration_blocks_only_calibrated_gate() -> Result<(), String> {
+    let mut input = with_core_inputs(input(Some(Ok(readiness("ready_for_calibrated_gate")))));
+    let path = "mutation-calibration.json".to_string();
+    input.mutation_calibration_path = Some(path.clone());
+    input.mutation_calibration_json =
+        Some(Ok(r#"{"schema_version":"0.4","metrics":{}}"#.to_string()));
+    let report = build_policy_operations_report(input);
+    assert!(
+        report
+            .input_artifacts
+            .iter()
+            .any(|artifact| artifact.kind == "mutation_calibration"
+                && artifact.status == "malformed")
+    );
+    let blocker = report
+        .promotion_blockers
+        .iter()
+        .find(|item| item.kind == "mutation_calibration_malformed")
+        .ok_or("expected malformed calibration blocker")?;
+    assert_eq!(blocker.target_modes, ["calibrated-gate"]);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|notice| notice.kind == "mutation_calibration_malformed"
+                && notice.message.contains("supported schemas"))
+    );
+    assert!(
+        report
+            .safe_to_promote_to
+            .iter()
+            .any(|assessment| assessment.mode == "baseline-check")
+    );
+    assert!(
+        report
+            .safe_to_promote_to
+            .iter()
+            .all(|assessment| !assessment.source_artifacts.contains(&path))
+    );
+    Ok(())
+}
+
+#[test]
 fn policy_operations_missing_readiness_is_config_error() {
     let report = build_policy_operations_report(input(None));
 

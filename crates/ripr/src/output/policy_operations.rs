@@ -627,7 +627,16 @@ fn parse_artifact(
             };
         }
     };
-    match serde_json::from_str::<Value>(&text) {
+    let parsed = serde_json::from_str::<Value>(&text)
+        .map_err(|error| format!("{kind} input {path_value} is invalid JSON: {error}"))
+        .and_then(|value| {
+            if kind == "mutation_calibration" {
+                super::mutation_calibration::check_calibration_context_shape(&value)
+                    .map_err(|reason| format!("{kind} input {path_value} {reason}"))?;
+            }
+            Ok(value)
+        });
+    match parsed {
         Ok(value) => ParsedArtifact {
             kind,
             path,
@@ -642,7 +651,7 @@ fn parse_artifact(
             value: None,
             notice: Some(Notice {
                 kind: format!("{kind}_malformed"),
-                message: format!("{kind} input {path_value} is invalid JSON: {error}"),
+                message: error,
                 source_artifact: Some(path_value),
             }),
         },
