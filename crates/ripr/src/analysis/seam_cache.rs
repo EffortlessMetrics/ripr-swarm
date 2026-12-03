@@ -871,10 +871,15 @@ pub(crate) struct CachedSeamLimitInfo {
 /// so it took a fresh number (#16016).
 /// `1.230`: a path-qualified pin is read as unpinned and a peeled bool
 /// payload is compared (#16400).
-/// `1.232`: the joined tree carries both `1.231` claims -- the import's fresh
-/// number and #13037's bare-name return tail -- so it takes a fresh number
-/// (#16016).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.232";
+/// `1.231`: a bare owner parameter or `let`-bound local returned as the changed
+/// tail reaches the return-value sink, and the matching owner-scoped name alone
+/// no longer confirms observation (#13037).
+/// `1.232` (history-sync join): the joined tree carried both `1.231` claims --
+/// the import's fresh number and #13037's bare-name return tail (#16016).
+/// `1.233`: import-path affinity for an owner inside an impl needs the test
+/// line to name its type or trait (#16523); 1.232 is claimed in flight
+/// (#16466).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1151,9 +1156,10 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.232";
 /// so it took a fresh number (#16016).
 /// `0.232`: same path-qualified pin and peeled bool payload reading as full
 /// `1.230` (#16400).
-
-/// `0.234`: same joined-tree rule as full `1.232` (#16016).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.234";
+/// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
+/// `0.234` (history-sync join): same joined-tree rule as full `1.232` (#16016).
+/// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1432,9 +1438,10 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.234";
 /// so it took a fresh number (#16016).
 /// `0.232`: same path-qualified pin and peeled bool payload reading as full
 /// `1.230` (#16400).
-
-/// `0.234`: same joined-tree rule as full `1.232` (#16016).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.234";
+/// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
+/// `0.234` (history-sync join): same joined-tree rule as full `1.232` (#16016).
+/// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only

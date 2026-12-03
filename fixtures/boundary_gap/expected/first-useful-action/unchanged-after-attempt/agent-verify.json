@@ -5,9 +5,9 @@
   "changed_seams": [],
   "inputs": {
     "after": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/after.repo-exposure.json",
-    "after_content_sha256": "sha256:d3cd9ceadc893d0ac79c520b05a21b6e6330612e38208ba5e1aa91ab7bfad939",
+    "after_content_sha256": "sha256:931a6e0c5c5d9fea6d8e648f09e520f7233a20e6d0dd6d607e21e6d5e237307a",
     "before": "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/before.repo-exposure.json",
-    "before_content_sha256": "sha256:d3cd9ceadc893d0ac79c520b05a21b6e6330612e38208ba5e1aa91ab7bfad939"
+    "before_content_sha256": "sha256:931a6e0c5c5d9fea6d8e648f09e520f7233a20e6d0dd6d607e21e6d5e237307a"
   },
   "new_gaps": [],
   "resolved_gaps": [],
@@ -36,13 +36,11 @@
     {
       "activate_delta": null,
       "after": "weakly_gripped",
-      "after_discriminate_state": "weak",
+      "after_discriminate_state": "yes",
       "after_missing_discriminators": [
         "discount_threshold (equality boundary) (observed values do not include the equality-boundary case for this predicate)"
       ],
-      "after_open_legs": [
-        "discriminate (weak)"
-      ],
+      "after_open_legs": [],
       "before": "weakly_gripped",
       "change": "unchanged",
       "discriminate_delta": null,
