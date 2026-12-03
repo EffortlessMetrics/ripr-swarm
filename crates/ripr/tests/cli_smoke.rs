@@ -4305,6 +4305,24 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
     let repaired = cli(&["pilot", "--out", "target/pilot"])?;
     assert_success(&repaired);
     assert!(!String::from_utf8(repaired.stderr)?.contains("artifact omitted from projection"));
+    // Running from a nested workspace must compare its complete subtree just
+    // like selecting it explicitly from the repository root.
+    assert_success(&cli(&[
+        "pr-evidence",
+        "--canonical-delta",
+        "--root",
+        "src",
+    ])?);
+    let member = root.join("src");
+    let member_delta = member.join("target/ripr/pr/canonical-delta.json");
+    let expected = std::fs::read(&member_delta)?;
+    std::fs::remove_file(&member_delta)?;
+    assert_success(&run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&member),
+        &args,
+    )?);
+    assert_eq!(std::fs::read(&member_delta)?, expected);
     Ok(())
 }
 

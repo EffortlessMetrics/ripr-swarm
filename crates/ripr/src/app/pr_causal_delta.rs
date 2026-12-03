@@ -87,11 +87,11 @@ pub fn parse_snapshot(text: &str, label: &str) -> Result<Snapshot, String> {
     for seam in value
         .get("seams")
         .and_then(Value::as_array)
-        .ok_or_else(|| format!("{label} snapshot has no seams array"))?
+        .ok_or_else(|| format!("{label} snapshot has no seams array; regenerate the repo-exposure snapshot with the same ripr build"))?
     {
         match snapshot_item(seam) {
-            Ok(item) => items.push(item),
-            Err(_) => unknown_items += 1,
+            Some(item) => items.push(item),
+            None => unknown_items += 1,
         }
     }
     // A repeated gap identity makes matching order-dependent: the later base
@@ -132,24 +132,16 @@ fn duplicate_gap_reason(items: &[SnapshotItem], label: &str) -> Option<String> {
     ))
 }
 
-fn snapshot_item(value: &Value) -> Result<SnapshotItem, String> {
-    let record = value
-        .get("evidence_record")
-        .ok_or_else(|| "missing evidence_record".to_string())?;
-    let canonical = record
-        .get("canonical_item")
-        .ok_or_else(|| "missing canonical_item".to_string())?;
+fn snapshot_item(value: &Value) -> Option<SnapshotItem> {
+    let record = value.get("evidence_record")?;
+    let canonical = record.get("canonical_item")?;
     let gap_id = canonical
         .get("canonical_gap_id")
         .or_else(|| record.get("canonical_gap_id"))
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "missing canonical gap id".to_string())?
+        .filter(|value| !value.is_empty())?
         .to_string();
-    let owner = record
-        .get("owner")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "missing canonical owner".to_string())?;
+    let owner = record.get("owner")?.as_str()?;
     let seam_kind = record
         .get("seam_kind")
         .and_then(Value::as_str)
@@ -177,7 +169,7 @@ fn snapshot_item(value: &Value) -> Result<SnapshotItem, String> {
         ),
         strongest_oracle_strength(value),
     );
-    Ok(SnapshotItem {
+    Some(SnapshotItem {
         gap_id,
         semantic_key,
         state,

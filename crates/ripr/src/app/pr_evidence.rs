@@ -137,26 +137,30 @@ fn write_workspace_delta(
     let prefix = run_git_output_bytes(&root, &["rev-parse", "--show-prefix"])?;
     let prefix = std::str::from_utf8(&prefix).map_err(|err| format!("decode Git prefix: {err}"))?;
     let prefix = prefix.strip_suffix('\n').unwrap_or(prefix);
-    let paths = changed_files(repo, &options)?
+    // Git tree paths are repository-relative. In particular ls-tree launched
+    // inside a member would apply that prefix again to the already scoped tree.
+    let git_root = crate::git::discovered_work_tree_toplevel(&root, PR_EVIDENCE_GIT_DEADLINE)
+        .ok_or_else(|| format!("cannot locate the Git work tree for {}; run the command from the affected workspace", root.display()))?;
+    let paths = changed_files(&git_root, &options)?
         .into_iter()
         .filter_map(|path| path.strip_prefix(prefix).map(str::to_owned))
         .collect();
     let snapshot = |revision: &str, label: &str| {
         let tree = format!("{revision}:{}", prefix.trim_end_matches('/'));
-        let oid = run_git_output_bytes(repo, &["rev-parse", "--verify", &tree])?;
+        let oid = run_git_output_bytes(&git_root, &["rev-parse", "--verify", &tree])?;
         let tree_oid = std::str::from_utf8(&oid)
             .map_err(|err| format!("decode tree ID: {err}"))?
             .trim();
         let tree_oid = crate::domain::GitObjectId::parse(tree_oid)
             .map_err(|err| format!("resolve {label} tree: {err}"))?;
         let (tree, _cleanup) = crate::analysis::git_candidate_execution::materialize(
-            repo,
+            &git_root,
             tree_oid.as_str(),
             Some(PR_EVIDENCE_GIT_DEADLINE),
         )
         .map_err(|err| format!("materialize {label} revision {revision}: {err}"))?;
         let output = tree.with_file_name("pilot-output");
-        pilot(&tree, &output).map_err(|err| format!("{label} snapshot failed: {err}"))?;
+        pilot(&tree, &output).map_err(|err| format!("{label} snapshot failed: {err}; address the reported error and rerun `ripr pr-evidence --canonical-delta`"))?;
         let text = fs::read_to_string(output.join("repo-exposure.json"))
             .map_err(|err| format!("read {label} snapshot: {err}"))?;
         parse_snapshot(&text, label)
