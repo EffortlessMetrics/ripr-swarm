@@ -11,7 +11,7 @@
 //!   the producer-side `fix_site_not_established`;
 //! - a gate-admitted weak repair target (named missing discriminator over a
 //!   weak direct test): ready on list, prepare, card and `ripr repair`, all
-//!   naming the one test file the repair extends;
+//!   naming the one test file the repair targets;
 //! - a proposal-only seam (#13538): ready on list and prepare exactly when the
 //!   CLI start gate admits it, naming the CLI edit cage's file; a seam with no
 //!   proposal stays not ready on both;
@@ -528,7 +528,7 @@ fn route_not_ready_seam_is_seam_gate_refused_not_a_producer_gate() -> Result<(),
     Ok(())
 }
 
-/// A weakly exposed boundary change whose weak test the repair extends: the
+/// A weakly exposed boundary change whose weak test the repair targets: the
 /// shared gate admits the seam, so every route must call the item ready, name
 /// the same single edit file, and carry no `fix_site_not_established` claim.
 /// Before this, `ripr_list_gaps` / `ripr_prepare_repair` demanded a strong test
