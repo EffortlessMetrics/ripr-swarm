@@ -4,6 +4,14 @@ const SHA: &str = "e4da2d4a0c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e";
 const OTHER_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
+fn parser_build_has_a_distinct_cache_generation() {
+    assert_eq!(
+        cache_identity().contains("+parser:go"),
+        cfg!(feature = "lang-go")
+    );
+}
+
+#[test]
 fn version_line_names_the_commit_and_dirty_state() {
     assert_eq!(render_version_line("0.11.0", None, false), "ripr 0.11.0");
     assert_eq!(render_version_line("0.11.0", None, true), "ripr 0.11.0");
@@ -131,7 +139,6 @@ fn every_analysis_feature_set_has_a_distinct_cache_identity() {
 #[test]
 fn live_cache_identity_records_the_compiled_analysis_features() {
     let identity = cache_identity();
-    assert_eq!(identity.contains("+parser:go"), cfg!(feature = "lang-go"));
     for (enabled, present, absent) in [
         (cfg!(feature = "lang-rust"), "rust=1", "rust=0"),
         (
