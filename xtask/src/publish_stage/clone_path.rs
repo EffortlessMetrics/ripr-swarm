@@ -125,6 +125,12 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let literal = r"\\?\C:\source";
         assert_eq!(argument(Path::new(literal)).ok(), Some(literal));
-        assert!(argument(Path::new(OsStr::from_bytes(b"source\xff"))).is_err());
+        let non_utf8 = Path::new(OsStr::from_bytes(b"source\xff"));
+        assert_eq!(
+            argument(non_utf8),
+            Err(format!(
+                "cannot represent Git clone path {non_utf8:?} as UTF-8"
+            ))
+        );
     }
 }
