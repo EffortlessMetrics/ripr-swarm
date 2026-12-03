@@ -4250,33 +4250,269 @@ mod tests {
         }
     }
 
-    /// Builds the real `ripr` binary next to the running test executable
-    /// (`target/<profile>/deps/xtask-*` -> `target/<profile>/ripr`).
+    /// Select the authenticated debug fixture or retain the native Cargo route.
     fn built_ripr_binary() -> Result<String, String> {
         let exe = std::env::current_exe().map_err(|err| format!("resolve test binary: {err}"))?;
         let profile_dir = exe
             .parent()
             .and_then(Path::parent)
-            .ok_or_else(|| "test binary has no profile directory".to_string())?
-            .to_path_buf();
-        let mut build_args = vec!["build", "-q", "-p", "ripr", "--bin", "ripr"];
+            .ok_or_else(|| "test binary has no profile directory".to_string())?;
+        pilot_binary_for_profile(
+            profile_dir,
+            || prepared_debug_pilot_binary(&exe),
+            || build_pilot_ripr(profile_dir),
+        )
+    }
+
+    fn pilot_binary_for_profile(
+        profile_dir: &Path,
+        prepared: impl FnOnce() -> Result<Option<String>, String>,
+        cargo: impl FnOnce() -> Result<String, String>,
+    ) -> Result<String, String> {
+        if profile_dir.file_name().is_some_and(|name| name == "debug")
+            && let Some(binary) = prepared()?
+        {
+            return Ok(binary);
+        }
+        cargo()
+    }
+
+    fn prepared_debug_pilot_binary(executable: &Path) -> Result<Option<String>, String> {
+        if !cfg!(target_os = "linux")
+            || std::env::var("RIPR_SCOREBOARD_PREPARED_PRODUCT").as_deref() != Ok("1")
+            || std::env::var_os(crate::reports::FIXTURE_BINARY_ISOLATE_ENV)
+                .is_some_and(|value| value == "1")
+            || std::env::var("NEXTEST_TEST_NAME").as_deref()
+                != Ok(concat!(
+                    "reports::release::tests::packaged_pilot_step_passes_when_",
+                    "the_packet_bound_really_fires_and_fails_on_a_seam_limit"
+                ))
+        {
+            return Ok(None);
+        }
+        let root = crate::repo_root()?;
+        let script = root.join("tools/ci/scoreboard-product.py");
+        let args = [
+            "-I",
+            crate::path_to_utf8(&script, "pilot product owner")?,
+            "verify",
+            "--root",
+            crate::path_to_utf8(&root, "pilot workspace")?,
+            "--consumer",
+            "release-pilot-debug",
+            "--test-executable",
+            crate::path_to_utf8(executable, "native pilot harness")?,
+        ]
+        .map(str::to_owned);
+        let output = crate::run::run_output_owned_with_timeout(
+            "python3",
+            &args,
+            std::time::Duration::from_mins(1),
+            "current debug pilot product lease",
+        )?;
+        let selected = output.trim();
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        if selected.lines().count() != 1 || !Path::new(selected).is_absolute() {
+            return Err("pilot lease returned an invalid executable path".into());
+        }
+        Ok(Some(selected.to_owned()))
+    }
+
+    /// Point Cargo's final and intermediate outputs at `private`. A literal
+    /// brace in the path cannot ride `CARGO_BUILD_BUILD_DIR`, which Cargo 1.95
+    /// expands as a template, so it goes through a `--config` file instead:
+    /// that file's relative `build-dir` resolves from its grandparent after
+    /// expansion, which keeps the literal parent out of the template.
+    fn private_build_dir_config(
+        private: &Path,
+        args: &mut Vec<String>,
+        envs: &mut Vec<(&'static str, String)>,
+    ) -> Result<Option<tempfile::TempPath>, String> {
+        let dir = crate::path_to_utf8(private, "private default target")?.to_owned();
+        envs.push(("CARGO_TARGET_DIR", dir.clone()));
+        if !dir.contains(['{', '}']) {
+            envs.push(("CARGO_BUILD_BUILD_DIR", dir));
+            return Ok(None);
+        }
+        fs::create_dir_all(private).map_err(|err| err.to_string())?;
+        let config = tempfile::NamedTempFile::new_in(private)
+            .map_err(|err| err.to_string())?
+            .into_temp_path();
+        let leaf = private
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("missing private pilot target name")?;
+        let value = toml::Value::String(leaf.to_owned());
+        fs::write(&config, format!("[build]\nbuild-dir = {value}\n"))
+            .map_err(|err| err.to_string())?;
+        args.extend([
+            "--config".to_owned(),
+            crate::path_to_utf8(&config, "pilot Cargo config")?.to_owned(),
+        ]);
+        Ok(Some(config))
+    }
+
+    fn build_pilot_ripr(profile_dir: &Path) -> Result<String, String> {
+        let root = crate::repo_root()?;
+        let manifest = root.join("crates/ripr/Cargo.toml");
+        let mut args = [
+            "build",
+            "-q",
+            "--manifest-path",
+            crate::path_to_utf8(&manifest, "ripr manifest")?,
+            "--bin",
+            "ripr",
+            "--message-format=json-render-diagnostics",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         if profile_dir
             .file_name()
             .is_some_and(|name| name == "release")
         {
-            build_args.push("--release");
+            args.push("--release".to_owned());
         }
-        let build = super::run_command("cargo", &build_args)
-            .map_err(|err| format!("build ripr for the pilot gate test: {err}"))?;
-        if !build.success {
-            return Err("cargo build -p ripr --bin ripr failed (instrument failure)".to_string());
+
+        // Test Analytics already prepares the default-feature fixture product here.
+        // Keep both Cargo outputs away from its running all-features suite.
+        let private;
+        let _config;
+        let mut envs = Vec::new();
+        if std::env::var_os(crate::reports::FIXTURE_BINARY_ISOLATE_ENV)
+            .is_some_and(|value| value == "1")
+        {
+            let shared = std::env::var_os("CARGO_TARGET_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| root.join("target"));
+            private = crate::reports::fixtures::isolated_default_target_dir(
+                &crate::ripr_debug_binary_in(Some(shared)),
+            )?;
+            _config = private_build_dir_config(&private, &mut args, &mut envs)?;
         }
-        let name = if cfg!(windows) { "ripr.exe" } else { "ripr" };
-        let path = profile_dir.join(name);
-        if !path.is_file() {
-            return Err(format!("built ripr binary not found at {}", path.display()));
+        let envs = envs
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect::<Vec<_>>();
+        let output =
+            crate::run::run_output_owned_with_envs("cargo", &args, &envs).map_err(|err| {
+                format!("build ripr for the pilot gate test (instrument failure): {err}")
+            })?;
+        let expected = manifest.canonicalize().map_err(|err| err.to_string())?;
+        let mut executables = Vec::new();
+        for line in output.lines() {
+            let row: Value = serde_json::from_str(line).map_err(|err| err.to_string())?;
+            if row["reason"] == "compiler-artifact"
+                && row["target"]["kind"] == json!(["bin"])
+                && row["target"]["name"] == "ripr"
+                && row["profile"]["test"] == false
+            {
+                let source = row["manifest_path"]
+                    .as_str()
+                    .ok_or("missing Cargo manifest path")?;
+                if Path::new(source)
+                    .canonicalize()
+                    .map_err(|err| err.to_string())?
+                    == expected
+                {
+                    let path = row["executable"]
+                        .as_str()
+                        .ok_or("missing Cargo executable path")?;
+                    executables.push(path.to_owned());
+                }
+            }
         }
-        Ok(path.to_string_lossy().into_owned())
+        match executables.as_slice() {
+            [path] if Path::new(path).is_absolute() && Path::new(path).is_file() => {
+                Ok(path.clone())
+            }
+            _ => Err(format!(
+                "expected one built workspace ripr executable, got {executables:?}"
+            )),
+        }
+    }
+
+    #[test]
+    fn pilot_private_target_builds_with_and_without_literal_braces() -> Result<(), String> {
+        let base = tempfile::tempdir().map_err(|err| err.to_string())?;
+        let crate_dir = base.path().join("probe");
+        fs::create_dir_all(crate_dir.join("src")).map_err(|err| err.to_string())?;
+        fs::write(
+            crate_dir.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+        )
+        .map_err(|err| err.to_string())?;
+        fs::write(crate_dir.join("src/main.rs"), "fn main() {}\n")
+            .map_err(|err| err.to_string())?;
+        for parent in ["ripr-plain", "ripr-{control}"] {
+            let private = base.path().join(parent).join("target");
+            let mut args = ["build", "-q"].map(str::to_owned).to_vec();
+            let mut envs = Vec::new();
+            let _config = private_build_dir_config(&private, &mut args, &mut envs)?;
+            let envs = envs
+                .iter()
+                .map(|(n, v)| (*n, v.as_str()))
+                .collect::<Vec<_>>();
+            crate::run::capture_process_output_in(
+                "cargo",
+                &args,
+                Some(&crate_dir),
+                &[],
+                &[],
+                &envs,
+            )
+            .map_err(|err| format!("{parent}: {}", err.message))?;
+            assert!(private.join("debug/probe").is_file(), "{parent}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pilot_debug_selection_preserves_cargo_fallback_and_refusals() -> Result<(), String> {
+        let prepared_calls = std::cell::Cell::new(0);
+        let cargo_calls = std::cell::Cell::new(0);
+        let prepared = || {
+            prepared_calls.set(prepared_calls.get() + 1);
+            Ok(Some("native-debug".to_string()))
+        };
+        let cargo = || {
+            cargo_calls.set(cargo_calls.get() + 1);
+            Ok("cargo-selected".to_string())
+        };
+        assert_eq!(
+            pilot_binary_for_profile(Path::new("target/debug"), prepared, cargo)?,
+            "native-debug"
+        );
+        assert_eq!((prepared_calls.get(), cargo_calls.get()), (1, 0));
+        for profile in ["target/release", "target/custom"] {
+            assert_eq!(
+                pilot_binary_for_profile(Path::new(profile), prepared, cargo)?,
+                "cargo-selected"
+            );
+        }
+        assert_eq!((prepared_calls.get(), cargo_calls.get()), (1, 2));
+        assert_eq!(
+            pilot_binary_for_profile(Path::new("target/debug"), || Ok(None), cargo)?,
+            "cargo-selected"
+        );
+        let refused = pilot_binary_for_profile(
+            Path::new("target/debug"),
+            || Err("invalid current product".into()),
+            cargo,
+        )
+        .expect_err("invalid configured custody must not fall back to Cargo");
+        assert_eq!(refused, "invalid current product");
+        assert_eq!(cargo_calls.get(), 3);
+        assert_eq!(
+            pilot_binary_for_profile(
+                Path::new("target/debug"),
+                || Ok(None),
+                || Err("Cargo exit 101".into()),
+            ),
+            Err("Cargo exit 101".into())
+        );
+        Ok(())
     }
 
     /// #12081: run the packaged-CLI pilot step against the real binary on a
