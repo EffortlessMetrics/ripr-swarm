@@ -15,6 +15,13 @@ npm install --save-dev --save-exact @effortlessmetrics/ripr
 npm exec -- ripr check --base origin/main
 ```
 
+To inspect a TypeScript finding from a fresh POSIX shell in another directory,
+set `project` to the absolute path of the project where the exact
+`@effortlessmetrics/ripr` dependency is already installed. Start with
+`npm exec --offline --prefix "$project" --`, then add a space and copy only
+the complete `ripr explain` command printed by `ripr check`. Keep the quoted
+arguments, root, diff selection, mode and finding ID as printed.
+
 The launcher selects one exact-version, platform-specific package and starts its
 native executable. It does not run lifecycle installation scripts, download a
 binary from GitHub, compile Rust, invoke a shell, or fall back to an unrelated
