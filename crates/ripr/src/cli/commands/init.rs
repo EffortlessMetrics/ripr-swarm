@@ -865,8 +865,12 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
             InitNextStep::NoGit
         };
         println!("{}", init_next_step_line(next, &doctor, &check));
+        // #16959: the unborn-HEAD runnable check is the staged-first-commit
+        // form the Next line names; a bare `ripr check` refuses there.
+        let first_commit_check = init_first_commit_check(&check);
         let commands: &[&String] = match next {
-            InitNextStep::Ready | InitNextStep::NoCommits => &[&doctor, &check],
+            InitNextStep::Ready => &[&doctor, &check],
+            InitNextStep::NoCommits => &[&doctor, &first_commit_check],
             InitNextStep::NoGit | InitNextStep::NoDefaultBase | InitNextStep::GitMissing => {
                 &[&doctor]
             }
@@ -899,6 +903,13 @@ enum InitNextStep {
     GitMissing,
 }
 
+/// The staged-first-commit check for an unborn `HEAD` (#16959), bound to the
+/// root `check` (`ripr check` or `ripr check --root <quoted root>`) carries.
+fn init_first_commit_check(check: &str) -> String {
+    let root = check.strip_prefix("ripr check --root ").unwrap_or(".");
+    crate::domain::unborn_first_commit_check_command(root)
+}
+
 /// The closing `Next:` line. Split from the probes so every state's wording
 /// pins without arranging a repository.
 fn init_next_step_line(next: InitNextStep, doctor: &str, check: &str) -> String {
@@ -915,10 +926,7 @@ fn init_next_step_line(next: InitNextStep, doctor: &str, check: &str) -> String 
         InitNextStep::NoCommits => {
             // #16959: the one first-commit route doctor, check and pilot print,
             // bound to the same root `check` carries.
-            let root = check.strip_prefix("ripr check --root ").unwrap_or(".");
-            let route = crate::domain::unborn_first_commit_route(
-                &crate::domain::unborn_first_commit_check_command(root),
-            );
+            let route = crate::domain::unborn_first_commit_route(&init_first_commit_check(check));
             format!(
                 "Next: run `{doctor}` to verify your setup. This repository has no commits yet, so `ripr check` has no base to compare: {route}."
             )
