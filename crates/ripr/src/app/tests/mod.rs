@@ -21,7 +21,11 @@ mod python_exception_variant;
 #[cfg(feature = "lang-python")]
 mod python_family_selection_packets;
 #[cfg(feature = "lang-python")]
+mod python_module_reader_packets;
+#[cfg(feature = "lang-python")]
 mod python_packet_eligibility;
+#[cfg(feature = "lang-python")]
+mod python_project_venv_verify_route;
 #[cfg(feature = "lang-python")]
 mod python_repo_mode_repair_failclosed;
 #[cfg(feature = "lang-python")]
@@ -40,13 +44,14 @@ mod typescript_repo_mode_repair_failclosed;
 #[cfg(feature = "lang-typescript")]
 mod typescript_table_row_packets;
 
-fn sample_finding(file: &str, line: usize) -> Finding {
+pub(super) fn sample_finding(file: &str, line: usize) -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
         id: "probe:src_lib_rs:42:error_path".to_string(),
         canonical_gap: None,
         probe: Probe {
+            before_condition: None,
             id: ProbeId("probe:src_lib_rs:42:error_path".to_string()),
             family: ProbeFamily::ErrorPath,
             location: SourceLocation::new(file, line, 1),
@@ -102,6 +107,7 @@ fn sample_finding(file: &str, line: usize) -> Finding {
         oracle_alignment: None,
         alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -127,6 +133,8 @@ pub(crate) fn check_output_with(findings: Vec<Finding>) -> CheckOutput {
         suppression: None,
         analysis_outcome: None,
         partial_scope: None,
+        file_fact_cache: None,
+
         analyzed_revisions: None,
     }
 }
