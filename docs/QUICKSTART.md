@@ -181,6 +181,9 @@ When a finding is selected, copy its printed `ripr explain` command to inspect
 the evidence, or its `ripr context` command for an agent handoff. Those commands
 retain the root, diff selection, mode, and finding ID. Do not substitute an ID
 from a documentation example.
+If you installed the scoped npm launcher in your project, follow the
+[launcher README](../packaging/npm/launcher/README.md) to run the printed
+`ripr explain` command from another directory.
 
 To expand the output:
 
@@ -599,8 +602,11 @@ to an external coding agent, and change only test files. Run the test yourself:
 ripr does not run it. The attempt refuses any new file outside the allowed test
 files, whether Git ignores it or not, except build output under a `target/`
 that was already gitignored when the before phase ran; a `.gitignore` change
-made mid-attempt is itself refused. Redirect ripr output under `target/ripr/` or
-outside the repository.
+made mid-attempt is itself refused. If you redirect stdout or stderr, use files
+outside the repository for both phases. From the repository root, for example, append
+`> ../ripr-continue.out 2> ../ripr-continue.err` to the continuation command,
+using fresh files in the parent directory. Only the before phase supports
+redirecting under `target/ripr/`.
 
 Then run the after-phase command the before phase printed:
 `ripr continue --root ... --attempt <id>` (the advanced spelling is
@@ -670,8 +676,8 @@ Reference details for driving ripr from a coding agent:
   one module; any other change to the file fails the attempt. Build output under a
   gitignored `target/` is the exception. Before starting a repair, make sure
   `target/` is in a committed `.gitignore`; changing `.gitignore` mid-attempt is
-  itself refused. Redirect ripr output under `target/ripr/` or outside the
-  repository.
+  itself refused. Keep redirected stdout and stderr outside the repository when
+  running `ripr continue`, including outside `target/ripr/`.
 - Exit `0` means the command completed and `2` means it could not, which includes
   the file refusal above; `3` means ripr declined: a gate blocked, or it refused a
   request, such as a repair after phase refused for a named cause. See
