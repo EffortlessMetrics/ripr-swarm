@@ -1,0 +1,40 @@
+# Golden Output Changes
+
+## Pending — typescript_vitest_compared_owner_call_boundary (1)
+
+Reason:
+RIPR-SPEC-0224: an operator or a comment around a free function call does not witness the boundary (#16496)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_compared_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_vitest_compared_owner_call_boundary (2)
+
+Reason:
+RIPR-SPEC-0087: the repair shape no longer copies the commented compound assertion; discount(50) misses the boundary, so the packet fails closed (#16502)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_compared_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_vitest_compared_owner_call_boundary (3)
+
+Reason:
+RIPR-SPEC-0087: the unreachable-boundary refusal says missing check, the glossary's plain wording for missing discriminator (#16502)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_compared_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -1,6 +1,5 @@
 use super::{ResolvedIncludeParent, RustIncludeLimitation, RustIndex};
 use crate::analysis::syntax::rust_include_directives;
-use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -23,17 +22,23 @@ pub(super) fn resolve_repository_local_includes(root: &Path, index: &mut RustInd
         })
         .map(|(parent, facts)| (parent, facts.source.as_ref()))
         .collect();
-    // `collect` on a parallel iterator over a slice preserves input order, so
-    // each precomputed entry still matches the BTreeMap file order the serial
-    // loop used (#9214).
+    // `memoize_many` returns one result per source in input order, so each
+    // precomputed entry still matches the BTreeMap file order the serial loop
+    // used (#9214).
+    // The directive read is a pure function of the source text (the parent
+    // path is unused), so the run memo serves files a diff check already
+    // resolved in its admission core when the extended main index resolves
+    // again; misses still parse on the rayon pool.
+    let sources: Vec<&str> = candidates.iter().map(|(_, source)| *source).collect();
+    let directives = crate::analysis::syntax::run_memo::memoize_many(
+        crate::analysis::syntax::run_memo::Product::IncludeDirectives,
+        &sources,
+        |source| rust_include_directives(Path::new(""), source, MAX_INCLUDE_EDGES),
+    );
     let precomputed: Vec<(PathBuf, Result<Vec<_>, String>)> = candidates
-        .par_iter()
-        .map(|(parent, source)| {
-            (
-                (*parent).clone(),
-                rust_include_directives(parent, source, MAX_INCLUDE_EDGES),
-            )
-        })
+        .iter()
+        .map(|(parent, _)| (*parent).clone())
+        .zip(directives)
         .collect();
 
     'files: for (parent, directives) in precomputed {
@@ -139,6 +144,9 @@ pub(super) fn resolve_repository_local_includes(root: &Path, index: &mut RustInd
             "rust_include_edge_limit_exceeded",
         ));
         index.include_parents.clear();
+        // A fresh build starts with no targets; an index extended in place
+        // would otherwise keep the set an earlier pass found.
+        index.include_targets.clear();
         sort_limitations(&mut limitations);
         index.include_limitations = limitations;
         return;
@@ -225,6 +233,96 @@ pub(super) fn resolve_repository_local_includes(root: &Path, index: &mut RustInd
     rebase_function_identities(index);
 }
 
+/// The include view the retained files of an index were composed against,
+/// captured before the index grows (#12947).
+///
+/// Include resolution is recomputed over the whole index on every extension,
+/// but state derived from the earlier view is not: function identities
+/// already rebased onto a compilation unit (a rebase rewrites a `file::`
+/// prefix once and cannot be undone), and composed roles, provenance and
+/// module-edge claims of retained files that are only withdrawn in part when
+/// the view moves. So an extension stands only when every retained file
+/// keeps exactly its include parent and its include-target membership, and
+/// when the edge limit is not hit (it clears every parent and keeps stale
+/// targets, and the budget is shared, so an inert added directive can spend
+/// it). Added files then bring only include edges and limitations of their
+/// own, and reach the merged resolution unrebased, as in a fresh build. A
+/// new limitation that withdraws a withheld file's module-tree claim is
+/// refused by the caller's withheld-tests check.
+pub(super) struct RetainedIncludeView {
+    parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
+    targets: BTreeSet<PathBuf>,
+}
+
+impl RetainedIncludeView {
+    pub(super) fn capture(index: &RustIndex) -> Self {
+        Self {
+            parents: index.include_parents.clone(),
+            targets: index.include_targets.clone(),
+        }
+    }
+
+    /// Whether `index`, re-resolved after the `added` files joined it,
+    /// still shows every retained file the captured view.
+    pub(super) fn preserved(&self, index: &RustIndex, added: &BTreeSet<&Path>) -> bool {
+        let edge_limit = index
+            .include_limitations
+            .iter()
+            .any(|limitation| limitation.reason_code == "rust_include_edge_limit_exceeded");
+        // Before the merge every parent edge had a retained child and a
+        // retained parent, so equal retained edges also keep each retained
+        // file's whole parent chain, and its compilation unit, unchanged.
+        let parents_kept = index
+            .include_parents
+            .iter()
+            .filter(|(child, _)| !added.contains(child.as_path()))
+            .eq(self.parents.iter());
+        let targets_kept = index
+            .include_targets
+            .iter()
+            .filter(|target| !added.contains(target.as_path()))
+            .eq(self.targets.iter());
+        !edge_limit && parents_kept && targets_kept
+    }
+}
+
+/// Whether adding a file with this decoded `source` to an already-indexed
+/// workspace can re-parent function identities through an `include!`
+/// directive. Only an invocation that can become an edge counts: a
+/// parser-backed file-level `include!` with a literal path to a repository
+/// file the index already held before the merge (`kept`; an added target
+/// reaches the merged resolution unrebased). A mention in a comment or a string
+/// never enters the producer the resolution pass reads, and a nested,
+/// dynamic, out-of-repository or unindexed-target invocation only records a
+/// limitation, so none of them re-parents anything (the same-run reuse used
+/// to fall back to a full rebuild for every added file whose bytes merely
+/// contained `include!`). A file the parser refuses, or one over the
+/// directive budget, reports `true`: its directives are unknown, so the
+/// caller fails closed to a fresh build. An inert directive can still spend
+/// the shared edge budget; the extension checks that after the merge with [`RetainedIncludeView`]
+/// (#12947), so this cheap pre-check only refuses what is sure to re-parent.
+pub(super) fn added_file_may_rebase_includes(
+    path: &Path,
+    source: &str,
+    kept: &BTreeSet<&Path>,
+) -> bool {
+    if !might_contain_include_macro(source) {
+        return false;
+    }
+    let Ok(directives) = rust_include_directives(path, source, MAX_INCLUDE_EDGES) else {
+        return true;
+    };
+    directives.len() > MAX_INCLUDE_EDGES
+        || directives.iter().any(|directive| {
+            directive.is_file_level
+                && directive
+                    .literal_path
+                    .as_deref()
+                    .and_then(|literal| repository_relative_target(path, literal))
+                    .is_some_and(|target| kept.contains(target.as_path()))
+        })
+}
+
 fn might_contain_include_macro(source: &str) -> bool {
     let bytes = source.as_bytes();
     let mut offset = 0;
@@ -292,6 +390,39 @@ fn sort_limitations(limitations: &mut Vec<RustIncludeLimitation>) {
             .then(left.expression.cmp(&right.expression))
     });
     limitations.dedup();
+}
+
+/// #14116: the repository-relative files an `include!` limitation pastes,
+/// when the limitation is a literal path inside the repository: the
+/// invocation sits in an inline module (`mod name { include!("literal"); }`),
+/// or sits at file level and names a file the index does not hold. Every
+/// such invocation on the limitation's line must name a literal path. The
+/// limitation itself stands; this only names the files the paste reads,
+/// which the index may or may not hold. `None` for every other limitation,
+/// a dynamic expression or a path that leaves the repository.
+pub(crate) fn literal_include_fragments(
+    index: &RustIndex,
+    limitation: &RustIncludeLimitation,
+) -> Option<Vec<PathBuf>> {
+    let file_level = match limitation.reason_code.as_str() {
+        "rust_include_nested_module_context" => false,
+        "rust_include_target_not_indexed" => true,
+        _ => return None,
+    };
+    let parent = index.files.get(&limitation.parent)?;
+    if parent.used_lexical_fallback {
+        return None;
+    }
+    let directives =
+        rust_include_directives(&limitation.parent, &parent.source, MAX_INCLUDE_EDGES).ok()?;
+    let mut fragments = Vec::new();
+    for directive in directives.iter().filter(|directive| {
+        directive.is_file_level == file_level && directive.line == limitation.line
+    }) {
+        let literal = directive.literal_path.as_deref()?;
+        fragments.push(repository_relative_target(&limitation.parent, literal)?);
+    }
+    (!fragments.is_empty()).then_some(fragments)
 }
 
 pub(crate) fn repository_relative_target(parent: &Path, literal: &Path) -> Option<PathBuf> {
@@ -409,431 +540,4 @@ fn limitation(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The rebase prefix must be composed from the same stable identity
-    /// text the symbol id uses, never from `file.display()`: identity is
-    /// canonical `/`-separated text (#3469 family) while `file` keeps the
-    /// producing host's separators, and a filename `%` makes the two
-    /// forms diverge on every host — so this pins the contract on Linux
-    /// CI too, where the Windows separator mismatch itself cannot run
-    /// (#3638 review).
-    #[test]
-    fn rebase_prefix_uses_the_stable_identity_form_not_display() {
-        let mut parents = BTreeMap::new();
-        parents.insert(
-            PathBuf::from("src/frag_50%.rs"),
-            ResolvedIncludeParent {
-                parent: PathBuf::from("src/lib.rs"),
-                requires_test: false,
-            },
-        );
-        let mut function = crate::analysis::rust_index::FunctionFact {
-            id: crate::domain::SymbolId("src/frag_50%25.rs::impl W::f".to_string()),
-            name: "f".to_string(),
-            file: PathBuf::from("src/frag_50%.rs"),
-            start_line: 1,
-            end_line: 2,
-            body: "fn f() {}".into(),
-            calls: Vec::new(),
-            returns: Vec::new(),
-            literals: Vec::new(),
-            source_role: crate::analysis::facts::FunctionSourceRole::Production,
-            attrs: Vec::new(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: Vec::new(),
-            let_bindings: Vec::new(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        };
-        super::rebase_function_identity(&mut function, &parents);
-        assert_eq!(function.id.0, "src/lib.rs::impl W::f");
-    }
-
-    #[test]
-    fn include_macro_prefilter_rejects_common_identifier_mentions() {
-        assert!(!might_contain_include_macro("include_str!(\"data\")"));
-        assert!(!might_contain_include_macro("let included = true;"));
-        assert!(!might_contain_include_macro("preinclude!(\"fragment.rs\")"));
-    }
-
-    #[test]
-    fn include_macro_prefilter_accepts_token_separating_trivia() {
-        assert!(might_contain_include_macro("include!(\"fragment.rs\")"));
-        assert!(might_contain_include_macro(
-            "include \n ! (\"fragment.rs\")"
-        ));
-        assert!(might_contain_include_macro(
-            "include /* outer /* nested */ comment */ ! (\"fragment.rs\")"
-        ));
-        assert!(might_contain_include_macro(
-            "include // why this fragment\n ! (\"fragment.rs\")"
-        ));
-    }
-
-    #[test]
-    fn traversal_above_repository_root_is_rejected() {
-        assert_eq!(
-            repository_relative_target(Path::new("src/lib.rs"), Path::new("../shared.rs")),
-            Some(PathBuf::from("shared.rs"))
-        );
-        assert_eq!(
-            repository_relative_target(Path::new("src/lib.rs"), Path::new("../../escaped.rs")),
-            None
-        );
-    }
-
-    #[test]
-    fn include_depth_over_bound_invalidates_the_chain() {
-        let mut parents = BTreeMap::new();
-        for depth in 0..=MAX_INCLUDE_DEPTH {
-            parents.insert(
-                PathBuf::from(format!("src/fragment-{depth}.rs")),
-                ResolvedIncludeParent {
-                    parent: if depth == MAX_INCLUDE_DEPTH {
-                        PathBuf::from("src/lib.rs")
-                    } else {
-                        PathBuf::from(format!("src/fragment-{}.rs", depth + 1))
-                    },
-                    requires_test: false,
-                },
-            );
-        }
-
-        let limited = cycle_or_depth_limited_children(&parents);
-
-        assert!(limited.contains(Path::new("src/fragment-0.rs")));
-        assert!(limited.len() > MAX_INCLUDE_DEPTH);
-    }
-
-    #[test]
-    fn include_resource_limits_are_inclusive_and_bounded() {
-        assert!(include_edge_count_within_limit(MAX_INCLUDE_EDGES));
-        assert!(!include_edge_count_within_limit(MAX_INCLUDE_EDGES + 1));
-
-        let at_limit = "x".repeat(MAX_INCLUDED_FILE_BYTES);
-        let over_limit = "x".repeat(MAX_INCLUDED_FILE_BYTES + 1);
-        assert!(included_file_within_size_limit(&at_limit));
-        assert!(!included_file_within_size_limit(&over_limit));
-    }
-
-    /// One parent whose include invocations disagree on the cfg-test
-    /// requirement resolves to no single context: the child keeps its
-    /// standalone roles and the conflict is named (#3533).
-    #[test]
-    fn conflicting_include_requirements_fail_closed() -> Result<(), String> {
-        // Producer level: the invocation's own attributes classify through
-        // the shared cfg authority.
-        let source = "include!(\"fragment.rs\");\n\n#[cfg(test)]\ninclude!(\"fragment.rs\");\n";
-        let directives =
-            crate::analysis::syntax::rust_include_directives(Path::new("src/lib.rs"), source, 16)?;
-        assert_eq!(directives.len(), 2);
-        assert!(!directives[0].requires_test);
-        assert!(directives[1].requires_test);
-        Ok(())
-    }
-
-    use crate::analysis::facts::{FileFacts, RustIndex};
-    use std::fs;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
-
-    fn include_resolution_snapshot(index: &RustIndex) -> IncludeResolutionSnapshot {
-        IncludeResolutionSnapshot {
-            include_parents: index.include_parents.clone(),
-            include_limitations: index.include_limitations.clone(),
-            include_targets: index.include_targets.clone(),
-        }
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    struct IncludeResolutionSnapshot {
-        include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
-        include_limitations: Vec<RustIncludeLimitation>,
-        include_targets: BTreeSet<PathBuf>,
-    }
-
-    fn manual_index(sources: &[(&str, &str)]) -> RustIndex {
-        let mut index = RustIndex::default();
-        for (relative, source) in sources {
-            let path = PathBuf::from(relative);
-            index.insert_file(
-                path.clone(),
-                FileFacts {
-                    path,
-                    source: Arc::from(*source),
-                    ..FileFacts::default()
-                },
-                true,
-            );
-        }
-        index
-    }
-
-    fn write_fixture(root: &Path, sources: &[(&str, &str)]) -> std::io::Result<()> {
-        for (relative, source) in sources {
-            let path = root.join(relative);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(path, source)?;
-        }
-        Ok(())
-    }
-
-    /// Pre-#9214 serial loop: parse each candidate file only when reached and
-    /// stop reading later files once the edge budget is exhausted.
-    fn resolve_repository_local_includes_serial_reference(root: &Path, index: &mut RustIndex) {
-        let mut limitations = Vec::new();
-        let mut edges = Vec::new();
-        let mut directive_count = 0;
-        let mut edge_limit_exceeded = false;
-        let canonical_root = std::fs::canonicalize(root).ok();
-
-        'files: for (parent, facts) in &index.files {
-            if facts.used_lexical_fallback || !might_contain_include_macro(&facts.source) {
-                continue;
-            }
-            let directives = match rust_include_directives(parent, &facts.source, MAX_INCLUDE_EDGES)
-            {
-                Ok(directives) => directives,
-                Err(reason_code) => {
-                    limitations.push(limitation(parent, 0, "include!", &reason_code));
-                    continue;
-                }
-            };
-            for directive in directives {
-                directive_count += 1;
-                if !include_edge_count_within_limit(directive_count) {
-                    edge_limit_exceeded = true;
-                    break 'files;
-                }
-                if !directive.is_file_level {
-                    limitations.push(limitation(
-                        parent,
-                        directive.line,
-                        &directive.expression,
-                        "rust_include_nested_module_context",
-                    ));
-                    continue;
-                }
-                let Some(literal) = directive.literal_path else {
-                    limitations.push(limitation(
-                        parent,
-                        directive.line,
-                        &directive.expression,
-                        "rust_include_dynamic_expression",
-                    ));
-                    continue;
-                };
-                let Some(candidate) = repository_relative_target(parent, &literal) else {
-                    limitations.push(limitation(
-                        parent,
-                        directive.line,
-                        &directive.expression,
-                        "rust_include_path_outside_repository",
-                    ));
-                    continue;
-                };
-                let full = root.join(&candidate);
-                let canonical_target = match std::fs::canonicalize(&full) {
-                    Ok(path) => path,
-                    Err(_) => {
-                        limitations.push(limitation(
-                            parent,
-                            directive.line,
-                            &directive.expression,
-                            "rust_include_target_missing",
-                        ));
-                        continue;
-                    }
-                };
-                if canonical_root
-                    .as_ref()
-                    .is_none_or(|root| !canonical_target.starts_with(root))
-                {
-                    limitations.push(limitation(
-                        parent,
-                        directive.line,
-                        &directive.expression,
-                        "rust_include_symlink_escape",
-                    ));
-                    continue;
-                }
-                let Some(target_facts) = index.files.get(&candidate) else {
-                    limitations.push(limitation(
-                        parent,
-                        directive.line,
-                        &directive.expression,
-                        "rust_include_target_not_indexed",
-                    ));
-                    continue;
-                };
-                if !included_file_within_size_limit(&target_facts.source) {
-                    limitations.push(limitation(
-                        parent,
-                        directive.line,
-                        &directive.expression,
-                        "rust_include_file_too_large",
-                    ));
-                    continue;
-                }
-                edges.push((
-                    candidate,
-                    parent.clone(),
-                    directive.line,
-                    directive.expression,
-                    directive.requires_test,
-                ));
-            }
-        }
-
-        edges.sort();
-        if edge_limit_exceeded {
-            limitations.push(limitation(
-                Path::new("."),
-                0,
-                "include!",
-                "rust_include_edge_limit_exceeded",
-            ));
-            index.include_parents.clear();
-            sort_limitations(&mut limitations);
-            index.include_limitations = limitations;
-            return;
-        }
-
-        let mut parents_by_child: BTreeMap<PathBuf, Vec<(PathBuf, usize, String, bool)>> =
-            BTreeMap::new();
-        index.include_targets = edges.iter().map(|(child, ..)| child.clone()).collect();
-        for (child, parent, line, expression, requires_test) in edges {
-            parents_by_child.entry(child).or_default().push((
-                parent,
-                line,
-                expression,
-                requires_test,
-            ));
-        }
-
-        let mut parents = BTreeMap::new();
-        for (child, owners) in parents_by_child {
-            let distinct = owners
-                .iter()
-                .map(|(parent, _, _, _)| parent)
-                .collect::<BTreeSet<_>>();
-            let requirements = owners
-                .iter()
-                .map(|(_, _, _, requires_test)| *requires_test)
-                .collect::<BTreeSet<_>>();
-            if distinct.len() != 1 {
-                for (parent, line, expression, _) in owners {
-                    limitations.push(limitation(
-                        &parent,
-                        line,
-                        &expression,
-                        "rust_include_ambiguous_parent",
-                    ));
-                }
-                continue;
-            }
-            if requirements.len() != 1 {
-                for (parent, line, expression, _) in owners {
-                    limitations.push(limitation(
-                        &parent,
-                        line,
-                        &expression,
-                        "rust_include_conflicting_cfg_requirement",
-                    ));
-                }
-                continue;
-            }
-            if let Some((parent, _, _, requires_test)) = owners.into_iter().next() {
-                parents.insert(
-                    child,
-                    ResolvedIncludeParent {
-                        parent,
-                        requires_test,
-                    },
-                );
-            }
-        }
-
-        let unsafe_children = cycle_or_depth_limited_children(&parents);
-        for child in &unsafe_children {
-            let parent = match parents.get(child) {
-                Some(edge) => edge.parent.as_path(),
-                None => Path::new("."),
-            };
-            limitations.push(limitation(
-                parent,
-                0,
-                &format!("include!({})", child.display()),
-                "rust_include_cycle_or_depth_limit",
-            ));
-        }
-        parents.retain(|child, _| !unsafe_children.contains(child));
-
-        index.include_parents = parents;
-        sort_limitations(&mut limitations);
-        index.include_limitations = limitations;
-        rebase_function_identities(index);
-    }
-
-    #[test]
-    fn parallel_include_resolution_matches_serial_reference()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-includes-parallel-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut files: Vec<(String, String)> = vec![
-            ("src/frag_a.rs".into(), "pub fn a() {}\n".into()),
-            ("src/frag_b.rs".into(), "pub fn b() {}\n".into()),
-            ("src/frag_c.rs".into(), "pub fn c() {}\n".into()),
-            (
-                "src/lib.rs".into(),
-                "include!(\"frag_a.rs\");\ninclude!(\"frag_b.rs\");\n".into(),
-            ),
-            ("src/other.rs".into(), "include!(\"frag_c.rs\");\n".into()),
-            (
-                "src/bad.rs".into(),
-                "mod inner { include!(\"frag_a.rs\"); }\ninclude!(\"missing.rs\");\n".into(),
-            ),
-        ];
-        let mut early = String::new();
-        for _ in 0..MAX_INCLUDE_EDGES {
-            early.push_str("include!(\"frag_a.rs\");\n");
-        }
-        files.push(("src/early.rs".into(), early));
-        files.push(("src/late.rs".into(), "include!(\"frag_b.rs\");\n".into()));
-
-        let borrowed: Vec<(&str, &str)> = files
-            .iter()
-            .map(|(path, source)| (path.as_str(), source.as_str()))
-            .collect();
-        write_fixture(&root, &borrowed)?;
-
-        let mut parallel = manual_index(&borrowed);
-        resolve_repository_local_includes(&root, &mut parallel);
-        let parallel_snapshot = include_resolution_snapshot(&parallel);
-
-        let mut serial = manual_index(&borrowed);
-        resolve_repository_local_includes_serial_reference(&root, &mut serial);
-        let serial_snapshot = include_resolution_snapshot(&serial);
-
-        assert_eq!(parallel_snapshot, serial_snapshot);
-        assert!(
-            parallel_snapshot
-                .include_limitations
-                .iter()
-                .any(|limit| limit.reason_code == "rust_include_edge_limit_exceeded"),
-            "{:?}",
-            parallel_snapshot.include_limitations
-        );
-        fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-}
+mod tests;

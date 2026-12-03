@@ -4,14 +4,17 @@ use super::RustIndex;
 use super::includes::repository_relative_target;
 use crate::analysis::stable_path_text;
 use crate::analysis::syntax::ra::{
-    EmbedResourceMacroShadowFacts, RustEmbedResourceDirective, RustEmbedResourceMacro,
-    rust_embed_resource_directives,
+    EmbedFileScan, EmbedMacroShadows, RustEmbedResourceDirective, RustEmbedResourceMacro,
+    rust_embed_file_scan,
 };
+use crate::analysis::workspace::package_root;
 use crate::domain::{
     ResourceAccessKindV1, ResourceCompletenessClassV1, ResourceDependencyEdgeV1, ResourceKindV1,
     ResourcePresenceV1, SymbolId,
 };
 use sha2::{Digest, Sha256};
+use std::cell::{Cell, OnceCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const MAX_RESOURCE_EDGES: usize = 4096;
@@ -38,7 +41,8 @@ pub(crate) fn collect_resource_dependency_edges(
     let mut facts = ResourceDependencyFacts::default();
     let canonical_root = std::fs::canonicalize(root).ok();
     let mut edge_count = 0usize;
-    let crate_shadows = crate_embed_shadow_facts(index);
+    let (scans, package_shadows) = scan_embed_files(index);
+    let spans = ConsumerSpans::new(index);
 
     for (parent, file_facts) in &index.files {
         if file_facts.used_lexical_fallback {
@@ -54,12 +58,14 @@ pub(crate) fn collect_resource_dependency_edges(
         if !source.contains("include_str!") && !source.contains("include_bytes!") {
             continue;
         }
-        let directives = match rust_embed_resource_directives(
-            parent,
-            &file_facts.source,
-            MAX_RESOURCE_EDGES,
-            &crate_shadows,
-        ) {
+        let scope_shadows = package_shadows
+            .get(&shadow_scope(parent))
+            .copied()
+            .unwrap_or_default();
+        let Some(scan) = scans.get(parent) else {
+            continue;
+        };
+        let directives = match scan.directives(scope_shadows) {
             Ok(directives) => directives,
             Err(reason_code) => {
                 facts.limitations.push(limitation(
@@ -72,6 +78,15 @@ pub(crate) fn collect_resource_dependency_edges(
             }
         };
         for directive in directives {
+            if directive.shadowed {
+                facts.limitations.push(limitation(
+                    parent,
+                    directive.line,
+                    &directive.expression,
+                    "rust_resource_macro_shadowed",
+                ));
+                continue;
+            }
             edge_count += 1;
             if edge_count > MAX_RESOURCE_EDGES {
                 facts.limitations.push(limitation(
@@ -90,7 +105,7 @@ pub(crate) fn collect_resource_dependency_edges(
             };
             let Some(ref literal) = directive.literal_path else {
                 push_opaque_edge(
-                    index,
+                    &spans,
                     &mut facts,
                     parent,
                     &directive,
@@ -107,7 +122,7 @@ pub(crate) fn collect_resource_dependency_edges(
                     "rust_resource_path_outside_repository",
                 ));
                 push_opaque_edge(
-                    index,
+                    &spans,
                     &mut facts,
                     parent,
                     &directive,
@@ -140,7 +155,7 @@ pub(crate) fn collect_resource_dependency_edges(
                     "rust_resource_symlink_escape",
                 ));
                 push_opaque_edge(
-                    index,
+                    &spans,
                     &mut facts,
                     parent,
                     &directive,
@@ -150,7 +165,7 @@ pub(crate) fn collect_resource_dependency_edges(
                 continue;
             }
             let content_identity = content_identity_for_path(root, index, &candidate);
-            let consumer_id = consumer_for_line(index, parent, directive.line);
+            let consumer_id = spans.consumer_for_line(parent, directive.line);
             let semantic_digest = ResourceDependencyEdgeV1::mint_semantic_digest(
                 resource_kind,
                 &candidate,
@@ -194,36 +209,52 @@ pub(crate) fn collect_resource_dependency_edges(
     facts
 }
 
+/// The package a file's macros are visible in. Files outside a conventional
+/// package layout form a scope of their own, so only same-file shadows apply.
+fn shadow_scope(file: &Path) -> String {
+    package_root(file).unwrap_or_else(|| format!("file:{}", stable_path_text(file)))
+}
+
+/// Parse each file that mentions an embed macro once, and union the shadows
+/// they define or import per package. Module-scoped, `#[macro_use]` and
+/// `use`-imported shadows all reduce to this: it fails closed, so a shadow in
+/// any file of the package flags every unqualified call in that package.
+/// Files the parser could not read still count, by textual mention. The scans
+/// are returned so the directive pass reuses the same parse.
+fn scan_embed_files(
+    index: &RustIndex,
+) -> (
+    BTreeMap<&PathBuf, EmbedFileScan>,
+    BTreeMap<String, EmbedMacroShadows>,
+) {
+    let mut scans = BTreeMap::new();
+    let mut scopes: BTreeMap<String, EmbedMacroShadows> = BTreeMap::new();
+    for (path, file_facts) in &index.files {
+        let source = file_facts.source.as_ref();
+        if !source.contains("include_str") && !source.contains("include_bytes") {
+            continue;
+        }
+        // A pure read of the source text: one diff check finishes the
+        // admission core and then the extended main index over the same
+        // files, so the run memo serves the second scan.
+        let scan = crate::analysis::syntax::run_memo::memoize(
+            crate::analysis::syntax::run_memo::Product::EmbedFileScan,
+            0,
+            source,
+            || rust_embed_file_scan(source, MAX_RESOURCE_EDGES),
+        );
+        scopes
+            .entry(shadow_scope(path))
+            .or_default()
+            .merge(scan.shadows());
+        scans.insert(path, scan);
+    }
+    (scans, scopes)
+}
+
 /// Attach producer-owned resource dependency facts to a finished parse tree.
 pub(crate) fn attach_resource_dependencies(root: &Path, index: &mut RustIndex) {
     index.resource_dependencies = collect_resource_dependency_edges(root, index);
-}
-
-/// Crate-wide shadow facts for the embed-resource macros (#13046): `true`
-/// when any indexed Rust source defines `macro_rules! include_str` (or
-/// `include_bytes`), wherever in the crate the definition lives — another
-/// module, a `#[macro_use]`-annotated one, or the same file. The scan is a
-/// lexical prefilter over indexed sources and deliberately conservative: a
-/// `macro_rules!` mention inside a comment or string can only over-skip
-/// (fail closed), never under-skip, an exact resource edge.
-fn crate_embed_shadow_facts(index: &RustIndex) -> EmbedResourceMacroShadowFacts {
-    let mut facts = EmbedResourceMacroShadowFacts::default();
-    for (path, file_facts) in &index.files {
-        if path.extension().is_none_or(|extension| extension != "rs") {
-            continue;
-        }
-        let source = file_facts.source.as_ref();
-        if !facts.include_str && source.contains("macro_rules! include_str") {
-            facts.include_str = true;
-        }
-        if !facts.include_bytes && source.contains("macro_rules! include_bytes") {
-            facts.include_bytes = true;
-        }
-        if facts.include_str && facts.include_bytes {
-            break;
-        }
-    }
-    facts
 }
 
 fn content_identity_for_path(root: &Path, index: &RustIndex, path: &Path) -> String {
@@ -245,26 +276,55 @@ fn source_digest(source: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(source.as_bytes()))
 }
 
-fn consumer_for_line(index: &RustIndex, file: &Path, line: usize) -> SymbolId {
-    let mut best: Option<(usize, SymbolId)> = None;
-    for id in index.live_function_ids() {
-        let function = &index.function_facts[id];
-        if function.file.as_path() != file {
-            continue;
-        }
-        if line >= function.start_line && line <= function.end_line {
-            let depth_key = function.start_line;
-            if best.as_ref().is_none_or(|(start, _)| depth_key >= *start) {
-                best = Some((depth_key, function.id.clone()));
-            }
+/// Function spans grouped by file, built on first use so the live function
+/// list is walked once per pass instead of once per embed directive.
+type FileSpans<'a> = BTreeMap<&'a Path, Vec<(usize, usize, &'a SymbolId)>>;
+
+struct ConsumerSpans<'a> {
+    index: &'a RustIndex,
+    by_file: OnceCell<FileSpans<'a>>,
+    /// Table builds, pinned by a ratchet test (one per pass, not per directive).
+    builds: Cell<usize>,
+}
+
+impl<'a> ConsumerSpans<'a> {
+    fn new(index: &'a RustIndex) -> Self {
+        Self {
+            index,
+            by_file: OnceCell::new(),
+            builds: Cell::new(0),
         }
     }
-    best.map(|(_, id)| id)
-        .unwrap_or_else(|| SymbolId(format!("{}::file_scope", stable_path_text(file))))
+
+    /// Innermost function containing `line`; among equal starts the later
+    /// live function wins. Falls back to a file-scope symbol.
+    fn consumer_for_line(&self, file: &Path, line: usize) -> SymbolId {
+        let by_file = self.by_file.get_or_init(|| {
+            self.builds.set(self.builds.get() + 1);
+            let mut grouped = FileSpans::new();
+            for id in self.index.live_function_ids() {
+                let function = &self.index.function_facts[id];
+                grouped.entry(function.file.as_path()).or_default().push((
+                    function.start_line,
+                    function.end_line,
+                    &function.id,
+                ));
+            }
+            grouped
+        });
+        let mut best: Option<(usize, &SymbolId)> = None;
+        for &(start, end, id) in by_file.get(file).map(Vec::as_slice).unwrap_or_default() {
+            if line >= start && line <= end && best.is_none_or(|(s, _)| start >= s) {
+                best = Some((start, id));
+            }
+        }
+        best.map(|(_, id)| id.clone())
+            .unwrap_or_else(|| SymbolId(format!("{}::file_scope", stable_path_text(file))))
+    }
 }
 
 fn push_opaque_edge(
-    index: &RustIndex,
+    spans: &ConsumerSpans<'_>,
     facts: &mut ResourceDependencyFacts,
     parent: &Path,
     directive: &RustEmbedResourceDirective,
@@ -276,7 +336,7 @@ fn push_opaque_edge(
         stable_path_text(parent),
         directive.line
     ));
-    let consumer_id = consumer_for_line(index, parent, directive.line);
+    let consumer_id = spans.consumer_for_line(parent, directive.line);
     let semantic_digest = ResourceDependencyEdgeV1::mint_semantic_digest(
         resource_kind,
         &placeholder,
@@ -319,321 +379,4 @@ fn limitation(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::facts::RustIndex;
-    use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-    use crate::analysis::verification_plan::resources::{
-        ResourceChangeKindV1, project_resource_plan,
-    };
-    use crate::domain::RelationReason;
-    use std::collections::BTreeSet;
-    use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
-
-    fn manual_index(root: &Path, sources: &[(&str, &str)]) -> Result<RustIndex, String> {
-        let adapter = RaRustSyntaxAdapter;
-        let mut index = RustIndex::default();
-        for (relative, source) in sources {
-            let path = PathBuf::from(relative);
-            let facts = if relative.ends_with(".rs") {
-                adapter.summarize_file(&path, source)?
-            } else {
-                use crate::analysis::facts::FileFacts;
-                use std::sync::Arc;
-                FileFacts {
-                    path: path.clone(),
-                    source: Arc::from(*source),
-                    ..FileFacts::default()
-                }
-            };
-            index.insert_file(path, facts, true);
-        }
-        index.finalize()?;
-        let _ = root;
-        Ok(index)
-    }
-
-    #[test]
-    fn include_str_literal_produces_exact_resource_edge() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-resource-deps-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(root.join("fixtures"))?;
-        fs::create_dir_all(root.join("src"))?;
-        fs::write(root.join("fixtures/data.json"), "{}\n")?;
-        fs::write(
-            root.join("src/lib.rs"),
-            "const DATA: &str = include_str!(\"../fixtures/data.json\");\n",
-        )?;
-        let sources = [
-            ("fixtures/data.json", "{}\n"),
-            (
-                "src/lib.rs",
-                "const DATA: &str = include_str!(\"../fixtures/data.json\");\n",
-            ),
-        ];
-        let index = manual_index(&root, &sources)?;
-        let facts = collect_resource_dependency_edges(&root, &index);
-        assert_eq!(facts.edges.len(), 1, "{:?}", facts);
-        assert_eq!(
-            facts.edges[0].resource_path,
-            PathBuf::from("fixtures/data.json")
-        );
-        assert_eq!(
-            facts.edges[0].access_kind,
-            ResourceAccessKindV1::ExactLiteralRepositoryPath
-        );
-        fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn cross_file_macro_rules_shadow_produces_no_exact_edge()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-resource-deps-macro-shadow-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(root.join("fixtures"))?;
-        fs::create_dir_all(root.join("src"))?;
-        fs::write(root.join("fixtures/data.json"), "{}\n")?;
-        let macros = "macro_rules! include_str {\n    ($path:literal) => { \"fixed\" };\n}\n";
-        fs::write(root.join("src/macros.rs"), macros)?;
-        let lib = "const DATA: &str = include_str!(\"../fixtures/data.json\");\n";
-        fs::write(root.join("src/lib.rs"), lib)?;
-        let sources = [("src/macros.rs", macros), ("src/lib.rs", lib)];
-        let index = manual_index(&root, &sources)?;
-        let facts = collect_resource_dependency_edges(&root, &index);
-        assert!(
-            facts.edges.is_empty(),
-            "unqualified include_str! shadowed crate-wide must not yield an exact edge: {:?}",
-            facts.edges
-        );
-        fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn comment_and_string_mentions_do_not_create_edges() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-resource-deps-comments-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(root.join("src"))?;
-        let source = r#"
-// include_str!("ghost.json");
-const NOTE: &str = "include_str!(\"ghost.json\")";
-fn production() {}
-"#;
-        fs::write(root.join("src/lib.rs"), source)?;
-        let index = manual_index(&root, &[("src/lib.rs", source)])?;
-        let facts = collect_resource_dependency_edges(&root, &index);
-        assert!(facts.edges.is_empty(), "{:?}", facts.edges);
-        fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn dynamic_embed_widens_plan_without_exact_consumer() {
-        let mut edge = ResourceDependencyEdgeV1 {
-            edge_id: "id".to_string(),
-            semantic_digest: "digest".to_string(),
-            resource_kind: ResourceKindV1::OpaqueOrDynamicResource,
-            resource_path: PathBuf::from("generated/out.txt"),
-            content_identity: "content:unresolved".to_string(),
-            consumer_id: SymbolId("src/lib.rs::file_scope".to_string()),
-            consumer_file: PathBuf::from("src/lib.rs"),
-            consumer_line: 1,
-            access_kind: ResourceAccessKindV1::DynamicOrUnresolved,
-            resolution_basis: "dynamic".to_string(),
-            base_presence: ResourcePresenceV1::Unknown,
-            head_presence: ResourcePresenceV1::Unknown,
-            completeness_class: ResourceCompletenessClassV1::Opaque,
-            first_unresolved_edge: Some("dynamic".to_string()),
-            limitations: vec!["dynamic".to_string()],
-            non_claims: vec!["widen_fallback".to_string()],
-        };
-        let digest = ResourceDependencyEdgeV1::mint_semantic_digest(
-            edge.resource_kind,
-            &edge.resource_path,
-            &edge.consumer_id,
-            edge.access_kind,
-            edge.completeness_class,
-        );
-        edge.semantic_digest = digest.clone();
-        edge.edge_id = ResourceDependencyEdgeV1::mint_edge_id(&digest);
-        let mut changed = BTreeSet::new();
-        changed.insert(PathBuf::from("generated/out.txt"));
-        let projection = project_resource_plan(
-            &[edge],
-            &changed,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            |_| Some("pkg-a".to_string()),
-        );
-        assert!(projection.impacted_consumers.is_empty());
-        assert!(
-            projection
-                .limitations
-                .iter()
-                .any(|item| item.contains("resource_plan_empty_with_opaque_boundary"))
-        );
-        assert_eq!(projection.widened_packages.len(), 1);
-    }
-
-    #[test]
-    fn nested_function_embed_selects_innermost_consumer() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-resource-deps-nested-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(root.join("fixtures"))?;
-        fs::create_dir_all(root.join("src"))?;
-        fs::write(root.join("fixtures/x.txt"), "x\n")?;
-        let source = r#"
-fn outer() {
-    fn inner() {
-        let _ = include_str!("../fixtures/x.txt");
-    }
-    let _ = inner();
-}
-"#;
-        fs::write(root.join("src/lib.rs"), source)?;
-        let index = manual_index(&root, &[("src/lib.rs", source)])?;
-        let facts = collect_resource_dependency_edges(&root, &index);
-        assert_eq!(facts.edges.len(), 1);
-        assert!(
-            facts.edges[0].consumer_id.0.contains("inner"),
-            "{:?}",
-            facts.edges[0].consumer_id
-        );
-        fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn content_identity_reads_fixture_bytes_from_disk() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-resource-deps-bytes-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(root.join("fixtures"))?;
-        fs::create_dir_all(root.join("src"))?;
-        fs::write(root.join("fixtures/data.json"), "{}\n")?;
-        let lib = "const DATA: &str = include_str!(\"../fixtures/data.json\");\n";
-        fs::write(root.join("src/lib.rs"), lib)?;
-        let index = manual_index(&root, &[("src/lib.rs", lib)])?;
-        let first = collect_resource_dependency_edges(&root, &index);
-        assert_eq!(first.edges.len(), 1);
-        assert!(
-            first.edges[0].content_identity.starts_with("bytes:sha256:"),
-            "{}",
-            first.edges[0].content_identity
-        );
-        fs::write(root.join("fixtures/data.json"), "{\"ok\":true}\n")?;
-        let second = collect_resource_dependency_edges(&root, &index);
-        assert_ne!(
-            first.edges[0].content_identity, second.edges[0].content_identity,
-            "fixture edit should change disk-backed content identity"
-        );
-        fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn dynamic_include_bytes_producer_widens_package_on_resource_change()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-resource-deps-dynamic-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(root.join("src"))?;
-        let source = r#"fn read() { let _ = include_bytes!(concat!(env!("OUT_DIR"), "/x.bin")); }"#;
-        fs::write(root.join("src/lib.rs"), source)?;
-        let index = manual_index(&root, &[("src/lib.rs", source)])?;
-        let facts = collect_resource_dependency_edges(&root, &index);
-        assert_eq!(facts.edges.len(), 1);
-        assert_eq!(
-            facts.edges[0].resource_kind,
-            ResourceKindV1::OpaqueOrDynamicResource
-        );
-        let mut changed = BTreeSet::new();
-        changed.insert(PathBuf::from("generated/out.bin"));
-        let projection = project_resource_plan(
-            &facts.edges,
-            &changed,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            |_| Some("pkg-a".to_string()),
-        );
-        assert_eq!(projection.widened_packages.len(), 1);
-        fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn fixture_owner_affinity_is_not_resource_authority() {
-        assert_ne!(
-            RelationReason::FixtureOwnerAffinity.as_str(),
-            ResourceAccessKindV1::ExactLiteralRepositoryPath.as_str()
-        );
-        assert!(!RelationReason::FixtureOwnerAffinity.establishes_reach(true));
-    }
-
-    #[test]
-    fn resource_only_change_projects_to_validation_obligation() {
-        let resource_path = PathBuf::from("fixtures/data.json");
-        let consumer_id = SymbolId("tests/it.rs::reads_fixture".to_string());
-        let digest = ResourceDependencyEdgeV1::mint_semantic_digest(
-            ResourceKindV1::CompileTimeEmbedded,
-            &resource_path,
-            &consumer_id,
-            ResourceAccessKindV1::ExactLiteralRepositoryPath,
-            ResourceCompletenessClassV1::Exact,
-        );
-        let edge = ResourceDependencyEdgeV1 {
-            edge_id: ResourceDependencyEdgeV1::mint_edge_id(&digest),
-            semantic_digest: digest,
-            resource_kind: ResourceKindV1::CompileTimeEmbedded,
-            resource_path: resource_path.clone(),
-            content_identity: "source:abc".to_string(),
-            consumer_id,
-            consumer_file: PathBuf::from("tests/it.rs"),
-            consumer_line: 2,
-            access_kind: ResourceAccessKindV1::ExactLiteralRepositoryPath,
-            resolution_basis: "include_str_literal".to_string(),
-            base_presence: ResourcePresenceV1::Present,
-            head_presence: ResourcePresenceV1::Present,
-            completeness_class: ResourceCompletenessClassV1::Exact,
-            first_unresolved_edge: None,
-            limitations: Vec::new(),
-            non_claims: Vec::new(),
-        };
-        let mut changed = BTreeSet::new();
-        changed.insert(resource_path);
-        let projection = project_resource_plan(
-            &[edge],
-            &changed,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            |_| Some("pkg-a".to_string()),
-        );
-        assert_eq!(projection.validation_obligations.len(), 1);
-        assert_eq!(
-            projection.validation_obligations[0].change_kind,
-            ResourceChangeKindV1::Modified
-        );
-    }
-}
+mod tests;
