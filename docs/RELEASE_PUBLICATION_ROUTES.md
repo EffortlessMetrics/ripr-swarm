@@ -1,4 +1,4 @@
-# Read-only publication route admission
+# Publication route admission and execution start
 
 `release-authority verify-publication-route` verifies the actual live workflow
 event, authenticated ship inputs and complete captured origin bytes before
@@ -99,3 +99,37 @@ wiring and native reserved-event proof remain with the
 [#1646 controller](https://github.com/EffortlessMetrics/ripr/issues/1646).
 The npm continuation is not an implemented v1 transaction. This command does not
 silently promote those routes into the three supported publication cases.
+
+## Execution start
+
+Inside the admitted environment job, run `release-authority record-publication-start`
+with the same arguments as
+`verify-publication-route`. Set `RIPR_RELEASE_ENVIRONMENT` to the statically named
+job environment. Supply the separate control token as `GH_TOKEN`. Its account
+must be observable through GitHub's authenticated user endpoint and permitted
+to record consumption on the authorization issue. The command captures the
+retained inputs again, verifies the route, reads the actual control account and
+rechecks the admitted event before a single comment POST.
+
+The start records the run, authorization, event envelope, exact reserved tag
+where applicable, and every selected channel in its initial state. After the
+POST the command independently reads the complete comment index and rechecks
+the event, run and selected inputs. Before sending, it exclusively creates a small
+intent file in the runner's temp directory under the run ID and release identity.
+A second invocation on that runner cannot resend an ambiguous first POST.
+The durable source of truth is the authorized issue. A lost response can be reconciled only from
+the exact canonical body and authenticated comment. A missing or contradictory
+readback, multiple starts, an edited record or a start from another run stops
+the operation. Inspect the journal after an uncertain outcome. A workflow rerun
+can verify its existing start. Its whole comment must agree with the canonical
+writer rendering, including on resume. On a runner retaining an earlier send
+intent, the consumption ID must match that intent. A rerun with no visible
+start is refused. When
+successful, `publication-start-receipt.json` identifies the durable comment.
+
+The checkpoint has no publication credential or channel transport. GitHub
+issue comments have no atomic create-if-absent operation. The workflow must
+use the release-identity concurrency group above before running the command.
+A subsequent channel writer must check that exclusion and obtain fresh
+authority, current transaction state and channel-specific intent before it
+writes. The start receipt alone cannot grant publication.

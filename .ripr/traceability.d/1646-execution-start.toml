@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_recovers_exact_post_and_refuses_duplicate_or_missing_history",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_post_requires_current_authority_and_exact_independent_readback",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_uncertain_absence_never_resends_from_the_same_runner",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_refuses_prior_channel_activity_on_resume",
+  "xtask/src/release_authority/event_commands/workflow_admission/journal/control/tests.rs::control_account_and_journal_post_use_exact_host_method_path_and_stdin",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_resumes_only_the_retained_local_intent",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/start_journal.rs::publication_start_resume_refuses_the_same_noncanonical_post_readback",
+]
+code = [
+  "xtask/src/release_authority/event_commands/workflow_admission.rs::record_publication_start",
+  "xtask/src/release_authority/event_commands/workflow_admission/journal.rs::record",
+  "xtask/src/release_authority/event_commands/workflow_admission/journal.rs::record_with",
+]
