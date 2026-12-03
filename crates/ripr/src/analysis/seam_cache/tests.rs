@@ -671,7 +671,9 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.229 -> 1.230: a path-qualified pin is read as unpinned and a peeled
     // bool payload is compared (#16400).
     // 1.230 -> 1.231: bare-name return tails reach the return sink (#13037).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.231");
+    // 1.231 -> 1.233: type-qualified import-path affinity for impl owners (#16523).
+    // Guarded closed comparisons must not reuse older strong oracle rows (#15807).
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.236");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -876,8 +878,9 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 0.231 -> 0.232: same path-qualified pin and peeled bool payload
     // reading as full 1.230 (#16400).
     // 0.232 -> 0.233: same bare-name return tail rule as full 1.231 (#13037).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.233");
-    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.233");
+    // 0.233 -> 0.235: same type-qualified import-path affinity as full 1.233 (#16523).
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.238");
+    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.238");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 
@@ -952,11 +955,9 @@ fn file_fact_store_compacts_bytes_without_changing_legacy_admission() -> Result<
         }
         let key = RepoFileFactCacheKey::new(file, source.as_bytes());
         let envelope = FileFactCacheEnvelope::new(key.clone(), facts.clone());
-        let legacy = serde_json::to_vec_pretty(&ChecksummedBody {
-            body: &envelope,
-            payload_digest: envelope.expected_digest()?,
-        })
-        .map_err(|err| err.to_string())?;
+        let legacy =
+            serde_json::to_vec_pretty(&checksummed_body(&envelope, envelope.expected_digest()?))
+                .map_err(|err| err.to_string())?;
         cache.store_file_facts(&key, &facts)?;
         let entry = cache.entry_path(&key);
         let stored = std::fs::read(&entry).map_err(|err| err.to_string())?;
@@ -1021,11 +1022,8 @@ fn file_fact_store_compacts_bytes_without_changing_legacy_admission() -> Result<
                 let bytes = if compact {
                     encode_integrity_body_compact(&envelope, digest)?
                 } else {
-                    serde_json::to_vec_pretty(&ChecksummedBody {
-                        body: &envelope,
-                        payload_digest: digest,
-                    })
-                    .map_err(|err| err.to_string())?
+                    serde_json::to_vec_pretty(&checksummed_body(&envelope, digest))
+                        .map_err(|err| err.to_string())?
                 };
                 std::hint::black_box(bytes);
             }

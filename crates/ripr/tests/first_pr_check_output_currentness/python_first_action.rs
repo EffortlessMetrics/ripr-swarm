@@ -167,6 +167,206 @@ fn python_ledger_reaches_first_action_and_ci_panel() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn saved_python_start_tracks_ledger_and_test_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    let root = fixture()?;
+    generate(&root)?;
+    const START: &str = "target/ripr/reports/start-here.json";
+    let absolute_ledger = root.join(LEDGER);
+    let write_action = |path| {
+        ripr(
+            &root,
+            &["first-action", "--root", ".", "--gap-ledger", path],
+        )
+    };
+    write_action(text(&absolute_ledger)?)?;
+    let first_pr = [
+        "first-pr",
+        "--root",
+        ".",
+        "--base",
+        "HEAD~1",
+        "--head",
+        "HEAD",
+        "--gap-ledger",
+        LEDGER,
+    ];
+    let mut check_pr = first_pr.to_vec();
+    check_pr.push("--check");
+    ripr(&root, &first_pr)?;
+    ripr(&root, &check_pr)?;
+    let packet = read(&root, START)?;
+    let saved_packet = fs::read(root.join(START))?;
+    let alternate_ledger = root.join("target/independent-ledger.json");
+    fs::copy(&absolute_ledger, &alternate_ledger)?;
+    let verify = packet["selected"]["verify_command"]
+        .as_str()
+        .ok_or("missing verify command")?;
+    let gap_id = packet["selected"]["canonical_gap_id"]
+        .as_str()
+        .ok_or("missing gap ID")?;
+    // A real packet index gives both the early navigation and the later artifact list a start.
+    ripr(&root, &["reports", "index", "--root", "."])?;
+    let index = read(&root, "target/ripr/reports/index.json")?;
+    assert_eq!(
+        index["summary"]["start_here"],
+        "target/ripr/reports/start-here.md"
+    );
+    // A readable comments envelope enables the generated workflow's compact page.
+    fs::create_dir_all(root.join("target/ripr/review"))?;
+    fs::write(
+        root.join("target/ripr/review/comments.json"),
+        br#"{"comments":[]}"#,
+    )?;
+    let full = || ci(&root, &["ci-summary", "--root", ".", "--full"], None);
+    let compact = || ci(&root, &["ci-summary", "--root", "."], None);
+    let assert_stale = |panel_status: &str,
+                        stale_start: bool,
+                        stale_action: bool|
+     -> Result<(), Box<dyn std::error::Error>> {
+        let full = full()?;
+        let compact = compact()?;
+        assert!(
+            full.contains(&format!(
+                "#### First-run status\n- Status: `{panel_status}`"
+            )),
+            "{full}"
+        );
+        assert!(
+            compact.contains("### Reports in the `ripr-reports` artifact"),
+            "{compact}"
+        );
+        for page in [&full, &compact] {
+            assert!(!page.contains(verify), "{page}");
+            assert!(!page.contains(gap_id), "{page}");
+            for line in page.lines() {
+                if (stale_start
+                    && (line.contains("start-here.md") || line.contains("start-here.json")))
+                    || (stale_action
+                        && (line.contains("first-useful-action.md")
+                            || line.contains("first-useful-action.json")))
+                {
+                    assert!(line.contains("stale"), "{line}");
+                }
+            }
+        }
+        Ok(())
+    };
+    let current = full()?;
+    assert!(current.contains("- Selected state: `top_gap`"), "{current}");
+    assert!(current.contains(verify), "{current}");
+    assert!(current.contains(gap_id), "{current}");
+    assert!(
+        current.contains("- Start here: `target/ripr/reports/start-here.md`"),
+        "{current}"
+    );
+
+    fs::write(root.join("tests/test_calculator.py"), super::STRONG)?;
+    assert_stale("stale", true, true)?;
+    let refusal = ripr(&root, &check_pr)
+        .err()
+        .ok_or("check must refuse edited tests")?;
+    assert!(refusal.contains("stale_evidence"), "{refusal}");
+    assert_eq!(fs::read(root.join(START))?, saved_packet);
+
+    // Recompose only first-pr. Its current blocked reason and the older
+    // actionable first action coexist at their normal output paths.
+    ripr(&root, &first_pr)?;
+    let blocked = read(&root, START)?;
+    let reason = blocked["selected"]["message"]
+        .as_str()
+        .ok_or("blocked reason")?;
+    assert!(!reason.is_empty());
+    for page in [full()?, compact()?] {
+        assert!(page.contains(reason), "{page}");
+    }
+    assert_stale("blocked", false, true)?;
+
+    fs::remove_file(root.join(START))?;
+    fs::remove_file(root.join("target/ripr/reports/start-here.md"))?;
+    ripr(&root, &["reports", "index", "--root", "."])?;
+    assert_stale("stale", false, true)?;
+    fs::write(root.join(START), &saved_packet)?;
+    assert_eq!(first(&root)?["status"], "stale");
+    assert_stale("stale", true, false)?;
+
+    fs::write(root.join("tests/test_calculator.py"), super::WEAK)?;
+    write_action(text(&absolute_ledger)?)?;
+    assert!(full()?.contains("- Selected state: `top_gap`"));
+    let empty = ripr(
+        &root,
+        &[
+            "check",
+            "--root",
+            text(&root)?,
+            "--base",
+            "HEAD",
+            "--committed",
+            "--json",
+        ],
+    )?;
+    fs::write(root.join("target/check.json"), empty)?;
+    ripr(
+        &root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--root",
+            ".",
+            "--check-output",
+            "target/check.json",
+        ],
+    )?;
+    assert_stale("stale", true, true)?;
+    // Another producer ledger still proves the same gap on the unchanged
+    // checkout. A stale start packet must not suppress that independent action.
+    write_action(text(&alternate_ledger)?)?;
+    assert!(full()?.contains(verify));
+    assert!(compact()?.contains("first-useful-action.md"));
+    assert_eq!(first(&root)?["status"], "no_actionable_seam");
+    assert_stale("stale", true, false)?;
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn saved_direct_python_check_binds_input_and_test_bytes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = fixture()?;
+    generate(&root)?;
+    let args = [
+        "first-pr",
+        "--root",
+        ".",
+        "--base",
+        "HEAD~1",
+        "--head",
+        "HEAD",
+        "--check-output",
+        "target/check.json",
+        "--gap-ledger",
+        LEDGER,
+    ];
+    ripr(&root, &args)?;
+    let mut check = args.to_vec();
+    check.push("--check");
+    ripr(&root, &check)?;
+    let summary = || ci(&root, &["ci-summary", "--root", ".", "--full"], None);
+    assert!(summary()?.contains("- Selected state: `top_gap`"));
+    let input_path = root.join("target/check.json");
+    let original = fs::read(&input_path)?;
+    fs::write(&input_path, b"{}")?;
+    assert!(ripr(&root, &check).is_err());
+    assert!(summary()?.contains("#### First-run status\n- Status: `stale`"));
+    fs::write(&input_path, &original)?;
+    ripr(&root, &check)?;
+    fs::write(root.join("tests/test_calculator.py"), super::STRONG)?;
+    assert!(ripr(&root, &check).is_err());
+    assert!(summary()?.contains("#### First-run status\n- Status: `stale`"));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn python_ledger_rejects_unusable_inputs() -> Result<(), Box<dyn std::error::Error>> {
     let root = fixture()?;
     let ledger = generate(&root)?;
@@ -261,6 +461,12 @@ fn python_ledger_rejects_unusable_inputs() -> Result<(), Box<dyn std::error::Err
         assert_eq!(start["status"], "blocked", "{pointer}: {start}");
     }
     let panel = ci(&root, &["ci-summary", "--root", "."], None)?;
+    let start = read(&root, "target/ripr/reports/start-here.json")?;
+    let reason = start["selected"]["message"]
+        .as_str()
+        .ok_or("blocked packet reason")?;
+    assert!(!reason.is_empty());
+    assert!(panel.contains(reason), "{panel}");
     let status = panel
         .split_once("#### First-run status")
         .ok_or("missing panel")?
@@ -367,6 +573,525 @@ fn nested_python_verify_keeps_its_project_directory() -> Result<(), Box<dyn std:
     invalid["records"][0]["verify_cwd"] = json!("..");
     fs::write(root.join(LEDGER), serde_json::to_vec(&invalid)?)?;
     assert_ne!(first(&root)?["status"], "actionable");
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+fn scoped_ledger(root: &Path, name: &str, file: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let check = format!("target/{name}-check.json");
+    fs::create_dir_all(root.join("target"))?;
+    fs::write(
+        root.join(&check),
+        ripr(
+            root,
+            &[
+                "check",
+                "--root",
+                text(root)?,
+                "--base",
+                "HEAD~1",
+                "--committed",
+                "--path",
+                file,
+                "--json",
+            ],
+        )?,
+    )?;
+    ripr(
+        root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--root",
+            ".",
+            "--check-output",
+            &check,
+            "--out",
+            &format!("target/{name}.json"),
+        ],
+    )?;
+    Ok(())
+}
+#[cfg(feature = "lang-typescript")]
+fn moved_guidance(root: &Path, ledger: &str, base: &str) -> Result<(), String> {
+    ripr(
+        root,
+        &[
+            "review-comments",
+            "--root",
+            ".",
+            "--base",
+            base,
+            "--head",
+            "HEAD",
+            "--gap-ledger",
+            ledger,
+            "--out",
+            "target/moved.json",
+        ],
+    )?;
+    Ok(())
+}
+#[cfg(feature = "lang-typescript")]
+fn mixed_fixture() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let root = fixture()?;
+    let package = root.join("web/packages/price app");
+    let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/typescript_vitest_renamed_import_off_boundary/input");
+    for file in ["package.json", "src/price.ts", "test/price.test.ts"] {
+        let dest = package.join(file);
+        fs::create_dir_all(dest.parent().ok_or("missing package parent")?)?;
+        fs::copy(template.join(file), dest)?;
+    }
+    let ts = package.join("src/price.ts");
+    let boundary = fs::read_to_string(&ts)?;
+    fs::write(&ts, boundary.replace("total >= 100", "total > 100"))?;
+    fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled=['python','typescript']\n",
+    )?;
+    git(&root, &["add", "."])?;
+    git(&root, &["commit", "-qm", "mixed fixture base"])?;
+    fs::write(ts, boundary)?;
+    let py = root.join("calculator.py");
+    fs::write(
+        &py,
+        fs::read_to_string(&py)?.replace("total > 100", "total >= 100"),
+    )?;
+    git(&root, &["commit", "-qam", "change both boundaries"])?;
+    scoped_ledger(&root, "ts", "web/packages/price app/src/price.ts")?;
+    scoped_ledger(&root, "py", "calculator.py")?;
+    fs::rename(package, root.join("relocated"))?;
+    moved_guidance(&root, "target/ts.json", "HEAD~1")?;
+    Ok(root)
+}
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn moved_typescript_package_does_not_hide_current_python_gap()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = mixed_fixture()?;
+    let guidance = "target/moved.json";
+    let ts_id = read(&root, "target/ts.json")?["records"][0]["canonical_gap_id"].clone();
+    let py_id = read(&root, "target/py.json")?["records"][0]["canonical_gap_id"].clone();
+    assert!(
+        ts_id
+            .as_str()
+            .is_some_and(|id| id.starts_with("gap:typescript:"))
+    );
+    assert!(
+        py_id
+            .as_str()
+            .is_some_and(|id| id.starts_with("gap:python:"))
+    );
+    let g = read(&root, guidance)?;
+    assert_eq!(g["suppressed"][0]["canonical_gap_id"], ts_id);
+    assert_eq!(
+        g["suppressed"][0]["reason"],
+        "unavailable_typescript_package_root"
+    );
+    let sample = |args: &[&str]| -> Result<(Value, String), Box<dyn std::error::Error>> {
+        let mut opts = vec!["first-action", "--root", "."];
+        opts.extend_from_slice(args);
+        ripr(&root, &opts)?;
+        Ok((
+            read(&root, FIRST)?,
+            ci(&root, &["ci-summary", "--root", ".", "--full"], None)?,
+        ))
+    };
+    let moved = ["--pr-guidance", guidance];
+    let mixed = ["--pr-guidance", guidance, "--gap-ledger", "target/py.json"];
+    let same = ["--pr-guidance", guidance, "--gap-ledger", "target/ts.json"];
+    for args in [&moved[..], &same] {
+        let (a, panel) = sample(args)?;
+        assert_eq!(a["selected"]["canonical_gap_id"], ts_id);
+        assert_eq!(a["action_kind"], "refresh_evidence");
+        assert!(a["commands"]["verify"].is_null());
+        assert!(panel.contains("- Status: `stale`"));
+        assert!(!panel.contains("vitest run"));
+    }
+    for args in [&["--gap-ledger", "target/py.json"][..], &mixed] {
+        let (a, panel) = sample(args)?;
+        assert_eq!(a["selected"]["canonical_gap_id"], py_id);
+        assert_eq!(a["target"]["file"], "tests/test_calculator.py");
+        assert!(panel.contains("- Status: `actionable`"));
+        assert!(
+            panel.contains(
+                a["commands"]["verify"]
+                    .as_str()
+                    .ok_or("missing Python verify")?
+            )
+        );
+    }
+    fs::write(root.join("tests/test_calculator.py"), super::STRONG)?;
+    let (stale, panel) = sample(&mixed)?;
+    assert_eq!(stale["status"], "stale");
+    assert!(stale["commands"]["verify"].is_null());
+    assert!(panel.contains("- Status: `stale`"));
+    assert!(!panel.contains("pytest"));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn mixed_selection_requires_the_original_typescript_ledger()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = mixed_fixture()?;
+    let foreign = root.join("target/foreign");
+    git(&root, &["clone", "-q", ".", text(&foreign)?])?;
+    scoped_ledger(&foreign, "ts", "web/packages/price app/src/price.ts")?;
+    let refusal = || -> Result<(), Box<dyn std::error::Error>> {
+        ripr(
+            &root,
+            &[
+                "first-action",
+                "--root",
+                ".",
+                "--gap-ledger",
+                "target/py.json",
+                "--pr-guidance",
+                "target/moved.json",
+            ],
+        )?;
+        let a = read(&root, FIRST)?;
+        assert_eq!(a["status"], "stale", "{a}");
+        assert!(a["commands"]["verify"].is_null());
+        Ok(())
+    };
+    fs::copy(
+        foreign.join("target/ts.json"),
+        root.join("target/copied.json"),
+    )?;
+    moved_guidance(&root, "target/copied.json", "HEAD~1")?;
+    let foreign_guidance = read(&root, "target/moved.json")?;
+    assert_eq!(
+        foreign_guidance["run_receipt"]["head_sha"],
+        read(&root, "target/py.json")?["check_output_provenance"]["head"]["commit"]
+    );
+    refusal()?;
+    let mut truncated = read(&root, "target/ts.json")?;
+    truncated["check_output_provenance"]["source_subject"]["files"]
+        .as_array_mut()
+        .ok_or("missing producer files")?
+        .pop();
+    fs::write(
+        root.join("target/copied.json"),
+        serde_json::to_vec(&truncated)?,
+    )?;
+    moved_guidance(&root, "target/copied.json", "HEAD~1")?;
+    refusal()?;
+    moved_guidance(&root, "target/ts.json", "HEAD~1")?;
+    let mut wrong = read(&root, "target/moved.json")?;
+    wrong["suppressed"][0]["canonical_gap_id"] =
+        json!("gap:typescript:typescript_preview:deadbeef");
+    wrong["suppressed"][0]["gap_id"] = json!("gap:pr:gap:typescript:typescript_preview:deadbeef");
+    fs::write(root.join("target/moved.json"), serde_json::to_vec(&wrong)?)?;
+    refusal()?;
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn saved_mixed_summary_rechecks_the_guidance_range() -> Result<(), Box<dyn std::error::Error>> {
+    let root = mixed_fixture()?;
+    ripr(
+        &root,
+        &[
+            "first-action",
+            "--root",
+            ".",
+            "--gap-ledger",
+            "target/py.json",
+            "--pr-guidance",
+            "target/moved.json",
+        ],
+    )?;
+    let a = read(&root, FIRST)?;
+    let verify = a["commands"]["verify"]
+        .as_str()
+        .ok_or("missing Python command")?;
+    let id = a["selected"]["canonical_gap_id"]
+        .as_str()
+        .ok_or("missing Python identity")?;
+    assert!(ci(&root, &["ci-summary", "--root", ".", "--full"], None)?.contains(verify));
+    fs::create_dir_all(root.join("target/ripr/review"))?;
+    fs::copy(
+        root.join("target/moved.json"),
+        root.join("target/ripr/review/comments.json"),
+    )?;
+    ripr(&root, &["reports", "index", "--root", "."])?;
+    let saved = fs::read(root.join(FIRST))?;
+    moved_guidance(&root, "target/ts.json", "HEAD")?;
+    let full = ci(&root, &["ci-summary", "--root", ".", "--full"], None)?;
+    let compact = ci(&root, &["ci-summary", "--root", "."], None)?;
+    assert!(full.contains("- Status: `stale`"));
+    assert!(compact.contains("### Reports in the `ripr-reports` artifact"));
+    assert!(
+        compact
+            .lines()
+            .any(|line| line.contains("stale") && line.to_lowercase().contains("first"))
+    );
+    for page in [full, compact] {
+        assert!(!page.contains(verify) && !page.contains(id));
+    }
+    assert_eq!(saved, fs::read(root.join(FIRST))?);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn mixed_action_requires_complete_receipt_and_declared_root()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = mixed_fixture()?;
+    let original = read(&root, "target/moved.json")?;
+    let check = |doc: &Value| -> Result<(), Box<dyn std::error::Error>> {
+        fs::write(root.join("target/moved.json"), serde_json::to_vec(doc)?)?;
+        ripr(
+            &root,
+            &[
+                "first-action",
+                "--root",
+                ".",
+                "--gap-ledger",
+                "target/py.json",
+                "--pr-guidance",
+                "target/moved.json",
+            ],
+        )?;
+        let action = read(&root, FIRST)?;
+        assert_eq!(action["status"], "stale", "{doc}");
+        assert!(action["commands"]["verify"].is_null());
+        assert!(
+            !ci(&root, &["ci-summary", "--root", ".", "--full"], None)?
+                .contains("python -m pytest")
+        );
+        Ok(())
+    };
+    for required in original["run_receipt"]
+        .as_object()
+        .ok_or("missing receipt")?
+        .keys()
+    {
+        let mut doc = original.clone();
+        doc["run_receipt"]
+            .as_object_mut()
+            .ok_or("missing receipt")?
+            .remove(required);
+        check(&doc)?;
+    }
+    for (key, value) in [
+        ("atomic_write_status", json!("not_written")),
+        ("completed_artifacts", json!([])),
+        ("missing_artifacts", json!(["missing.json"])),
+        ("active_phase", json!("artifact_io")),
+    ] {
+        let mut doc = original.clone();
+        doc["run_receipt"][key] = value;
+        check(&doc)?;
+    }
+    let mut doc = original;
+    doc["root"] = json!(root.parent().ok_or("missing fixture parent")?);
+    check(&doc)?;
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn saved_mixed_action_binds_guidance_file_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let root = mixed_fixture()?;
+    let path = root.join("target/moved.json");
+    let original = fs::read_to_string(&path)?;
+    let create = || -> Result<Value, Box<dyn std::error::Error>> {
+        ripr(
+            &root,
+            &[
+                "first-action",
+                "--root",
+                ".",
+                "--gap-ledger",
+                "target/py.json",
+                "--pr-guidance",
+                "target/moved.json",
+            ],
+        )?;
+        read(&root, FIRST)
+    };
+    fs::create_dir_all(root.join("target/ripr/review"))?;
+    fs::copy(&path, root.join("target/ripr/review/comments.json"))?;
+    ripr(&root, &["reports", "index", "--root", "."])?;
+    let mut utf16 = vec![0xff, 0xfe];
+    utf16.extend(original.encode_utf16().flat_map(u16::to_le_bytes));
+    for bytes in [
+        [b"\xef\xbb\xbf".as_slice(), original.as_bytes()].concat(),
+        utf16,
+    ] {
+        fs::write(&path, &original)?;
+        let packet = create()?;
+        let verify = packet["commands"]["verify"]
+            .as_str()
+            .ok_or("missing verify")?;
+        fs::write(&path, &bytes)?;
+        let full = ci(&root, &["ci-summary", "--root", ".", "--full"], None)?;
+        let compact = ci(&root, &["ci-summary", "--root", "."], None)?;
+        assert!(full.contains("- Status: `stale`") && !full.contains(verify));
+        assert!(
+            compact.contains("Saved first action: stale")
+                && !compact.contains("first-useful-action.md")
+        );
+        let regenerated = create()?;
+        assert_eq!(
+            regenerated["inputs"]["pr_guidance_sha256"],
+            format!("sha256:{:x}", Sha256::digest(&bytes))
+        );
+        assert_eq!(regenerated["commands"]["verify"], verify);
+        assert!(ci(&root, &["ci-summary", "--root", ".", "--full"], None)?.contains(verify));
+        assert!(
+            ci(&root, &["ci-summary", "--root", "."], None)?.contains("first-useful-action.md")
+        );
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn mixed_guidance_root_survives_a_change_of_directory() -> Result<(), Box<dyn std::error::Error>> {
+    let root = mixed_fixture()?;
+    let parent = root.parent().ok_or("missing fixture parent")?;
+    let relative = root.strip_prefix(parent)?;
+    let ledger = relative.join("target/ts.json");
+    let guidance = root.join("target/moved.json");
+    let python = root.join("target/py.json");
+    ripr(
+        parent,
+        &[
+            "review-comments",
+            "--root",
+            text(relative)?,
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--gap-ledger",
+            text(&ledger)?,
+            "--out",
+            text(&guidance)?,
+        ],
+    )?;
+    let doc = read(&root, "target/moved.json")?;
+    let declared = Path::new(doc["root"].as_str().ok_or("missing root")?);
+    assert!(declared.is_absolute());
+    assert_eq!(declared.canonicalize()?, root.canonicalize()?);
+    let saved = root.join(FIRST);
+    let markdown = saved.with_extension("md");
+    let args = [
+        "first-action",
+        "--root",
+        text(&root)?,
+        "--gap-ledger",
+        text(&python)?,
+        "--pr-guidance",
+        text(&guidance)?,
+        "--out",
+        text(&saved)?,
+        "--out-md",
+        text(&markdown)?,
+    ];
+    ripr(parent, &args)?;
+    let action = read(&root, FIRST)?;
+    let verify = action["commands"]["verify"]
+        .as_str()
+        .ok_or("missing Verify")?;
+    let comments = root.join("target/ripr/review/comments.json");
+    fs::create_dir_all(comments.parent().ok_or("missing comments parent")?)?;
+    fs::copy(&guidance, comments)?;
+    ripr(&root, &["reports", "index", "--root", "."])?;
+    let original = fs::read(&saved)?;
+    for cwd in [parent, root.as_path(), parent] {
+        assert!(ci(cwd, &["ci-summary", "--root", text(&root)?, "--full"], None)?.contains(verify));
+        let compact = ci(cwd, &["ci-summary", "--root", text(&root)?], None)?;
+        assert!(compact.contains("### Reports in the `ripr-reports` artifact"));
+        assert!(
+            compact.contains("first-useful-action.md")
+                && !compact.contains("Saved first action: stale")
+        );
+        assert_eq!(original, fs::read(&saved)?);
+    }
+    ripr(&root, &args)?;
+    assert_eq!(read(&root, FIRST)?["commands"]["verify"], verify);
+    for wrong in [relative, parent] {
+        let mut changed = doc.clone();
+        changed["root"] = json!(text(wrong)?);
+        fs::write(&guidance, serde_json::to_vec(&changed)?)?;
+        for cwd in [parent, root.as_path()] {
+            ripr(cwd, &args)?;
+            assert_eq!(read(&root, FIRST)?["status"], "stale");
+        }
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn explicit_ledger_binds_to_the_producer_directory() -> Result<(), Box<dyn std::error::Error>> {
+    let root = mixed_fixture()?;
+    let parent = root.parent().ok_or("missing parent")?;
+    let named = root.strip_prefix(parent)?;
+    let ts = root.join("target/ts.json");
+    let guid = root.join("target/ripr/review/comments.json");
+    let py = root.join("target/py.json");
+    let expected = read(&root, "target/py.json")?["records"][0]["canonical_gap_id"].clone();
+    for (cwd, relative) in [(parent, named), (root.as_path(), Path::new("."))] {
+        let dotted_root = Path::new(".").join(relative);
+        let relative_ts = ts.strip_prefix(cwd)?;
+        let dotted_ts = Path::new(".").join(relative_ts);
+        for declared in [relative, root.as_path(), dotted_root.as_path()] {
+            for ledger in [relative_ts, ts.as_path(), dotted_ts.as_path()] {
+                ripr(
+                    cwd,
+                    &[
+                        "review-comments",
+                        "--root",
+                        text(declared)?,
+                        "--base",
+                        "HEAD~1",
+                        "--head",
+                        "HEAD",
+                        "--gap-ledger",
+                        text(ledger)?,
+                    ],
+                )?;
+                let guidance = read(&root, "target/ripr/review/comments.json")?;
+                let stored = guidance["inputs"]["gap_ledger"]
+                    .as_str()
+                    .ok_or("missing locator")?;
+                assert_eq!(root.join(stored).canonicalize()?, ts.canonicalize()?);
+                ripr(
+                    &root,
+                    &[
+                        "first-action",
+                        "--root",
+                        ".",
+                        "--pr-guidance",
+                        text(&guid)?,
+                        "--gap-ledger",
+                        text(&py)?,
+                    ],
+                )?;
+                let action = read(&root, FIRST)?;
+                assert_eq!(
+                    action["status"], "actionable",
+                    "{cwd:?} {declared:?} {ledger:?}"
+                );
+                assert_eq!(action["selected"]["canonical_gap_id"], expected);
+            }
+        }
+    }
     fs::remove_dir_all(root)?;
     Ok(())
 }

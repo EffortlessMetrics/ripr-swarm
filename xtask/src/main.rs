@@ -7320,6 +7320,16 @@ fn validate_trace_behavior(
         }
     };
 
+    if let Some(spec) = behavior.spec.as_deref().filter(|_| spec_status.is_some()) {
+        validate_semantic_intent(
+            behavior,
+            id,
+            &read_text_lossy(Path::new(spec))?,
+            violations,
+            advisories,
+        );
+    }
+
     validate_trace_paths(id, "tests", &behavior.tests, violations, advisories);
     validate_trace_paths(id, "fixtures", &behavior.fixtures, violations, advisories);
     validate_trace_paths(id, "code", &behavior.code, violations, advisories);
@@ -7357,12 +7367,144 @@ fn validate_trace_behavior(
     Ok(())
 }
 
-fn has_explicit_planned_test_mapping(text: &str) -> bool {
-    let mut in_mapping = false;
-    let mut planned_list = false;
+/// Match registration rows to the declared controls in the spec's acceptance section.
+/// The stable identity is the behavior ID plus the HTML anchor, independent of its path.
+fn validate_semantic_intent(
+    behavior: &TraceBehavior,
+    id: &str,
+    spec: &str,
+    violations: &mut Vec<String>,
+    advisories: &mut Vec<String>,
+) {
+    // Pilot membership is independent of authored anchors: removing every anchor
+    // and mapping must not silently return a migrated spec to legacy validation.
+    let pilot = matches!(id, "RIPR-SPEC-0395" | "RIPR-SPEC-0397");
+    if !pilot
+        && !spec.contains("<a id=\"intent-")
+        && behavior.semantic_intent.is_empty()
+        && behavior.spec_format_only.is_empty()
+    {
+        return;
+    }
+    let mut expected = BTreeSet::new();
+    let mut preceding_anchor = false;
+    for line in visible_spec_lines(spec)
+        .skip_while(|line| line.trim_end() != "## Acceptance Examples")
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .filter(|line| !line.trim().is_empty())
+    {
+        // Up to three leading spaces are allowed on Markdown list markers and
+        // ATX headings. Four spaces (or a leading tab) can introduce code.
+        let start = line.trim_start_matches(' ');
+        if line.len() - start.len() > 3 || start.starts_with('\t') {
+            preceding_anchor = false;
+            continue;
+        }
+        let list_item = acceptance_list_item(start);
+        let example = list_item.unwrap_or(start);
+        let marker = example
+            .strip_prefix("<a id=\"")
+            .and_then(|tail| tail.split_once("\"></a>"))
+            .filter(|(anchor, _)| anchor.starts_with("intent-"));
+        if pilot
+            && ((list_item.is_some() && marker.is_none())
+                || (start.starts_with("### ") && !preceding_anchor))
+        {
+            violations.push(format!(
+                "{id} acceptance example is missing its semantic anchor: {line}"
+            ));
+        }
+        preceding_anchor =
+            list_item.is_none() && marker.is_some_and(|(_, rest)| rest.trim().is_empty());
+        if let Some((anchor, _)) = marker
+            && !expected.insert(anchor.to_owned())
+        {
+            violations.push(format!("{id} duplicate acceptance anchor {anchor}"));
+        }
+    }
+    if !pilot
+        && expected.is_empty()
+        && behavior.semantic_intent.is_empty()
+        && behavior.spec_format_only.is_empty()
+    {
+        return;
+    }
+
+    if expected.is_empty() {
+        violations.push(format!(
+            "{id} spec-only registration has no acceptance anchors"
+        ));
+    }
+    let mut registered = BTreeSet::new();
+    let mut planned_rows = Vec::new();
+    for row in &behavior.semantic_intent {
+        let (anchor, state) = row.split_once(' ').unwrap_or((row, ""));
+        if !expected.contains(anchor) {
+            violations.push(format!("{id} stale semantic intent {anchor}"));
+        }
+        if !registered.insert(anchor) {
+            violations.push(format!("{id} duplicate semantic intent {anchor}"));
+        }
+        let intended = if anchor.starts_with("intent-non-claim-") {
+            "not_proven"
+        } else if anchor.starts_with("intent-not-applicable-") {
+            "not_applicable"
+        } else if anchor.starts_with("intent-positive-") || anchor.starts_with("intent-negative-") {
+            "planned_fixture"
+        } else {
+            violations.push(format!("{id} invalid semantic control {anchor}"));
+            continue;
+        };
+        if state != intended {
+            violations.push(format!("{id} {anchor}: expected {intended}, found {state}"));
+        } else {
+            planned_rows.push(format!("{id} #{anchor} {state}"));
+        }
+    }
+    planned_rows.sort();
+    advisories.extend(planned_rows);
+    for anchor in expected
+        .iter()
+        .filter(|anchor| !registered.contains(anchor.as_str()))
+    {
+        violations.push(format!("{id} missing semantic intent {anchor}"));
+    }
+    if !behavior.fixtures.is_empty() || !behavior.code.is_empty() {
+        violations.push(format!(
+            "{id} spec-only registration cannot claim implemented fixtures or code"
+        ));
+    }
+    let tests: BTreeSet<_> = behavior.tests.iter().collect();
+    let format_only: BTreeSet<_> = behavior.spec_format_only.iter().collect();
+    if tests != format_only {
+        violations.push(format!(
+            "{id} spec-only tests must be explicitly classified spec_format_only"
+        ));
+    }
+    for reference in format_only {
+        advisories.push(format!("{id} {reference} spec_format_only"));
+    }
+}
+
+fn acceptance_list_item(line: &str) -> Option<&str> {
+    let rest = if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+        rest
+    } else {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) {
+            return None;
+        }
+        line[digits..].strip_prefix(['.', ')'])?
+    };
+    rest.starts_with([' ', '\t'])
+        .then(|| rest.trim_start_matches([' ', '\t']))
+}
+
+fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut fence: Option<(char, usize)> = None;
     let mut comment = false;
-    for line in text.lines() {
+    text.lines().filter_map(move |line| {
         let fence_text = line.trim_start_matches(' ');
         let fence_indent = line.len() - fence_text.len();
         if let Some((delimiter, length)) = fence {
@@ -7375,7 +7517,7 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
             {
                 fence = None;
             }
-            continue;
+            return None;
         }
         if !comment
             && fence_indent <= 3
@@ -7390,7 +7532,7 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
                 delimiter,
                 fence_text.chars().take_while(|ch| *ch == delimiter).count(),
             ));
-            continue;
+            return None;
         }
         let mut visible = String::new();
         let mut remainder = line;
@@ -7410,6 +7552,14 @@ fn has_explicit_planned_test_mapping(text: &str) -> bool {
                 break;
             }
         }
+        Some(visible)
+    })
+}
+
+fn has_explicit_planned_test_mapping(text: &str) -> bool {
+    let mut in_mapping = false;
+    let mut planned_list = false;
+    for visible in visible_spec_lines(text) {
         let trimmed = visible.trim();
         if trimmed.is_empty() {
             continue;
@@ -7716,6 +7866,8 @@ fn load_traceability_behaviors(
         base.code.extend(extend.code);
         base.outputs.extend(extend.outputs);
         base.metrics.extend(extend.metrics);
+        base.semantic_intent.extend(extend.semantic_intent);
+        base.spec_format_only.extend(extend.spec_format_only);
     }
     Ok((merged, violations))
 }
@@ -7857,6 +8009,8 @@ fn assign_trace_array(
         "code" => behavior.code = values,
         "outputs" => behavior.outputs = values,
         "metrics" => behavior.metrics = values,
+        "semantic_intent" => behavior.semantic_intent = values,
+        "spec_format_only" => behavior.spec_format_only = values,
         _ => violations.push(format!(
             "traceability line {line_number} uses unsupported array field `{key}`"
         )),
@@ -22981,6 +23135,14 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path == "tools/ci/test_queue_group_current.py" {
         return Some(
             "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",
+        );
+    }
+    if matches!(
+        path,
+        "tools/ci/guide-help.py" | "tools/ci/test_guide_help.py"
+    ) {
+        return Some(
+            "#13906: runner-provided stdlib Python freezes the existing native CLI and validates current source, Cargo artifact identity and private bytes for closed guide-help probes without another Cargo producer. The Rust-owned ripr_help_process_contract target executes the isolated Git/Cargo controls; package and portable proof retain normal Cargo.",
         );
     }
     if matches!(

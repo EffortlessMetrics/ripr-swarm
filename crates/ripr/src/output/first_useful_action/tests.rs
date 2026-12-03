@@ -30,6 +30,7 @@ fn first_useful_action_matches_actionable_fixture() -> Result<(), String> {
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(read_file(&pr_guidance)?)),
         assistant_proof_json: Some(Ok(read_file(&proof)?)),
         gap_ledger_json: None,
@@ -84,6 +85,7 @@ fn first_useful_action_actionable_commands_write_every_file_the_receipt_reads() 
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(read_file(&pr_guidance)?)),
         assistant_proof_json: Some(Ok(read_file(&proof)?)),
         gap_ledger_json: None,
@@ -180,6 +182,7 @@ fn first_useful_action_matches_unchanged_after_attempt_fixture() -> Result<(), S
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(read_file(&pr_guidance)?)),
         assistant_proof_json: Some(Ok(read_file(&proof)?)),
         gap_ledger_json: None,
@@ -220,6 +223,7 @@ fn first_useful_action_reports_stale_editor_context_first() -> Result<(), String
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: Some("target/ripr/workflow/evidence-context.json".to_string()),
+        pr_guidance_sha256: None,
         pr_guidance_json: None,
         assistant_proof_json: None,
         gap_ledger_json: None,
@@ -261,6 +265,7 @@ fn first_useful_action_routes_missing_assistant_proof() -> Result<(), String> {
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(
             r#"{"comments":[{"seam_id":"seam-a","missing_discriminator":"x == 1"}]}"#.to_string(),
         )),
@@ -306,6 +311,7 @@ fn first_useful_action_routes_gap_record_without_assistant_proof() -> Result<(),
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(
             r#"{"comments":[{"seam_id":"raw-a","classification":"static_unknown"}]}"#.to_string(),
         )),
@@ -395,6 +401,7 @@ fn first_useful_action_supports_gap_record_shapes_and_output_routes() -> Result<
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: None,
         assistant_proof_json: None,
         gap_ledger_json: Some(Ok(format!(
@@ -469,6 +476,7 @@ fn bare_input() -> FirstUsefulActionInput {
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: None,
         assistant_proof_json: None,
         gap_ledger_json: None,
@@ -2821,6 +2829,7 @@ fn gap_route_input(repair_route_extra: &str) -> FirstUsefulActionInput {
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(
             r#"{"comments":[{"seam_id":"raw-a","classification":"static_unknown"}]}"#.to_string(),
         )),
@@ -2902,5 +2911,25 @@ fn gap_route_changed_behavior_reaches_json_and_markdown() -> Result<(), String> 
         unnamed_md.contains("- Changed behavior: not named by the selected evidence\n"),
         "{unnamed_md}"
     );
+    Ok(())
+}
+
+#[test]
+fn unavailable_package_selects_refresh_for_the_original_gap() -> Result<(), String> {
+    let guidance = serde_json::json!({"suppressed":[
+        {"seam_id":"elsewhere","reason":"severity_off"},
+        {"reason":"unavailable_typescript_package_root","gap_id":"gap:pr:ts","canonical_gap_id":"gap:ts","file":"web/src/a.ts","line":3}
+    ]});
+    let report = report_json(guidance_only_input(&guidance)?)?;
+    assert_eq!(report["action_kind"], "refresh_evidence");
+    assert_eq!(report["selected"]["gap_id"], "gap:pr:ts");
+    assert_eq!(report["selected"]["canonical_gap_id"], "gap:ts");
+    assert_eq!(report["selected"]["path"], "web/src/a.ts");
+    assert!(report["selected"]["seam_id"].is_null());
+    assert_eq!(
+        report["why"],
+        crate::output::review_comments::PACKAGE_ROOT_RECOVERY
+    );
+    assert!(report["commands"]["verify"].is_null());
     Ok(())
 }
