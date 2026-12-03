@@ -794,7 +794,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "source-promotion verify-admission-workflow --packet <dir> --requested-identity <file> --requested-identity-sha256 <digest>",
         "source-promotion enforce-admission-workflow --packet <dir> --workspace-root <dir> --expected-status admitted",
         "source-promotion finalize-admission-workflow --admission-packet <dir> --workspace-root <dir> --out <dir>",
-        "source-promotion verify-staged-packet --packet <packet.json> [--qualification-receipt <receipt.json> --repo <path> --expected-p <sha> --expected-s <sha> --expected-k <sha> --expected-t <sha>] [--out <dir>]",
+        "source-promotion verify-staged-packet --packet <packet.json> [--native-preflight <preflight.json> --repo <path> --expected-p <sha> --expected-s <sha> --expected-k <sha> --expected-t <sha>] [--out <dir>]",
         "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-github-transaction-observe --request <request.json>",
         "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
@@ -2239,7 +2239,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "After uploaded admission evidence is independently verified and enforced, optionally constructs exactly one unreferenced dry-run object; it never mutates refs or publishes.",
         ),
         command_entry(
-            "source-promotion verify-staged-packet --packet <packet.json> [--qualification-receipt <receipt.json> --repo <path> --expected-p <sha> --expected-s <sha> --expected-k <sha> --expected-t <sha>] [--out <dir>]",
+            "source-promotion verify-staged-packet --packet <packet.json> [--native-preflight <preflight.json> --repo <path> --expected-p <sha> --expected-s <sha> --expected-k <sha> --expected-t <sha>] [--out <dir>]",
             "report_only",
             "optional <out>/staged-source-promotion-verdict.json",
             false,

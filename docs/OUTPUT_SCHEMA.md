@@ -22846,7 +22846,6 @@ construct, mutate, merge, qualify, or publish a candidate tree. Markdown is a
 projection of the same normalized report and cannot strengthen a
 `reconcile_required` result.
 
-
 The SPEC-0197 rule-7a fallible literal check adds a private optional observer
 receipt to the propagation witness. Its semantic digest binds owner/helper/test,
 literal values and canonical dependency identity; its separate validation digest
@@ -22891,6 +22890,44 @@ retains completion classification and configured-provider coverage follow-ups.
 
 Missing source URLs/timestamps remain empty strings; in particular the CLI
 latest-review summary does not supply a review URL. No identity is fabricated.
+
+## Staged source-promotion native admission
+
+`cargo xtask source-promotion verify-staged-packet` consumes
+`ripr.staged_source_promotion_packet.v2`. The packet keeps P, S, T, K and optional
+observed A distinct, and binds complete survivor/nested-import inventories. Its
+`qualification.receipt_sha256` hashes the entire original preflight v2;
+`receipt_id` is the exact native #2769 acceptance comment URL. The qualification
+schema is `ripr.source_handoff_acceptance.v2`, issuer repository is
+`EffortlessMetrics/ripr-swarm`, authority is `retained_cross_repo_qualification`,
+and instrument is the `ripr-xtask-source-promotion` native handoff protocol.
+Labels alone are not producer authentication or execution evidence.
+
+The output file `staged-source-promotion-verdict.json` uses
+`ripr.staged_source_promotion_verdict.v2` and carries `status`,
+`verification_scope`, `phase`, `reason`, `qualification_authority`,
+`analysis_disposition`, `identities` (P/S/T/K and optional A), and `claim`.
+
+| Status | Meaning |
+| --- | --- |
+| `packet_consistent` | Packet self-consistency only; scope `packet_self_consistency_only`. |
+| `admitted` | Full native handoff and current native decisions plus actual Git subject/inventory verified; scope `independent_native_handoff_and_git_verified`. |
+| `rejected` | The identified phase refused; the scope names the attempted verification, not completed proof. |
+
+Independent verification requires `--native-preflight`, `--repo` and all four
+`--expected-p`/`--expected-s`/`--expected-k`/`--expected-t` arguments together.
+The shared native acceptance owner validates retained manifest, bundle, packets
+and the full required-row denominator, then re-fetches exact #1609/#2766/#2769
+decisions with unchanged identity/trust/body and checks the actual candidate
+tree. Native subject counts are retained unchanged; they are not converted to
+command counts. The flat historical `ripr.swarm_qualification_receipt.v1` and
+staged packet v1 cannot satisfy this interface. Existing limited/unavailable
+whole-diff analysis remains explicit in `analysis_disposition`.
+
+The claim is observed native operator judgment and raw-byte custody. It is not
+cryptographic producer attestation, an atomic public-base lease, required-check
+enforcement or authority to merge, tag or publish. Actual candidate proposition
+mapping and protected execution remain with #1771/#1893/#1773.
 
 ## Source-promotion resolved-tree validation receipt
 
