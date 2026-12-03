@@ -95,7 +95,43 @@ suite('VS Code test host setup', () => {
         process.env[key] = value;
       }
     }
-    fs.rmSync(root, { recursive: true, force: true });
+    // Windows can hold a just-written retention file or directory handle open
+    // briefly after `main` returns (EPERM in Windows packaged run 45006905751
+    // and Windows Editor Hang Hunt run 45013537301 at 10x100ms); retry the
+    // removal instead of failing the hook.
+    // Git writes loose objects read-only, and on Windows this host's rmSync
+    // refuses a read-only file with EPERM however often it retries: in packaged
+    // run 46195085053 the removal stopped at the first object of the staged
+    // workspace with every object directory intact. The failed hook also ended
+    // the suite, so its remaining tests never ran there. Clear the attribute
+    // before removing.
+    if (process.platform === 'win32') {
+      for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+        if (entry.isFile()) {
+          try {
+            fs.chmodSync(path.join(entry.parentPath, entry.name), 0o666);
+          } catch {
+            // A file this cannot reach is left for the retrying removal
+            // below, which reports what remains.
+          }
+        }
+      }
+    }
+    try {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
+    } catch (error) {
+      // Name what is still there: the entries that survive the removal are
+      // the ones something holds or protects.
+      let remaining: string[];
+      try {
+        remaining = (fs.readdirSync(root, { recursive: true }) as string[]).slice(0, 40);
+      } catch (listError) {
+        remaining = [`<unreadable: ${listError instanceof Error ? listError.message : String(listError)}>`];
+      }
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; remaining under root: ${JSON.stringify(remaining)}`
+      );
+    }
   });
 
   function assertFailure(message: string) {

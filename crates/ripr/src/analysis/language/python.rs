@@ -287,70 +287,8 @@ fn reidentify_python_finding(finding: &mut Finding, normalized: &str) {
 }
 
 #[cfg(test)]
-mod python_identity_review_controls {
-    use super::PythonIdentityContext;
-
-    #[test]
-    fn comment_boundaries_respect_literals_and_crlf() -> Result<(), String> {
-        let expr = |source: &str| -> Result<String, String> {
-            let context = PythonIdentityContext::new(source).ok_or("source did not lex")?;
-            let expected = source
-                .strip_prefix("def label(x):\n    ")
-                .ok_or("fixture prefix missing")?
-                .trim_end();
-            context
-                .normalize(2, expected)
-                .ok_or_else(|| "source span mismatch".to_string())
-        };
-        let active = "def label(x):\n    return (\"a b\" # note\n      + x\n    )\n";
-        let formatted = "def label(x):\n    return  (\"a b\" # note\r\n       + x\n    )\n";
-        let commented = "def label(x):\n    return (\"a b\" # note + x\n    )\n";
-        let quoted_hash = "def label(x):\n    return (\"a # b\"\n      + x\n    )\n";
-        let quoted_hash_format = "def label(x):\n    return  (\"a # b\"\n       + x\n    )\n";
-        assert_eq!(expr(active)?, expr(formatted)?);
-        assert_ne!(expr(active)?, expr(commented)?);
-        assert_eq!(expr(quoted_hash)?, expr(quoted_hash_format)?);
-        Ok(())
-    }
-
-    #[test]
-    fn a_statement_repeated_on_one_line_normalizes_when_readings_agree() -> Result<(), String> {
-        let source = "def f(x):\n    return x; return x\n";
-        let context = PythonIdentityContext::new(source).ok_or("source did not lex")?;
-        assert_eq!(
-            context.normalize(2, "return x"),
-            Some("return x".to_string())
-        );
-        let quoted = "def f(x):\n    y = 'a  b'; z = 'a  b'; y = 'a  b'\n";
-        let context = PythonIdentityContext::new(quoted).ok_or("source did not lex")?;
-        assert!(context.normalize(2, "y = 'a  b'").is_some());
-        // One reading is code and the other sits inside a literal: ambiguous.
-        let mixed = "def f(x):\n    return x; s = 'return x'\n";
-        let context = PythonIdentityContext::new(mixed).ok_or("source did not lex")?;
-        assert!(context.normalize(2, "return x").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn multiline_literal_space_is_data_and_outer_formatting_is_not() -> Result<(), String> {
-        let a = "def label():\n    return  \"\"\"foo \nbar\"\"\"\n";
-        let b = "def label():\n    return    \"\"\"foo \nbar\"\"\"\n";
-        let c = "def label():\n    return  \"\"\"foo  \nbar\"\"\"\n";
-        let normalize = |source: &str| -> Result<String, String> {
-            let line = source
-                .lines()
-                .nth(1)
-                .ok_or("fixture opening line missing")?;
-            PythonIdentityContext::new(source)
-                .ok_or("fixture source did not lex")?
-                .normalize(2, line)
-                .ok_or_else(|| "fixture line did not match source context".to_string())
-        };
-        assert_eq!(normalize(a)?, normalize(b)?);
-        assert_ne!(normalize(a)?, normalize(c)?);
-        Ok(())
-    }
-}
+#[path = "python/python_identity_review_controls_tests.rs"]
+mod python_identity_review_controls;
 
 /// Workspace files whose facts are extracted per parallel batch before the
 /// batch is folded, bounding how many unfolded fact sets are alive at once.
@@ -383,6 +321,7 @@ mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
 mod loop_walk;
+mod match_alternatives;
 mod math_infinity;
 // The may-reach graph is built and measured by tests and the corpus report
 // only; no verdict reads it yet (#11425), so it is not part of the shipped
@@ -404,6 +343,7 @@ use classify::{
     classify_change, classify_change_with_context, classify_change_with_old,
     classify_change_with_source,
 };
+mod call_variant;
 mod connective_swap;
 mod default_equal_keyword;
 mod discriminators;
@@ -441,6 +381,9 @@ mod row_discriminator_coverage;
 mod row_discriminator_coverage_tests;
 mod row_miss;
 mod row_reach;
+mod self_container_reader;
+#[cfg(test)]
+mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
 mod source_facts;
@@ -559,14 +502,18 @@ pub(in crate::analysis::language::python) fn publish_production_finding(
 
 /// Record which related rows live in a test file the diff changed (#14027) so
 /// the one shared headline pick can prefer them. Nothing is stamped when the
-/// first row already is one (the default pick already names it) or no row is.
+/// headline anchor (the first row of the best observation tier, #14483)
+/// already is one (the default pick already names it) or no row is.
 /// Display evidence only: row order, class and oracle strength are untouched.
 fn stamp_related_tests_changed_in_diff(finding: &mut Finding, changed_files: &BTreeSet<PathBuf>) {
+    // The headline anchors on the first row of the best observation tier
+    // (#14483), not on row 0, so the skip asks whether that anchor is already
+    // in a changed file. Reading row 0 here let a changed, non-observing row 0
+    // suppress the marks a later changed row needed to displace an untouched
+    // anchor (#14083 B5a).
     if changed_files.is_empty()
-        || finding
-            .related_tests
-            .first()
-            .is_none_or(|first| changed_files.contains(&first.file))
+        || crate::domain::first_observing_related_test(&finding.related_tests)
+            .is_none_or(|anchor| changed_files.contains(&anchor.file))
     {
         return;
     }
@@ -708,6 +655,19 @@ struct PythonOwner {
     /// parameters and names it rebinds. Used only to relate a test that calls
     /// a same-module caller of a changed helper (`helper_owner_call`, #4568).
     module_callees: Vec<String>,
+    /// Names a routed handler's own scope calls as bare `name(` calls: the
+    /// same reading as `module_callees`, with nested `def` blocks and
+    /// `lambda` tails removed. The route-helper relation (#14150) claims the
+    /// handler calls the helper itself, so a call that runs only if the
+    /// handler invokes a nested scope does not count. Empty for other owners.
+    route_scope_callees: Vec<String>,
+    /// The names among `route_scope_callees` that the handler awaits a call
+    /// of: an `await` of a call of that bare name in the handler's own code.
+    /// The body of a coroutine function runs through such a call, and through
+    /// others that are not read, so the route-helper relation follows an
+    /// `async def` helper only through an awaited one (#15882 review). Empty
+    /// for other owners.
+    route_scope_awaited_callees: Vec<String>,
     /// Dotted path of the enclosing classes of a method owner, outermost
     /// first (`Outer.Inner` for `Outer.Inner.__init__`). Empty for other
     /// owners. `qualified_name` keeps only the innermost class.
@@ -756,6 +716,12 @@ struct PythonOwner {
     /// `false` by default, which grants no response-read credit.
     #[serde(default)]
     route_returns_body: bool,
+    /// Whether another route can answer the same request, so the registered
+    /// handler is not established (#14150). Separate from
+    /// `route_returns_body`: a shadowed handler may return no body and still
+    /// not be the one that runs.
+    #[serde(default)]
+    route_dispatch_ambiguous: bool,
     /// The route handler's return annotation is a bare `dict` (#13869). The
     /// workspace post-pass withdraws `route_returns_body` from such an owner
     /// when any source may rebind `dict`, which would make the annotation a
@@ -938,6 +904,12 @@ struct PythonFixtureDef {
     /// Set when attached: the `from` imports of the test's module and its
     /// conftest chain, by importing file; each must be the owner's module.
     scope_imports: Vec<(PathBuf, PythonImport)>,
+    /// Fixture definitions a route-client fixture's application parameter
+    /// resolves through, in order, when attached (#14141). Kept apart from
+    /// the test's own `fixture_defs` so following them earns no
+    /// `fixture_owner_call` relation.
+    #[serde(default)]
+    client_fixture_chain: Vec<PythonFixtureDef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2441,8 +2413,35 @@ impl PythonAdapter {
                         (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                         ([added_line], [removed_line]) if added_line.line == removed_line.line
                     ),
+                    sole_unpaired_line: changed.added_lines.len() == 1
+                        && changed.removed_lines.is_empty(),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    imported_raise_class_sole_site: pytest_import_unshadowed
+                        && unshadowed_modules.contains(&changed.path)
+                        && added.text.trim_start().starts_with("raise ")
+                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                            .is_some_and(|owner| {
+                                exception_variant::imported_raise_class_sole_site(
+                                    &added.text,
+                                    &changed.path,
+                                    &owner.imports,
+                                    &workspace_read.sources,
+                                    |file| {
+                                        let foreign = foreign_index.excluding(file);
+                                        import_identity::module_import_unshadowed(
+                                            &options.root,
+                                            file,
+                                            &workspace_read.sources,
+                                            &import_roots,
+                                            extension_names.as_ref(),
+                                            import_path_admission,
+                                            &foreign,
+                                        )
+                                        .then_some(foreign)
+                                    },
+                                )
+                            }),
                     compound_loop_edit: owner_for_changed_line(
                         &changed.path,
                         added.line,
@@ -2589,61 +2588,7 @@ impl PythonAdapter {
 }
 
 #[cfg(test)]
-mod parse_budget_limitation_tests {
-    use super::DomainLanguageId;
-    use super::parse_budget_limitation;
-    use crate::analysis::language::python::source_facts::{
-        PythonSourceFacts, PythonSourceLimitation,
-    };
-    use crate::analysis_outcome::{AnalysisRecoveryKind, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS};
-    use crate::domain::StaticLimitKind;
-    use std::path::PathBuf;
-
-    #[test]
-    fn fixture_refusal_survives_long_repository_relative_path() -> Result<(), String> {
-        let deep = PathBuf::from(format!(
-            "tests/syntax-tests/{}/file.py",
-            "nested/".repeat(120)
-        ));
-        let facts = PythonSourceFacts {
-            file: deep.clone(),
-            language: DomainLanguageId::Python.as_str(),
-            owners: Vec::new(),
-            tests: Vec::new(),
-            fixtures: Vec::new(),
-            fixture_side_effects: Default::default(),
-            substitution_scope: Default::default(),
-            helper_module: Default::default(),
-            conftest_implicit_setup: false,
-            conftest_declares_fixture_or_hook: false,
-            facts: Vec::new(),
-            limitations: vec![PythonSourceLimitation {
-                kind: StaticLimitKind::UnsupportedSyntax,
-                evidence: "parse_budget: depth exceeded".to_string(),
-                missing: String::new(),
-            }],
-            docstring_line_ranges: Vec::new(),
-            import_line_ranges: Vec::new(),
-            assigned_attributes: None,
-            module_attribute_writes: Vec::new(),
-            foreign_lexes: None,
-            star_facts: None,
-        };
-        let limitation = parse_budget_limitation(&deep, &facts)?
-            .ok_or_else(|| "expected a parse-budget limitation".to_string())?;
-        assert_eq!(
-            limitation.recovery.kind,
-            AnalysisRecoveryKind::DeclarePreviewExcludedPatterns
-        );
-        let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
-        assert!(
-            detail.chars().count() <= MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
-            "detail must stay bounded, got {} chars",
-            detail.chars().count()
-        );
-        Ok(())
-    }
-}
+mod parse_budget_limitation_tests;
 
 #[cfg(test)]
 mod property_assertion_tests;
@@ -2662,6 +2607,9 @@ mod nested_result_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;
+
+#[cfg(test)]
+mod guarded_statement_tests;
 
 #[cfg(test)]
 mod conditional_expression_tests;
@@ -2685,6 +2633,8 @@ mod conftest_admission_tests;
 #[cfg(test)]
 mod source_facts_tests;
 
+#[cfg(test)]
+mod call_variant_tests;
 #[cfg(test)]
 mod connective_swap_tests;
 #[cfg(test)]
@@ -2804,6 +2754,8 @@ mod reexport_tests;
 #[cfg(test)]
 mod replaced_block_tests;
 
+#[cfg(test)]
+mod route_helper_tests;
 #[cfg(test)]
 mod route_identity_tests;
 

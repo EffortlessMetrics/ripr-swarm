@@ -114,7 +114,7 @@ const PINS: &[Pin] = &[
         "1.95",
         "035fceb3c12fb0c6a9461b52775e16473133e591",
         None,
-        1,
+        2,
     ),
     (
         "pilot-ranking.yml",
@@ -178,7 +178,7 @@ const PINS: &[Pin] = &[
         "v1",
         "683b588c487a69d01f6c6ddf40f036ff682cc2c8",
         Some("toolchain: 1.95.0"),
-        1,
+        2, // Docs gate and qualification-only admission formatting.
     ),
     (
         "rust-corpus.yml",
@@ -340,8 +340,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 41,
-        "38 burn-down pins, the inherited #9527 cache pin, and the two pins the Windows integration job reuses"
+        total, 43,
+        "38 burn-down pins, the inherited #9527 cache pin, and the two pins the Windows integration job reuses, and the toolchain pin the macOS library test job reuses, plus qualification-only admission formatting"
     );
     Ok(())
 }
@@ -368,6 +368,32 @@ fn pin_contract_rejects_missing_wrong_or_neighboring_inputs() -> Result<(), Stri
     }
     let wrong_revision = text.replace(pin.3, "0000000000000000000000000000000000000000");
     assert_eq!(verify(&wrong_revision, pin)?, 0);
+
+    let routed_pin = PINS
+        .iter()
+        .find(|pin| pin.0 == "routed-rust.yml" && pin.1 == "dtolnay/rust-toolchain")
+        .ok_or("missing routed toolchain control")?;
+    let routed = source(routed_pin.0)?;
+    let header = format!("uses: {}@{} # {}", routed_pin.1, routed_pin.3, routed_pin.2);
+    let steps = routed
+        .split("\n      - ")
+        .filter(|step| step.lines().any(|line| line.trim() == header))
+        .collect::<Vec<_>>();
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        for replacement in [
+            step.replace("          toolchain: 1.95.0", ""),
+            step.replace("toolchain: 1.95.0", "toolchain: stable"),
+        ] {
+            let selected = format!("\n      - {step}\n      - ");
+            let changed_step = format!("\n      - {replacement}\n      - ");
+            assert_eq!(routed.matches(selected.as_str()).count(), 1);
+            let wrong = routed.replacen(selected.as_str(), changed_step.as_str(), 1);
+            assert_ne!(wrong, routed, "mutation must change one routed step");
+            let expected = format!("{header} lost its step-local toolchain: 1.95.0");
+            assert_eq!(verify(&wrong, routed_pin), Err(expected));
+        }
+    }
     Ok(())
 }
 

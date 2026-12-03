@@ -873,9 +873,9 @@ fn python_repo(root: &Path) -> Result<(), String> {
 const PYTHON_GAP_ID: &str =
     "gap:python:src/pricing.py:discount:predicate_boundary:predicate:total>=100";
 
-/// Bare check → the printed repair start → its printed `continue` command.
+/// Start the printed repair and put the assertion inside the existing test it names.
 #[cfg(feature = "lang-python")]
-fn start_python_repair(scratch: &Scratch) -> Result<(PathBuf, String), String> {
+fn edit_selected_python_test(scratch: &Scratch, assertion: &str) -> Result<String, String> {
     let root = scratch.repo();
     let check = bare_check(&root)?;
     need(&check, PYTHON_GAP_ID, "first check")?;
@@ -889,13 +889,20 @@ fn start_python_repair(scratch: &Scratch) -> Result<(PathBuf, String), String> {
         ));
     }
     let started = both(&follow(&start_line, scratch)?);
-    let edit = need_printed(&started, "edit one test file:", "agent repair")?;
-    let file = edit
-        .split_once(" (")
-        .map_or(edit.as_str(), |(file, _)| file)
-        .to_string();
-    let continue_line = need_printed(&started, "Next, after the test edit:", "agent repair")?;
-    Ok((root.join(file), continue_line))
+    let file = need_printed(&check, "Suggested test file:", "first check")?;
+    let name = need_printed(&check, "Suggested test:", "first check")?;
+    need(
+        &started,
+        &format!("strengthen the existing test `{name}` in {file}"),
+        "agent repair",
+    )?;
+    let header = format!("def {name}():\n");
+    replace_once(
+        &root.join(file),
+        &header,
+        &format!("{header}    {assertion}\n"),
+    )?;
+    need_printed(&started, "Next, after the test edit:", "agent repair")
 }
 
 #[cfg(feature = "lang-python")]
@@ -904,13 +911,7 @@ fn python_agent_repair_commit_continue_reaches_exposed() -> Result<(), String> {
     let scratch = Scratch::new("python-repair")?;
     let root = scratch.repo();
     python_repo(&root)?;
-    let (test_file, continue_line) = start_python_repair(&scratch)?;
-
-    // The start says to add the test and commit it.
-    append(
-        &test_file,
-        "\n\ndef test_at_threshold():\n    assert discount(100) == 90\n",
-    )?;
+    let continue_line = edit_selected_python_test(&scratch, "assert discount(100) == 90")?;
     git(
         &root,
         &["commit", "-q", "-am", "test the threshold boundary"],
@@ -930,12 +931,7 @@ fn python_agent_repair_with_a_test_off_the_boundary_stays_retryable() -> Result<
     let scratch = Scratch::new("python-repair-neg")?;
     let root = scratch.repo();
     python_repo(&root)?;
-    let (test_file, continue_line) = start_python_repair(&scratch)?;
-
-    append(
-        &test_file,
-        "\n\ndef test_more():\n    assert discount(500) == 490\n",
-    )?;
+    let continue_line = edit_selected_python_test(&scratch, "assert discount(500) == 490")?;
     git(&root, &["commit", "-q", "-am", "an off-boundary test"])?;
 
     let refused = run_printed(&continue_line, &scratch)?;

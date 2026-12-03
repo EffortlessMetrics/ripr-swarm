@@ -154,9 +154,14 @@ The `package-smoke` matrix installs that artifact on each native runner
 (Linux x64 on Ubuntu 22.04 for the glibc 2.34 floor, Linux ARM64, macOS Intel,
 macOS ARM64, Windows x64), with no ripr on `PATH`:
 
-- `pip install --no-index --pre --find-links wheels ripr-rs` from the full five-wheel
-  directory, so pip must select the wheel whose tag matches the host; the job
-  fails if it picks any other tag;
+- `pip install --no-index --pre --find-links wheels --report pip-report.json ripr-rs`
+  from the full five-wheel directory. Before launching ripr, the verifier checks
+  the selected wheel's exact filename (including the host tag), SHA-256,
+  distribution name, and normalized version against the same-run native wheel
+  receipt. The receipt must name the requested source, version, and target and
+  bind the raw qualified payload identity bytes. The verifier separately checks
+  the installed executable against that payload identity; a mismatch stops
+  the smoke test even if the other checks agree;
 - `npm install --offline` of the launcher tarball plus the host's own native
   package, with scripts disabled and an empty cache;
 - both installed commands must print `ripr <version> (<commit>)` and run
@@ -167,9 +172,25 @@ macOS ARM64, Windows x64), with no ripr on `PATH`:
 
 The wheel tags live in `wheel_platform_tag` in `policy/distribution.toml` and
 are pinned by `check-release-targets`. Nothing here uploads to a registry.
-Publication stays with the release operator in `EffortlessMetrics/ripr`: upload
-the five wheels to PyPI, and publish the five native npm packages before the
-launcher that references them, all with a non-`latest` tag for a prerelease.
+Publication stays with the release operator in `EffortlessMetrics/ripr`.
+The [source PyPI publisher](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/.github/scripts/pypi_admission.py)
+admits one `py3-none-manylinux_2_34_x86_64` wheel from a source-owned
+qualification run and attempt, for an alpha, beta or release candidate. Shipping
+a stable version or the five-wheel family requires a reviewed publisher change
+and qualification of the exact source candidate under that contract.
+The [source npm runbook](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/docs/NPM_BOOTSTRAP.md)
+covers one qualified Linux x86-64 native `@effortlessmetrics/ripr` tarball.
+The workflow stages those exact bytes for `next`. A maintainer separately
+inspects and approves the staged package before it becomes public.
+For a future five-platform npm release, publish the five exact-version native
+packages first, then the launcher that depends on them.
+
+Each publisher checks which top-level workflow was dispatched on public
+`EffortlessMetrics/ripr` main. PyPI requires `python-wheel-qualification.yml`.
+npm requires `npm-package-qualification.yml`. The npm workflow calls the Python
+workflow in the same run and attempt. Its top-level identity remains npm, so
+that run cannot qualify a PyPI upload. The swarm rehearsal supplies install
+evidence only. Both publishers require their own public-source run.
 
 ## Exact-candidate qualification (read-only)
 
