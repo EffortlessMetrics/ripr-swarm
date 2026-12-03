@@ -1910,8 +1910,8 @@ fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<
 }
 
 /// #16955: a typo'd `--base` in a shallow single-branch clone is a spelling
-/// problem first. A close ref name leads as a did-you-mean with no widening;
-/// a name with no close match says "no ref named" before the conditional
+/// problem first. A close ref name leads as a did-you-mean before the
+/// conditional widening; a name with no close match says "no ref named" before the conditional
 /// widening; the genuinely missing `origin/<branch>` keeps the widening advice.
 #[test]
 fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Result<()> {
@@ -1957,8 +1957,9 @@ fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Re
     );
     let err = load_diff(&dir, Some("origin/fea"), None, None).expect_err("typo");
     assert!(
-        err.contains("did you mean `origin/feat`"),
-        "a close remote-qualified typo gets the did-you-mean, got: {err}"
+        err.contains("did you mean `origin/feat`")
+            && err.contains("If `fea` is a branch on origin"),
+        "a close remote-qualified typo gets the did-you-mean and names the upstream branch, got: {err}"
     );
     let err = load_diff(&dir, Some("nope"), None, None).expect_err("`nope` matches nothing");
     assert!(

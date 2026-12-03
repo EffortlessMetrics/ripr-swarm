@@ -2415,11 +2415,12 @@ fn missing_ref_repair(
                 .is_some_and(|output| output.status.success())
         });
         // #16955: a plain name that matches no local or remote ref is most
-        // likely a typo, so a close match leads and no widening is
-        // prescribed for it. A plain name with no close match gets the
-        // spelling verdict first and the widening only as the conditional
-        // repair for a branch that lives upstream; a remote-qualified name
-        // (`origin/main`) keeps the widening advice as before.
+        // likely a typo, so a close match leads as a did-you-mean. A plain
+        // name with no close match gets the spelling verdict first. In a
+        // single-branch clone either one keeps the widening, but only as the
+        // conditional repair for a branch that lives upstream; a
+        // remote-qualified name with no close match (`origin/main`) keeps
+        // the widening advice as before.
         let plain_typo_candidate = needs_a_branch
             && base_advice::is_plain_ref_name(missing_ref)
             && !missing_ref.contains('/');
@@ -2433,9 +2434,11 @@ fn missing_ref_repair(
             // conditional repair.
             if origin_tracks_a_single_branch(root, git_timeout) {
                 let prefix = base_advice::git_in_root_prefix(root);
+                // `origin/fea` names the branch `fea` on origin.
+                let upstream = missing_ref.strip_prefix("origin/").unwrap_or(missing_ref);
                 return format!(
                     "No ref named `{missing_ref}` exists here; did you mean `{near}`. If \
-                     `{missing_ref}` is a branch on origin, this shallow clone tracks a single \
+                     `{upstream}` is a branch on origin, this shallow clone tracks a single \
                      branch and never fetched it: widen it with `{prefix}remote set-branches \
                      origin \"*\"`, then fetch the missing history with `{prefix}fetch \
                      --unshallow origin`"
