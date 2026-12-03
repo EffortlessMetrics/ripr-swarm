@@ -273,3 +273,19 @@ fn composite_keys_require_lexical_authority() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn a_statement_snippet_cannot_declare_a_package_owner() -> Result {
+    let s = "package p\nimpostor := 1\nfunc intact(param int) { use(impostor); use(param) }";
+    let f = facts(s)?;
+    assert!(matches!(
+        f.package_declarations(),
+        Err(Limitation::DamagedSyntax)
+    ));
+    assert_eq!(
+        f.owner_at(token(s, "use(impostor)", "impostor"), |_| Enclosing::Absent),
+        Owner::Limited(Limitation::DamagedSyntax)
+    );
+    local(&f, s, "param", "use(param)", "param int", Kind::Parameter);
+    Ok(())
+}

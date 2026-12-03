@@ -22,17 +22,37 @@ pub(super) fn collect<'s>(
         },
         definitions: BTreeSet::new(),
     };
+    let mut package_seen = false;
     let mut pending = vec![(root, 0)];
     while let Some((node, parent)) = pending.pop() {
         if cancelled() {
             return Err(Limit::Cancelled);
         }
-        if node.parent().is_some_and(|p| p.kind() == "source_file") && node.has_error() {
-            collector.damaged_item(node);
-            if collector.facts.damage.len() > super::parser::MAX_REGIONS {
-                return Err(Limit::Regions);
+        if node.parent().is_some_and(|p| p.kind() == "source_file") {
+            // The Go grammar also accepts stand-alone statement snippets.
+            // In a file, only declarations after the package clause are admissible.
+            let legal_item = match node.kind() {
+                "comment" => true,
+                "package_clause" => !package_seen,
+                "import_declaration"
+                | "function_declaration"
+                | "method_declaration"
+                | "type_declaration"
+                | "var_declaration"
+                | "const_declaration" => package_seen,
+                _ => false,
+            };
+            package_seen |= node.kind() == "package_clause" && !node.has_error();
+            if !legal_item || node.has_error() {
+                collector.damaged_item(node);
+                if !legal_item {
+                    collector.facts.incomplete_package = true;
+                }
+                if collector.facts.damage.len() > super::parser::MAX_REGIONS {
+                    return Err(Limit::Regions);
+                }
+                continue;
             }
-            continue;
         }
         let block = collector.visit(node, parent);
         if matches!(
@@ -49,6 +69,7 @@ pub(super) fn collect<'s>(
         );
         pending[start..].reverse();
     }
+    collector.facts.incomplete_package |= !package_seen;
     collector
         .facts
         .uses
