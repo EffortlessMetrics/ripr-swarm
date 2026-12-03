@@ -1,6 +1,5 @@
 use super::{
-    assignment_targets, blank_literals_and_comments, initializer_is_owner_call,
-    statement_binding_verdict,
+    BindingReach, assignment_targets, blank_literals_and_comments, statement_binding_verdict,
 };
 
 #[test]
@@ -74,17 +73,38 @@ fn pattern_binders_withdraw_and_wrapped_calls_are_not_the_owner_result() {
             "{binder}"
         );
     }
-    assert!(initializer_is_owner_call(" make_count(2);", "make_count"));
-    assert!(initializer_is_owner_call(
-        " svc.make_count(2)?;",
-        "make_count"
-    ));
+    assert!(BindingReach::DirectOwnerCall.matches_initializer(" make_count(2);", "make_count"));
+    assert!(
+        BindingReach::DirectOwnerCall.matches_initializer(" svc.make_count(2)?;", "make_count")
+    );
     for other in [
         " make_count(2) == 3;",
         " unrelated(make_count(2));",
         " make_count(2).to_string();",
     ] {
-        assert!(!initializer_is_owner_call(other, "make_count"), "{other}");
+        assert!(
+            !BindingReach::DirectOwnerCall.matches_initializer(other, "make_count"),
+            "{other}"
+        );
+    }
+}
+
+#[test]
+fn bare_call_requires_the_complete_unqualified_owner_result() {
+    let reach = BindingReach::BareOwnerCall;
+    assert!(reach.matches_initializer("make_count(other(2));", "make_count"));
+    for projected in [
+        "svc.make_count(2)",
+        "other::make_count(2)",
+        "make_count(2)?",
+        "make_count(2).unwrap()",
+        "make_count(2).items % 2",
+        "normalize(make_count(2))",
+    ] {
+        assert!(
+            !reach.matches_initializer(projected, "make_count"),
+            "{projected}"
+        );
     }
 }
 
@@ -493,6 +513,7 @@ fn a_generated_sweep_of_binder_shapes_and_placements_withholds_credit() {
     ];
     let modes: &[(&str, super::BindingReach)] = &[
         ("let x = own(2);\n", super::BindingReach::DirectOwnerCall),
+        ("let x = own(2);\n", super::BindingReach::BareOwnerCall),
         (
             "let mut x = own(2);\n",
             super::BindingReach::OwnerCallInInitializer,
@@ -537,7 +558,8 @@ fn a_generated_sweep_of_binder_shapes_and_placements_withholds_credit() {
                             super::BindingReach::DirectOwnerCall => {
                                 blank_literals_and_comments(&text)
                             }
-                            super::BindingReach::OwnerCallInInitializer => {
+                            super::BindingReach::OwnerCallInInitializer
+                            | super::BindingReach::BareOwnerCall => {
                                 crate::analysis::extract::mask_comments_and_strings(&text)
                             }
                         }
