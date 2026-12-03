@@ -128,3 +128,18 @@ fn clean_repository_keeps_the_original_next_action() -> Result<(), String> {
     assert!(!stdout.contains("changed elsewhere"), "{stdout}");
     Ok(())
 }
+
+#[test]
+fn committed_change_outside_nested_root_is_named_under_diff_relative_config() -> Result<(), String> {
+    // A user's `diff.relative = true` would make `git diff --name-only` from
+    // the nested root print root-relative paths and drop the outside change.
+    let fixture = Fixture::create()?;
+    fixture.git(&["config", "diff.relative", "true"])?;
+    fixture.git(&["checkout", "-q", "-b", "feature"])?;
+    fixture.edit_outer()?;
+    fixture.git(&["commit", "-q", "-am", "change"])?;
+    let stdout = fixture.check_from(&fixture.top.join("sub"), &[])?;
+    assert!(stdout.contains("`src/lib.rs`"), "{stdout}");
+    assert!(stdout.contains("ripr check --root "), "{stdout}");
+    Ok(())
+}

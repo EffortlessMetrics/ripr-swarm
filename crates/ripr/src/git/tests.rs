@@ -2331,3 +2331,19 @@ fn probe_work_tree_root_separates_root_from_inside_and_errors_when_absent() -> R
     );
     Ok(())
 }
+
+#[test]
+fn outside_root_status_counts_a_rename_source_but_not_a_copy_source() {
+    // #16956: `git status --porcelain=v1 -z` writes `XY new\0old\0` for a
+    // rename or copy. Renaming a file out of `elsewhere/` into the root
+    // removes it there; copying leaves the source untouched.
+    let status = "R  sub/src/moved.rs\0src/old.rs\0C  sub/src/copy.rs\0src/kept.rs\0 M sub/src/lib.rs\0 M src/lib.rs\0M  subway/x.rs\0";
+    assert_eq!(
+        paths_outside_prefix(status, "sub"),
+        vec![
+            "src/old.rs".to_string(),
+            "src/lib.rs".to_string(),
+            "subway/x.rs".to_string()
+        ]
+    );
+}

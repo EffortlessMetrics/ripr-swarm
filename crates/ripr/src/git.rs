@@ -818,7 +818,7 @@ pub(crate) fn outside_root_changes(
     let mut paths = paths_outside_prefix(&status, &prefix);
     if let Some(base) = base.filter(|base| !base.starts_with('-')) {
         let range = format!("{base}...HEAD");
-        if let Some(diff) = run(&["diff", "--name-only", "-z", &range]) {
+        if let Some(diff) = run(&["diff", "--no-relative", "--name-only", "-z", &range]) {
             let under = format!("{prefix}/");
             for path in diff.split('\0').filter(|path| !path.is_empty()) {
                 if !path.starts_with(&under) {
@@ -841,7 +841,8 @@ pub(crate) fn outside_root_changes(
 
 /// Paths in `git status --porcelain=v1 -z` output (top-level-relative) that are
 /// not under `prefix`. A rename or copy entry carries its source path as the
-/// next NUL field, which is skipped.
+/// next NUL field: a rename's source counts as changed (it was removed), a
+/// copy's source is unchanged and is skipped.
 fn paths_outside_prefix(status: &str, prefix: &str) -> Vec<String> {
     let under = format!("{prefix}/");
     let mut fields = status.split('\0');
@@ -851,7 +852,13 @@ fn paths_outside_prefix(status: &str, prefix: &str) -> Vec<String> {
             continue;
         };
         if code.starts_with(['R', 'C']) || code[1..].starts_with(['R', 'C']) {
-            let _ = fields.next();
+            let source = fields.next();
+            if code.contains('R')
+                && let Some(source) = source.filter(|source| !source.is_empty())
+                && !source.starts_with(&under)
+            {
+                outside.push(source.to_string());
+            }
         }
         if !path.starts_with(&under) {
             outside.push(path.to_string());
