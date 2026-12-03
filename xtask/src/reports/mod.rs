@@ -15,7 +15,9 @@ mod eval_sweep_check;
 mod eval_sweep_refresh;
 mod eval_sweep_report;
 mod first_pr;
+mod fixture_workspace;
 mod fixtures;
+mod fv_scoreboard;
 mod index;
 mod issue_intake;
 mod issue_lifecycle;
@@ -24,6 +26,7 @@ mod lsp_performance;
 mod merge_queue;
 mod metrics;
 mod module_health;
+mod muse_plugin_setup;
 mod mutation;
 mod mutation_spot_check;
 mod operator;
@@ -50,6 +53,7 @@ pub(crate) mod release_ledger;
 mod release_negative;
 #[cfg(all(test, unix))]
 pub(crate) use release_negative::capture_with_owned_root_for_test;
+mod agent_eval;
 mod path_inventory;
 mod release_scope;
 pub(crate) mod release_server;
@@ -77,6 +81,7 @@ mod verdict_corpus_perl_edit_replay;
 mod verdict_corpus_relabel;
 mod verification_plan_corpus;
 
+pub(crate) use agent_eval::agent_eval;
 pub(crate) use agentic_bench::agentic_bench;
 pub(crate) use annotations::ripr_annotations;
 pub(crate) use back_sync::back_sync;
@@ -122,6 +127,7 @@ pub(crate) use dogfood::dogfood;
 pub(crate) use dx_scoreboard::dx_scoreboard;
 pub(crate) use eval_sweep::eval_sweep;
 pub(crate) use first_pr::first_pr;
+pub(crate) use fixtures::{ANNOTATION_GOLDEN_SURFACES, HUMAN_GOLDEN_SURFACES};
 #[cfg(test)]
 pub(crate) use fixtures::{
     FIXTURE_BINARY_ISOLATE_ENV, GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics,
@@ -137,6 +143,7 @@ pub(crate) use fixtures::{
     is_manifest_only_fixture_dir, normalize_fixture_human_output, normalize_fixture_json_output,
     ripr_fixture_binary, run_fixture_check, yes_no,
 };
+pub(crate) use fv_scoreboard::fv_scoreboard;
 pub(crate) use index::{reports, reports_index};
 pub(crate) use issue_intake::issue_intake;
 pub(crate) use issue_lifecycle::{
@@ -149,6 +156,7 @@ pub(crate) use lsp_performance::lsp_performance_report;
 pub(crate) use merge_queue::merge_queue;
 pub(crate) use metrics::metrics_report;
 pub(crate) use module_health::module_health;
+pub(crate) use muse_plugin_setup::muse_plugin_setup;
 pub(crate) use mutation::mutation_calibration;
 #[cfg(test)]
 pub(crate) use mutation::{

@@ -1,0 +1,12 @@
+# Recorded private-container size and value observations (#16569).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_assert_message_does_not_observe_private_values",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_size_only_readers_do_not_confirm_a_value_edit",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_a_test_reads_keeps_the_oracle_verdict",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_size_reader_confirms_a_cardinality_edit",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_size_reader_confirms_a_set_collision",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_derived_len_reader_confirms_a_value_edit",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_shadowed_len_reader_confirms_a_value_edit",
+]

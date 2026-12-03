@@ -10,6 +10,9 @@
 //! minimum over many alternating slices. An unresolved measurement fails instead of passing
 //! below the floor. Interleaved samples reduce order effects; they cannot
 //! eliminate asymmetric scheduling delays or establish a universal bound.
+//! A retry retains the faster small baseline across batches, normalized for
+//! equal repetitions: a small-only slowdown cannot erase a failed ratio.
+//! This conservative baseline can reject a genuine cross-batch rate change.
 //! Nontermination is handled by the test runner, not by this assertion.
 
 use std::time::{Duration, Instant};
@@ -117,10 +120,20 @@ fn assert_measured_growth(
             eprintln!(
                 "{label}: remeasure size {small} {small_retry:?}, size {large} {large_retry:?}"
             );
+            // Both retry batches double their work. A slower small batch must
+            // not inflate the denominator and overturn an observed failure.
+            // Retain the faster normalized baseline, just as measure_batch
+            // retains its fastest sample, without changing factor or allowance.
+            let retry_baseline = small_retry.min(small_time * 2);
             assert!(
-                growth_within_factor(small_retry, large_retry, factor),
+                retry_baseline >= MIN_SAMPLE,
+                "{label}: measurement unresolved: retry small sample {retry_baseline:?} \
+                 remains below {MIN_SAMPLE:?}"
+            );
+            assert!(
+                growth_within_factor(retry_baseline, large_retry, factor),
                 "{label}: growth exceeded {factor}x plus {NOISE_ALLOWANCE:?} after remeasure: \
-                 {small_retry:?} -> {large_retry:?}"
+                 {retry_baseline:?} -> {large_retry:?} (measured retry small {small_retry:?})"
             );
             return;
         }
@@ -134,168 +147,4 @@ fn assert_measured_growth(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{assert_growth_with_clock, assert_growth_within, assert_measured_growth};
-    use std::cell::{Cell, RefCell};
-    use std::time::Duration;
-
-    #[test]
-    fn dispatcher_runs_both_sizes_with_the_same_calibrated_repetitions() {
-        let elapsed = Cell::new(Duration::ZERO);
-        let sizes = RefCell::new(Vec::new());
-        assert_growth_with_clock(
-            "dispatch",
-            1,
-            2,
-            3,
-            |size| {
-                sizes.borrow_mut().push(size);
-                elapsed.set(elapsed.get() + Duration::from_millis(2 * size as u64));
-            },
-            || elapsed.get(),
-        );
-        // The first qualifying small batch is 16 * 2 ms. Each size runs
-        // fifteen samples at every doubling: 15 * (1+2+4+8+16) = 465.
-        let sizes = sizes.into_inner();
-        assert_eq!(sizes.iter().filter(|&&size| size == 1).count(), 465);
-        assert_eq!(sizes.iter().filter(|&&size| size == 2).count(), 465);
-        assert_eq!(sizes.len(), 930);
-        assert_eq!(&sizes[..6], &[1, 2, 2, 1, 1, 2]);
-    }
-
-    #[test]
-    fn matched_2x_linear_work_passes_even_below_the_initial_floor() {
-        assert_measured_growth("linear", 1, 2, 3, |size, repetitions| {
-            Duration::from_micros(2 * size as u64 * repetitions as u64)
-        });
-    }
-
-    #[test]
-    #[should_panic(expected = "quadratic: growth exceeded")]
-    fn matched_2x_quadratic_work_fails_even_below_the_initial_floor() {
-        assert_measured_growth("quadratic", 1, 2, 3, |size, repetitions| {
-            Duration::from_micros(2 * (size * size * repetitions) as u64)
-        });
-    }
-
-    #[test]
-    fn quadratic_glob_growth_passes() {
-        assert_measured_growth("quadratic glob", 1, 2, 6, |size, repetitions| {
-            Duration::from_micros(2 * (size * size * repetitions) as u64)
-        });
-    }
-
-    #[test]
-    #[should_panic(expected = "cubic glob: growth exceeded")]
-    fn cubic_glob_growth_fails() {
-        assert_measured_growth("cubic glob", 1, 2, 6, |size, repetitions| {
-            Duration::from_micros(2 * (size * size * size * repetitions) as u64)
-        });
-    }
-
-    #[test]
-    #[should_panic(expected = "measurement unresolved")]
-    fn zero_measurements_cannot_pass() {
-        assert_measured_growth("zero clock", 1, 2, 3, |_, _| Duration::ZERO);
-    }
-
-    #[test]
-    #[should_panic(expected = "measurement unresolved")]
-    fn positive_measurements_stuck_below_floor_cannot_pass() {
-        assert_measured_growth("unresolved clock", 1, 2, 3, |_, _| {
-            Duration::from_millis(19)
-        });
-    }
-
-    #[test]
-    #[should_panic(expected = "stalled quadratic: growth exceeded")]
-    fn one_stalled_small_sample_cannot_satisfy_calibration() {
-        let mut first = true;
-        assert_measured_growth("stalled quadratic", 1, 2, 3, |size, repetitions| {
-            if first {
-                first = false;
-                Duration::from_secs(1)
-            } else {
-                Duration::from_micros(2 * (size * size * repetitions) as u64)
-            }
-        });
-    }
-
-    #[test]
-    fn one_stalled_large_sample_is_remeasured_before_failing() {
-        for interleave in [false, true] {
-            let mut samples = Vec::new();
-            let mut large_samples = 0;
-            assert_measured_growth("stalled large remeasure", 1, 2, 3, |size, repetitions| {
-                if interleave {
-                    // Deterministically exercise another measurement between
-                    // samples. A shared phase flag let it restart this stall.
-                    assert_measured_growth("interleaved linear", 1, 2, 3, |size, repetitions| {
-                        Duration::from_millis(20 * size as u64 * repetitions as u64)
-                    });
-                }
-                samples.push((size, repetitions));
-                let base = Duration::from_millis(20 * size as u64 * repetitions as u64);
-                if size == 2 {
-                    large_samples += 1;
-                    // Stall the entire initial batch so its minimum fails,
-                    // then recover independently of the implementation's phase.
-                    if large_samples <= 15 {
-                        return base * 4;
-                    }
-                }
-                base
-            });
-            // A silent success without retrying, or a retry without doubling
-            // both sizes, must not satisfy this control.
-            assert_eq!(samples.len(), 60);
-            for sample in [(1, 1), (2, 1), (1, 2), (2, 2)] {
-                assert_eq!(samples.iter().filter(|&&seen| seen == sample).count(), 15);
-            }
-        }
-    }
-
-    #[test]
-    fn isolated_large_stall_does_not_reject_linear_work() {
-        let mut stalled = false;
-        assert_measured_growth("linear stall", 1, 2, 3, |size, repetitions| {
-            if size == 2 && !stalled {
-                stalled = true;
-                Duration::from_secs(10)
-            } else {
-                Duration::from_millis(100 * (size * repetitions) as u64)
-            }
-        });
-    }
-
-    #[test]
-    fn allowance_boundary_is_inclusive() {
-        assert_measured_growth("boundary", 1, 2, 3, |size, _| {
-            Duration::from_millis(if size == 1 { 20 } else { 62 })
-        });
-    }
-
-    #[test]
-    #[should_panic(expected = "over boundary: growth exceeded")]
-    fn measurement_just_outside_allowance_fails() {
-        assert_measured_growth("over boundary", 1, 2, 3, |size, _| {
-            Duration::from_micros(if size == 1 { 20_000 } else { 62_001 })
-        });
-    }
-
-    fn spin(units: usize) {
-        let mut acc = 0usize;
-        for i in 0..units {
-            acc = std::hint::black_box(acc.wrapping_add(i));
-        }
-        std::hint::black_box(acc);
-    }
-
-    #[test]
-    #[should_panic(expected = "quadratic stand-in: growth exceeded")]
-    fn real_clock_rejects_quadratic_work_at_the_guard_sizes() {
-        // Deliberately quadratic work through the real wall clock: doubling
-        // the size quadruples the cost, so the 3x guard must still fail.
-        assert_growth_within("quadratic stand-in", 1_000, 2_000, 3, |n| spin(n * n / 4));
-    }
-}
+mod tests;

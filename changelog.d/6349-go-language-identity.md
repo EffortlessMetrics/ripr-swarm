@@ -1,2 +1,2 @@
 <!-- section: Added -->
-- Add Go's closed `go` language identity and unproven capability cells without enabling Go analysis or `[languages]` configuration (#6349).
+- Reserve the Go wire token for Rust consumers through the opt-in `go-identity-preview` feature (#6349).

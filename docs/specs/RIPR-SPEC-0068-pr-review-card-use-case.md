@@ -179,6 +179,8 @@ the rename is traceable string-for-string:
 | `navigation_only_cross_language_target` | implemented for review guidance; tokenizes the former free-text `summary_reason` "navigation-only cross-language target limitation; no PR repair comment emitted" | cross-language test target unresolved; navigation context only, no repair comment. |
 | `nearby_test_changed` | existing | the recommended test file changed in this PR, and the seam is not headline-eligible. Unresolved headline-eligible recommendations remain visible with their original evidence and limitations: changing a nearby test does not establish discrimination. |
 | `summary_cap` | existing | the summary item cap was reached. |
+| `static_limitation` | implemented for review guidance (#13892); replaces the warning-only disclosure for these seams | a gap-class seam on a changed line or in a changed owner was withheld from repair guidance because its evidence names a static limitation (for example a computed boundary operand on an owner no test calls). The item names the limitation; it grants no repair route and does not mean the gap is resolved. For an unresolved boundary input the producer names the typed `activation_boundary_input_unresolved` kind, and the `ripr check` finding for an owner nothing in the workspace names carries the same `static_limit_kind`, so `check`, the agent header and guidance agree that it is a withheld limit, not a gap (#14951). |
+| `suppressed_by_policy` | implemented (#13895) | an explicit `--suppression-policy` file, or a suppression recorded in `--check-output`, matched the seam. The seam leaves `comments` and `summary_only`; `suppressed[].message` names the policy entry. Opt-in only: the default `.ripr/suppressions.toml` is never applied implicitly. |
 | `missing_verification_command` | existing (emitted on the gap-ledger path today; the working-set path adopts it in the same slice) | actionable guidance requires a verify command; without one the card is suppressed, not weakened. |
 
 No selection or suppression reason outside this vocabulary may ship
@@ -188,8 +190,13 @@ gap-ledger projection path (`gap_record_comment_json` in
 — `not_pr_comment_eligible`, `not_pr_local_repairable`,
 `policy_state_not_commentable`, `missing_anchor`,
 `missing_dedupe_fingerprint`, `duplicate_dedupe_fingerprint`,
-`missing_repair_route`, and `missing_verification_command` — and
-the same closure rule applies to that set.
+`missing_repair_route`, `missing_verification_command`, and
+`unavailable_typescript_package_root` — and the same closure rule
+applies to that set. The last reason means the ledger's nested TypeScript
+package directory cannot be resolved safely under the selected root.
+Withhold Verify and retain the gap identity. Tell the user to restore the
+package directory under the selected root and regenerate the gap ledger.
+First-action reports stale evidence and the gate keeps the gap suppressed.
 
 ### Scope honesty
 
@@ -410,8 +417,11 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 
 - Card-level `oracle_kind` / `oracle_strength` on every working-set card,
   projecting the representative related test's oracle (the nearest strong
-  related test, else the top-ranked related test) from the closed domain
-  vocabulary. When no related test observes the seam they degrade honestly to
+  related test, else the top-ranked eligible test) from the closed domain
+  vocabulary. A row supplies an oracle or existing test to imitate only when its
+  relation establishes reach for this owner and the seam has established reach
+  and observed or weak observation evidence. Assertion-target affinity requires
+  an indexed non-function owner. When no related test observes the seam they degrade honestly to
   `oracle_kind = "unknown"` / `oracle_strength = "none"`, never a fabricated
   observer. The review card projects the same oracle facts agent briefs and
   seam packets carry; it computes no oracle of its own. The gap-ledger artifact
@@ -422,6 +432,13 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 - Output-contract tests `spec0068_card_carries_oracle_kind_and_strength` and
   `working_set_card_reports_no_oracle_without_related_tests` pin the closed
   vocabulary and the honest no-oracle degradation.
+
+A same-file test can call a changed predicate or return-value owner while
+its unconditional assertion compares only an unrelated pure function on
+literal inputs. The compact evidence producer retains the direct call and
+withholds that assertion's observation and oracle credit. A conditional
+assertion, owner-dependent operand, or function outside the closed primitive
+grammar retains its existing evidence (#15807, RIPR-SPEC-0094).
 
 ### Canonical working-set identity (shipped)
 
