@@ -181,6 +181,9 @@ When a finding is selected, copy its printed `ripr explain` command to inspect
 the evidence, or its `ripr context` command for an agent handoff. Those commands
 retain the root, diff selection, mode, and finding ID. Do not substitute an ID
 from a documentation example.
+If you installed the scoped npm launcher in your project, follow the
+[launcher README](../packaging/npm/launcher/README.md) to run the printed
+`ripr explain` command from another directory.
 
 To expand the output:
 
