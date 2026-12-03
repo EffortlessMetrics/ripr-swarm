@@ -854,6 +854,10 @@ fn persist_before_repair_attempt(
                 .and_then(std::ffi::OsStr::to_str),
             Some("ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs")
         );
+    let packet = serde_json::from_str::<serde_json::Value>(&packet_text).ok();
+    let first_packet = packet
+        .as_ref()
+        .and_then(|value| value.pointer("/packets/0"));
     let continuation = crate::output::agent_seam_packets::BeforePhaseAttemptContinuation {
         attempt_id: result.manifest.repair_attempt_id.as_str().to_string(),
         manifest_path: crate::agent::loop_commands::display_path(&result.manifest_path),
@@ -861,7 +865,7 @@ fn persist_before_repair_attempt(
         packet_path: crate::agent::loop_commands::display_path(&agent_packet),
         baseline_ambiguous,
         typescript_test_cache_guidance,
-        focused_test_command: focused_test_command(root, &packet_text),
+        focused_test_command: first_packet.and_then(|item| focused_test_command(root, item)),
         declared_cargo_test_target: policy.declared_cargo_test_target,
         // #16186: name the command resolved for the proposed file's own
         // package and target when it can be established.
@@ -920,8 +924,13 @@ fn persist_before_repair_attempt(
     } else if options.gap_id.is_some() {
         // #9103: the gap-bound after phase enforces this cage, so the
         // guidance matches the seam-bound one except for the committed test.
+        let edit = if first_packet.and_then(existing_python_repair_test).is_some() {
+            "strengthen the named existing test in the packet's test file and commit it"
+        } else {
+            "add or strengthen one focused test in the packet's test file and commit it"
+        };
         eprintln!(
-            "ripr: repair started. Next: add or strengthen one focused test in the packet's test file and commit it (leave production code unchanged), then run the command printed below. The after phase checks closure first: a gap that does not read exposed is refused and the attempt stays retryable; once the gap reads exposed, the attempt fails if any file outside that test file changed."
+            "ripr: repair started. Next: {edit} (leave production code unchanged), then run the command printed below. The after phase checks closure first: a gap that does not read exposed is refused and the attempt stays retryable; once the gap reads exposed, the attempt fails if any file outside that test file changed."
         );
     } else if stdout_owns_start {
         // The stdout summary carries this seam route's edit directive.
@@ -977,12 +986,22 @@ fn persist_before_repair_attempt(
     )
 }
 
+/// The existing Python test selected by the gap packet's repair route.
+fn existing_python_repair_test(item: &serde_json::Value) -> Option<&str> {
+    if item.get("language")?.as_str()? != "python"
+        || item.pointer("/repair_route/route_kind")?.as_str()? != "StrengthenExistingTest"
+    {
+        return None;
+    }
+    let name = item.pointer("/recommended_test/name")?.as_str()?.trim();
+    (!name.is_empty()).then_some(name)
+}
+
 /// The exact native command for the packet's suggested Rust test (#14320),
 /// read from the first packet's `recommended_test`. `None` when the packet
 /// names no file or test name, or no exact command can be established.
-fn focused_test_command(root: &std::path::Path, packet: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(packet).ok()?;
-    let test = value.pointer("/packets/0/recommended_test")?;
+fn focused_test_command(root: &std::path::Path, item: &serde_json::Value) -> Option<String> {
+    let test = item.get("recommended_test")?;
     // The packet spells the file as stable path text; the manifest lookup
     // compares native names (`spec/discount%.rs`, not `spec/discount%25.rs`).
     let file = crate::analysis::decode_stable_path_text(test.get("file")?.as_str()?);
