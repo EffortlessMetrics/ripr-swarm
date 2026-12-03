@@ -165,3 +165,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_full_repo_guidance (14)
+
+Reason:
+RIPR-SPEC-0082: the enable hint for an existing languages list is one line to set
+
+Command:
+`cargo xtask goldens bless ts_full_repo_guidance --reason "..."`
+
+Updated:
+- `expected/human.txt`

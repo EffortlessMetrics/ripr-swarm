@@ -60,7 +60,7 @@ NOTE ./src/lib.rs:4
 Changed
   before: Some(ms) => 1,
   expr:   Some(ms) => 1,
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 4)
 
 Change type
   a match arm changed
@@ -101,7 +101,7 @@ NOTE ./src/lib.rs:4
 Changed
   before: Some(ms) => 1,
   expr:   Some(ms) => 1,
-  source:  base_deleted — base-side evidence, not a candidate edit target
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 4)
 
 Change type
   a returned value changed

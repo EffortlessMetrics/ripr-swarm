@@ -159,6 +159,11 @@ The artifact embeds an input identity computed at check time:
 - `root` (canonicalized), `mode` (resolved analysis effort profile), and
   `enabled_languages` (resolved, sorted, including the explicit
   `--perl-facts` opt-in);
+- `uncompiled_configured_languages` — languages an inherited `ripr.toml`
+  enables that the binary was built without (sorted; omitted when empty).
+  The run discloses their changed files as a `language_adapter_unavailable`
+  limitation, so two configs with the same `enabled_languages` but different
+  omitted sets must not share an artifact (#16130);
 - `analysis_options` — the complete `CheckInput` option surface that flows
   into `analysis_options_from_input_and_config` and is not already
   recorded elsewhere: today `include_unchanged_tests` and
@@ -391,6 +396,7 @@ even though the `check --json` render caps related tests at 8.
   `load_fails_closed_on_config_identity_mismatch`,
   `load_fails_closed_on_analyzer_version_mismatch`,
   `load_fails_closed_on_enabled_languages_mismatch`,
+  `load_fails_closed_when_uncompiled_inherited_languages_differ`,
   `load_fails_closed_on_wrong_schema_version_and_malformed_input` — every
   mismatch class fails closed with its named field.
 - `crates/ripr/src/app/check_artifact/tests.rs::scope_flags_passed_alongside_from_are_assertions`

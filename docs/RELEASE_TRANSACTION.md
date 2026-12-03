@@ -18,20 +18,27 @@ For `0.11.0`, `#2379` establishes the **public → swarm → public** release or
    history-preserving route, preserve public `P` in `ripr-swarm`, and land
    integration repairs before final swarm convergence. The older sequence that
    postponed the entire source sync until after the swarm cut is historical.
-2. **Pre-cut product convergence, freeze, audit/denominator, pin, and
-   qualification** in `ripr-swarm` (sections 1–3 below): finish selected
-   product work (`#2766`), freeze the combined cut (`#5114`/`#5391`), complete
-   pre-pin evidence (`#3807` → `#2766`/`#2768`), push the immutable swarm pin
-   (`#1609`), and qualify that exact candidate (`#2769`).
+2. **Pre-cut selection, freeze, audit/denominator, pin, and qualification** in
+   `ripr-swarm` (sections 1–3 below): finish selected product, schema and
+   pre-cut documentation work; capture the finite census at observed main
+   `O` under `#2766`. Once the installed stage law is satisfied, land
+   selection-only `M` carrying `hard_cut_eligible`, then activate the freeze
+   through separate packet-only control tip `C` (`#5114`/`#5391`). Complete
+   the actual reduced audit and first-parent/all-reachable ledger on `M`
+   (`#3807`/`#2768`) before `#1609` pins it. Retain that proof outside the
+   product tree; `#2769` then qualifies the exact immutable candidate.
 3. **Qualification admission and guarded public return** (section 4 below):
-   `ripr#1771` admits the exact qualification and `ripr#1772`/`#1773` construct
-   and merge the guarded return to `EffortlessMetrics/ripr`.
+   `ripr#1771` admits the complete qualification against actual source
+   obligations; `ripr#1772`/`#1773` transport and verify the staged return to
+   `EffortlessMetrics/ripr`, distinguishing PR head `S`, preview `K` and
+   observed public result `A`.
 4. **Final source release tail and ship packet** (sections 5–6 below):
    `ripr#1466`/`#1467` → `#1578`/`#1468`/`#1469` establish the integrated
    source artifacts and immutable ship-or-hold packet.
 5. **Public RC and stable publication** (section 6 below):
-   `ripr#1632`–`#1637` govern the exact authorized GitHub-only RC, independent
-   verification/cohort, and `stable_ready_same_candidate` decision; separate
+   `ripr#1632`/`#1634` → `#1635` → `#1637` govern the exact authorized
+   GitHub-only RC, independent verification and `stable_ready_same_candidate`
+   decision. The repair cohort is optional evidence. Separate
    per-channel `#1470` authorization governs stable publication
    (`ripr#1479`/`#1480`) and independent public verification (`ripr#1481`).
 6. **Post-release back-sync `K` and rolling restoration** (sections 7–8 below):
@@ -44,8 +51,9 @@ For `0.11.0`, `#2379` establishes the **public → swarm → public** release or
 commit reachable from the selected swarm main, including the reviewable history
 of ordinary squash-merged feature/fix PRs.
 `EffortlessMetrics/ripr` is source, release, and distribution authority.
-Public tags, GitHub Releases, crates.io, VS Code Marketplace, and Open VSX are
-source-side surfaces. Never publish or create a public-release tag from swarm.
+Public tags, GitHub Releases, crates.io, VS Code Marketplace, Open VSX and
+the selected npm/PyPI alpha adapters are source-side distribution surfaces.
+Never publish or create a public-release tag from swarm.
 
 Every command is marked:
 
@@ -71,7 +79,13 @@ Create `target/ripr/release-transaction/<VERSION>/` outside tracked source.
 The packet must bind `SOURCE_PARENT`, `SWARM_PARENT`, protected
 `refs/tags/ripr-release-<VERSION>-<SWARM_PARENT>`, local verifier
 `refs/ripr/release-<VERSION>-<SWARM_PARENT>`, `MERGE_BASE`, reviewed `JOIN_TREE`,
-`J`, `SWARM_BEFORE`, `SOURCE_RELEASE_HEAD`, reviewed `BACK_SYNC_TREE`, and `K`.
+the staged return identities `S`/`K`/`A`, `SWARM_BEFORE`,
+`SOURCE_RELEASE_HEAD`, reviewed `BACK_SYNC_TREE`, and the separate back-sync
+`K`. Historical direct-J receipts keep their original fields and generation;
+they are not substituted for a current staged-return receipt. `JOIN_TREE`
+below is accepted tree `T`, and `SOURCE_JOIN_HEAD` binds the observed `A`.
+The staged preview `K` and the later back-sync `K` belong to different
+transactions and must never share an identity merely because of that letter.
 Retain all-reachable and first-parent counts/digests, open-PR dispositions,
 toolchain/version, routed-CI URL and `headSha`, conflict/resolution manifest,
 artifact receipts, authorization, channel results, policy-before/exception/
@@ -156,7 +170,8 @@ fallback from refused direct inputs.
 
 Stop at once when a repository identity, owner, version, exact input, receipt,
 expected head, policy state, or publication authorization is ambiguous. Green
-CI, a ship packet, J, or K is evidence only; none authorizes publication.
+CI, a ship packet, a staged-return receipt or a back-sync receipt is evidence
+only; none authorizes publication.
 
 ## Operator discipline during the transaction
 
@@ -226,6 +241,16 @@ source-preflight survivor, or required policy/evidence contract. After pinning,
 later swarm-main merges are outside this release; branches may continue, but
 their merges belong to the next release.
 
+**Capture-order gate:** keep the initial observed `O` and its finite census
+in #2766's observation evidence. Before executing the next pin-file block,
+complete that selection and land selection-only product `M` with its valid
+`hard_cut_eligible` packet. Execute the block while remote main is still `M`,
+before activating control tip `C`. If `M` has not landed, continue preparation
+and stop before this capture; do not write `O` into `SWARM_PARENT`. Once
+captured, preserve `SWARM_PARENT=M` and its packet file through activation,
+audit, ledger and pinning. After `C` lands, do not repeat this floating-main
+capture or replace the product identity with the control tip.
+
 ```bash
 set -euo pipefail
 # [LOCAL-MUTATING] repo=packet; capture exact heads and pin files
@@ -244,7 +269,7 @@ set -euo pipefail
 # [READ-ONLY] repo=packet+source+swarm; load pins and reject drift
 SOURCE_OBSERVED_HEAD="$(tr -d '\r\n' < "$PACKET_ROOT/source-observed-head")"
 SWARM_PARENT="$(tr -d '\r\n' < "$PACKET_ROOT/SWARM_PARENT")"
-# SOURCE_OBSERVED_HEAD is observation only; public-return admission (ripr#1771 under ripr#1627/#1889) binds SOURCE_PARENT after swarm qualification.
+# SOURCE_OBSERVED_HEAD is observation only; public-return admission (ripr#1771 under ripr#1627/#1893) binds SOURCE_PARENT after swarm qualification.
 test "$(git -C "$SWARM_ROOT" rev-parse refs/remotes/origin/main)" = "$SWARM_PARENT"
 ```
 
@@ -272,17 +297,35 @@ jq -n --arg observed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg source_observed_h
 ```
 
 Before W, inbound public → swarm integration (`ripr#1627` →
-`ripr#1768`/`#1769`/`#1770`, tracked in `ripr-swarm#13325`) must already be
+`ripr#1768`/`#1769`/`#1770`, carried by `ripr-swarm#16016`, successor to
+`#13325`) must already be
 merged into `ripr-swarm`, and swarm movement extends the denominator and
 requires a new current #2766/#2768/#3807 handoff. Source observations may
 change during this stage; public-return admission (`ripr#1771` under
-`ripr#1627`/`#1889`) re-reads public `main`, confirms public `P` is still
+`ripr#1627`/`#1893`) re-reads public `main`, confirms public `P` is still
 current and an ancestor of `SWARM_PARENT`, and binds `SOURCE_PARENT` only
 after swarm qualification (`#2769`). After that source hold, movement
 invalidates the corresponding source transaction. Never update only a SHA in
 an existing immutable receipt.
 
 ## 2. Guarded swarm pin
+
+Selection and freeze are separate commits. `O` is the observed product main
+whose finite claims and live open-PR roster #2766 reviews. `M` changes only
+the selection packet from `O` and carries `hard_cut_eligible` once all of its
+stage predicates are honest. `C` then changes only the hard-cut admission
+packet and activates the freeze on `M`. Bind `SWARM_PARENT` to the selected
+product `M`, not to that later control tip. The
+[freeze entry procedure](releases/0.11.0-cut-checklist.md#51-entry-criteria)
+keeps both identities and their hosted evidence distinct.
+
+The existing execution-only dispositions for freeze activation and the reduced
+audit still require their actual receipts before W. A disposition does not
+pass execution or move it into #2769 merely because its name contains
+`final_candidate`. Do not recast unfinished product work or an unresolved
+authority as an execution-only row. Complete #3807's actual reduced audit and
+#2768's complete ledger on frozen `M`, and retain their accepted packets
+outside `M` so proof does not change its own subject.
 
 `W` is the first successful push of the protected candidate tag below. The
 checked-in schema-1.1 template is copied, not activated in place. Before W,
@@ -470,7 +513,7 @@ A missing, timed-out, or differently headed hosted result is unavailable, not
 a pass. A generic successful CI run is never the #2769 acceptance record.
 The native decision and bundle field contract is in
 [SOURCE_PROMOTION_PREFLIGHT.md](SOURCE_PROMOTION_PREFLIGHT.md#native-selection-and-complete-qualification-admission). After #2769 accepts the complete exact-candidate bundle, public-return admission
-(`ripr#1771` under `ripr#1627`/`#1889`/`#1762`) rereads and dispositions the
+(`ripr#1771` under `ripr#1627`/`#1893`/`#1762`) rereads and dispositions the
 source queue, confirms public `P` has not moved and is an ancestor of
 `SWARM_PARENT`, and binds `SOURCE_PARENT`:
 
@@ -511,13 +554,18 @@ PREFLIGHT_JSON="$PACKET_ROOT/source-promotion/source-promotion-preflight.json"
 test "$(jq -r '.dry_merge.reviewed_resolved_tree // empty' "$PREFLIGHT_JSON")" = "$JOIN_TREE"
 ```
 
-The v2 receipt cannot be supplied to a v1-only source verifier. Public-return
-admission remains held until
-[ripr#1627](https://github.com/EffortlessMetrics/ripr/issues/1627) /
-[ripr#1889](https://github.com/EffortlessMetrics/ripr/pull/1889) and
-[ripr#1771](https://github.com/EffortlessMetrics/ripr/issues/1771) deliver
-trusted v2 qualification admission and guarded merge-composition verification;
-no v1 fallback waives it.
+The complete native v2 handoff must be consumed by the trusted source adapter
+under [ripr#1627](https://github.com/EffortlessMetrics/ripr/issues/1627), with
+live native-decision and exact-candidate revalidation.
+[ripr#1771](https://github.com/EffortlessMetrics/ripr/issues/1771) must map the
+admitted bundle to the actual public obligations; a renamed, flattened or
+partial qualification summary cannot establish that handoff. The staged
+composition repair landed in
+[ripr#1903](https://github.com/EffortlessMetrics/ripr/pull/1903) does not by
+itself establish complete native admission, effective required-result/current-
+base enforcement under [ripr#1893](https://github.com/EffortlessMetrics/ripr/issues/1893),
+or the actual public result under `ripr#1773`. Consume the current source-owned
+staged contract and its real receipts; no v1 fallback waives those obligations.
 
 Review every conflict path, survivor, swarm exclusion, authority candidate,
 and separately reviewed `JOIN_TREE`; record a resolution manifest. A clean
@@ -526,49 +574,54 @@ digest, conflict, or tree changes invalidate the receipt.
 
 ## 4. Guarded public return (`ripr#1771` → `ripr#1772`/`#1773`)
 
-Do **not** construct or merge `J` with raw `git merge`, a direct
-`promote/${VERSION}-swarm` branch push, or a manual `gh pr merge` command.
-Under `#2379`, `ripr#1627`/`#1889`, and `ripr#1771`–`#1773`, raw `git merge`
-construction is rejected, and a manual merge PR creates an unintended
-double-merge instead of the guarded return composition.
+Use the source repository's current
+[staged-integration contract](https://github.com/EffortlessMetrics/ripr/blob/main/docs/SOURCE_PROMOTION.md#staged-integration)
+and its permitted transport. The return PR head is exact qualified `S`.
+Do not append a wrapper `J`, run the historical direct-J constructor to
+manufacture a different PR head, or substitute raw `git merge`, a direct
+protected-branch push or ordinary queue squash for the admitted route.
+Source `ripr#1762` reconciles retained direct-J requirements with this staged
+contract; the old commands are not an alternate release path.
 
-For `0.11.0`, the source repository's trusted/guarded constructor and merge
-route owns this step:
+For `0.11.0`, the existing source owners divide this step:
 
-1. **`ripr#1771` (qualification admission):** verifies the `#2769` qualification
-   receipt against the exact pinned `SWARM_PARENT` and confirms public
-   `SOURCE_PARENT` (`P`) has not moved and is an ancestor of `SWARM_PARENT`.
-2. **`ripr#1772` (guarded construction):** builds and publishes the reviewed
-   return candidate via the source repository's guarded constructor
-   (`source-promotion admit-resolved-tree`, `construct-exact-join`,
-   `publish-candidate-ref`; see `EffortlessMetrics/ripr`
-   `docs/SOURCE_PROMOTION.md` and
-   [`swarm-development.md`](swarm-development.md#resolving-the-join)).
-3. **`ripr#1773` (guarded merge and proof):** merges the exact reviewed return
-   under expected-head and expected-base guards, preserving both histories and
-   the reviewed tree `JOIN_TREE` (`T`).
+1. **`ripr#1771` (qualification admission):** consumes the complete native
+   `#2769` qualification for exact pinned `SWARM_PARENT` (`S`), maps the real
+   bundle to public obligations, and confirms current `SOURCE_PARENT` (`P`)
+   is an ancestor of `S`.
+2. **`ripr#1772` (guarded return candidate):** retains PR head exactly `S` and
+   admits the source-owned staged preview `K`, with ordered parents `[P, S]`
+   and accepted tree `T`. Use the current source guide's commands and inputs;
+   do not transpose a historical direct-J receipt into this generation.
+3. **`ripr#1893` / `#1773` (enforcement and actual result):** effective required
+   checks and current-base enforcement guard the exact operation; `#1773`
+   reads the actual public result `A` and verifies the accepted tree and both
+   histories under its permitted transport contract. A preview proves no
+   landing and grants no merge-method or protection exception.
 
-Required graph invariants for the guarded return (replacing the historical
-direct-`J` shell blocks):
+Required identity distinctions for the staged return:
 
 ```text
-J.parent[0] = SOURCE_PARENT
-J.parent[1] = SWARM_PARENT
-J^{tree}    = JOIN_TREE
+P = SOURCE_PARENT, current public main and an ancestor of S
+S = SWARM_PARENT, exact qualified candidate and return PR head
+T = JOIN_TREE = S^{tree}
+K.parents = [P, S]; K^{tree} = T (staged preview)
+A = observed public result, verified under ripr#1773
 ```
 
-The exact-J verifier contract originates from
-[#1493](https://github.com/EffortlessMetrics/ripr/issues/1493) (merged at
-[`9c53b12b`](https://github.com/EffortlessMetrics/ripr/commit/9c53b12b73aa5a11c198f8c5265902127a6d7dff))
-and is bound to trusted public-return admission under
-[ripr#1627](https://github.com/EffortlessMetrics/ripr/issues/1627) /
-[ripr#1889](https://github.com/EffortlessMetrics/ripr/pull/1889). Never append
-a repair commit; squash, rebase, cherry-pick, and tree-equivalent
-reconstruction fail the contract. Rebuild through `ripr#1772` from the held
-exact pair after any changed resolution or receipt.
+The retained direct-J verifier from
+[#1493](https://github.com/EffortlessMetrics/ripr/issues/1493) belongs to its
+original contract. The staged route verifies `S`, `K` and actual `A` as separate
+subjects. Never append a repair to frozen `S`: a candidate change goes through
+the owning successor cut and qualification. If public `P` moves, import the
+new history and renew affected proof before a new public-return generation.
+Squash, rebase, cherry-pick or a tree-equivalent reconstruction does not
+preserve the required ancestry.
 
 After `ripr#1773` completes and lands on `EffortlessMetrics/ripr` `main`,
-bind and verify the resulting `SOURCE_JOIN_HEAD` (read-only):
+bind the observed `A` as `SOURCE_JOIN_HEAD` and perform this read-only
+ancestry/tree readback. These checks supplement, rather than replace, the
+complete actual-result acceptance required by `#1773`:
 
 ```bash
 set -euo pipefail
@@ -583,8 +636,9 @@ test "$(git -C "$SOURCE_ROOT" rev-parse "$SOURCE_JOIN_HEAD^{tree}")" = "$JOIN_TR
 
 ## 5. Metadata and source artifact qualification
 
-J carries the promoted graph. Version/changelog metadata is a separate source
-release-preparation change after J reaches source main; never bump J.
+Observed and accepted `A` carries the promoted graph. Version/changelog
+metadata is a separate source release-preparation change after that return
+reaches source main; never append metadata to frozen `S` or rewrite `A`.
 
 > **0.11.0:** the version write already landed in ripr#1708, and
 > `bump-version` rejects a no-op bump, so skip the `bump-version` line below.
@@ -676,8 +730,12 @@ marketplace, and no other RC ordinal. Do not push an RC tag by hand, run a
 stable template below against an RC ref, or start K from an RC.
 
 The governed repair cohort (`ripr#1633`/`#1636`) is optional evidence under
-#1632's 2026-11-11 programme comment. A severe defect it observes still bears
-on `ripr#1637`; a missing cohort does not hold the RC or stable.
+#1632's 2026-11-11 programme comment and the
+[#1637 same-candidate contract](https://github.com/EffortlessMetrics/ripr/issues/1637#issuecomment-6791346565).
+Absence, fewer than five attempts or zero improved attempts alone do not hold
+the RC or stable. A severe observed defect still bears on `ripr#1637`; the
+required qualification, installed-consumer, ship and public-verification
+receipts remain required for the same candidate.
 
 Stop before the #1470 step unless all of these hold for the same
 `SOURCE_RELEASE_HEAD`:
@@ -1122,17 +1180,43 @@ matrix.
 
 ### npm and PyPI
 
-The source repository also carries `publish-npm.yml` (environment `npm`,
-`@effortlessmetrics/ripr` under the `next` dist-tag) and `publish-pypi.yml`
-(environment `pypi`, `ripr-rs`). Both are dispatched from `main`, not from the
-release tag, and both admit **prereleases only** (`docs/NPM_BOOTSTRAP.md` and
-`docs/PYPI_BOOTSTRAP.md` in the source repository). Neither can publish a
-stable `0.11.0` until its admission contract is extended and stable authority
-is granted, so neither has a template in this section and a stable 0.11.0
-release does not claim an npm or PyPI install route. Do not rename a prerelease artifact into
-a stable one. Their environments are separate operator setup from the
-`vs-marketplace-publish` and `open-vsx-publish` environments the extension
-workflow needs; the npm environment was absent at the 2026-09-30 inspection.
+PyPI `ripr-rs` and npm `@effortlessmetrics/ripr` are selected **alpha**
+distribution adapters for 0.11 under the
+[current owner decision](https://github.com/EffortlessMetrics/ripr-swarm/issues/2766#issuecomment-7039260840).
+Their final-candidate qualification is required under #2769 and the selected
+#4624/#4627/#4632/#4493/#9274 rows, including same-target archive/wheel/npm
+payload comparisons and real installed journeys. Preserve alpha wording and
+record the exact candidate, package/native versions, targets, effective
+features, installed paths and executed results. A stable-version publisher
+limit does not remove these qualification obligations.
+
+Public registry publication remains a separate source-side decision. The
+source `publish-npm.yml` dispatches from `main`, defaults to admission only,
+and can explicitly stage an admitted prerelease tarball for the `next` tag
+through environment `npm`. It does not approve or publicly publish that stage;
+maintainer approval and public-byte/install/dist-tag verification remain later
+steps. `publish-pypi.yml` also dispatches from `main`, defaults to admission
+only, and can explicitly publish one admitted prerelease wheel through
+environment `pypi`. It requires its own standalone Python qualification; an
+npm workflow's reusable Python job is not that receipt. Both routes bind
+successful source-main qualification and exact artifact bytes, with distinct
+operator environments and trust setup. See source
+[NPM_BOOTSTRAP.md](https://github.com/EffortlessMetrics/ripr/blob/main/docs/NPM_BOOTSTRAP.md)
+and [PYPI_BOOTSTRAP.md](https://github.com/EffortlessMetrics/ripr/blob/main/docs/PYPI_BOOTSTRAP.md)
+for the current contracts and supported target/tool versions.
+
+Neither current publisher admits stable `0.11.0`; stable-version support needs
+a separately reviewed contract extension and fresh exact-version qualification
+and authority. The source npm bootstrap qualifier also currently rejects a
+stable Cargo workspace version before packaging, so its selected-version
+qualification route must be reconciled under the existing owners before it
+can establish proof for a stable native candidate. Python wheel qualification
+supports stable version mapping; its publisher's prerelease guard is a
+separate boundary. Never rename alpha bytes or report a staged artifact as
+public delivery. These environments are separate from `vs-marketplace-publish`
+and `open-vsx-publish`; the missing npm environment seen on 2026-09-30 is a
+historical observation, not a current setup readback. This section creates no
+registry publication template or implicit channel authorization.
 
 ## 7. Construct and transport K after public verification
 
@@ -1417,10 +1501,11 @@ set -euo pipefail
   --out "$PACKET_ROOT/back-sync-after")
 ```
 
-J is `[SOURCE_PARENT, SWARM_PARENT]`; K is `[SWARM_BEFORE,
-SOURCE_RELEASE_HEAD]`. Neither proves release correctness, artifact adequacy,
-publication success, or semantic equivalence. Source publication workflows and
-settings remain ancestry evidence and never become swarm authority.
+This back-sync `K` has parents `[SWARM_BEFORE, SOURCE_RELEASE_HEAD]`; it is
+distinct from the staged public-return preview in section 4. Neither graph
+proof establishes release correctness, artifact adequacy, publication success
+or semantic equivalence. Source publication workflows and settings remain
+ancestry evidence and never become swarm authority.
 
 ## 8. Re-baseline and clean up
 
@@ -1455,12 +1540,13 @@ git -C "$SOURCE_ROOT" branch -d "release/${VERSION}" 2>/dev/null || true
 - Before pin: fix premise or queue disposition; no release claim exists.
 - After pin: changed input supersedes the receipt; retain it and repin only
   under section 2's rule.
-- J conflict/verifier failure: regenerate preflight and rebuild J; never append
-  a repair commit.
+- Staged-return conflict/verifier failure: renew the owning exact-pair
+  admission and affected proof; a changed frozen S needs a successor cut,
+  never an appended wrapper or repair.
 - Source metadata/artifact failure: do not tag or publish; refresh affected
   receipts after a separate source fix.
 - Partial publication: stop later channels, record public state, and obtain a
-  corrective-release decision through #1470; do not rewrite J.
+  corrective-release decision through #1470; do not rewrite the accepted return.
 - K expected-head/policy failure: restore policy, retain untransported K, and
   return to the owner-approved transport decision; never force-push.
 - After K: do not rewrite it to repair a receipt; a corrective source release

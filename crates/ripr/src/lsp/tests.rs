@@ -20379,12 +20379,19 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         {
             return Err("expected the delivered warning severity".to_string());
         }
-        if served[0].code
-            != Some(tower_lsp_server::ls_types::NumberOrString::String(
-                super::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE.to_string(),
-            ))
-        {
-            return Err("expected the governed scope code delivered".to_string());
+        let Some(tower_lsp_server::ls_types::NumberOrString::String(code)) = &served[0].code else {
+            return Err("expected a string code for catalog lookup".to_string());
+        };
+        if code != super::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE {
+            return Err(format!("expected the governed scope code, got {code}"));
+        }
+        let catalog = super::diagnostic_catalog::metadata_for(code)
+            .ok_or_else(|| format!("missing catalog entry for {code}"))?;
+        if catalog.default_severity != super::diagnostic_catalog::CatalogDefaultSeverity::Warning {
+            return Err(format!(
+                "catalog severity for {code} must match the delivered warning, got {:?}",
+                catalog.default_severity
+            ));
         }
         if !served[0].message.contains("diff_scope_oversized") {
             return Err("expected the delivered guard message".to_string());
@@ -24859,6 +24866,112 @@ fn work_done_progress_no_traffic_when_root_or_config_unavailable_before_start() 
 }
 
 #[test]
+fn explicit_refresh_waits_for_an_unresolved_settings_pull() -> Result<(), String> {
+    // #16548: `ripr.refresh` arriving while a `workspace/configuration` pull
+    // is unanswered used to start under the previous settings; the pull then
+    // invalidated that run and replaced it with a deferred-seam one. The
+    // command now reaches the scheduler only once the pull has settled.
+    work_done_progress_runtime()?.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        // Leave work active so the released refresh queues and returns on
+        // scheduler acceptance (#8733) instead of running an analysis whose
+        // client requests nobody answers in this harness.
+        let first = work_done_progress_request(backend, 1)?;
+        let first_request = started_request(&first)?;
+        backend.mark_attempt_running_for_test(&first_request);
+        if !backend.begin_config_pull_for_test() {
+            return Err("the test must own the in-flight pull slot".to_string());
+        }
+
+        let refresh = backend.execute_command(ExecuteCommandParams {
+            command: REFRESH_COMMAND.to_string(),
+            arguments: vec![],
+            work_done_progress_params: Default::default(),
+        });
+        tokio::pin!(refresh);
+        if tokio::time::timeout(Duration::from_millis(200), &mut refresh)
+            .await
+            .is_ok()
+        {
+            return Err("the refresh answered while the settings pull was unresolved".to_string());
+        }
+        let requested = || {
+            backend
+                .refresh_scheduler_for_test()
+                .telemetry()
+                .explicit_refresh_requests
+        };
+        if requested() != 0 {
+            return Err("the refresh reached the scheduler before the pull settled".to_string());
+        }
+
+        backend.set_config_pull_state_for_test(super::state::ConfigPullState::Applied);
+        // Shorter than the five-second bound, so the settled state and not
+        // the bound is what released the refresh.
+        tokio::time::timeout(Duration::from_secs(3), &mut refresh)
+            .await
+            .map_err(|elapsed| {
+                format!("the refresh did not answer after the pull settled: {elapsed}")
+            })?
+            .map_err(|err| format!("refresh command failed: {err:?}"))?;
+        if requested() != 1 {
+            return Err(format!(
+                "the settled pull must release exactly one refresh request, saw {}",
+                requested()
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn explicit_refresh_does_not_wait_out_an_unanswered_settings_pull() -> Result<(), String> {
+    // The wait is bounded: a client that never answers the pull must not
+    // make the refresh gesture look dead (#8733). Paused time makes the
+    // bound elapse without a real delay.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+        // Leave work active so the released refresh queues and returns
+        // without running an analysis under the paused clock.
+        let first = work_done_progress_request(backend, 1)?;
+        let first_request = started_request(&first)?;
+        backend.mark_attempt_running_for_test(&first_request);
+        if !backend.begin_config_pull_for_test() {
+            return Err("the test must own the in-flight pull slot".to_string());
+        }
+
+        backend
+            .execute_command(ExecuteCommandParams {
+                command: REFRESH_COMMAND.to_string(),
+                arguments: vec![],
+                work_done_progress_params: Default::default(),
+            })
+            .await
+            .map_err(|err| format!("refresh command failed: {err:?}"))?;
+
+        let requested = backend
+            .refresh_scheduler_for_test()
+            .telemetry()
+            .explicit_refresh_requests;
+        if requested != 1 {
+            return Err(format!(
+                "an unanswered pull must still let the refresh through once, saw {requested}"
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn explicit_refresh_returns_once_the_scheduler_accepts_a_queued_request() -> Result<(), String> {
     // #8733: a refresh that finds work active used to park until the
     // scheduler went fully idle, so the `ripr.refresh` executeCommand
@@ -25509,6 +25622,33 @@ struct QuarantineFixture {
     uri_b: tower_lsp_server::ls_types::Uri,
 }
 
+/// Give a fixture its own repository with a local `main`, so the opening
+/// refresh resolves a base without inheriting whichever checkout encloses the
+/// temp directory. Under `TMPDIR=target` in a shallow CI checkout with no base
+/// branch, that refresh failed as `base_unresolvable` and the failure marker
+/// replaced the cause under test (#16104).
+fn init_fixture_repository(root: &Path) -> Result<(), String> {
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=ripr",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ][..],
+    ] {
+        run_lsp_scope_git(root, args)?;
+    }
+    Ok(())
+}
+
 fn quarantine_fixture(name: &str) -> Result<QuarantineFixture, String> {
     let temp = unique_lsp_test_root(name)?;
     let root = temp.path().to_path_buf();
@@ -26150,6 +26290,7 @@ async fn out_of_root_document_names_the_root_instead_of_save_then_refresh() -> R
     // The served marker must name the out-of-root cause and its route, while
     // a never-analyzed file inside the root keeps the save-then-refresh route.
     let fixture = quarantine_fixture("out-of-root-marker")?;
+    init_fixture_repository(&fixture.root)?;
     let other = unique_lsp_test_root("out-of-root-marker-other")?;
     let other_file = other.path().join("lib.rs");
     std::fs::write(&other_file, QUARANTINE_TEXT_B)
@@ -26301,6 +26442,7 @@ async fn unanalyzed_hover_text(
     commit_snapshot: bool,
 ) -> Result<String, String> {
     let fixture = quarantine_fixture(name)?;
+    init_fixture_repository(&fixture.root)?;
     let (service, socket) = LspService::new(|client| Backend::new(client, fixture.root.clone()));
     drop(socket);
     let backend = service.inner();
@@ -26332,6 +26474,15 @@ async fn unanalyzed_hover_text(
     }
     if !settled {
         return Err("the opening refresh did not settle".to_string());
+    }
+    // The untouched-state case reads whatever the opening refresh left, so a
+    // failed opening refresh would turn it into the failed case (#16104).
+    if state.is_none() && backend.analysis_attempt_state_for_test() == AnalysisAttemptState::Failed
+    {
+        return Err(format!(
+            "the opening refresh must not fail: {:?}",
+            backend.analysis_failure_for_test()
+        ));
     }
     // `c.rs` is on disk but no analysis read it.
     let path_c = fixture.root.join("src").join("c.rs");

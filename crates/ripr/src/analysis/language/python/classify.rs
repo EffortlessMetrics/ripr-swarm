@@ -42,6 +42,7 @@ use super::related_tests::{
     verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
+use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
     enclosing_literal_pair,
@@ -1025,6 +1026,18 @@ fn classify_change_for_owner_inner<'a>(
         .or_else(|| {
             unpinned_equality_dunder_limit(owner, &related_candidates, alignment.credited.is_some())
         })
+        .or_else(|| {
+            // #16009: a changed class-body dunder binding that no related test
+            // dispatches through.
+            super::class_attr_reader::python_dunder_alias_dispatch_limit(
+                line_text,
+                old_line_text,
+                owner,
+                owner_source,
+                line,
+                &related_candidates,
+            )
+        })
     };
     // A literal keyword-argument line (`stacklevel=3,`) is read as the call it
     // continues (#16018), so the limits that look for that call see it.
@@ -1374,18 +1387,19 @@ fn classify_change_for_owner_inner<'a>(
     let guarded_arm_gap = (static_limit.is_none()
         && matches!(
             family,
-            ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction | ProbeFamily::Predicate
+            ProbeFamily::ReturnValue
+                | ProbeFamily::FieldConstruction
+                | ProbeFamily::Predicate
+                | ProbeFamily::SideEffect
+                | ProbeFamily::ErrorPath
         )
         && boundary_gap.is_none()
         && inactive_term.is_none()
         && !no_behavior.multi_line_def_header_line)
         .then(|| {
             owner_source.and_then(|source| {
-                if matches!(family, ProbeFamily::Predicate) {
-                    // #9184: a conditional expression (`a if c else b`) reads
-                    // as a predicate probe; only its unreached-arm reading
-                    // applies, never the return-value guard walk.
-                    return conditional_expression::python_conditional_expression_gap(
+                if matches!(family, ProbeFamily::Predicate)
+                    && let Some(gap) = conditional_expression::python_conditional_expression_gap(
                         owner,
                         source,
                         line,
@@ -1393,12 +1407,39 @@ fn classify_change_for_owner_inner<'a>(
                         old_line_text,
                         &related_candidates,
                         &focus,
-                    );
+                    )
+                {
+                    // #9184: a conditional expression (`a if c else b`) reads
+                    // as a predicate probe with its own unreached-arm reading.
+                    return Some(gap);
                 }
+                // The enclosing-guard walk asks whether the changed line runs
+                // at all, which does not depend on the line's shape: a local
+                // assignment, a call, or the continuation line of a wrapped
+                // call inside an arm no observed input enters is as
+                // unexecuted as a `return` there, and so is a `raise` whose
+                // message another arm's assertion happens to tell apart.
+                // Those shapes are read only in a function or method body.
+                // This is a conservative scope limit, not a repair: the rows
+                // bind that owner's parameters and a class or module body
+                // has none, and no observed case depends on the refusal.
+                if matches!(
+                    family,
+                    ProbeFamily::Predicate | ProbeFamily::SideEffect | ProbeFamily::ErrorPath
+                ) && owner.owner_kind.is_none()
+                {
+                    return None;
+                }
+                // A continuation line is nested where its statement opens,
+                // not where it is indented.
+                let statement_line = no_behavior
+                    .brackets
+                    .span
+                    .map_or(line, |(open, _)| open.min(line));
                 guard_activation::python_guarded_arm_gap(
                     owner,
                     source,
-                    line,
+                    statement_line,
                     &related_candidates,
                     &focus,
                 )
@@ -1522,6 +1563,33 @@ fn classify_change_for_owner_inner<'a>(
             })
         })
         .flatten();
+    // Recorded-container reader gate (#16010): a rewritten
+    // `self.name.append(..)` or `NAME.append(..)` is observed only by a test
+    // that reads the container or calls something that reads it. A pin on
+    // the owner's own result reaches it without observing what it records.
+    // Shapes whose readers cannot all be listed fail open.
+    let self_container_read = static_limit
+        .is_none()
+        .then(|| {
+            self_container_reader::python_self_container_reader_gap(
+                &self_container_reader::ChangedRecord {
+                    text: line_text,
+                    old_text: old_line_text,
+                    line,
+                },
+                owner,
+                owners,
+                owner_source,
+                &related_candidates,
+                all_tests,
+            )
+        })
+        .flatten();
+    let (static_limit, self_container_gap) = match self_container_read {
+        Some(self_container_reader::ContainerObservation::Gap(gap)) => (static_limit, Some(gap)),
+        Some(self_container_reader::ContainerObservation::Limited(limit)) => (Some(limit), None),
+        None => (static_limit, None),
+    };
     // #13622: an old-type exact assertion after a raised-type replacement is
     // recorded as advisory evidence only; it never changes the class here. The
     // gap-bound repair closure reads it (RIPR-SPEC-0310).
@@ -1542,6 +1610,7 @@ fn classify_change_for_owner_inner<'a>(
     };
     let mut message_pin_downgraded = false;
     let mut class_attr_downgraded = false;
+    let mut self_container_downgraded = false;
     // Table-driven expected values that never vary the changed returned
     // operand cannot discriminate `return default` -> `return None` (#6651).
     // The same gate evaluates simple integer arithmetic per row so a 20xx
@@ -1814,6 +1883,7 @@ fn classify_change_for_owner_inner<'a>(
         && guarded_arm_gap.is_none()
         && message_pin_gap.is_none()
         && class_attr_gap.is_none()
+        && self_container_gap.is_none()
         && unvaried_table.is_none()
         && band_gap.is_none()
     {
@@ -1993,6 +2063,23 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Weak,
             vec![message],
+        )
+    } else if strongest_strength >= OracleStrength::Strong.rank()
+        && alignment.observes()
+        && let Some(gap) = self_container_gap.as_ref()
+    {
+        // A strong oracle pins the method's result, but no related test
+        // reads the container the changed line records into (#16010).
+        self_container_downgraded = true;
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            StageState::Yes,
+            StageState::Weak,
+            vec![format!(
+                "A strong Python oracle reaches `{}`, but {}. {}",
+                owner.name, gap.reason, gap.advice,
+            )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
@@ -2345,6 +2432,18 @@ fn classify_change_for_owner_inner<'a>(
             // input would need to satisfy, with the reason listing the values
             // the strong related calls actually bind.
             guarded_arm_gap
+                .as_ref()
+                .map(|gap| {
+                    MissingDiscriminatorFact::equality_spelled(
+                        gap.discriminator.clone(),
+                        gap.reason.clone(),
+                        flow_sink.clone(),
+                    )
+                })
+                .into_iter()
+                .collect()
+        } else if self_container_downgraded {
+            self_container_gap
                 .as_ref()
                 .map(|gap| {
                     MissingDiscriminatorFact::equality_spelled(

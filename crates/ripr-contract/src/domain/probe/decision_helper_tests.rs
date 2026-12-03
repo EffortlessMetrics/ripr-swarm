@@ -450,6 +450,19 @@ fn only_a_candidate_current_finding_is_actionable_and_others_disclose_why() {
         );
     }
     assert!(!SourceCurrentness::CandidateCurrent.is_base_side());
+
+    // #15335: the sentence ends with the old-file line when the producer
+    // named one, and never invents one for a candidate-current finding.
+    let removed = edited(|finding| {
+        finding.source_currentness = SourceCurrentness::BaseDeleted;
+        finding.base_line = Some(15);
+    });
+    assert_eq!(
+        removed.source_currentness_disclosure().as_deref(),
+        Some("base_deleted \u{2014} base-side evidence, not a candidate edit target (old line 15)")
+    );
+    let current_with_line = edited(|finding| finding.base_line = Some(15));
+    assert_eq!(current_with_line.source_currentness_disclosure(), None);
 }
 
 #[test]
