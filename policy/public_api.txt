@@ -561,3 +561,14 @@ pub struct ripr::analysis::go_package::PackageId
 pub struct ripr::analysis::go_package::SourceFact
 pub use ripr::analysis::go_package::ModuleDeclaration
 pub use ripr::analysis::go_package::ModuleLimitation
+
+# Explicit Go raw transport input selection (#6403)
+pub enum ripr::analysis::go_package::selection::SelectionError
+pub enum ripr::analysis::go_package::selection::SourceAdmission
+pub enum ripr::analysis::go_package::selection::Workspace
+pub fn ripr::analysis::go_package::selection::select_snapshot
+pub fn ripr::analysis::go_package::selection::select_worktree
+pub mod ripr::analysis::go_package::selection
+pub struct ripr::analysis::go_package::selection::Limits
+pub struct ripr::analysis::go_package::selection::Selection
+pub trait ripr::analysis::go_package::selection::SourcePolicy

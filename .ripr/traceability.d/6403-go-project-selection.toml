@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/go_package/selection.rs",
+  "crates/ripr/src/analysis/go_package/selection/inventory.rs",
+  "crates/ripr/src/analysis/go_package/selection/workspace.rs",
+  "crates/ripr/src/analysis/pipeline.rs",
+]
+tests = [
+  "crates/ripr/tests/go_list_selection.rs::workspace_selection_binds_current_inputs_and_keeps_concrete_roots_separate",
+  "crates/ripr/tests/go_list_selection.rs::workspace_refuses_escape_duplicate_missing_or_redirected_members",
+  "crates/ripr/tests/go_list_selection.rs::literal_operands_preserve_siblings_and_account_for_caps",
+  "crates/ripr/tests/go_list_selection.rs::live_worktree_matches_snapshot_and_refuses_linked_inputs",
+  "crates/ripr/tests/go_list_selection.rs::check_reports_manifest_movement_including_removed_names_but_not_a_lookalike",
+]
