@@ -213,6 +213,154 @@ fn grid_file_neighbors_have_a_reach_miss_beside_the_eviction_caller() -> Result<
 }
 
 #[test]
+fn an_unchecked_field_write_uses_the_callers_body_for_placement() -> Result<(), String> {
+    let source = grid_source();
+    let (owner, _) = source
+        .split_once("#[cfg(test)]")
+        .ok_or("missing grid tests")?;
+    let neighbor = r#"
+    #[test]
+    fn one_hit_counts_one() {
+        let mut stats = CONSTRUCTOR;
+        stats.record_hit();
+        assert_eq!(stats.hits, 1);
+    }
+"#;
+    let caller = r#"
+    #[test]
+    fn eviction_smoke() {
+        let mut stats = Stats::default();
+        stats.record_eviction();
+        AFTER_CALL
+    }
+"#;
+    for constructor in [
+        Some("Stats::default()"),
+        Some("Stats { hits: 0, misses: 0, reads: 0, writes: 0, evictions: 0 }"),
+        None,
+    ] {
+        let other_test =
+            constructor.map_or_else(String::new, |ctor| neighbor.replace("CONSTRUCTOR", ctor));
+        for after_call in [
+            "let _quotient = 1 / stats.evictions;",
+            "stats.record_eviction();",
+            "",
+        ] {
+            let test = caller.replace("AFTER_CALL", after_call);
+            let source = format!(
+                "{owner}#[cfg(test)]\nmod tests {{\n    use super::*;\n{other_test}{test}}}\n"
+            );
+            let actual = finding_for(&source, GRID_DIFF, "self.evictions += 1")?;
+            let caller = grid_row(&actual, "eviction_smoke")?;
+            assert_eq!(caller["relation_reason"], "direct_owner_call");
+            assert_eq!(caller["miss"], "no_assertion");
+            if constructor.is_some() {
+                assert_eq!(
+                    grid_row(&actual, "one_hit_counts_one")?["miss"],
+                    "no_call_path"
+                );
+            }
+            assert_eq!(actual["oracle_strength"], "none");
+            let (class, stage) = if after_call.is_empty() {
+                ("reachable_unrevealed", "no")
+            } else {
+                ("static_unknown", "unknown")
+            };
+            assert_eq!(
+                actual["classification"], class,
+                "{constructor:?}: {after_call}"
+            );
+            assert_eq!(actual["ripr"]["observe"]["state"], stage);
+            assert_eq!(actual["ripr"]["discriminate"]["state"], stage);
+        }
+    }
+    Ok(())
+}
+
+fn check_field_oracle_guidance(tests: &str, evidence_prefix: &str) -> Result<(), String> {
+    let source = grid_source();
+    let (owner, _) = source
+        .split_once("#[cfg(test)]")
+        .ok_or("missing grid tests")?;
+    let source = format!("{owner}#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}}}\n");
+    let finding = finding_for(&source, GRID_DIFF, "self.evictions += 1")?;
+    let caller = grid_row(&finding, "observes_eviction")?;
+    assert_eq!(caller["relation_reason"], "direct_owner_call");
+    assert_eq!(caller["miss"], "assertion_admission_unproven");
+    assert_eq!(finding["oracle_strength"], "none");
+    assert!(
+        finding["evidence"]
+            .as_array()
+            .ok_or("missing evidence")?
+            .iter()
+            .any(|line| {
+                line.as_str()
+                    .is_some_and(|line| line.starts_with(evidence_prefix))
+            })
+    );
+    let step = finding["recommended_next_step"]
+        .as_str()
+        .ok_or("missing next step")?;
+    assert!(step.starts_with("Establish that the test is collected and enabled, that the assertion runs on its executed path"), "{step}");
+    for stage in ["observe", "discriminate"] {
+        let evidence = &finding["ripr"][stage];
+        assert_eq!(evidence["state"], "no");
+        assert!(
+            evidence["summary"]
+                .as_str()
+                .is_some_and(|s| s.contains("rust_assertion_context_unestablished")),
+            "{evidence}"
+        );
+    }
+    assert_eq!(finding["classification"], "reachable_unrevealed");
+    Ok(())
+}
+
+#[test]
+fn forwarded_field_check_preserves_finding_guidance() -> Result<(), String> {
+    check_field_oracle_guidance(
+        r#"
+    fn run_test(fun: impl FnOnce() -> u32) {
+        let got = Option::unwrap_or_else(None, fun);
+        assert_eq!(got, 1);
+    }
+
+    #[test]
+    fn observes_eviction() {
+        let mut stats = Stats::default();
+        stats.record_eviction();
+        run_test(|| std::convert::identity(stats.evictions));
+    }
+"#,
+        "closure forwarded by helper: test `observes_eviction` calls helper `run_test`",
+    )
+}
+
+#[test]
+fn returned_field_property_preserves_finding_guidance() -> Result<(), String> {
+    check_field_oracle_guidance(
+        r#"
+    #[quickcheck_macros::quickcheck]
+    fn observes_eviction(_input: u8) -> bool {
+        let mut stats = Stats::default();
+        stats.record_eviction();
+        stats.evictions == 1
+    }
+"#,
+        "QuickCheck property returns its check: `observes_eviction`",
+    )
+}
+
+#[test]
+fn an_uncalled_grid_field_writer_keeps_no_static_path() -> Result<(), String> {
+    let source = grid_source().replace("stats.record_eviction();", "stats.record_hit();");
+    let actual = finding_for(&source, GRID_DIFF, "self.evictions += 1")?;
+    assert_eq!(actual["ripr"]["reach"]["state"], "no");
+    assert_eq!(actual["classification"], "no_static_path");
+    Ok(())
+}
+
+#[test]
 fn grid_caller_asserting_the_other_field_keeps_its_exact_assertion_miss() -> Result<(), String> {
     let source = grid_source().replace(
         "stats.record_eviction();",
