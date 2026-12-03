@@ -777,8 +777,12 @@ fn prose_falls_back_without_canonical_action() -> Result<(), String> {
     let card = prose_test_card();
     let lines = agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None);
     let text = lines.join("\n");
-    if !text.contains("  next action: none (instruction fix_site_ready") {
+    if !text.contains("  next action: none (instruction: fix site found, no exact edit ready;") {
         return Err(format!("legacy refusal line lost:\n{text}"));
+    }
+    // #10250: one spelling of the instruction state on the card.
+    if text.contains("fix_site_ready") {
+        return Err(format!("raw instruction wire name printed:\n{text}"));
     }
     Ok(())
 }
@@ -792,7 +796,7 @@ fn prose_words_enums_for_a_newcomer_and_omits_the_schema_line() -> Result<(), St
     let text = agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None)
         .join("\n");
     for expected in [
-        "  snapshot: workspace:demo @ abc123 (committed HEAD)",
+        "  snapshot: workspace:demo @ abc123 (this seam's files match committed HEAD)",
         "  instruction: fix site found, no exact edit ready (fix site: yes, suggested assertion: no)",
         "  done when: the selected route closes the gap; the focused test passes; edits stay inside the edit cage; mutation testing is not requested; the snapshot is current",
     ] {
@@ -826,12 +830,90 @@ fn prose_words_enums_for_a_newcomer_and_omits_the_schema_line() -> Result<(), St
     let text = agent_card_prose_lines(&other, "ripr agent packet --seam-id seam:demo --json", None)
         .join("\n");
     for expected in [
-        "(your uncommitted working tree)",
+        "(uncommitted changes in this seam's files)",
         "ripr does not run the focused test",
         "the uncommitted draft snapshot is accepted",
     ] {
         if !text.contains(expected) {
             return Err(format!("missing alternate wording {expected:?}:\n{text}"));
+        }
+    }
+    // #10250: the remaining done-when variants word differently too.
+    let mut other = prose_test_card();
+    other.done_when.static_movement = StaticMovementGoal::ImprovedAccordingToSelectedRoute;
+    other.done_when.mutation_confirmation = MutationConfirmationGoal::OptionalSeparateConfirmation;
+    let text = agent_card_prose_lines(&other, "ripr agent packet --seam-id seam:demo --json", None)
+        .join("\n");
+    for expected in [
+        "  done when: the selected route improves the gap;",
+        "; mutation confirmation is optional and separate;",
+    ] {
+        if !text.contains(expected) {
+            return Err(format!("missing alternate wording {expected:?}:\n{text}"));
+        }
+    }
+    Ok(())
+}
+
+/// #10250: every instruction state has its own plain wording on both the
+/// instruction line and the no-next-action fallback line, and neither line
+/// prints the wire spelling (underscore-free states included).
+#[test]
+fn prose_words_every_instruction_state_once() -> Result<(), String> {
+    let cases = [
+        (
+            FixInstructionState::FixSiteReady,
+            "fix_site_ready",
+            "fix site found, no exact edit ready",
+        ),
+        (
+            FixInstructionState::StaticLimitation,
+            "static_limitation",
+            "static limitation, no bounded repair route",
+        ),
+        (
+            FixInstructionState::Stale,
+            "stale",
+            "stale, refresh the analysis first",
+        ),
+        (
+            FixInstructionState::InspectOnly,
+            "inspect_only",
+            "inspect only, nothing to fix",
+        ),
+        (
+            FixInstructionState::Unavailable,
+            "unavailable",
+            "no witness available",
+        ),
+    ];
+    for (state, wire, words) in cases {
+        if super::wire_name(&state) != wire {
+            return Err(format!(
+                "wire spelling of {state:?} moved; update this table"
+            ));
+        }
+        let mut card = prose_test_card();
+        card.instruction.state = state;
+        let text =
+            agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None)
+                .join("\n");
+        let instruction = format!("  instruction: {words} (");
+        let fallback = format!("  next action: none (instruction: {words}; repair_ready=true;");
+        for expected in [&instruction, &fallback] {
+            if !text.contains(expected.as_str()) {
+                return Err(format!("missing {expected:?} for {state:?}:\n{text}"));
+            }
+        }
+        for line in text.lines().filter(|line| {
+            line.starts_with("  instruction: ") || line.starts_with("  next action: ")
+        }) {
+            if line.contains(&format!("instruction {wire}"))
+                || line.contains(&format!("instruction: {wire};"))
+                || line.contains(&format!("instruction: {wire} ("))
+            {
+                return Err(format!("wire spelling {wire:?} printed: {line}"));
+            }
         }
     }
     Ok(())
