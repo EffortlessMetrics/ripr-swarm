@@ -58,6 +58,12 @@ next_action_class|run_command|Canonical next-action class (#6304): the only exec
 next_action_class|satisfy_prerequisite|Canonical next-action class (#6304): provide the named input before anything can run.
 next_action_class|terminal_no_action|Canonical next-action class (#6304): the repair is terminally complete; repeated invocation changes nothing.
 next_action_class|unsupported_or_limited|Canonical next-action class (#6304): the producer names a limitation; no repair route exists.
+pilot_repair_start_state|commit_required|ripr pilot next.repair_start_premise.state: the start refuses until the listed files are committed; next.repair_command is null.
+pilot_repair_start_state|no_known_block|ripr pilot next.repair_start_premise.state: the observed preflight names nothing; not a clean claim (test-surface, symlink, oversized and unreadable files defer to the start); next.repair_command carries the start.
+pilot_repair_start_state|not_observed|ripr pilot next.repair_start_premise.state: the render did not observe the premise; not a clean claim.
+pilot_repair_start_state|path_commit_unsafe|ripr pilot next.repair_start_premise.state: a path commit would not record a file it names (staged work the worktree lacks, an untracked file, unreadable copies); no commit or start, only a read-only inspect command.
+pilot_repair_start_state|premise_unknown|ripr pilot next.repair_start_premise.state: the premise could not be read; never reported as no_known_block; next.repair_command is null.
+pilot_repair_start_state|start_withheld|ripr pilot next.repair_start_premise.state: the start refuses whatever is committed here; next.repair_command is null.
 refusal_remedy_kind|command|Structured refusal remedy kind (#11790): the message names a runnable `ripr ...` command, copied verbatim into `command`.
 refusal_remedy_kind|flags|Structured refusal remedy kind (#11790): the message names only flags to pass; `command` and `tool` are null.
 refusal_remedy_kind|mcp_tool|Structured refusal remedy kind (#11790): the message names an MCP tool to call instead of a CLI command.
@@ -121,6 +127,8 @@ stage_state|unknown|RIPR stage state value.
 stage_state|weak|RIPR stage state value.
 stage_state|yes|RIPR stage state value.
 static_limit_kind|activation_boundary_input_unresolved|Typed static limitation value.
+static_limit_kind|rust_gated_doctest_unread|Typed static limitation value.
+static_limit_kind|rust_unowned_literal_reader_unresolved|Typed static limitation value.
 static_limit_kind|cross_language_oracle_visibility_unresolved|Typed static limitation value.
 static_limit_kind|decorator_indirection|Typed static limitation value.
 static_limit_kind|dynamic_dispatch|Typed static limitation value.
@@ -151,6 +159,7 @@ static_limit_kind|rust_macro_wrapped_assertion_unresolved|Typed static limitatio
 static_limit_kind|rust_macro_wrapped_test_call_unresolved|Typed static limitation value.
 static_limit_kind|rust_subprocess_binary_reach_unresolved|Typed static limitation value.
 static_limit_kind|rust_transitive_reach_unresolved|Typed static limitation value.
+static_limit_kind|rust_trait_dispatch_unresolved|Typed static limitation value.
 static_limit_kind|rust_value_propagation_unresolved|Typed static limitation value.
 static_limit_kind|rust_field_match_selector_unresolved|Typed metadata-only static limitation; proof and class unchanged.
 static_limit_kind|unresolved_pytest_fixture|Typed static limitation value.
