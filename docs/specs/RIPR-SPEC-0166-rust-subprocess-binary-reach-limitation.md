@@ -53,8 +53,8 @@ nearby, is not accepted.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::cargo_binary_invocation_shape_is_conservative_and_deterministic`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests`
+- `crates/ripr/src/analysis/language/rust/tests.rs::cargo_binary_invocation_shape_is_conservative_and_deterministic`
+- `crates/ripr/src/analysis/language/rust/tests.rs::subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests`
 - `crates/ripr-contract/src/domain/language.rs` static-limit wire and description tests
 - `crates/ripr/src/lsp/gap_artifacts.rs` static-limit validation test
 

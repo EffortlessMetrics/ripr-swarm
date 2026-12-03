@@ -103,7 +103,7 @@ skipped every `indeterminate` receipt kept nothing `ripr plus` itself wrote.
 
 ## Test Mapping
 
-- `crates/ripr/src/app/ripr_plus.rs::tests` — keep rule, message branches and
+- `crates/ripr/src/app/ripr_plus/tests.rs` — keep rule, message branches and
   blocked destinations.
 - `crates/ripr/tests/cli_smoke.rs::plus_failed_run_keeps_the_composed_receipt_and_check_keeps_none`
   — end to end through the binary.

@@ -99,12 +99,12 @@ the five root-bearing fields named above.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/agent_brief.rs::tests::agent_brief_next_commands_preserve_literal_backslash_unix_root`
-- `crates/ripr/src/output/agent_brief.rs::tests::agent_brief_next_snapshot_commands_preserve_literal_backslash_unix_root`
+- `crates/ripr/src/output/agent_brief/tests.rs::agent_brief_next_commands_preserve_literal_backslash_unix_root`
+- `crates/ripr/src/output/agent_brief/tests.rs::agent_brief_next_snapshot_commands_preserve_literal_backslash_unix_root`
 
-- `crates/ripr/src/output/agent_brief.rs::tests::agent_brief_json_renders_ranked_seam_summary`
+- `crates/ripr/src/output/agent_brief/tests.rs::agent_brief_json_renders_ranked_seam_summary`
   (redirect-anchor pin, unchanged)
-- `crates/ripr/src/output/agent_brief.rs::tests::agent_brief_json_renders_loaded_config_and_empty_file_scope`
+- `crates/ripr/src/output/agent_brief/tests.rs::agent_brief_json_renders_loaded_config_and_empty_file_scope`
   (inspect-packet pin, unchanged)
 
 ## Acceptance Examples

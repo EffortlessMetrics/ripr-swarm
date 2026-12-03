@@ -566,26 +566,26 @@ the #13162 `expect_response` comparison shape.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/extract/oracles/scan.rs::guarded_result_match_tests`
-- `crates/ripr/src/analysis/extract/oracles/scan.rs::accepted_err_arm_tests`
+- `crates/ripr/src/analysis/extract/oracles/scan/guarded_result_match_tests.rs`
+- `crates/ripr/src/analysis/extract/oracles/scan/accepted_err_arm_tests.rs`
   (accepted-Err form positives, and the quiet-Ok, second-quiet-arm,
   quiet catch-all, binding, wildcard, guard, payload, acting-body,
   conditional-failure, pinned-predicate and early-return negatives)
-- `crates/ripr/src/analysis/extract/oracles/scan.rs::asserted_err_arm_tests`
+- `crates/ripr/src/analysis/extract/oracles/scan/asserted_err_arm_tests.rs`
   (#6673 asserted-Err form, positives and the quiet-Ok, catch-all, guard,
   other-value, `assert_ne!`, multi-statement, alternation and payload
   negatives)
-- `crates/ripr/src/analysis/syntax/ra.rs::guard_pipeline_debug_tests::parser_path_credits_guarded_routing_match_in_test_facts`
-- `crates/ripr/src/analysis/syntax/ra.rs::guard_pipeline_debug_tests::parser_path_shadow_defeats_guarded_match_through_facts`
-- `crates/ripr/src/analysis/syntax/ra.rs::shadow_fact_equivalence_tests`
-- `crates/ripr/src/analysis/extract/shadow.rs::fact_authority_tests`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_parser_backed_file_when_facts_shadow_callee_then_no_seam_callee_call`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_parser_facts_deleted_when_wrapper_probe_then_lexical_fallback_still_defeats`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_lexical_fallback_file_when_wrapper_probe_then_lexical_scanners_still_defeats`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_parser_backed_file_with_no_shadow_facts_then_seam_callee_call_stays_related`
+- `crates/ripr/src/analysis/syntax/ra/guard_pipeline_debug_tests.rs::parser_path_credits_guarded_routing_match_in_test_facts`
+- `crates/ripr/src/analysis/syntax/ra/guard_pipeline_debug_tests.rs::parser_path_shadow_defeats_guarded_match_through_facts`
+- `crates/ripr/src/analysis/syntax/ra/shadow_fact_equivalence_tests.rs`
+- `crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_parser_backed_file_when_facts_shadow_callee_then_no_seam_callee_call`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_parser_facts_deleted_when_wrapper_probe_then_lexical_fallback_still_defeats`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_lexical_fallback_file_when_wrapper_probe_then_lexical_scanners_still_defeats`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_parser_backed_file_with_no_shadow_facts_then_seam_callee_call_stays_related`
 - `crates/ripr/src/analysis/classify/reveal.rs::tests::guarded_result_match_*`
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::guarded_result_match_*`
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::kind_gate_error_variant_seam_with_guarded_result_match_strong_test_is_nominated`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::kind_gate_error_variant_seam_with_guarded_result_match_strong_test_is_nominated`
 - `fixtures/guarded_result_match_owner_observation`
 - `fixtures/guarded_result_match_positive`
 - `fixtures/guarded_result_match_fail_closed`

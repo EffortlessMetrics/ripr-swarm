@@ -151,9 +151,9 @@ keeps the plain `unsafe block` label.
 - `crates/ripr/src/analysis/syntax/ra/probe_shape_walk_tests.rs` —
   `probe_walk_labels_unchecked_assumption_blocks_by_parsed_call_only` and
   `probe_walk_resolves_unchecked_assumption_through_use_bindings`.
-- `crates/ripr/src/analysis/classify/decision.rs` —
+- `crates/ripr/src/analysis/classify/decision/tests.rs` —
   `unsafe_obligation_requires_static_unknown_family_and_label`.
-- `crates/ripr/src/analysis/syntax/ra.rs` — parser extraction tests
+- `crates/ripr/src/analysis/syntax/ra/tests.rs` — parser extraction tests
   (`ra_adapter_extracts_unsafe_execution_boundaries_without_lexical_false_positives`
   family).
 - `crates/ripr/src/analysis/probes/classify.rs` — classifier tests for span

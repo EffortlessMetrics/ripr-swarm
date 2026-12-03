@@ -166,7 +166,7 @@ no oracle strength, which stays the reveal stage's judgment.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/owner_pin/short_circuit.rs`:
+- `crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs`:
   `truth_table_rows_must_separate_every_one_step_mutant`.
 - `crates/ripr/tests/bool_truth_table_infection.rs`.
 - `fixtures/rust-verdict-corpus/cases/grid-bool-exact`.

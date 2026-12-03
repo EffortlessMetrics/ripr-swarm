@@ -151,21 +151,21 @@ sibling consumer of the same detection/normalization authority owned in
 The family in `crates/ripr/src/cli/commands_context.rs` (ten `#[cfg(windows)]`
 shape tests and five portable controls):
 
-- `crates/ripr/src/cli/commands_context.rs::tests::windows_rebound_root_is_accepted_and_disclosed`
-- `crates/ripr/src/cli/commands_context.rs::tests::windows_root_resolving_to_an_existing_file_names_the_condition`
-- `crates/ripr/src/cli/commands_context.rs::tests::windows_unaddressable_root_names_the_normalized_name`
-- `crates/ripr/src/cli/commands_context.rs::tests::windows_metadata_not_found_failure_names_the_normalized_name`
-- `crates/ripr/src/cli/commands_context.rs::tests::windows_interior_rebound_root_is_accepted_and_disclosed`
-- `crates/ripr/src/cli/commands_context.rs::tests::windows_interior_root_resolving_to_a_file_names_the_condition`
-- `crates/ripr/src/cli/commands_context.rs::tests::windows_interior_root_missing_leaf_names_the_stripped_component`
-- `crates/ripr/src/cli/commands_context.rs::tests::windows_interior_and_final_stripped_names_both_components`
-- `crates/ripr/src/cli/commands_context.rs::tests::stripped_component_detection_matches_final_and_interior_components`
-- `crates/ripr/src/cli/commands_context.rs::tests::normalized_path_names_the_written_spelling`
-- `crates/ripr/src/cli/commands_context.rs::tests::plain_directory_root_is_accepted`
-- `crates/ripr/src/cli/commands_context.rs::tests::plain_missing_root_keeps_the_generic_refusal`
-- `crates/ripr/src/cli/commands_context.rs::tests::plain_existing_file_keeps_the_generic_refusal`
-- `crates/ripr/src/cli/commands_context.rs::tests::plain_interior_layout_keeps_the_generic_behavior`
-- `crates/ripr/src/cli/commands_context.rs::tests::stripped_component_detection_rejects_plain_names_and_directory_references`
+- `crates/ripr/src/cli/commands_context/tests.rs::windows_rebound_root_is_accepted_and_disclosed`
+- `crates/ripr/src/cli/commands_context/tests.rs::windows_root_resolving_to_an_existing_file_names_the_condition`
+- `crates/ripr/src/cli/commands_context/tests.rs::windows_unaddressable_root_names_the_normalized_name`
+- `crates/ripr/src/cli/commands_context/tests.rs::windows_metadata_not_found_failure_names_the_normalized_name`
+- `crates/ripr/src/cli/commands_context/tests.rs::windows_interior_rebound_root_is_accepted_and_disclosed`
+- `crates/ripr/src/cli/commands_context/tests.rs::windows_interior_root_resolving_to_a_file_names_the_condition`
+- `crates/ripr/src/cli/commands_context/tests.rs::windows_interior_root_missing_leaf_names_the_stripped_component`
+- `crates/ripr/src/cli/commands_context/tests.rs::windows_interior_and_final_stripped_names_both_components`
+- `crates/ripr/src/cli/commands_context/tests.rs::stripped_component_detection_matches_final_and_interior_components`
+- `crates/ripr/src/cli/commands_context/tests.rs::normalized_path_names_the_written_spelling`
+- `crates/ripr/src/cli/commands_context/tests.rs::plain_directory_root_is_accepted`
+- `crates/ripr/src/cli/commands_context/tests.rs::plain_missing_root_keeps_the_generic_refusal`
+- `crates/ripr/src/cli/commands_context/tests.rs::plain_existing_file_keeps_the_generic_refusal`
+- `crates/ripr/src/cli/commands_context/tests.rs::plain_interior_layout_keeps_the_generic_behavior`
+- `crates/ripr/src/cli/commands_context/tests.rs::stripped_component_detection_rejects_plain_names_and_directory_references`
 
 ## Implementation Mapping
 

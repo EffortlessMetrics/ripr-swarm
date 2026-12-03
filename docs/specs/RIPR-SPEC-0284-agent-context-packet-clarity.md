@@ -154,10 +154,10 @@ contract on every path. The note makes no claim about the finding itself.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/json/context_packet.rs::tests::context_packet_states_verdict_fields_for_packet_consumers`
-- `crates/ripr/src/output/json/context_packet.rs::tests::context_packet_severity_follows_caller_config_override`
-- `crates/ripr/src/domain/context_packet.rs::tests::context_packet_from_finding_carries_probe_and_ripr_shape`
-- `crates/ripr/src/cli/commands/context.rs::tests::terminal_stdout_note_frames_json_only_for_an_interactive_stdout`
+- `crates/ripr/src/output/json/context_packet/tests.rs::context_packet_states_verdict_fields_for_packet_consumers`
+- `crates/ripr/src/output/json/context_packet/tests.rs::context_packet_severity_follows_caller_config_override`
+- `crates/ripr/src/domain/context_packet/tests.rs::context_packet_from_finding_carries_probe_and_ripr_shape`
+- `crates/ripr/src/cli/commands/context_tests.rs::terminal_stdout_note_frames_json_only_for_an_interactive_stdout`
 - `crates/ripr/src/lsp/tests.rs` copy-context packet equality (CLI/LSP
   wire parity under the session config)
 - `crates/ripr/tests/cli_smoke.rs` replay refusals and packet-emission

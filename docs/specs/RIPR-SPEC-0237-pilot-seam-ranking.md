@@ -529,10 +529,10 @@ unless stated. Output lists `file:line` in final order. "today" is main
   - `pilot_summary_md_names_unlisted_seams_on_an_owners_first_pick_only`
     (example 19)
   - `pilot_summary_md_counts_an_owners_unlisted_seams_once` (example 20)
-- Existing: `crates/ripr/src/analysis/seam_inventory.rs`
+- Existing: `crates/ripr/src/analysis/seam_inventory/tests.rs`
   `apply_pilot_seam_budget_inner_truncates_when_above_limit` (budget cut
   for example 24).
-- Existing: `crates/ripr/src/cli/commands/pilot.rs`
+- Existing: `crates/ripr/src/cli/commands/pilot_tests.rs`
   `pilot_rejects_non_positive_max_seams`.
 - Added by #11292, `crates/ripr/src/output/pilot/tests.rs`:
   `pilot_headline_prefers_a_gap_that_has_a_repair_route` (example 27) and

@@ -299,7 +299,7 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
 - `tests/lsp_lifecycle.rs::initialize_advertises_incremental_sync_with_save_notifications`
   verifies over the real wire that the document-sync advertisement requests
   incremental changes and `didSave` without resending the document (#1746).
-- `lsp/state.rs::tests::incremental_line_past_end_clamps_to_document_end`
+- `crates/ripr/src/lsp/state/tests.rs::incremental_line_past_end_clamps_to_document_end`
   verifies that a line past the last line resolves to the document end in
   every negotiated encoding, while reversed and mid-surrogate ranges stay
   refused (#15430).
@@ -381,13 +381,13 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   `required_client_capability` disagreement with the attached command),
   and the trait-level handler returns a stable `InvalidParams` for a
   missing or foreign payload.
-  `capabilities.rs::tests::initialize_result_advertises_code_action_resolve_provider`
+  `crates/ripr/src/lsp/capabilities/tests.rs::initialize_result_advertises_code_action_resolve_provider`
   pins the advertisement.
 - `tests.rs::capabilities_advertise_code_lens_provider` plus
   `code_lens_refresh_is_not_attempted_for_unsupported_clients` and
   `code_lens_refresh_tracks_semantic_view_changes_for_supported_clients`
   verify the cached advisory codeLens surface and its refresh negotiation.
-  `lens.rs::tests::code_lens_wire_advertises_an_honest_registered_refresh` and
+  `crates/ripr/src/lsp/lens/tests.rs::code_lens_wire_advertises_an_honest_registered_refresh` and
   `tests.rs::framed_code_lens_refresh_follows_semantic_lens_view_changes` verify
   that clicking invokes the registered `ripr.refresh` saved-workspace action;
   `resolve_provider: false` means no deferred lens resolution, not an inert

@@ -661,7 +661,7 @@ gap.
   pins example 12; `spy_file_checks_read_the_committed_test_file` pins that
   the spy file checks read HEAD's test file, not the working tree's, under
   committed-history analysis; and
-  `crates/ripr/src/analysis/language/typescript/mock_payload_guard/spy.rs`
+  `crates/ripr/src/analysis/language/typescript/mock_payload_guard/spy/tests.rs`
   `module_object_call_needs_an_owner_at_the_module_top_level` pins the
   top-level owner condition, which the owner extractor cannot reach today.
 - `fixtures/typescript-verdict-corpus` pins example 12:
