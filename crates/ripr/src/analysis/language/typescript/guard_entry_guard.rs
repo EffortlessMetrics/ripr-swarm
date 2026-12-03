@@ -22,6 +22,8 @@ use super::{ts_mask_literals_and_comments, ts_parameter_is_stable};
 pub(crate) struct GuardCondition {
     pub(crate) text: String,
     pub(crate) want: bool,
+    /// Statements before a braced top-level if, indexed in the owner source.
+    entry_prefix: Option<std::ops::Range<usize>>,
 }
 
 impl GuardCondition {
@@ -104,6 +106,7 @@ pub(crate) fn isolated_throw_after_return(
     Some(GuardCondition {
         text: condition.trim().to_owned(),
         want: false,
+        entry_prefix: None,
     })
 }
 
@@ -152,6 +155,7 @@ pub(crate) fn enclosing_conditions(
     let mut chain: Option<Vec<GuardCondition>> = None;
     let mut closing_conditions: Vec<Vec<GuardCondition>> = Vec::new();
     let mut segment_start = 0usize;
+    let mut body_start = None;
     let mut parens = 0usize;
     for (at, c) in masked_chars.iter().enumerate().take(target) {
         match c {
@@ -177,9 +181,16 @@ pub(crate) fn enclosing_conditions(
                     header_original = header_original[rest..].to_string();
                 }
                 let switch = switch_discriminant(&header, &header_original);
-                let (conditions, next_chain) =
-                    block_conditions(&header, &header_original, chain.take().unwrap_or_default());
+                let (conditions, next_chain) = block_conditions(
+                    &header,
+                    &header_original,
+                    chain.take().unwrap_or_default(),
+                    body_start
+                        .filter(|_| stack.len() == 1)
+                        .map(|start| start..segment_start),
+                );
                 closing_conditions.push(next_chain);
+                body_start.get_or_insert(at + 1);
                 stack.push(Block::new(conditions, switch));
                 segment_start = at + 1;
             }
@@ -224,6 +235,7 @@ pub(crate) fn enclosing_conditions(
             &pending,
             &pending_original,
             chain.take().unwrap_or_default(),
+            None,
         );
         if !conditions.is_empty() {
             stack.push(Block::new(conditions, None));
@@ -232,9 +244,11 @@ pub(crate) fn enclosing_conditions(
     let conditions: Vec<GuardCondition> = stack
         .into_iter()
         .flat_map(|block| {
-            let case = block
-                .case_cond
-                .map(|text| GuardCondition { text, want: true });
+            let case = block.case_cond.map(|text| GuardCondition {
+                text,
+                want: true,
+                entry_prefix: None,
+            });
             block.conditions.into_iter().chain(case)
         })
         .collect();
@@ -406,6 +420,7 @@ fn block_conditions(
     masked: &str,
     original: &str,
     inherited: Vec<GuardCondition>,
+    entry_prefix: Option<std::ops::Range<usize>>,
 ) -> (Vec<GuardCondition>, Vec<GuardCondition>) {
     let none = (Vec::new(), Vec::new());
     let lead = masked.len() - masked.trim_start().len();
@@ -462,13 +477,18 @@ fn block_conditions(
     }
     let mut needs = if is_else { inherited } else { Vec::new() };
     let mut next = needs.clone();
+    // Masked literals must not hide a preceding executable expression.
+    let entry_prefix =
+        entry_prefix.filter(|_| !is_else && strip_comments(&original[..lead]).trim().is_empty());
     needs.push(GuardCondition {
         text: condition.clone(),
         want: true,
+        entry_prefix: entry_prefix.clone(),
     });
     next.push(GuardCondition {
         text: condition,
         want: false,
+        entry_prefix,
     });
     (needs, next)
 }
@@ -1121,6 +1141,21 @@ fn object_property(text: &str, key: &str) -> Option<Option<Lit>> {
     Some(found.unwrap_or(None))
 }
 
+/// A single, explicit data property. Computed keys, accessors, spreads and
+/// an identifier named `undefined` cannot supply this call's literal value.
+fn single_own_literal(argument: &str, key: &str) -> Option<Lit> {
+    if !is_plain_identifier(key) || key == "__proto__" {
+        return None;
+    }
+    let object = argument.strip_prefix('{')?.strip_suffix('}')?;
+    let (name, value) = object.split_once(':')?;
+    if name.trim() != key {
+        return None;
+    }
+    let value = value.trim_end();
+    parse_literal(value.strip_suffix(',').unwrap_or(value)).filter(|value| *value != Lit::Undef)
+}
+
 /// One owner call's argument bindings, read from literal arguments.
 pub(crate) struct CallInputs<'a> {
     pub(crate) owner_source: &'a str,
@@ -1168,6 +1203,67 @@ impl CallInputs<'_> {
         argument_shape(self.arguments.get(index)?)
     }
 
+    /// Read only a strict comparison at entry, or immediately after a single
+    /// `const local = param && param.key;` projection. In both cases the
+    /// guard runs before writes in its body, even when it rebinds the parameter.
+    fn entry_comparison(&self, prefix: &str, condition: &str) -> Option<bool> {
+        let [param] = self.params else { return None };
+        if self.defaults != [false] {
+            return None;
+        }
+        let (left, operator, right) = ["===", "!=="].into_iter().find_map(|op| {
+            let (left, right) = split_once_top_level(condition, op)?;
+            Some((left.trim(), op, parse_literal(right)?))
+        })?;
+        if right == Lit::Undef {
+            return None;
+        }
+        let argument = self.arguments.first()?.trim();
+        let left = if prefix.is_empty() {
+            if !is_typeof_expression(left) {
+                return None;
+            }
+            let operand = left["typeof".len()..].trim();
+            let value = if operand == param {
+                // A literal primitive has the same type until the first guard.
+                parse_literal(argument)?
+            } else {
+                let (receiver, key) = operand.split_once('.')?;
+                if receiver.trim() != param || !ts_parameter_is_stable(self.owner_source, param) {
+                    return None;
+                }
+                single_own_literal(argument, key.trim())?
+            };
+            if value == Lit::Undef {
+                return None;
+            }
+            Lit::Str(Shape::Prim(value).typeof_name().to_owned())
+        } else {
+            // A literal object is truthy, so `param && param.key` reads the
+            // same own data property. Refuse intervening statements and calls.
+            let declaration = prefix
+                .trim()
+                .strip_suffix(';')?
+                .trim()
+                .strip_prefix("const")?;
+            if !declaration.starts_with(char::is_whitespace) {
+                return None;
+            }
+            let (local, value) = declaration.split_once('=')?;
+            let (base, member) = value.split_once("&&")?;
+            let (receiver, key) = member.split_once('.')?;
+            if local.trim() != left
+                || !is_plain_identifier(left)
+                || base.trim() != param
+                || receiver.trim() != param
+            {
+                return None;
+            }
+            single_own_literal(argument, key.trim())?
+        };
+        compare(&left, operator, &right)
+    }
+
     /// The value a destructured options property takes for this call.
     fn lookup_option(&self, name: &str) -> Option<Lit> {
         let (options, prop) = self
@@ -1187,8 +1283,16 @@ impl CallInputs<'_> {
 
     /// `Some(false)` when `condition` is provably false for this call and
     /// `Some(true)` when provably true; `None` when unreadable.
-    fn evaluate(&self, condition: &str) -> Option<bool> {
-        self.evaluate_at(condition, 0)
+    fn evaluate(&self, condition: &GuardCondition) -> Option<bool> {
+        if let Some(prefix) = condition
+            .entry_prefix
+            .clone()
+            .and_then(|range| self.owner_source.get(range))
+            && let Some(value) = self.entry_comparison(prefix, &condition.text)
+        {
+            return Some(value);
+        }
+        self.evaluate_at(&condition.text, 0)
     }
 
     fn evaluate_at(&self, condition: &str, depth: usize) -> Option<bool> {
@@ -1260,14 +1364,7 @@ impl CallInputs<'_> {
             if !is_plain_identifier(name) {
                 return None;
             }
-            let kind = match self.shape(name)? {
-                Shape::Prim(Lit::Num(_)) => "number",
-                Shape::Prim(Lit::Str(_)) => "string",
-                Shape::Prim(Lit::Bool(_)) => "boolean",
-                Shape::Prim(Lit::Undef) => "undefined",
-                Shape::Prim(Lit::Null) | Shape::Array | Shape::Object => "object",
-                Shape::Function => "function",
-            };
+            let kind = self.shape(name)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
         }
         if !text.is_empty()
@@ -1293,7 +1390,7 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
     }
     conditions
         .iter()
-        .any(|condition| inputs.evaluate(&condition.text) == Some(!condition.want))
+        .any(|condition| inputs.evaluate(condition) == Some(!condition.want))
 }
 
 fn has_top_level_comparison(text: &str) -> bool {
@@ -1573,6 +1670,19 @@ enum Shape {
     Array,
     Object,
     Function,
+}
+
+impl Shape {
+    fn typeof_name(&self) -> &'static str {
+        match self {
+            Shape::Prim(Lit::Num(_)) => "number",
+            Shape::Prim(Lit::Str(_)) => "string",
+            Shape::Prim(Lit::Bool(_)) => "boolean",
+            Shape::Prim(Lit::Undef) => "undefined",
+            Shape::Prim(Lit::Null) | Shape::Array | Shape::Object => "object",
+            Shape::Function => "function",
+        }
+    }
 }
 
 /// Whether the owner mentions `Array` other than as a read `Array.member`

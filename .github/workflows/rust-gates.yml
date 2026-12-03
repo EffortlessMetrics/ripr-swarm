@@ -93,6 +93,11 @@ on:
         required: false
         default: ''
         type: string
+      native-formatting-receipt:
+        description: Successful same-attempt hosted formatting; empty retains local formatting.
+        required: false
+        default: ''
+        type: string
       test-shards:
         description: >-
           1 runs the required nextest step in this job. 2 leaves it to
@@ -314,7 +319,22 @@ jobs:
 
       - name: Formatting preflight
         id: formatting
-        run: cargo fmt --check
+        env:
+          NATIVE_FORMATTING_RECEIPT: ${{ inputs.native-formatting-receipt }}
+          USE_SCRATCH: ${{ inputs.use-scratch }}
+          TEST_SHARDS: ${{ inputs.test-shards }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NATIVE_FORMATTING_RECEIPT" ]; then
+            [[ "$USE_SCRATCH:$TEST_SHARDS" == false:2 ]]
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+            git diff --quiet HEAD --
+            expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.95.0"
+            [[ "$NATIVE_FORMATTING_RECEIPT" == "$expected" ]]
+            echo 'Formatting bound to the successful check before product allocation'
+          else
+            cargo fmt --check
+          fi
 
       - name: Install CI tools
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
