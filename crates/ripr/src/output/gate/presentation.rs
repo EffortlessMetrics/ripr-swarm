@@ -123,6 +123,10 @@ fn exception_policy_json(report: &ExceptionPolicyReport) -> Value {
     })
 }
 
+/// Shown when a visible-only report reads `advisory` with nothing recorded:
+/// the status token then describes the mode, not this run's findings (#7445).
+pub(super) const VISIBLE_ONLY_POSTURE_NOTE: &str = "Visible-only mode never blocks on findings, so a completed run reads `advisory` whatever it found. This run recorded no advisory, suppressed, acknowledged or blocking candidates and no warnings, so the status reflects the mode, not a finding. For an enforcing `pass` or `blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check` or `--mode calibrated-gate`.";
+
 pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> String {
     let mut out = String::new();
     out.push_str("# RIPR Gate Decision\n\n");
@@ -132,6 +136,10 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
     out.push_str(&format!("Blocking: {}\n", report.summary.blocking));
     out.push_str(&format!("Acknowledged: {}\n", report.summary.acknowledged));
     out.push_str(&format!("Advisory: {}\n\n", report.summary.advisory));
+    if super::advisory_from_visible_only_posture_alone(report) {
+        out.push_str(VISIBLE_ONLY_POSTURE_NOTE);
+        out.push_str("\n\n");
+    }
 
     push_decision_section(&mut out, "Blocking", &report.decisions, "blocking");
     push_decision_section(&mut out, "Acknowledged", &report.decisions, "acknowledged");
@@ -213,6 +221,22 @@ pub(super) fn status_fails_gate(status: &str) -> bool {
 
 pub(crate) fn gate_decision_status(report: &GateDecisionReport) -> &str {
     &report.status
+}
+
+/// Optional inputs the caller named that could not be read, so the CLI can say
+/// so on stderr rather than only inside the decision JSON. Each warning is
+/// listed once even when two readers recorded it (`--mutation-calibration`).
+pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> Vec<&str> {
+    let mut inputs: Vec<&str> = Vec::new();
+    for warning in &report.warnings {
+        if warning.starts_with("optional ")
+            && warning.contains(" is unavailable: ")
+            && !inputs.contains(&warning.as_str())
+        {
+            inputs.push(warning.as_str());
+        }
+    }
+    inputs
 }
 
 /// Extract the first actionable detail from a failing gate report so the
@@ -304,6 +328,24 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 );
             }
         }
+        // #14485: calibrated-gate blocks on a changed file the parser
+        // declined; no candidate or violation carries that reason, so name
+        // it from the warnings, with the disclosure that lists the files.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::UNPARSED_BLOCK_WARNING)
+        {
+            let files = report
+                .warnings
+                .iter()
+                .find(|warning| warning.contains("parser_declined_files"))
+                .map(String::as_str)
+                .unwrap_or("");
+            return format!(
+                ": a changed file was not parsed, so nothing was judged for it; {files}"
+            );
+        }
     }
     String::new()
 }
@@ -340,6 +382,14 @@ fn inputs_json(inputs: &GateDecisionInputs) -> Value {
             Value::String(exception_policy.clone()),
         );
     }
+    if let Some(acknowledgements) = &inputs.acknowledgements
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "acknowledgements".to_string(),
+            Value::String(acknowledgements.clone()),
+        );
+    }
     value
 }
 
@@ -350,6 +400,16 @@ fn policy_json(policy: &GatePolicy) -> Value {
         "acknowledgement_labels": policy.acknowledgement_labels,
         "default_workflow_posture": policy.default_workflow_posture,
     })
+}
+
+fn insert_optional_string(
+    object: &mut serde_json::Map<String, Value>,
+    key: &str,
+    value: Option<&str>,
+) {
+    if let Some(value) = value {
+        object.insert(key.to_string(), Value::String(value.to_string()));
+    }
 }
 
 fn summary_json(summary: &GateSummary) -> Value {
@@ -443,6 +503,49 @@ fn decision_json(decision: &GateDecision) -> Value {
         object.insert(
             "baseline_match_kind".to_string(),
             Value::String(match_kind.clone()),
+        );
+    }
+    if let Some(policy_object) = value.get_mut("policy").and_then(Value::as_object_mut) {
+        insert_optional_string(
+            policy_object,
+            "acknowledgement_id",
+            decision.policy.acknowledgement_id.as_deref(),
+        );
+        insert_optional_string(
+            policy_object,
+            "acknowledgement_match_kind",
+            decision.policy.acknowledgement_match_kind.as_deref(),
+        );
+        insert_optional_string(
+            policy_object,
+            "acknowledgement_actor",
+            decision.policy.acknowledgement_actor.as_deref(),
+        );
+        insert_optional_string(
+            policy_object,
+            "acknowledgement_reason",
+            decision.policy.acknowledgement_reason.as_deref(),
+        );
+        insert_optional_string(
+            policy_object,
+            "acknowledgement_expires_at",
+            decision.policy.acknowledgement_expires_at.as_deref(),
+        );
+        insert_optional_string(
+            policy_object,
+            "acknowledgement_review_after",
+            decision.policy.acknowledgement_review_after.as_deref(),
+        );
+        if let Some(global_scope) = decision.policy.acknowledgement_global_scope {
+            policy_object.insert(
+                "acknowledgement_global_scope".to_string(),
+                Value::Bool(global_scope),
+            );
+        }
+        insert_optional_string(
+            policy_object,
+            "acknowledgement_limitation",
+            decision.policy.acknowledgement_limitation.as_deref(),
         );
     }
     value
@@ -705,189 +808,4 @@ fn decision_location(placement: &GatePlacement) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::output::first_pr::{
-        MANUAL_RECEIPT_LABEL, MANUAL_VERIFY_LABEL, RECEIPT_AFTER_VERIFY_LABEL,
-        VERIFY_AFTER_EDIT_LABEL,
-    };
-
-    /// gate-decision.md: a backslash does not escape a backtick inside a
-    /// code span, so the span delimiter must outgrow the text's backticks,
-    /// and `|` stays literal outside a table cell.
-    #[test]
-    fn repair_target_code_spans_contain_backtick_text() {
-        let mut out = String::new();
-        push_repair_target(
-            &mut out,
-            Some(&GateRepairTarget::RelatedTest {
-                name: "t` @octocat <img src=x onerror=alert(1)>".to_string(),
-                file: "tests/a|b.rs".to_string(),
-                line: 7,
-            }),
-        );
-        assert_eq!(
-            out,
-            "  - Near test: ``t` @octocat <img src=x onerror=alert(1)>`` at `tests/a|b.rs:7`\n"
-        );
-    }
-
-    fn route_with_repair(repair_command: Option<&str>) -> GateRepairRoute {
-        GateRepairRoute {
-            canonical_gap_id: Some("gap:shared".to_string()),
-            seam_id: Some("seam-a".to_string()),
-            classification: Some("weakly_gripped".to_string()),
-            changed_owner: Some("pricing::discounted_total".to_string()),
-            changed_behavior: Some("amount >= discount_threshold".to_string()),
-            missing_discriminator: Some("amount == discount_threshold".to_string()),
-            repair_target: None,
-            test_intent: Some("Assert the equality boundary.".to_string()),
-            repair_command: repair_command.map(ToString::to_string),
-            analysis_outcome_command: None,
-            verify_command: Some("ripr agent verify --root . --json".to_string()),
-            receipt_command: None,
-            inspection_command: Some(
-                "ripr agent brief --root . --seam-id seam-a --json".to_string(),
-            ),
-            authority_boundary: "static_ripr_evidence_only".to_string(),
-            limitation: None,
-        }
-    }
-
-    /// #3906: the gate Markdown leads a route that carries the repair start
-    /// with it, and JSON keeps the field (null when absent).
-    ///
-    /// F60-14: the start, the test to add and the after phase read as one
-    /// transaction, and verify and receipt follow as the manual alternative
-    /// under the shared labels. Without a start, both are labelled as steps
-    /// after the test edit and the prompt's verify sentence stays.
-    #[test]
-    fn repair_route_leads_with_the_repair_start_when_carried() -> Result<(), String> {
-        let command = "ripr agent repair --root . --seam-id seam-a --phase before";
-        let prompt = format!("Write one focused Rust test. {LLM_PROMPT_VERIFY_SENTENCE}");
-        let mut carried = route_with_repair(Some(command));
-        carried.test_intent = Some(prompt.clone());
-        carried.receipt_command = Some("ripr agent receipt --root . --json".to_string());
-        let mut with = String::new();
-        push_repair_route(&mut with, &carried, true);
-        let at = |needle: &str| {
-            with.find(needle)
-                .ok_or_else(|| format!("missing `{needle}`:\n{with}"))
-        };
-        let start = at(&format!("  - Start repair: `{command}`\n"))?;
-        let add = at("  - Add: Write one focused Rust test.\n")?;
-        let after = at(&format!(
-            "  - {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n"
-        ))?;
-        let verify = at(&format!("  - {MANUAL_VERIFY_LABEL}: `"))?;
-        let receipt = at(&format!("  - {MANUAL_RECEIPT_LABEL}: `"))?;
-        if !(start < add && add < after && after < verify && verify < receipt) {
-            return Err(format!("the transaction must read in order:\n{with}"));
-        }
-        for peer in [
-            "  - Verify:",
-            "  - Receipt:",
-            LLM_PROMPT_VERIFY_SENTENCE,
-            VERIFY_AFTER_EDIT_LABEL,
-        ] {
-            if with.contains(peer) {
-                return Err(format!(
-                    "`{peer}` must not render beside the start:\n{with}"
-                ));
-            }
-        }
-
-        let mut bare = route_with_repair(None);
-        bare.test_intent = Some(prompt.clone());
-        bare.receipt_command = carried.receipt_command.clone();
-        let mut without = String::new();
-        push_repair_route(&mut without, &bare, true);
-        if without.contains("Start repair")
-            || without.contains(&format!("  - {REPAIR_AFTER_PHASE_LABEL}: "))
-        {
-            return Err(format!("no repair start without the field:\n{without}"));
-        }
-        for expected in [
-            format!("  - Add: {prompt}\n"),
-            format!("  - {VERIFY_AFTER_EDIT_LABEL}: `"),
-            format!("  - {RECEIPT_AFTER_VERIFY_LABEL}: `"),
-        ] {
-            if !without.contains(&expected) {
-                return Err(format!("missing `{expected}`:\n{without}"));
-            }
-        }
-        if without.contains("without a repair attempt") {
-            return Err(format!("no manual label without a start:\n{without}"));
-        }
-        if repair_route_json(&route_with_repair(None)).get("repair_command") != Some(&Value::Null) {
-            return Err("JSON must carry repair_command as null when absent".to_string());
-        }
-        if repair_route_json(&carried).get("test_intent") != Some(&Value::String(prompt)) {
-            return Err("JSON must keep the prompt's verify sentence".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn proposed_target_markdown_names_kind_file_and_owner() {
-        let mut out = String::new();
-        push_repair_target(
-            &mut out,
-            Some(&GateRepairTarget::Proposed {
-                proposal_kind: "integration".to_string(),
-                file: "tests/loyalty_price.rs".to_string(),
-                owner: "pricing::loyalty_price".to_string(),
-            }),
-        );
-        assert_eq!(
-            out,
-            "  - Proposed test: `integration` in `tests/loyalty_price.rs` (owner `pricing::loyalty_price`)\n"
-        );
-    }
-
-    #[test]
-    fn production_caller_target_markdown_preserves_explicit_location() -> Result<(), String> {
-        let mut rendered = String::new();
-        let targets = [
-            GateRepairTarget::ProductionCaller {
-                owner: "foo::dispatch".to_string(),
-                file: Some("crates/foo/src/lib.rs".to_string()),
-                line: Some(88),
-            },
-            GateRepairTarget::ProductionCaller {
-                owner: "foo::dispatch_file_only".to_string(),
-                file: Some("crates/foo/src/lib.rs".to_string()),
-                line: None,
-            },
-            GateRepairTarget::ProductionCaller {
-                owner: "foo::dispatch_line_only".to_string(),
-                file: None,
-                line: Some(89),
-            },
-            GateRepairTarget::ProductionCaller {
-                owner: "foo::dispatch_without_location".to_string(),
-                file: None,
-                line: None,
-            },
-        ];
-
-        for target in &targets {
-            push_repair_target(&mut rendered, Some(target));
-        }
-        push_repair_target(&mut rendered, None);
-
-        let expected = concat!(
-            "  - Production caller: `foo::dispatch` at `crates/foo/src/lib.rs:88`\n",
-            "  - Production caller: `foo::dispatch_file_only` at `crates/foo/src/lib.rs`\n",
-            "  - Production caller: `foo::dispatch_line_only` at line `89`\n",
-            "  - Production caller: `foo::dispatch_without_location`\n",
-        );
-        if rendered == expected {
-            Ok(())
-        } else {
-            Err(format!(
-                "production caller Markdown mismatch: actual={rendered:?} expected={expected:?}"
-            ))
-        }
-    }
-}
+mod tests;

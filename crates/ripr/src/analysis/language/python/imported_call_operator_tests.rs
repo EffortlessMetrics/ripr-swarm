@@ -42,8 +42,15 @@ fn classify_with(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|err| format!("system time: {err}"))?
         .as_nanos();
-    let root =
-        std::env::temp_dir().join(format!("ripr-imported-call-{}-{nanos}", std::process::id()));
+    // Darwin's clock reports microseconds, so two tests starting in the same
+    // microsecond got the same directory and one removed the other's fixture
+    // (#16104). The counter keeps names distinct within the process.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-imported-call-{}-{nanos}-{serial}",
+        std::process::id()
+    ));
     for (path, text) in files {
         write_file(&root.join(path), text)?;
     }

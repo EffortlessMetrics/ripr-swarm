@@ -10,6 +10,7 @@ use crate::app::{
     repo_inventory_with_progress,
 };
 use crate::config::RiprConfig;
+use crate::output::path::CheckoutAnchor;
 use crate::output::repo_exposure::TsFullRepoGuidance;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -55,21 +56,26 @@ pub(crate) fn render_check_with_config_and_progress(
         OutputFormat::HumanFull => Ok(human::terminal_safe(human::render_full_with_config(
             output, config,
         ))),
-        OutputFormat::Json => {
+        OutputFormat::Json | OutputFormat::JsonCompact => {
             // Fail-closed budget resolution (#5203): an unparseable
             // `RIPR_CHECK_FINDINGS_BYTES` aborts the run, never rendering.
             let findings_budget = json::check_findings_byte_budget()?;
-            Ok(stamp_check_json(
+            let rendered = stamp_check_json(
                 json::render_with_config(output, config, findings_budget),
                 &output.root,
-            ))
+            );
+            Ok(super::compact_json::finish(rendered, format))
         }
-        OutputFormat::JsonCompact => {
+        OutputFormat::JsonTerse => {
+            // Same producer and stamping as `json`; the terse pass rewrites
+            // only repeated prose into legend codes and minifies. Fail-closed
+            // like the renderer: a terse transform error aborts the run.
             let findings_budget = json::check_findings_byte_budget()?;
-            Ok(json::render_compact(&stamp_check_json(
+            let rendered = stamp_check_json(
                 json::render_with_config(output, config, findings_budget),
                 &output.root,
-            )))
+            );
+            json::render_terse(&rendered)
         }
         OutputFormat::CheckFindingsJson => {
             let inputs = output
@@ -88,7 +94,14 @@ pub(crate) fn render_check_with_config_and_progress(
             )?;
             super::check_findings::render_check_findings_json_with_context(output, config, &context)
         }
-        OutputFormat::Github => Ok(github::render_with_config(output, config)),
+        // GitHub resolves `file=` and code scanning resolves SARIF uris from
+        // the checkout top level, so both anchor paths there.
+        OutputFormat::Github => Ok(github::render_with_config_anchored(
+            output,
+            config,
+            &CheckoutAnchor::discover(&output.root),
+        )),
+        OutputFormat::MissedTxt => Ok(super::missed_txt::render_with_config(output, config)),
         OutputFormat::Agent => Ok(human::terminal_safe(
             human::render_agent_with_config_and_navigation(
                 output,
@@ -101,12 +114,24 @@ pub(crate) fn render_check_with_config_and_progress(
             // Fail-closed budget resolution: an unparseable
             // `RIPR_SARIF_RESULTS_BYTES` aborts the run, never rendering.
             let results_budget = sarif::sarif_results_byte_budget()?;
-            let suppressions = load_suppressions(output, config)?;
-            Ok(sarif::render_findings_sarif_with_budget(
+            let suppressions = sarif_suppressions(output, config)?;
+            Ok(sarif::render_findings_sarif_anchored(
                 output,
                 config,
                 &suppressions,
                 results_budget,
+                &CheckoutAnchor::discover(&output.root),
+            ))
+        }
+        OutputFormat::SarifCompact => {
+            let results_budget = sarif::sarif_results_byte_budget()?;
+            let suppressions = sarif_suppressions(output, config)?;
+            Ok(sarif::render_findings_sarif_compact_anchored(
+                output,
+                config,
+                &suppressions,
+                results_budget,
+                &CheckoutAnchor::discover(&output.root),
             ))
         }
         OutputFormat::BadgeJson => {
@@ -176,25 +201,38 @@ pub(crate) fn render_check_with_config_and_progress(
         OutputFormat::RepoSeamsJson => repo_inventory_with_progress(
             progress,
             || analysis::inventory_seams_at_with_config(&output.root, config),
-            |seams| {
+            |mut seams| {
+                let owner_opt_outs = withhold_repo_seam_owner_opt_outs(&mut seams);
                 let context = crate::agent::artifact::RepoExposureArtifactContext::for_repo_seams(
                     output.root.clone(),
                     output.mode.as_str().to_string(),
                     output.base.clone(),
                     config,
                 )?;
-                repo_seams::render_repo_seams_json_with_context(&seams, &context)
+                repo_seams::render_repo_seams_json_with_owner_opt_outs(
+                    &seams,
+                    owner_opt_outs,
+                    &context,
+                )
             },
         ),
         OutputFormat::RepoSeamsMd => repo_inventory_with_progress(
             progress,
             || analysis::inventory_seams_at_with_config(&output.root, config),
-            |seams| Ok(repo_seams::render_repo_seams_md(&seams)),
+            |mut seams| {
+                let owner_opt_outs = withhold_repo_seam_owner_opt_outs(&mut seams);
+                Ok(repo_seams::render_repo_seams_md_with_owner_opt_outs(
+                    &seams,
+                    owner_opt_outs,
+                ))
+            },
         ),
         OutputFormat::RepoExposureJson => repo_inventory_with_progress(
             progress,
             || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
-            |report| {
+            |mut report| {
+                let owner_opt_outs =
+                    withhold_repo_classified_owner_opt_outs(&mut report.classified);
                 let ts_guidance = detect_ts_full_repo_guidance(&output.root, &report.classified);
                 let python_guidance =
                     detect_python_repo_exposure_guidance(&output.root, &report.classified);
@@ -220,6 +258,8 @@ pub(crate) fn render_check_with_config_and_progress(
                     ts_guidance.as_ref(),
                     python_guidance.as_ref(),
                     generated_skip.as_ref(),
+                    &report.evidence_limitations,
+                    owner_opt_outs,
                     &artifact_context,
                 )
             },
@@ -227,19 +267,25 @@ pub(crate) fn render_check_with_config_and_progress(
         OutputFormat::RepoExposureSummaryJson => repo_inventory_with_progress(
             progress,
             || analysis::inventory_compact_classified_seams_at_with_config(&output.root, config),
-            |classified| {
-                Ok(repo_exposure::render_repo_exposure_summary_json(
-                    &classified,
-                    &output.root,
-                    output.base.as_deref(),
-                    output.mode.as_str(),
-                ))
+            |mut classified| {
+                let owner_opt_outs = withhold_repo_classified_owner_opt_outs(&mut classified);
+                Ok(
+                    repo_exposure::render_repo_exposure_summary_json_with_owner_opt_outs(
+                        &classified,
+                        &output.root,
+                        output.base.as_deref(),
+                        output.mode.as_str(),
+                        owner_opt_outs,
+                    ),
+                )
             },
         ),
         OutputFormat::RepoExposureMd => repo_inventory_with_progress(
             progress,
             || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
-            |report| {
+            |mut report| {
+                let owner_opt_outs =
+                    withhold_repo_classified_owner_opt_outs(&mut report.classified);
                 let ts_guidance = detect_ts_full_repo_guidance(&output.root, &report.classified);
                 let python_guidance =
                     detect_python_repo_exposure_guidance(&output.root, &report.classified);
@@ -248,26 +294,46 @@ pub(crate) fn render_check_with_config_and_progress(
                     report.naming_only_skips,
                     report.declined_rust_files,
                 );
-                Ok(repo_exposure::render_repo_exposure_md_with_generated_skip(
+                Ok(repo_exposure::render_repo_exposure_md_with_owner_opt_outs(
                     &report.classified,
-                    report.limit_info.as_ref(),
+                    report
+                        .limit_info
+                        .as_ref()
+                        .map(repo_exposure::RepoExposureLimit::Inventory),
                     ts_guidance.as_ref(),
                     python_guidance.as_ref(),
                     generated_skip.as_ref(),
+                    &report.evidence_limitations,
+                    owner_opt_outs,
                 ))
             },
         ),
         OutputFormat::RepoSarif => repo_inventory_with_progress(
             progress,
-            || analysis::inventory_classified_seams_at_with_config(&output.root, config),
-            |(classified, limit_info)| {
+            || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
+            |report| {
                 let results_budget = sarif::sarif_results_byte_budget()?;
                 Ok(sarif::render_repo_seams_sarif_with_budget(
-                    &classified,
-                    limit_info.as_ref(),
+                    &report.classified,
+                    report.limit_info.as_ref(),
+                    &report.evidence_limitations,
                     config,
                     results_budget,
+                    &CheckoutAnchor::discover(&output.root),
                 ))
+            },
+        ),
+        OutputFormat::RepoSarifCompact => repo_inventory_with_progress(
+            progress,
+            || analysis::inventory_classified_seams_report_at_with_config(&output.root, config),
+            |report| {
+                sarif::render_repo_seams_sarif_compact(
+                    &report.classified,
+                    report.limit_info.as_ref(),
+                    &report.evidence_limitations,
+                    config,
+                    &CheckoutAnchor::discover(&output.root),
+                )
             },
         ),
         OutputFormat::AgentSeamPacketsJson => repo_inventory_with_progress(
@@ -338,7 +404,7 @@ pub(crate) fn render_check_with_config_and_navigation_and_progress(
         OutputFormat::Agent => Ok(human::terminal_safe(
             human::render_agent_with_config_and_navigation(output, config, drill_in, provenance),
         )),
-        OutputFormat::Json => {
+        OutputFormat::Json | OutputFormat::JsonCompact => {
             // The public CLI JSON adapter has navigation/provenance; reuse
             // the check producer rather than re-inferring mode here (#7258).
             // The generic JSON arm below has neither and must not invent a
@@ -348,19 +414,22 @@ pub(crate) fn render_check_with_config_and_navigation_and_progress(
                 json::render_with_config(output, config, findings_budget),
                 &output.root,
             );
-            Ok(attach_canonical_next_action(
-                rendered, output, config, drill_in, provenance,
-            ))
+            // `finding_routes` precedes `canonical_next_action` so the latter
+            // stays the document's last member (goldens strip both).
+            let rendered = attach_finding_routes(rendered, output, drill_in);
+            let rendered =
+                attach_canonical_next_action(rendered, output, config, drill_in, provenance);
+            Ok(super::compact_json::finish(rendered, format))
         }
-        OutputFormat::JsonCompact => {
+        OutputFormat::JsonTerse => {
             let findings_budget = json::check_findings_byte_budget()?;
             let rendered = stamp_check_json(
                 json::render_with_config(output, config, findings_budget),
                 &output.root,
             );
-            Ok(json::render_compact(&attach_canonical_next_action(
+            json::render_terse(&attach_canonical_next_action(
                 rendered, output, config, drill_in, provenance,
-            )))
+            ))
         }
         _ => render_check_with_config_and_progress(output, format, config, progress),
     }
@@ -381,6 +450,44 @@ fn attach_canonical_next_action(
         return rendered;
     };
     super::next_action::append_canonical_next_action_member(rendered, &action)
+}
+
+/// Embed `finding_routes` (#11976) as a top-level member ahead of `canonical_next_action`: one entry per
+/// finding the document actually carries, projected from the navigation's
+/// own commands. Without navigation, or when the document cannot be read
+/// back, the member is omitted rather than invented.
+fn attach_finding_routes(
+    rendered: String,
+    output: &CheckOutput,
+    drill_in: Option<&FindingDrillIn>,
+) -> String {
+    let Some(FindingDrillIn::Commands(navigation)) = drill_in else {
+        return rendered;
+    };
+    if navigation.finding_routes_withheld() {
+        return rendered;
+    }
+    let Ok(document) = serde_json::from_str::<serde_json::Value>(&rendered) else {
+        return rendered;
+    };
+    let by_id: BTreeMap<&str, &crate::domain::Finding> = output
+        .findings
+        .iter()
+        .map(|finding| (finding.id.as_str(), finding))
+        .collect();
+    let routes: Vec<serde_json::Value> = document
+        .get("findings")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|finding| finding.get("id").and_then(serde_json::Value::as_str))
+        .filter_map(|id| by_id.get(id))
+        .map(|finding| human::finding_routes_json(navigation, finding))
+        .collect();
+    if routes.is_empty() {
+        return rendered;
+    }
+    super::next_action::append_top_level_member(rendered, "finding_routes", &routes.into())
 }
 
 /// Public re-export for CLI callers that drive the streaming JSON path directly
@@ -447,8 +554,7 @@ fn detect_ts_full_repo_guidance(
     // Guard: if there are Rust files, the empty-seam result is a legitimate
     // Rust analysis outcome (e.g. a workspace with no production shapes), not
     // a TS-first scan gap. Only fire when Rust is absent.
-    let rust_files = analysis::workspace_rust_files(root);
-    if !rust_files.is_empty() {
+    if analysis::workspace_has_rust_source(root) {
         return None;
     }
 
@@ -483,11 +589,34 @@ fn detect_python_repo_exposure_guidance(
     if python_file_count == 0 {
         return None;
     }
-    if !analysis::workspace_rust_files(root).is_empty() {
+    if analysis::workspace_has_rust_source(root) {
         return None;
     }
 
     Some(repo_exposure::PythonRepoExposureGuidance { python_file_count })
+}
+
+/// The entries SARIF marks results with (#15377). An explicit
+/// `--suppression-policy` file replaces the implicit `[suppressions] path`
+/// manifest for the run, so a workflow passing the same flag to its findings
+/// and SARIF runs gets one decision; it was already loaded fail-closed when
+/// the check applied it, and a read failure here still refuses the render.
+fn sarif_suppressions(
+    output: &CheckOutput,
+    config: &RiprConfig,
+) -> Result<Vec<suppressions::SuppressionEntry>, String> {
+    match &output.suppression {
+        Some(applied) => {
+            let policy = std::path::Path::new(&applied.policy_path);
+            let resolved = if policy.is_absolute() {
+                policy.to_path_buf()
+            } else {
+                output.root.join(policy)
+            };
+            suppressions::load_check_suppression_policy(&resolved)
+        }
+        None => load_suppressions(output, config),
+    }
 }
 
 fn load_suppressions(
@@ -593,7 +722,14 @@ fn ripr_repo_canonical_actionable_summary(
     output: &CheckOutput,
     config: &RiprConfig,
 ) -> Result<(badge::BadgeSummary, Option<analysis::SeamLimitInfo>), String> {
-    let report = analysis::inventory_classified_seams_report_at_with_config(&output.root, config)?;
+    let mut report =
+        analysis::inventory_classified_seams_report_at_with_config(&output.root, config)?;
+    // #13340: a failed seam-evidence warm leaves every seam an opaque
+    // stand-in; refuse rather than project a clean-looking zero badge.
+    report.require_complete_evidence("repo badge")?;
+    // #14139: an opted-out owner's seams are not unsuppressed gaps, exactly
+    // as `repo-exposure-json` withholds them; the badge carries no count.
+    let _withheld = withhold_repo_classified_owner_opt_outs(&mut report.classified);
     let policy = badge::BadgePolicy {
         suppressions_path: config.suppressions().display_path(),
         ..badge::BadgePolicy::default()
@@ -603,6 +739,24 @@ fn ripr_repo_canonical_actionable_summary(
     // full-run badge (review round 1, #5261): the limit travels with the
     // summary so the public projection resolves to the limited state.
     Ok((summary, report.limit_info))
+}
+
+/// The repo-scope owner opt-out withholding for a classified inventory
+/// (#14139): the repo-exposure (json, summary, md) and repo badge arms run
+/// their owned inventory through this one call. `repo-sarif`,
+/// `repo-sarif-compact` and `agent-seam-packets-json` do not, and keep every
+/// seam (documented in `docs/OUTPUT_SCHEMA.md`).
+pub(crate) fn withhold_repo_classified_owner_opt_outs(
+    classified: &mut Vec<analysis::ClassifiedSeam>,
+) -> crate::analysis::owner_opt_out::RepoOwnerOptOuts {
+    crate::analysis::owner_opt_out::withhold_repo_owner_opt_outs(classified, |entry| &entry.seam)
+}
+
+/// The same withholding for the raw `repo-seams-*` inventory.
+fn withhold_repo_seam_owner_opt_outs(
+    seams: &mut Vec<analysis::RepoSeam>,
+) -> crate::analysis::owner_opt_out::RepoOwnerOptOuts {
+    crate::analysis::owner_opt_out::withhold_repo_owner_opt_outs(seams, |seam| seam)
 }
 
 /// The seam-native repo badge's public projection, honoring the producing
@@ -826,1353 +980,4 @@ fn missing_test_efficiency_badge_summary(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        attach_canonical_next_action, render_check_with_config,
-        render_check_with_config_and_navigation_and_progress,
-    };
-    use crate::app::{CheckDiffProvenance, CheckOutput, FindingDrillIn, FindingNavigation, Mode};
-    use crate::config::RiprConfig;
-    use crate::domain::{
-        ActivationEvidence, Confidence, DeltaKind, ExposureClass, Finding, OracleKind,
-        OracleStrength, Probe, ProbeFamily, ProbeId, RelatedTest, RevealEvidence, RiprEvidence,
-        SourceLocation, StageEvidence, StageState, StopReason, Summary, SymbolId,
-    };
-    use crate::output::format::OutputFormat;
-    use crate::output::json;
-    use std::path::{Path, PathBuf};
-
-    #[test]
-    fn render_dispatch_renders_diff_sarif() -> Result<(), String> {
-        let output = check_output_with(vec![sample_finding("src/lib.rs", 1)]);
-        let rendered =
-            render_check_with_config(&output, &OutputFormat::Sarif, &RiprConfig::default())?;
-
-        assert!(rendered.contains("\"version\": \"2.1.0\""));
-        assert!(rendered.contains("ripr.finding.weakly_exposed"));
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_renders_repo_seam_formats() -> Result<(), String> {
-        let output = check_output_with_temp_seam_workspace(Vec::new())?;
-
-        let seams_json = render_check_with_config(
-            &output,
-            &OutputFormat::RepoSeamsJson,
-            &RiprConfig::default(),
-        )?;
-        let seams_md =
-            render_check_with_config(&output, &OutputFormat::RepoSeamsMd, &RiprConfig::default())?;
-
-        assert!(seams_json.contains("\"schema_version\": \"0.3\""));
-        assert!(seams_json.contains("over_threshold"));
-        assert!(seams_md.contains("over_threshold"));
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn repo_exposure_names_python_diff_first_only_without_rust_files() -> Result<(), String> {
-        let python_only = temp_root("ripr-render-python-only")?;
-        std::fs::create_dir_all(python_only.join("src"))
-            .map_err(|err| format!("create python src: {err}"))?;
-        std::fs::create_dir_all(python_only.join("tests"))
-            .map_err(|err| format!("create python tests: {err}"))?;
-        std::fs::write(python_only.join("src/app.py"), "def run():\n    return 1\n")
-            .map_err(|err| format!("write app.py: {err}"))?;
-        std::fs::write(
-            python_only.join("tests/test_app.py"),
-            "def test_run():\n    assert True\n",
-        )
-        .map_err(|err| format!("write test: {err}"))?;
-
-        let detected = super::detect_python_repo_exposure_guidance(&python_only, &[]);
-        let count = detected
-            .as_ref()
-            .map(|guidance| guidance.python_file_count)
-            .ok_or("python-only workspace must disclose python_diff_first")?;
-        assert!(count >= 1, "expected at least one python file, got {count}");
-
-        let mut output = check_output_with(Vec::new());
-        output.root = python_only.clone();
-        let json = render_check_with_config(
-            &output,
-            &OutputFormat::RepoExposureJson,
-            &RiprConfig::default(),
-        )?;
-        assert!(
-            json.contains("\"category\": \"python_diff_first\""),
-            "{json}"
-        );
-        assert!(
-            json.contains("\"seams\": []") || json.contains("\"seams\":[\n]"),
-            "{json}"
-        );
-        let md = render_check_with_config(
-            &output,
-            &OutputFormat::RepoExposureMd,
-            &RiprConfig::default(),
-        )?;
-        assert!(md.contains("python_diff_first"), "{md}");
-        remove_temp_root(&python_only)?;
-
-        let mixed = temp_root("ripr-render-python-with-rust")?;
-        std::fs::write(mixed.join("lib.rs"), "// rust marker, no behavior\n")
-            .map_err(|err| format!("write lib.rs: {err}"))?;
-        std::fs::write(mixed.join("app.py"), "def run():\n    return 1\n")
-            .map_err(|err| format!("write mixed app.py: {err}"))?;
-        assert!(
-            super::detect_python_repo_exposure_guidance(&mixed, &[]).is_none(),
-            "a workspace that still has Rust files must not get the Python empty-seam disclosure"
-        );
-        remove_temp_root(&mixed)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_renders_repo_exposure_and_sarif_formats() -> Result<(), String> {
-        let output = check_output_with_temp_seam_workspace(Vec::new())?;
-
-        let exposure_json = render_check_with_config(
-            &output,
-            &OutputFormat::RepoExposureJson,
-            &RiprConfig::default(),
-        )?;
-        let exposure_md = render_check_with_config(
-            &output,
-            &OutputFormat::RepoExposureMd,
-            &RiprConfig::default(),
-        )?;
-        let sarif =
-            render_check_with_config(&output, &OutputFormat::RepoSarif, &RiprConfig::default())?;
-
-        assert!(exposure_json.contains("\"schema_version\": \"0.5\""));
-        assert!(exposure_json.contains("over_threshold"));
-        let exposure_summary = render_check_with_config(
-            &output,
-            &OutputFormat::RepoExposureSummaryJson,
-            &RiprConfig::default(),
-        )?;
-        assert!(exposure_summary.contains("\"format\": \"repo-exposure-summary-json\""));
-        assert!(exposure_summary.contains("\"basis\": \"canonical_actionable_gap\""));
-        assert!(!exposure_summary.contains("\"evidence_record\""));
-        assert!(exposure_md.contains("over_threshold"));
-        assert!(sarif.contains("\"version\": \"2.1.0\""));
-        assert!(sarif.contains("ripr.seam."));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_renders_agent_seam_packets() -> Result<(), String> {
-        let output = check_output_with_temp_seam_workspace(Vec::new())?;
-
-        let rendered = render_check_with_config(
-            &output,
-            &OutputFormat::AgentSeamPacketsJson,
-            &RiprConfig::default(),
-        )?;
-
-        assert!(rendered.contains("\"schema_version\": \"0.5\""));
-        assert!(rendered.contains("\"packets\""));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_reads_diff_badge_plus_report() -> Result<(), String> {
-        let output =
-            check_output_with_temp_report_workspace(vec![sample_finding("src/lib.rs", 1)])?;
-
-        let native = render_check_with_config(
-            &output,
-            &OutputFormat::BadgePlusJson,
-            &RiprConfig::default(),
-        )?;
-        let shields = render_check_with_config(
-            &output,
-            &OutputFormat::BadgePlusShields,
-            &RiprConfig::default(),
-        )?;
-
-        assert!(native.contains("\"kind\": \"ripr_plus\""));
-        assert!(native.contains("\"scope\": \"diff\""));
-        assert!(shields.contains("\"schemaVersion\": 1"));
-        assert!(!shields.contains("\"scope\""));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_reads_repo_badge_plus_report() -> Result<(), String> {
-        let output = check_output_with_temp_seam_workspace(Vec::new())?;
-        write_test_efficiency_report(&output.root)?;
-
-        let native = render_check_with_config(
-            &output,
-            &OutputFormat::RepoBadgePlusJson,
-            &RiprConfig::default(),
-        )?;
-        let shields = render_check_with_config(
-            &output,
-            &OutputFormat::RepoBadgePlusShields,
-            &RiprConfig::default(),
-        )?;
-
-        assert!(native.contains("\"kind\": \"ripr_plus\""));
-        assert!(native.contains("\"scope\": \"repo\""));
-        assert!(native.contains("\"basis\": \"canonical_actionable_gap\""));
-        assert!(shields.contains("\"schemaVersion\": 1"));
-        assert!(!shields.contains("\"scope\""));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_renders_human_json_github_with_default_config() -> Result<(), String> {
-        let output = check_output_with(vec![sample_finding("src/lib.rs", 1)]);
-        let config = RiprConfig::default();
-
-        let human = render_check_with_config(&output, &OutputFormat::Human, &config)?;
-        let json = render_check_with_config(&output, &OutputFormat::Json, &config)?;
-        let github = render_check_with_config(&output, &OutputFormat::Github, &config)?;
-
-        assert!(!human.is_empty());
-        assert!(json.contains("\"schema_version\""));
-        assert!(github.contains("ripr"));
-        Ok(())
-    }
-
-    #[test]
-    fn generic_check_json_omits_canonical_next_action() -> Result<(), String> {
-        let output = check_output_with(vec![sample_finding("src/lib.rs", 1)]);
-        let json = render_check_with_config(&output, &OutputFormat::Json, &RiprConfig::default())?;
-        if json.contains("\"canonical_next_action\"") {
-            return Err(
-                "generic JSON renderer must not invent a canonical action without provenance"
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn navigation_aware_check_json_embeds_the_shared_producer_decision() -> Result<(), String> {
-        let output = check_output_with(vec![sample_finding("src/lib.rs", 1)]);
-        let config = RiprConfig::default();
-        let drill_in = FindingDrillIn::Commands(FindingNavigation::legacy());
-        let json = render_check_with_config_and_navigation_and_progress(
-            &output,
-            &OutputFormat::Json,
-            &config,
-            Some(&drill_in),
-            None,
-            CheckDiffProvenance::Worktree,
-        )?;
-        let parsed: serde_json::Value = serde_json::from_str(&json)
-            .map_err(|error| format!("navigation JSON must stay one document: {error}"))?;
-        let action = parsed
-            .get("canonical_next_action")
-            .ok_or("navigation-aware JSON must embed canonical_next_action")?;
-        if action["schema_version"] != "canonical_next_action.v1" {
-            return Err(format!("schema_version is wrong: {action}"));
-        }
-        if action["producer"] != "check_top_result" {
-            return Err(format!("producer is wrong: {action}"));
-        }
-        if action["action_class"] != "inspect_details" {
-            return Err(format!(
-                "top gap must stay inspectable, not executable: {action}"
-            ));
-        }
-        if action
-            .get("command")
-            .is_some_and(|command| !command.is_null())
-        {
-            return Err(format!(
-                "inspectable findings cannot gain run_command authority: {action}"
-            ));
-        }
-        if action["subject"]["item"] != "probe:src_lib_rs:42:error_path" {
-            return Err(format!("selected item drifted: {action}"));
-        }
-        if action["subject"]["root"] != "." {
-            return Err(format!("root drifted: {action}"));
-        }
-        if action["subject"]["diff_source"]
-            .get("working_tree")
-            .is_none()
-        {
-            return Err(format!("worktree provenance must survive JSON: {action}"));
-        }
-        let route = action["stop"]["detail_route"]
-            .as_str()
-            .ok_or_else(|| format!("check triage must carry its inspect route: {action}"))?;
-        if !route.contains("probe:src_lib_rs:42:error_path") {
-            return Err(format!("inspect route lost the finding id: {route}"));
-        }
-        if parsed["findings"][0]["suggested_next_action"].is_null() {
-            return Err("per-finding advice must remain compatible".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn restoring_the_generic_json_path_loses_the_canonical_action() -> Result<(), String> {
-        let output = check_output_with(vec![sample_finding("src/lib.rs", 1)]);
-        let config = RiprConfig::default();
-        let drill_in = FindingDrillIn::Commands(FindingNavigation::legacy());
-        let with_action = render_check_with_config_and_navigation_and_progress(
-            &output,
-            &OutputFormat::Json,
-            &config,
-            Some(&drill_in),
-            None,
-            CheckDiffProvenance::CommittedHistory,
-        )?;
-        let generic = render_check_with_config(&output, &OutputFormat::Json, &config)?;
-        if !with_action.contains("\"canonical_next_action\"") {
-            return Err("navigation-aware JSON must carry the action".to_string());
-        }
-        if generic.contains("\"canonical_next_action\"") {
-            return Err("generic JSON must be the removal control".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn check_json_action_preserves_supplied_scope_and_omits_unavailable_authority()
-    -> Result<(), String> {
-        let output = check_output_with(vec![sample_finding("src/lib.rs", 1)]);
-        let config = RiprConfig::default();
-        let drill_in = FindingDrillIn::Commands(FindingNavigation::legacy());
-        let supplied = render_check_with_config_and_navigation_and_progress(
-            &output,
-            &OutputFormat::Json,
-            &config,
-            Some(&drill_in),
-            None,
-            CheckDiffProvenance::SuppliedScope,
-        )?;
-        let parsed: serde_json::Value = serde_json::from_str(&supplied)
-            .map_err(|error| format!("supplied-scope JSON: {error}"))?;
-        let diff_source = &parsed["canonical_next_action"]["subject"]["diff_source"];
-        if diff_source.get("committed").is_none() {
-            return Err(format!(
-                "supplied-diff must retain committed/supplied identity: {diff_source}"
-            ));
-        }
-        if diff_source.get("working_tree").is_some() {
-            return Err(format!(
-                "supplied-diff must not become a live-tree claim: {diff_source}"
-            ));
-        }
-
-        let mut empty = check_output_with(Vec::new());
-        empty.no_scope_provided = true;
-        empty.base = None;
-        let missing = render_check_with_config_and_navigation_and_progress(
-            &empty,
-            &OutputFormat::Json,
-            &config,
-            None,
-            None,
-            CheckDiffProvenance::CommittedHistory,
-        )?;
-        let missing_parsed: serde_json::Value = serde_json::from_str(&missing)
-            .map_err(|error| format!("missing-scope JSON: {error}"))?;
-        if missing_parsed["canonical_next_action"]["action_class"] != "satisfy_prerequisite" {
-            return Err(format!(
-                "missing scope must keep its stop semantics: {}",
-                missing_parsed["canonical_next_action"]
-            ));
-        }
-        if missing_parsed["canonical_next_action"]
-            .get("command")
-            .is_some_and(|command| !command.is_null())
-        {
-            return Err("missing scope must not mint an executable command".to_string());
-        }
-        if let Some(missing_route) = missing_parsed["canonical_next_action"]["stop"]["detail_route"]
-            .as_str()
-            .filter(|route| !route.is_empty())
-        {
-            return Err(format!(
-                "missing scope must not publish a scope label as an inspect route: {missing_route}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn findings_budget_does_not_change_the_primary_canonical_action() -> Result<(), String> {
-        let first = sample_finding("src/lib.rs", 1);
-        let mut second = sample_finding("src/other.rs", 2);
-        second.id = "probe:src_other_rs:2:error_path".to_string();
-        let output = check_output_with(vec![first, second]);
-        let config = RiprConfig::default();
-        let drill_in = FindingDrillIn::Commands(FindingNavigation::legacy());
-        let unbounded = json::render_with_config(&output, &config, None);
-        let bounded = json::render_with_config(
-            &output,
-            &config,
-            Some((1, crate::output::json::FindingsBudgetSource::Default)),
-        );
-        let unbounded = attach_canonical_next_action(
-            unbounded,
-            &output,
-            &config,
-            Some(&drill_in),
-            CheckDiffProvenance::Worktree,
-        );
-        let bounded = attach_canonical_next_action(
-            bounded,
-            &output,
-            &config,
-            Some(&drill_in),
-            CheckDiffProvenance::Worktree,
-        );
-        let unbounded_parsed: serde_json::Value =
-            serde_json::from_str(&unbounded).map_err(|error| format!("unbounded JSON: {error}"))?;
-        let bounded_parsed: serde_json::Value =
-            serde_json::from_str(&bounded).map_err(|error| format!("bounded JSON: {error}"))?;
-        if unbounded_parsed["canonical_next_action"] != bounded_parsed["canonical_next_action"] {
-            return Err(format!(
-                "budget must not change the primary action:\nunbounded: {}\nbounded: {}",
-                unbounded_parsed["canonical_next_action"], bounded_parsed["canonical_next_action"]
-            ));
-        }
-        let bounded_findings = bounded_parsed["findings"]
-            .as_array()
-            .ok_or("bounded JSON must keep a findings array")?;
-        if bounded_findings.len() >= unbounded_parsed["findings"].as_array().map_or(0, Vec::len) {
-            return Err("budget fixture must omit at least one finding".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_renders_diff_badge_formats() -> Result<(), String> {
-        let output = check_output_with(vec![sample_finding("src/lib.rs", 1)]);
-        let config = RiprConfig::default();
-
-        let native = render_check_with_config(&output, &OutputFormat::BadgeJson, &config)?;
-        let shields = render_check_with_config(&output, &OutputFormat::BadgeShields, &config)?;
-
-        assert!(native.contains("\"kind\""));
-        assert!(shields.contains("\"schemaVersion\": 1"));
-        Ok(())
-    }
-
-    /// #5261: the repo badge's `canonical_actionable_gap` count must agree
-    /// with `repo-exposure-json` on the same tree. The compact classified
-    /// walk this badge used to consume drops the related-test and
-    /// observed-value payload and approximates activation for several seam
-    /// kinds, so actionable gaps reclassified as `unknown` rendered a clean
-    /// `0 actionable` beside an actionable exposure record. A workspace
-    /// whose only tests reach the boundary but never exercise it pins the
-    /// agreement: both surfaces must count the same canonical actionable
-    /// gaps, and a zero badge beside a nonzero exposure count fails.
-    #[test]
-    fn repo_badge_actionable_count_agrees_with_repo_exposure_on_the_same_tree() -> Result<(), String>
-    {
-        let root = temp_root("ripr-render-badge-agreement")?;
-        std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
-        std::fs::create_dir_all(root.join("tests"))
-            .map_err(|err| format!("create tests dir: {err}"))?;
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]
-name=\"ripr-badge-agreement\"
-version=\"0.1.0\"
-edition=\"2021\"
-",
-        )
-        .map_err(|err| format!("write Cargo.toml: {err}"))?;
-        std::fs::write(
-            root.join("src/lib.rs"),
-            "pub fn over_threshold(amount: i32, threshold: i32) -> bool {
-    amount >= threshold
-}
-
-pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
-    if amount >= threshold {
-        amount - 10
-    } else {
-        amount
-    }
-}
-",
-        )
-        .map_err(|err| format!("write lib.rs: {err}"))?;
-        std::fs::write(
-            root.join("tests/pricing.rs"),
-            "use ripr_badge_agreement::{discounted_total, over_threshold};
-
-#[test]
-fn below_threshold_has_no_discount() {
-    assert_eq!(discounted_total(50, 100), 50);
-}
-
-#[test]
-fn happy_path_passes() {
-    assert!(over_threshold(5, 3));
-}
-",
-        )
-        .map_err(|err| format!("write tests/pricing.rs: {err}"))?;
-
-        let mut output = check_output_with(Vec::new());
-        output.root = root.clone();
-        let config = RiprConfig::default();
-
-        let exposure = render_check_with_config(&output, &OutputFormat::RepoExposureJson, &config)?;
-        let exposure_value: serde_json::Value = serde_json::from_str(&exposure)
-            .map_err(|err| format!("repo-exposure JSON should parse: {err}"))?;
-        let exposure_actionable: Vec<String> = exposure_value["seams"]
-            .as_array()
-            .ok_or_else(|| "repo-exposure JSON should carry a seams array".to_string())?
-            .iter()
-            .filter(|seam| {
-                let item = &seam["evidence_record"]["canonical_item"];
-                item["gap_state"] == "actionable"
-                    && !item["repair_route"].is_null()
-                    && !item["verify_command"].is_null()
-            })
-            .filter_map(|seam| {
-                seam["evidence_record"]["canonical_item"]["canonical_gap_id"]
-                    .as_str()
-                    .map(str::to_string)
-            })
-            .collect();
-
-        let badge = render_check_with_config(&output, &OutputFormat::RepoBadgeJson, &config)?;
-        let badge_value: serde_json::Value = serde_json::from_str(&badge)
-            .map_err(|err| format!("repo-badge JSON should parse: {err}"))?;
-        let badge_count = badge_value["counts"]["unsuppressed_exposure_gaps"]
-            .as_u64()
-            .ok_or_else(|| "badge should carry unsuppressed_exposure_gaps".to_string())?;
-
-        assert!(
-            !exposure_actionable.is_empty(),
-            "fixture must produce at least one actionable canonical gap with a complete              repair route on the exposure path, or the agreement proves nothing"
-        );
-        assert_eq!(
-            badge_count as usize,
-            exposure_actionable.len(),
-            "badge actionable count {badge_count} must equal the repo-exposure canonical              actionable gap count {} on the same tree",
-            exposure_actionable.len()
-        );
-
-        remove_temp_root(&root)?;
-        Ok(())
-    }
-
-    use super::REPO_RIPR_BADGE_SOURCE_REPORT;
-    use super::attach_repo_badge_projection;
-    use super::render_native_badge_with_persisted_source_report;
-    use crate::output::badge;
-
-    /// #5263 review: a seam-capped classified inventory must not project a
-    /// partial count as a clean full-run badge. The public projection
-    /// resolves to the `limited` state with the cap named, and the badge
-    /// message can no longer read `0 actionable` for a truncated scan.
-    #[test]
-    fn repo_badge_projects_limited_when_the_seam_cap_truncates_the_scan() -> Result<(), String> {
-        let classified: Vec<crate::analysis::ClassifiedSeam> = Vec::new();
-        let mut summary = badge::ripr_canonical_actionable_gap_badge_summary(
-            &classified,
-            badge::BadgePolicy::default(),
-        );
-        let limit = crate::analysis::SeamLimitInfo {
-            analyzed: 500,
-            total: 501,
-            source: crate::analysis::SeamLimitSource::Default,
-        };
-        attach_repo_badge_projection(
-            &mut summary,
-            Some(&limit),
-            Some(REPO_RIPR_BADGE_SOURCE_REPORT),
-        );
-        let projection = summary
-            .projection
-            .as_ref()
-            .ok_or("the limited run must still carry a public projection")?;
-        assert_eq!(
-            projection.state.as_str(),
-            "limited",
-            "{:?}",
-            projection.state
-        );
-        assert_eq!(summary.message, "limited", "{}", summary.message);
-        assert_eq!(
-            projection.run_status, "limited_seam_cap",
-            "{}",
-            projection.run_status
-        );
-        assert!(
-            projection
-                .limited_reason
-                .as_deref()
-                .is_some_and(|reason| reason.contains("analyzed 500 of 501 seams")),
-            "the limited reason must name the cap: {:?}",
-            projection.limited_reason
-        );
-        assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
-        let warning = &summary.warnings[0];
-        assert!(
-            warning.contains(crate::output::repo_exposure::REPO_EXPOSURE_INVENTORY_LIMIT_CONTROL),
-            "badge warning must name the control variable: {warning}"
-        );
-        assert!(
-            warning.contains("repair route:"),
-            "badge warning must carry a repair route: {warning}"
-        );
-        assert!(
-            warning.contains(
-                crate::output::repo_exposure::repo_exposure_inventory_repair_route(
-                    &crate::analysis::SeamLimitSource::Default
-                )
-            ),
-            "badge repair route must match repo exposure: {warning}"
-        );
-        Ok(())
-    }
-
-    /// #12508: an uncapped repo badge must not carry a seam-limit repair route.
-    #[test]
-    fn repo_badge_full_scan_projection_carries_no_seam_limit_warning() -> Result<(), String> {
-        let classified: Vec<crate::analysis::ClassifiedSeam> = Vec::new();
-        let mut summary = badge::ripr_canonical_actionable_gap_badge_summary(
-            &classified,
-            badge::BadgePolicy::default(),
-        );
-        attach_repo_badge_projection(&mut summary, None, Some(REPO_RIPR_BADGE_SOURCE_REPORT));
-        assert!(
-            summary.warnings.is_empty(),
-            "uncapped badge must not invent a seam-limit repair route: {:?}",
-            summary.warnings
-        );
-        Ok(())
-    }
-
-    /// #6610: the repo badge's `public_projection.source_report` names
-    /// `target/ripr/reports/repo-ripr-badge.json`, so the producing stdout
-    /// run must persist that artifact inside the analyzed workspace. A bare
-    /// stdout run that named the file without writing it made every
-    /// dereferencing consumer hit ENOENT with no way to tell "stale" from
-    /// "never written".
-    #[test]
-    fn repo_badge_stdout_run_persists_the_source_report_it_names() -> Result<(), String> {
-        let output = check_output_with_temp_seam_workspace(Vec::new())?;
-
-        let rendered = render_check_with_config(
-            &output,
-            &OutputFormat::RepoBadgeJson,
-            &RiprConfig::default(),
-        )?;
-
-        let report_path = output.root.join("target/ripr/reports/repo-ripr-badge.json");
-        let persisted = std::fs::read_to_string(&report_path)
-            .map_err(|err| format!("the named source report must exist: {err}"))?;
-        assert_eq!(
-            persisted, rendered,
-            "the persisted source report must be the exact rendered bytes"
-        );
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    /// #6610: when the analyzed workspace cannot take the named report (here
-    /// `target` is a regular file, so the report directory cannot be created),
-    /// the projection must not claim it. The fail-closed machinery resolves
-    /// `source_report: null` to the `unknown` state (RIPR-SPEC-0066
-    /// reject-list) instead of an actionable count whose provenance pointer
-    /// does not resolve.
-    #[test]
-    fn repo_badge_projection_degrades_to_unknown_when_the_report_cannot_be_persisted()
-    -> Result<(), String> {
-        let output = check_output_with_temp_seam_workspace(Vec::new())?;
-        // A regular file at `target` blocks `create_dir_all(target/ripr/reports)`.
-        std::fs::write(output.root.join("target"), b"not a directory")
-            .map_err(|err| format!("write target sentinel: {err}"))?;
-
-        let rendered = render_check_with_config(
-            &output,
-            &OutputFormat::RepoBadgeJson,
-            &RiprConfig::default(),
-        )?;
-
-        assert!(
-            rendered.contains("\"source_report\": null"),
-            "an unpersistable pointer must degrade to null: {rendered}"
-        );
-        assert!(
-            rendered.contains("\"state\": \"unknown\""),
-            "a missing source report resolves to the unknown state: {rendered}"
-        );
-        assert!(
-            rendered.contains("\"actionable_count\": null"),
-            "the unknown state never carries a count: {rendered}"
-        );
-        assert!(
-            !rendered.contains("repo-ripr-badge.json"),
-            "no report path may be claimed when none was written: {rendered}"
-        );
-
-        let _ = std::fs::remove_file(output.root.join("target"));
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    /// #6610: the repo-scoped `ripr+` badge names
-    /// `target/ripr/reports/repo-ripr-plus-badge.json`; the producing native
-    /// run persists it the same way.
-    #[test]
-    fn repo_badge_plus_stdout_run_persists_the_source_report_it_names() -> Result<(), String> {
-        let output = check_output_with_temp_report_workspace(Vec::new())?;
-
-        let rendered = render_check_with_config(
-            &output,
-            &OutputFormat::RepoBadgePlusJson,
-            &RiprConfig::default(),
-        )?;
-
-        assert!(rendered.contains("\"public_projection\""), "{rendered}");
-        let report_path = output
-            .root
-            .join("target/ripr/reports/repo-ripr-plus-badge.json");
-        let persisted = std::fs::read_to_string(&report_path)
-            .map_err(|err| format!("the named ripr+ source report must exist: {err}"))?;
-        assert_eq!(persisted, rendered, "persisted bytes must equal stdout");
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    /// #6610: reattaching after a failed persist must not duplicate seam-cap warnings.
-    #[test]
-    fn repo_badge_seam_cap_warning_stays_singular_on_persist_retry() -> Result<(), String> {
-        let classified: Vec<crate::analysis::ClassifiedSeam> = Vec::new();
-        let mut summary = badge::ripr_canonical_actionable_gap_badge_summary(
-            &classified,
-            badge::BadgePolicy::default(),
-        );
-        let limit = crate::analysis::SeamLimitInfo {
-            analyzed: 1,
-            total: 2,
-            source: crate::analysis::SeamLimitSource::Default,
-        };
-        attach_repo_badge_projection(
-            &mut summary,
-            Some(&limit),
-            Some(REPO_RIPR_BADGE_SOURCE_REPORT),
-        );
-        attach_repo_badge_projection(&mut summary, Some(&limit), None);
-        assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
-        Ok(())
-    }
-
-    /// #12508: repo-scoped ripr+ badges carry the same seam-limit repair route.
-    #[test]
-    fn repo_badge_plus_limited_scan_carries_seam_limit_warning() -> Result<(), String> {
-        let output = check_output_with_temp_report_workspace(Vec::new())?;
-        let classified: Vec<crate::analysis::ClassifiedSeam> = Vec::new();
-        let mut summary = badge::ripr_canonical_actionable_gap_badge_summary(
-            &classified,
-            badge::BadgePolicy::default(),
-        );
-        let limit = crate::analysis::SeamLimitInfo {
-            analyzed: 500,
-            total: 501,
-            source: crate::analysis::SeamLimitSource::Default,
-        };
-        super::maybe_attach_repo_plus_projection_with_source(
-            &mut summary,
-            &output,
-            Some(&limit),
-            Some(super::REPO_RIPR_PLUS_BADGE_SOURCE_REPORT),
-        );
-        assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
-        assert!(
-            summary.warnings[0]
-                .contains(crate::output::repo_exposure::REPO_EXPOSURE_INVENTORY_LIMIT_CONTROL),
-            "{}",
-            summary.warnings[0]
-        );
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    /// #6610: the persisted native badge helper keeps its pointer claim only
-    /// when the write succeeded; a failed write flips the same summary to the
-    /// unknown state without re-deriving the walk.
-    #[test]
-    fn persisted_source_report_helper_degrades_on_write_failure() -> Result<(), String> {
-        let mut summary =
-            badge::ripr_canonical_actionable_gap_badge_summary(&[], badge::BadgePolicy::default());
-        let blocker = std::env::temp_dir().join(format!(
-            "ripr-badge-source-blocker-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::write(&blocker, b"not a directory")
-            .map_err(|err| format!("write blocker file: {err}"))?;
-
-        let rendered = render_native_badge_with_persisted_source_report(
-            &mut summary,
-            &blocker,
-            "reports/repo-ripr-badge.json",
-            |summary, source| {
-                attach_repo_badge_projection(summary, None, source);
-            },
-        );
-
-        assert!(
-            rendered.contains("\"source_report\": null"),
-            "write failure must degrade to a null pointer: {rendered}"
-        );
-        assert!(rendered.contains("\"state\": \"unknown\""), "{rendered}");
-        let _ = std::fs::remove_file(&blocker);
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_renders_repo_badge_formats_with_seam_workspace() -> Result<(), String> {
-        let output = check_output_with_temp_seam_workspace(Vec::new())?;
-        let config = RiprConfig::default();
-
-        let native = render_check_with_config(&output, &OutputFormat::RepoBadgeJson, &config)?;
-        let shields = render_check_with_config(&output, &OutputFormat::RepoBadgeShields, &config)?;
-
-        assert!(native.contains("\"scope\": \"repo\""));
-        assert!(native.contains("\"basis\": \"canonical_actionable_gap\""));
-        assert!(shields.contains("\"schemaVersion\": 1"));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_sarif_surfaces_malformed_suppressions_as_error() -> Result<(), String> {
-        let output = check_output_with_temp_malformed_suppressions()?;
-        let result =
-            render_check_with_config(&output, &OutputFormat::Sarif, &RiprConfig::default());
-
-        let err = expect_err(result)?;
-        assert!(
-            err.contains("validation failed"),
-            "expected suppressions validation failure, got: {err}"
-        );
-        assert!(err.contains(".ripr/suppressions.toml"));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_badge_json_surfaces_malformed_suppressions_as_error() -> Result<(), String> {
-        let output = check_output_with_temp_malformed_suppressions()?;
-        let result =
-            render_check_with_config(&output, &OutputFormat::BadgeJson, &RiprConfig::default());
-
-        let err = expect_err(result)?;
-        assert!(err.contains("validation failed"));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_badge_shields_surfaces_malformed_suppressions_as_error() -> Result<(), String>
-    {
-        let output = check_output_with_temp_malformed_suppressions()?;
-        let result =
-            render_check_with_config(&output, &OutputFormat::BadgeShields, &RiprConfig::default());
-
-        let err = expect_err(result)?;
-        assert!(err.contains("validation failed"));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_badge_json_surfaces_missing_workspace_as_error() -> Result<(), String> {
-        let output = check_output_with_nonexistent_root();
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::RepoBadgeJson,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_badge_shields_surfaces_missing_workspace_as_error() -> Result<(), String>
-    {
-        let output = check_output_with_nonexistent_root();
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::RepoBadgeShields,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_seams_json_surfaces_missing_workspace_as_error() -> Result<(), String> {
-        let output = check_output_with_nonexistent_root();
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::RepoSeamsJson,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_seams_md_surfaces_missing_workspace_as_error() -> Result<(), String> {
-        let output = check_output_with_nonexistent_root();
-        let result =
-            render_check_with_config(&output, &OutputFormat::RepoSeamsMd, &RiprConfig::default());
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_exposure_json_surfaces_missing_workspace_as_error() -> Result<(), String>
-    {
-        let output = check_output_with_nonexistent_root();
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::RepoExposureJson,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_exposure_summary_json_surfaces_missing_workspace_as_error()
-    -> Result<(), String> {
-        let output = check_output_with_nonexistent_root();
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::RepoExposureSummaryJson,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_exposure_md_surfaces_missing_workspace_as_error() -> Result<(), String>
-    {
-        let output = check_output_with_nonexistent_root();
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::RepoExposureMd,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_sarif_surfaces_missing_workspace_as_error() -> Result<(), String> {
-        let output = check_output_with_nonexistent_root();
-        let result =
-            render_check_with_config(&output, &OutputFormat::RepoSarif, &RiprConfig::default());
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_agent_seam_packets_surfaces_missing_workspace_as_error() -> Result<(), String>
-    {
-        let output = check_output_with_nonexistent_root();
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::AgentSeamPacketsJson,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(!err.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_badge_plus_shields_missing_report_is_neutral() -> Result<(), String> {
-        let root = temp_root("ripr-render-badge-plus-shields-missing")?;
-        let mut output = check_output_with(Vec::new());
-        output.root = root;
-
-        let rendered = render_check_with_config(
-            &output,
-            &OutputFormat::BadgePlusShields,
-            &RiprConfig::default(),
-        )?;
-
-        assert!(rendered.contains(r#""schemaVersion": 1"#));
-        assert!(rendered.contains(r#""label": "ripr+""#));
-        assert!(rendered.contains(r#""message": "needs test-efficiency""#));
-        assert!(rendered.contains(r#""color": "lightgrey""#));
-        assert!(!rendered.contains("cargo xtask test-efficiency-report"));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_repo_badge_plus_json_missing_report_is_neutral() -> Result<(), String> {
-        let root = temp_root("ripr-render-repo-badge-plus-shields-missing")?;
-        let mut output = check_output_with(Vec::new());
-        output.root = root;
-
-        let rendered = render_check_with_config(
-            &output,
-            &OutputFormat::RepoBadgePlusJson,
-            &RiprConfig::default(),
-        )?;
-
-        assert!(rendered.contains(r#""kind": "ripr_plus""#));
-        assert!(rendered.contains(r#""scope": "repo""#));
-        assert!(rendered.contains(r#""basis": "canonical_actionable_gap""#));
-        assert!(rendered.contains(r#""message": "needs test-efficiency""#));
-        assert!(rendered.contains(r#""color": "lightgrey""#));
-        assert!(rendered.contains("test-efficiency.json"));
-        assert!(rendered.contains("docs/BADGE_ADOPTION.md"));
-        assert!(!rendered.contains("cargo xtask test-efficiency-report"));
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_badge_plus_surfaces_invalid_test_efficiency_json_as_error()
-    -> Result<(), String> {
-        let root = temp_root("ripr-render-badge-plus-invalid-json")?;
-        let report_dir = root.join("target/ripr/reports");
-        std::fs::create_dir_all(&report_dir)
-            .map_err(|err| format!("create test-efficiency report dir: {err}"))?;
-        std::fs::write(report_dir.join("test-efficiency.json"), "this is not json")
-            .map_err(|err| format!("write malformed test-efficiency: {err}"))?;
-        let mut output = check_output_with(Vec::new());
-        output.root = root;
-
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::BadgePlusJson,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(
-            err.contains("test-efficiency.json is not valid JSON"),
-            "expected JSON parse failure, got: {err}"
-        );
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_dispatch_badge_plus_surfaces_malformed_suppressions_as_error() -> Result<(), String> {
-        let root = temp_root("ripr-render-badge-plus-bad-suppressions")?;
-        // Valid efficiency report so parse succeeds and execution reaches the
-        // suppressions load.
-        write_test_efficiency_report(&root)?;
-        write_malformed_suppressions(&root)?;
-        let mut output = check_output_with(Vec::new());
-        output.root = root;
-
-        let result = render_check_with_config(
-            &output,
-            &OutputFormat::BadgePlusJson,
-            &RiprConfig::default(),
-        );
-
-        let err = expect_err(result)?;
-        assert!(
-            err.contains("validation failed"),
-            "expected suppressions validation failure, got: {err}"
-        );
-
-        remove_temp_root(&output.root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn remove_temp_root_treats_missing_dir_as_success() -> Result<(), String> {
-        let path = std::env::temp_dir().join(format!(
-            "ripr-render-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        // Path does not exist; helper should return Ok without error.
-        remove_temp_root(&path)?;
-        Ok(())
-    }
-
-    #[test]
-    fn remove_temp_root_returns_error_for_other_io_failures() -> Result<(), String> {
-        // Passing a regular file (not a directory) makes `remove_dir_all`
-        // fail with an error kind other than NotFound, exercising the
-        // catch-all `Err(err) => Err(...)` arm.
-        let root = temp_root("ripr-render-remove-error")?;
-        let file_path = root.join("not-a-dir");
-        std::fs::write(&file_path, b"").map_err(|err| format!("write sentinel file: {err}"))?;
-
-        let result = remove_temp_root(&file_path);
-        match result {
-            Ok(()) => {
-                // Some platforms allow `remove_dir_all` on a regular file
-                // (it just unlinks it). In that case we cannot exercise
-                // the error arm here, so accept the success path. Clean up
-                // and return.
-                remove_temp_root(&root)?;
-                Ok(())
-            }
-            Err(message) => {
-                assert!(message.contains("remove temp root"));
-                let _ = std::fs::remove_file(&file_path);
-                remove_temp_root(&root)?;
-                Ok(())
-            }
-        }
-    }
-
-    fn check_output_with_nonexistent_root() -> CheckOutput {
-        let mut output = check_output_with(Vec::new());
-        output.root = PathBuf::from("/this/path/does/not/exist/ripr-render-test");
-        output
-    }
-
-    fn check_output_with_temp_malformed_suppressions() -> Result<CheckOutput, String> {
-        let root = temp_root("ripr-render-bad-suppressions")?;
-        write_malformed_suppressions(&root)?;
-        let mut output = check_output_with(Vec::new());
-        output.root = root;
-        Ok(output)
-    }
-
-    fn write_malformed_suppressions(root: &Path) -> Result<(), String> {
-        let dir = root.join(".ripr");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create .ripr dir: {err}"))?;
-        // Missing `schema_version = 1` and an unsupported top-level field
-        // both produce validation violations from `parse_suppressions_manifest`.
-        std::fs::write(
-            dir.join("suppressions.toml"),
-            "unsupported_field = \"value\"\n",
-        )
-        .map_err(|err| format!("write malformed suppressions: {err}"))?;
-        Ok(())
-    }
-
-    fn expect_err<T: std::fmt::Debug>(result: Result<T, String>) -> Result<String, String> {
-        match result {
-            Ok(value) => Err(format!("expected error, got Ok({value:?})")),
-            Err(err) => Ok(err),
-        }
-    }
-
-    fn check_output_with(findings: Vec<Finding>) -> CheckOutput {
-        CheckOutput {
-            value_origins: Default::default(),
-            harness_projections: Vec::new(),
-            schema_version: "0.1".to_string(),
-            tool: "ripr".to_string(),
-            mode: Mode::Draft,
-            root: PathBuf::from("."),
-            base: Some("origin/main".to_string()),
-            summary: Summary::default(),
-            findings,
-            preview_language_advisories: Vec::new(),
-            language_runs: Vec::new(),
-            no_scope_provided: false,
-            unanalyzed_working_tree: false,
-            untracked_working_tree_source_paths: Vec::new(),
-            ignored_working_tree_source_paths: Vec::new(),
-            unlinked_python_tests: None,
-            suppression: None,
-            analysis_outcome: None,
-            partial_scope: None,
-            analyzed_revisions: None,
-        }
-    }
-
-    fn check_output_with_temp_report_workspace(
-        findings: Vec<Finding>,
-    ) -> Result<CheckOutput, String> {
-        let root = temp_root("ripr-render-report")?;
-        write_test_efficiency_report(&root)?;
-        let mut output = check_output_with(findings);
-        output.root = root;
-        Ok(output)
-    }
-
-    fn check_output_with_temp_seam_workspace(
-        findings: Vec<Finding>,
-    ) -> Result<CheckOutput, String> {
-        let root = temp_root("ripr-render-seams")?;
-        std::fs::create_dir_all(root.join("src"))
-            .map_err(|err| format!("create temp src dir: {err}"))?;
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname=\"ripr-render-seams\"\nversion=\"0.1.0\"\nedition=\"2024\"\n",
-        )
-        .map_err(|err| format!("write temp Cargo.toml: {err}"))?;
-        std::fs::write(
-            root.join("src/lib.rs"),
-            "pub fn over_threshold(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n",
-        )
-        .map_err(|err| format!("write temp src/lib.rs: {err}"))?;
-
-        let mut output = check_output_with(findings);
-        output.root = root;
-        Ok(output)
-    }
-
-    fn temp_root(prefix: &str) -> Result<PathBuf, String> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!("{prefix}-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(&root).map_err(|err| format!("create temp root: {err}"))?;
-        Ok(root)
-    }
-
-    fn write_test_efficiency_report(root: &Path) -> Result<(), String> {
-        let report_dir = root.join("target/ripr/reports");
-        std::fs::create_dir_all(&report_dir)
-            .map_err(|err| format!("create test-efficiency report dir: {err}"))?;
-        std::fs::write(
-            report_dir.join("test-efficiency.json"),
-            r#"{
-  "schema_version": "0.1",
-  "tests": [
-    {
-      "class": "smoke_only",
-      "name": "sample_test",
-      "reached_owners": ["sample_owner"]
-    }
-  ],
-  "metrics": {
-    "tests_scanned": 1,
-    "reason_counts": {
-      "smoke_oracle_only": 1
-    }
-  }
-}"#,
-        )
-        .map_err(|err| format!("write test-efficiency report: {err}"))?;
-        Ok(())
-    }
-
-    fn remove_temp_root(root: &Path) -> Result<(), String> {
-        match std::fs::remove_dir_all(root) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!("remove temp root: {err}")),
-        }
-    }
-
-    fn sample_finding(file: &str, line: usize) -> Finding {
-        Finding {
-            analysis_scope: crate::domain::AnalysisScope::Diff,
-            confidence_basis: Vec::new(),
-            id: "probe:src_lib_rs:42:error_path".to_string(),
-            canonical_gap: None,
-            probe: Probe {
-                id: ProbeId("probe:src_lib_rs:42:error_path".to_string()),
-                family: ProbeFamily::ErrorPath,
-                location: SourceLocation::new(file, line, 1),
-                owner: Some(SymbolId("sample_owner".to_string())),
-                delta: DeltaKind::Control,
-                before: None,
-                after: None,
-                expression: "sample_expr".to_string(),
-                expected_sinks: Vec::new(),
-                required_oracles: Vec::new(),
-            },
-            class: ExposureClass::WeaklyExposed,
-            ripr: RiprEvidence {
-                reach: StageEvidence::new(StageState::Yes, Confidence::Medium, "reached"),
-                infect: StageEvidence::new(StageState::Weak, Confidence::Low, "infected"),
-                propagate: StageEvidence::new(StageState::No, Confidence::Medium, "not propagated"),
-                reveal: RevealEvidence {
-                    observe: StageEvidence::new(StageState::Weak, Confidence::Low, "observed"),
-                    discriminate: StageEvidence::new(
-                        StageState::No,
-                        Confidence::Medium,
-                        "no discriminator",
-                    ),
-                },
-            },
-            confidence: 0.5,
-            evidence: vec!["changed test".to_string()],
-            missing: vec!["strong oracle".to_string()],
-            flow_sinks: Vec::new(),
-            activation: ActivationEvidence::default(),
-            stop_reasons: vec![StopReason::NoChangedRustLine],
-            related_tests_matched_total: None,
-            related_tests: vec![RelatedTest {
-                name: "sample_test".to_string(),
-                file: "tests/sample.rs".into(),
-                line: 10,
-                oracle: None,
-                oracle_kind: OracleKind::Unknown,
-                oracle_strength: OracleStrength::Weak,
-                relation_reason: None,
-                relation_confidence: None,
-                miss: None,
-                miss_support: None,
-                role: crate::domain::RelatedTestRole::Contributing,
-            }],
-            recommended_next_step: Some("add stronger assertion".to_string()),
-            language: None,
-            language_status: None,
-            owner_kind: None,
-            static_limit_kind: None,
-            changed_sink: None,
-            observed_sink: None,
-            oracle_alignment: None,
-            alignment_reason: None,
-            source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
-        }
-    }
-}
+mod tests;

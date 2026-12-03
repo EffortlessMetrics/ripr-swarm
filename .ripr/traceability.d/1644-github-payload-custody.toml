@@ -1,0 +1,12 @@
+# Closed captured payload data; no live publication authority is granted.
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "xtask/src/release_github_transaction/custody/tests.rs::byte_capture_is_exact_closed_and_request_bound",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/retained_capture.rs::sealed_ship_inputs_capture_members_without_publication_claims",
+]
+code = [
+  "xtask/src/release_github_transaction/custody.rs::from_retained",
+  "xtask/src/release_github_transaction/custody.rs::inspect_retained_github_payload",
+  "xtask/src/release_authority/event_commands/workflow_admission.rs::verify_publication_route",
+]

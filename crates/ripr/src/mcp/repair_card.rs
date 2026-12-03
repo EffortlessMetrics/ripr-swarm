@@ -23,9 +23,9 @@
 
 use super::gaps::GapItem;
 use super::workspace::{
-    AttemptFailure, CODE_ANALYSIS_FAILED, CODE_ITEM_NOT_FOUND, CODE_NO_SNAPSHOT,
-    CODE_STALE_SNAPSHOT, CODE_WORKSPACE_UNAVAILABLE, RECOVERY_REPAIR_TOO_LARGE, Snapshot,
-    WorkspaceSession, bounded_document,
+    AttemptFailure, CODE_ANALYSIS_FAILED, CODE_NO_SNAPSHOT, CODE_STALE_SNAPSHOT,
+    CODE_WORKSPACE_UNAVAILABLE, RECOVERY_REPAIR_TOO_LARGE, Snapshot, WorkspaceSession,
+    bounded_document,
 };
 use crate::agent::artifact::git_output;
 use crate::agent::command_specs::{AgentArtifactRoute, agent_inspection_command_spec};
@@ -246,7 +246,8 @@ pub(crate) fn gather_seam_inventory(
                 crate::app::task_first::inventory_for_repair(root, config)
                     .map(|(_, limit_info)| limit_info),
             ),
-        };
+        }
+        .with_evidence_limitations(&scoped.evidence_limitations);
         consumed_sources = scoped.consumed_sources;
         candidate_seams = scoped.classified;
     }
@@ -257,6 +258,82 @@ pub(crate) fn gather_seam_inventory(
         config: config.clone(),
         consumed_sources,
     })
+}
+
+/// Re-verify, at request time, the captured consumed-source digests of only
+/// the files one card's evidence is bound to. The refresh-time probe and
+/// custody are not re-run per read, and the server does not watch the
+/// worktree, so a source edit after the refresh would otherwise ride a card
+/// (or a prepared repair transaction) labeled current. The shared custody
+/// owner decides; this adapter reads bytes only. Both `ripr_get_repair_card`
+/// and `ripr_prepare_repair` call this one check and refuse with the same
+/// typed `stale_snapshot` failure (#15240).
+pub(super) fn verify_consumed_source_custody(
+    root: &Path,
+    snapshot: &Snapshot,
+    item: &GapItem,
+    producers: &SnapshotCardProducers,
+    entry: &ClassifiedSeam,
+    surface: &str,
+) -> Result<(), AttemptFailure> {
+    let evidence_paths = crate::app::repair_card_handoff::evidence_probe_paths(entry);
+    verify_consumed_paths(root, snapshot, item, producers, &evidence_paths, surface)
+}
+
+/// The native repo-relative path a rendered item or fix-site spelling names,
+/// in the spelling the captured digests are keyed by (the inventory records
+/// the native relative path it read). Rendered text is stable path text with
+/// a `./` prefix on item locations, so the leading `./` (repeated `./` and
+/// `.//` included) is dropped and the `%XX` layer is decoded: on Unix a
+/// literal backslash is a file-name byte the renderer spells `%5C`, and it
+/// decodes back to that byte rather than to a separator (#15908). Only on
+/// Windows is a backslash a separator, so only there is it unified to `/`
+/// before the prefix is stripped. Absolute and `..` paths are left as written
+/// so they stay uncapturable.
+pub(super) fn native_item_path(rendered: &str) -> PathBuf {
+    let unified = if cfg!(windows) {
+        rendered.replace('\\', "/")
+    } else {
+        rendered.to_string()
+    };
+    let mut rest = unified.as_str();
+    while let Some(stripped) = rest.strip_prefix("./") {
+        rest = stripped.trim_start_matches('/');
+    }
+    crate::analysis::decode_stable_path_text(rest)
+}
+
+/// The same digest comparison over an explicit set of native repo-relative
+/// paths (#15240): the caller names the files in their native spelling (seam
+/// evidence paths as recorded, rendered item paths through
+/// [`native_item_path`]); nothing here rewrites a path, the shared custody
+/// owner decides, and the typed `stale_snapshot` refusal is identical.
+pub(super) fn verify_consumed_paths(
+    root: &Path,
+    snapshot: &Snapshot,
+    item: &GapItem,
+    producers: &SnapshotCardProducers,
+    paths: &[PathBuf],
+    surface: &str,
+) -> Result<(), AttemptFailure> {
+    if let Some(drift) = producers
+        .consumed_sources
+        .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
+            std::fs::read(root.join(relative)).ok()
+        })
+    {
+        return Err(AttemptFailure::new(
+            CODE_STALE_SNAPSHOT,
+            format!(
+                "{surface} for canonical item {} is unavailable: {}; the snapshot no longer describes the files on disk",
+                item.canonical_id,
+                drift.describe()
+            ),
+            "run ripr_refresh again to analyze the current source, then retry",
+        )
+        .with_data(json!({ "current_snapshot_id": snapshot.snapshot_id })));
+    }
+    Ok(())
 }
 
 /// Bind the repair-card producers into one committing snapshot from the
@@ -376,7 +453,21 @@ fn retain_unambiguous_item_bindings(bindings: &mut Vec<SeamCardBinding>) {
 /// the CLI's words (`agent card seam_id <id> <reason>`) minus the root-bound
 /// remedy command, which this root-relative adapter words as a repository
 /// command instead (#10718).
-fn policy_omitted_failure(seam_id: &str, reason: &str) -> AttemptFailure {
+fn policy_omitted_failure(seam_id: &str, reason: &str, closed_gap: bool) -> AttemptFailure {
+    // The default policy omits `strongly_gripped` seams because the existing
+    // tests already pin the change: a closed gap, not a configuration problem.
+    // The typed code stays `policy_omitted` (pinned); only the words change.
+    // Closed only when the ITEM's own finding is `exposed`: a weaker finding
+    // bound to a strongly gripped seam is still open (typed check on the item).
+    if closed_gap {
+        return AttemptFailure::new(
+            AgentCardRefusalKind::PolicyOmitted.as_str(),
+            format!(
+                "agent card seam_id {seam_id} is already gripped by existing tests: the change is already pinned and there is no repair card to read; nothing to do. The agent policy {reason}."
+            ),
+            "none: the gap is closed; ripr_refresh only after further edits. Change the agent policy (`ripr agent brief --seam-id <seam> --json` shows it) only to list gripped seams anyway",
+        );
+    }
     agent_card_failure(AgentCardError::refusal(
         AgentCardRefusalKind::PolicyOmitted,
         format!(
@@ -418,7 +509,9 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
                 .and_then(|entry| {
                     policy.omission_reason_for_class(entry.class, Some(entry.seam.file()))
                 })
-                .map_or_else(unbound, |reason| policy_omitted_failure(&seam_id, &reason))
+                .map_or_else(unbound, |reason| {
+                    policy_omitted_failure(&seam_id, &reason, item.is_closed_gap())
+                })
         }
         RepairSubjectOutcome::Unknown => agent_card_failure(AgentCardError::refusal(
             AgentCardRefusalKind::SeamNotFound,
@@ -482,13 +575,8 @@ impl WorkspaceSession {
         root: Option<&Path>,
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let Some(item) = snapshot.item(canonical_id) else {
-            return Err(AttemptFailure::new(
-                CODE_ITEM_NOT_FOUND,
-                format!("no canonical item {canonical_id} exists in the current snapshot"),
-                "list the current canonical ids with ripr_list_gaps, then retry",
-            ));
-        };
+        // #14138: a withheld owner opt-out id refuses with `owner_opt_out`.
+        let item = snapshot.require_item(canonical_id)?;
         // A saved tracked-worktree snapshot serves a card only when its source
         // custody was established at refresh (#7357): the findings and the seam
         // inventory consumed the same Rust bytes. Anything else refuses with
@@ -560,7 +648,11 @@ impl WorkspaceSession {
         if let Some(reason) = AgentBriefPolicy::from_config(&producers.config)
             .omission_reason_for_class(entry.class, Some(entry.seam.file()))
         {
-            return Err(policy_omitted_failure(entry.seam.id().as_str(), &reason));
+            return Err(policy_omitted_failure(
+                entry.seam.id().as_str(),
+                &reason,
+                item.is_closed_gap(),
+            ));
         }
         // The bind-time join is re-verified against the committed findings on
         // every read by re-running the shared bind rule itself: the retained
@@ -586,28 +678,24 @@ impl WorkspaceSession {
                 "restart the server with `ripr mcp --stdio --root <repository>` and retry",
             ));
         };
-        // The refresh-time probe and custody are not re-run per read, so a
-        // source edit after the refresh (the server does not watch the
-        // worktree) would otherwise ride a card labeled current. Re-verify the
-        // captured digests of only the files this card's evidence is bound to
-        // (the shared custody owner decides; this adapter reads bytes only).
-        let evidence_paths = crate::app::repair_card_handoff::evidence_probe_paths(entry);
-        if let Some(drift) = producers
-            .consumed_sources
-            .first_drift(evidence_paths.iter().map(PathBuf::as_path), |relative| {
-                std::fs::read(root.join(relative)).ok()
-            })
-        {
-            return Err(AttemptFailure::new(
-                CODE_STALE_SNAPSHOT,
+        verify_consumed_source_custody(root, snapshot, item, producers, entry, "repair card")?;
+        // The shared per-item admission (`ripr_list_gaps` / `ripr_prepare_repair`)
+        // holds a start whose inline test target has uncommitted changes
+        // (#11397). The card reads that same verdict from the committed item,
+        // after the drift check, so it never claims `repair_ready` where the
+        // item is refused and list, prepare and card never disagree.
+        if let Some(file) = item.repair_readiness.held_file.as_deref() {
+            return Err(agent_card_failure(AgentCardError::refusal(
+                AgentCardRefusalKind::IncompleteInventory,
                 format!(
-                    "repair card for canonical item {} is unavailable: {}; the snapshot no longer describes the files on disk",
+                    "repair card for canonical item {} was refused: {}. Commit or stash `{file}`, then run ripr_refresh again",
                     item.canonical_id,
-                    drift.describe()
+                    item.repair_readiness
+                        .seam_detail
+                        .as_deref()
+                        .unwrap_or("the shared repair gate refuses this seam")
                 ),
-                "run ripr_refresh again to analyze the current source, then retry",
-            )
-            .with_data(json!({ "current_snapshot_id": snapshot.snapshot_id })));
+            )));
         }
         let readiness = repair_packet_eligibility(entry).readiness;
         let seam_id = entry.seam.id().as_str().to_string();
@@ -660,6 +748,13 @@ impl WorkspaceSession {
             witness: witness.as_ref(),
             finding_id: finding_id.as_deref(),
             finding_gap_id: finding_gap_id.as_deref(),
+            unreferenced_new_function:
+                crate::app::repair_card_handoff::bound_finding_is_unreferenced_new_function(
+                    &snapshot.findings,
+                    entry,
+                    readiness.canonical_gap_id.as_deref(),
+                    &producers.candidate_seams,
+                ),
             attempt: attempt.as_ref(),
             packet_json: &packet_json,
             repository_head: &producers.repository_head,
@@ -716,7 +811,7 @@ impl WorkspaceSession {
                 "the card binds the analyzed repository head and commit-time currentness of its snapshot; a HEAD move or edit after ripr_refresh changes what the CLI would bind live, so refresh again before comparing card identities across transports",
                 "the next-action display binds the portable root `.` and is presentation only; the host-local root path is intentionally not projected and the display is never execution authority",
                 "attempt state is re-read from the durable store at card-read time; in-memory session transactions never ride a card and stay reachable through ripr_prepare_repair / ripr_get_repair_attempt",
-                "the card's seam inventory and evidence facts ran with the same resolved workspace configuration as the snapshot's findings (#6825 review); compare cards across transports only at equal config identity",
+                "the card's seam inventory and evidence facts ran with the same resolved workspace configuration as the snapshot's findings; compare cards across transports only at equal config identity",
             ],
             "links": {
                 "snapshot": format!("ripr://snapshot/{snapshot_id}"),
@@ -781,965 +876,4 @@ fn mcp_detail_routes(card: &Value, canonical_id: &str) -> Vec<Value> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::seams::{
-        ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
-    };
-    use crate::analysis::test_grip_evidence::{
-        RelatedTestGrip, TestGripEvidence, TestTargetEvidence,
-    };
-    use crate::analysis_outcome::{AnalysisOutcome, AnalysisOutcomeCounts, AnalysisOutcomeKind};
-    use crate::domain::{
-        Confidence, ExposureClass, FindingCanonicalGap, OracleKind, OracleStrength,
-    };
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    fn stage(state: crate::domain::StageState) -> crate::domain::StageEvidence {
-        crate::domain::StageEvidence::new(state, Confidence::Medium, "test stage")
-    }
-
-    /// The same weakly-gripped predicate-boundary fixture shape the shared
-    /// handoff tests build: candidate-current grip with a failed
-    /// discriminate stage, so the readiness gate stays closed. One
-    /// directly-related strong test carries fixture test-target evidence so
-    /// the portable workspace identity resolves exactly like a live seam.
-    fn weakly_gripped_entry() -> ClassifiedSeam {
-        let seam = RepoSeam::new(
-            "src/pricing.rs",
-            "pricing::discounted_total",
-            SeamKind::PredicateBoundary,
-            42,
-            88,
-            "amount >= discount_threshold",
-            RequiredDiscriminator::BoundaryValue {
-                description: "amount >= discount_threshold".to_string(),
-            },
-            ExpectedSink::ReturnValue,
-        );
-        let seam_id = seam.id().clone();
-        ClassifiedSeam {
-            seam,
-            evidence: TestGripEvidence {
-                seam_id,
-                related_tests: vec![Arc::new(RelatedTestGrip {
-                    test_name: "discounted_total_boundary".to_string(),
-                    file: PathBuf::from("tests/pricing.rs"),
-                    line: 12,
-                    test_target: Some(TestTargetEvidence::fixture(
-                        "discounted_total_boundary",
-                        Path::new("tests/pricing.rs"),
-                        12,
-                    )),
-                    oracle_kind: OracleKind::ExactValue,
-                    oracle_strength: OracleStrength::Strong,
-                    evidence_summary: "asserts the discounted total".to_string(),
-                    relation_reason: crate::domain::RelationReason::DirectOwnerCall,
-                    relation_confidence: crate::domain::RelationConfidence::High,
-                })],
-                reach: stage(crate::domain::StageState::Yes),
-                activate: stage(crate::domain::StageState::Yes),
-                propagate: stage(crate::domain::StageState::Yes),
-                observe: stage(crate::domain::StageState::Yes),
-                discriminate: stage(crate::domain::StageState::No),
-                observed_values: Vec::new(),
-                missing_discriminators: Vec::new(),
-                statically_contradicted_related_tests: 0,
-                new_test_target: None,
-            },
-            class: SeamGripClass::WeaklyGripped,
-        }
-    }
-
-    fn output(findings: &[crate::domain::Finding]) -> Result<crate::app::CheckOutput, String> {
-        let outcome = AnalysisOutcome::new(
-            AnalysisOutcomeKind::CompleteWithFindings,
-            Default::default(),
-            AnalysisOutcomeCounts {
-                changed_file_count: 1,
-                changed_line_count: 2,
-                candidate_line_count: 2,
-                probe_count: 2,
-                finding_count: findings.len() as u64,
-            },
-            Vec::new(),
-        )?;
-        Ok(crate::app::CheckOutput {
-            value_origins: Default::default(),
-            schema_version: crate::app::CHECK_OUTPUT_SCHEMA_VERSION.to_string(),
-            harness_projections: Vec::new(),
-            tool: "ripr".to_string(),
-            mode: crate::app::Mode::Draft,
-            root: PathBuf::from("."),
-            base: None,
-            analysis_outcome: Some(outcome),
-            summary: crate::domain::Summary::default(),
-            findings: findings.to_vec(),
-            preview_language_advisories: Vec::new(),
-            language_runs: Vec::new(),
-            no_scope_provided: false,
-            unanalyzed_working_tree: false,
-            untracked_working_tree_source_paths: Vec::new(),
-            ignored_working_tree_source_paths: Vec::new(),
-            unlinked_python_tests: None,
-            suppression: None,
-            partial_scope: None,
-            analyzed_revisions: None,
-        })
-    }
-
-    /// One snapshot whose single item and retained finding are the shared
-    /// gaps test finding, with the card producers injected directly — no
-    /// analysis, git, or inventory runs in these tests.
-    fn session_with_card_producers(
-        binding: Option<SeamCardBinding>,
-    ) -> Result<WorkspaceSession, String> {
-        session_with_completeness(
-            binding,
-            crate::mcp::repair_admission::InventoryCompleteness::Complete,
-        )
-    }
-
-    fn session_with_completeness(
-        binding: Option<SeamCardBinding>,
-        completeness: crate::mcp::repair_admission::InventoryCompleteness,
-    ) -> Result<WorkspaceSession, String> {
-        let output = output(std::slice::from_ref(&super::super::gaps::test_finding()?))?;
-        let mut snapshot = Snapshot::from_output(&output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        let candidate_seams = binding
-            .as_ref()
-            .map(|b| vec![b.seam.clone()])
-            .unwrap_or_default();
-        snapshot.card_producers = Some(SnapshotCardProducers {
-            config: RiprConfig::default(),
-            consumed_sources: Default::default(),
-            repository_head: "abc123".to_string(),
-            bindings: binding.into_iter().collect(),
-            candidate_seams,
-            completeness,
-        });
-        Ok(WorkspaceSession {
-            in_flight: false,
-            last_good: Some(Arc::new(snapshot)),
-            last_failure: None,
-            workspace_failure: None,
-            repairs: std::collections::BTreeMap::new(),
-            superseded_attempts: std::collections::BTreeMap::new(),
-            desired_base: None,
-            desired_source: Default::default(),
-            superseded_order: std::collections::VecDeque::new(),
-        })
-    }
-
-    fn session_with_finding_and_binding(
-        finding: crate::domain::Finding,
-        binding: SeamCardBinding,
-    ) -> Result<WorkspaceSession, String> {
-        let output = output(std::slice::from_ref(&finding))?;
-        let mut snapshot = Snapshot::from_output(&output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        let candidate_seams = vec![binding.seam.clone()];
-        snapshot.card_producers = Some(SnapshotCardProducers {
-            config: RiprConfig::default(),
-            consumed_sources: Default::default(),
-            repository_head: "abc123".to_string(),
-            bindings: vec![binding],
-            candidate_seams,
-            completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
-        });
-        Ok(WorkspaceSession {
-            in_flight: false,
-            last_good: Some(Arc::new(snapshot)),
-            last_failure: None,
-            workspace_failure: None,
-            repairs: std::collections::BTreeMap::new(),
-            superseded_attempts: std::collections::BTreeMap::new(),
-            desired_base: None,
-            desired_source: Default::default(),
-            superseded_order: std::collections::VecDeque::new(),
-        })
-    }
-
-    fn binding_for(entry: &ClassifiedSeam, item_canonical_id: &str) -> SeamCardBinding {
-        SeamCardBinding {
-            item_canonical_id: item_canonical_id.to_string(),
-            seam: entry.clone(),
-            currentness: RepairCardSnapshotCurrentness::Current,
-        }
-    }
-
-    fn temp_root() -> Result<PathBuf, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| format!("clock: {error}"))?
-            .as_nanos();
-        Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-card-{nanos}")))
-    }
-
-    #[test]
-    fn inventory_changed_files_keep_the_relative_wire_spelling() -> Result<(), String> {
-        // The inventory corpus is bare workspace-relative, so changed scope
-        // must be too: joining the root would absolutize the scope and lose
-        // every changed seam. An in-root item normalizes the `./` wire
-        // prefix away; an out-of-root item keeps its absolute fallback
-        // spelling.
-        let root = temp_root()?;
-        let mut inside = super::super::gaps::test_finding()?;
-        inside.probe.location.file = root.join("src/lib.rs");
-        let mut outside = super::super::gaps::test_finding()?;
-        outside.probe.location.file = std::env::temp_dir().join("ripr-card-scope-elsewhere/lib.rs");
-
-        let changed = inventory_changed_files(&root, &[inside, outside]);
-        if changed.first().map(PathBuf::as_path) != Some(Path::new("src/lib.rs")) {
-            return Err(format!("in-root scope must stay relative: {changed:?}"));
-        }
-        if changed.get(1).is_none_or(|path| !path.is_absolute()) {
-            return Err(format!("out-of-root scope must stay absolute: {changed:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn inventory_changed_files_decode_the_stable_wire_escaping() -> Result<(), String> {
-        // GapItem.file carries stable-path encoding (`%` as `%25`), while
-        // the inventory corpus holds raw workspace-relative spellings: the
-        // scope boundary must decode, or the %-named seam drops out of card
-        // scope (#6874). The wire spelling itself stays encoded.
-        let root = temp_root()?;
-        let mut finding = super::super::gaps::test_finding()?;
-        finding.probe.location.file = root.join("pricing_%FF.rs");
-        let item = GapItem::from_finding(&finding, &root)?;
-        if item.file != "./pricing_%25FF.rs" {
-            return Err(format!("wire spelling must stay encoded: {}", item.file));
-        }
-        let changed = inventory_changed_files(&root, std::slice::from_ref(&finding));
-        if changed.first().map(PathBuf::as_path) != Some(Path::new("pricing_%FF.rs")) {
-            return Err(format!(
-                "scope must decode to the corpus spelling: {changed:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn guidance_is_withheld_only_for_an_explicitly_ready_card() {
-        // Negative control: a ready card carries no finding_guidance.
-        assert!(!card_is_not_ready(
-            &json!({ "readiness": { "repair_ready": true } })
-        ));
-        // Not ready, false, or malformed readiness all keep guidance (fail-closed).
-        assert!(card_is_not_ready(
-            &json!({ "readiness": { "repair_ready": false } })
-        ));
-        assert!(card_is_not_ready(&json!({ "readiness": {} })));
-        assert!(card_is_not_ready(&json!({})));
-        // mcp_detail_routes is independent of readiness: a ready card that
-        // names a CLI route still gets its MCP twin.
-        let ready = json!({
-            "readiness": { "repair_ready": true },
-            "detail_references": [{ "route": "ripr explain probe:x" }],
-        });
-        assert_eq!(mcp_detail_routes(&ready, "gap:x").len(), 1);
-    }
-
-    #[test]
-    fn mcp_detail_routes_twin_only_cli_routes_once() {
-        let card = json!({
-            "canonical_next_action": { "stop": { "detail_route": "ripr agent packet --seam-id s --json" } },
-            "detail_references": [
-                { "route": "ripr agent packet --seam-id s --json" },
-                { "route": "ripr explain probe:x" },
-                { "route": null },
-                { "route": "cargo test" },
-            ],
-        });
-        let routes = mcp_detail_routes(&card, "gap:x");
-        let cli: Vec<&str> = routes
-            .iter()
-            .filter_map(|r| r.get("cli_route").and_then(Value::as_str))
-            .collect();
-        assert_eq!(
-            cli,
-            [
-                "ripr agent packet --seam-id s --json",
-                "ripr explain probe:x"
-            ]
-        );
-        assert!(
-            routes
-                .iter()
-                .all(|r| r["mcp_tool"] == "ripr_get_gap" && r["canonical_id"] == "gap:x")
-        );
-        // Negative control: a card that names no CLI route gains no twin.
-        assert!(mcp_detail_routes(&json!({ "detail_references": [] }), "gap:x").is_empty());
-    }
-
-    #[test]
-    fn repair_card_resource_uri_parsing_is_strict() {
-        assert_eq!(
-            repair_card_resource_id("ripr://repair-card/gap:test:1"),
-            Some("gap:test:1")
-        );
-        // #5268 review: a producer canonical id embeds a workspace-relative
-        // path, so the suffix is read whole and a nested id must resolve.
-        assert_eq!(
-            repair_card_resource_id(
-                "ripr://repair-card/gap:rust:src/lib.rs:discount:predicate_boundary:predicate:amount==fee"
-            ),
-            Some("gap:rust:src/lib.rs:discount:predicate_boundary:predicate:amount==fee")
-        );
-        // #9895: one trailing slash normalizes away; a second one misses.
-        assert_eq!(
-            repair_card_resource_id("ripr://repair-card/gap:test:1/"),
-            Some("gap:test:1")
-        );
-        assert_eq!(
-            repair_card_resource_id("ripr://repair-card/gap:test:1//"),
-            None
-        );
-        assert_eq!(repair_card_resource_id("ripr://repair-card//"), None);
-        for other in [
-            "ripr://workspace/status",
-            "ripr://repair-card/",
-            "ripr://gap/gap:test:1",
-            "https://example.com/repair-card/x",
-        ] {
-            assert_eq!(repair_card_resource_id(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn card_read_fails_closed_on_every_missing_producer_fact() -> Result<(), String> {
-        // No snapshot at all.
-        let empty = WorkspaceSession::default();
-        match empty.repair_card_document("gap:any", None, None) {
-            Ok(value) => return Err(format!("no_snapshot expected: {value}")),
-            Err(failure) if failure.code == CODE_NO_SNAPSHOT => {}
-            Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
-        }
-        // Snapshot without bound card producers (committed by a refresh that
-        // predates the card projection).
-        let output = output(std::slice::from_ref(&super::super::gaps::test_finding()?))?;
-        let snapshot = Snapshot::from_output(&output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        let legacy = WorkspaceSession {
-            last_good: Some(Arc::new(snapshot)),
-            ..WorkspaceSession::default()
-        };
-        match legacy.repair_card_document("gap:test:1", None, None) {
-            Ok(value) => return Err(format!("producer-less snapshot must fail closed: {value}")),
-            Err(failure) if failure.code == CODE_NO_SNAPSHOT => {}
-            Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
-        }
-        // Producers present but no seam binds the item.
-        let unbound = session_with_card_producers(None)?;
-        match unbound.repair_card_document("gap:test:1", None, Some(Path::new("."))) {
-            Ok(value) => return Err(format!("unbound item must fail closed: {value}")),
-            Err(failure) if failure.code == CODE_SEAM_NOT_FOUND => {}
-            Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
-        }
-        // Unknown item identity.
-        match unbound.repair_card_document("gap:missing", None, None) {
-            Ok(value) => return Err(format!("unknown item must fail closed: {value}")),
-            Err(failure) if failure.code == CODE_ITEM_NOT_FOUND => {}
-            Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn card_read_refuses_truncated_or_unverified_inventory() -> Result<(), String> {
-        use crate::mcp::repair_admission::InventoryCompleteness;
-        // #9231: even with the item bound to a seam, a truncated or
-        // unverifiable repo inventory refuses with `incomplete_inventory`
-        // (the `ripr agent card` kind), ahead of the binding lookup.
-        for completeness in [
-            InventoryCompleteness::Truncated {
-                analyzed: 1,
-                total: 5,
-            },
-            InventoryCompleteness::Unverified("inventory failed".to_string()),
-        ] {
-            let session = session_with_completeness(None, completeness.clone())?;
-            match session.repair_card_document("gap:test:1", None, Some(Path::new("."))) {
-                Ok(value) => return Err(format!("{completeness:?} must refuse: {value}")),
-                Err(failure) if failure.code == CODE_INCOMPLETE_INVENTORY => {}
-                Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn stale_snapshot_and_in_flight_read_fail_closed() -> Result<(), String> {
-        let session = session_with_card_producers(None)?;
-        match session.repair_card_document("gap:test:1", Some("snapshot:sha256:old"), None) {
-            Ok(value) => return Err(format!("stale snapshot must fail closed: {value}")),
-            Err(failure) if failure.code == super::super::workspace::CODE_STALE_SNAPSHOT => {}
-            Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
-        }
-        let in_flight = WorkspaceSession {
-            in_flight: true,
-            ..WorkspaceSession::default()
-        };
-        match in_flight.repair_card_document("gap:test:1", None, None) {
-            Ok(value) => return Err(format!("in-flight read must fail closed: {value}")),
-            Err(failure) if failure.code == super::super::workspace::CODE_ANALYSIS_IN_FLIGHT => {}
-            Err(failure) => return Err(format!("unexpected code: {}", failure.code)),
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
-        let entry = weakly_gripped_entry();
-        // The finding carries the seam's own producer gap identity, so the
-        // shared owner-discriminated matcher binds the witness.
-        let canonical_id = repair_packet_eligibility(&entry)
-            .readiness
-            .canonical_gap_id
-            .clone()
-            .ok_or_else(|| "fixture seam must name a canonical gap".to_string())?;
-        let mut finding = super::super::gaps::test_finding()?;
-        let base = finding
-            .canonical_gap
-            .take()
-            .ok_or_else(|| "fixture finding lost its gap".to_string())?;
-        finding.canonical_gap = Some(FindingCanonicalGap {
-            id: canonical_id.clone(),
-            owner: entry.seam.owner().to_string(),
-            ..base
-        });
-        let session =
-            session_with_finding_and_binding(finding, binding_for(&entry, &canonical_id))?;
-        // The durable attempt store read needs a real directory; an empty
-        // temp root inventories as zero attempts.
-        let root = temp_root()?;
-        std::fs::create_dir_all(&root).map_err(|error| format!("create temp root: {error}"))?;
-        let read = session.repair_card_document(&canonical_id, None, Some(&root));
-        std::fs::remove_dir_all(&root).map_err(|error| format!("clean temp root: {error}"))?;
-        let document = read.map_err(|failure| failure.detail)?;
-        if document.pointer("/schema_version").and_then(Value::as_str)
-            != Some(REPAIR_CARD_SCHEMA_VERSION)
-        {
-            return Err(format!("card document lost its schema: {document}"));
-        }
-        if document
-            .pointer("/card/schema_version")
-            .and_then(Value::as_str)
-            != Some(crate::domain::REPAIR_CARD_SCHEMA_VERSION)
-        {
-            return Err("the projected card must keep the repair_card.v1 schema".to_string());
-        }
-        if document
-            .pointer("/card/subject/seam_id")
-            .and_then(Value::as_str)
-            != Some(entry.seam.id().as_str())
-        {
-            return Err("the card subject must name the bound seam".to_string());
-        }
-        if document
-            .pointer("/card/subject/finding_id")
-            .and_then(Value::as_str)
-            != Some("finding:test:1")
-        {
-            return Err("the witness-bound card must name the finding identity".to_string());
-        }
-        // #11213: the not-ready card carries the finding's own guidance, equal
-        // to what ripr_get_gap serves, and names the MCP tool beside every
-        // CLI route without rewriting the CLI string.
-        let guidance = document
-            .get("finding_guidance")
-            .ok_or_else(|| format!("a not-ready card must carry finding_guidance: {document}"))?;
-        if guidance.pointer("/gap_route/tool").and_then(Value::as_str) != Some("ripr_get_gap") {
-            return Err(format!("guidance must route to ripr_get_gap: {guidance}"));
-        }
-        let gap = session.get_gap(&canonical_id, None).map_err(|f| f.detail)?;
-        for field in ["missing", "recommended_next_step"] {
-            let served = gap.pointer(&format!("/item/{field}"));
-            if served.is_none() || guidance.get(field) != served {
-                return Err(format!(
-                    "guidance {field} must equal ripr_get_gap: {guidance} vs {served:?}"
-                ));
-            }
-        }
-        let routes = document
-            .get("mcp_detail_routes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("CLI-only detail routes need MCP twins: {document}"))?;
-        let stop_route = document
-            .pointer("/card/canonical_next_action/stop/detail_route")
-            .and_then(Value::as_str);
-        if let Some(stop_route) = stop_route
-            && !routes
-                .iter()
-                .any(|r| r.get("cli_route").and_then(Value::as_str) == Some(stop_route))
-        {
-            return Err(format!("stop route lacks its MCP twin: {routes:?}"));
-        }
-        // The weakly-gripped fixture never exposes a route: the gate stays
-        // closed and the wire card carries the typed none, never a weakened
-        // or invented next action.
-        if document.pointer("/card/next_action") != Some(&Value::Null) {
-            return Err("a gated route must project next_action null".to_string());
-        }
-        if document
-            .pointer("/currentness/repository_head")
-            .and_then(Value::as_str)
-            != Some("abc123")
-        {
-            return Err("the card must bind the analyzed snapshot head".to_string());
-        }
-        let snapshot_link = document
-            .pointer("/links/snapshot")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "the card document lost its snapshot link".to_string())?;
-        if !snapshot_link.starts_with("ripr://snapshot/snapshot:sha256:") {
-            return Err(format!("snapshot link drifted: {snapshot_link}"));
-        }
-        let references = document
-            .pointer("/card/detail_references")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "card lost its detail references".to_string())?;
-        if references.len() != 9 {
-            return Err(format!(
-                "the wire card must route all nine evidence families, got {}",
-                references.len()
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn refusal_kinds_travel_under_their_pinned_wire_spellings() -> Result<(), String> {
-        let cases = [
-            (
-                AgentCardError::refusal(
-                    AgentCardRefusalKind::SeamNotFound,
-                    "seam missing".to_string(),
-                ),
-                CODE_SEAM_NOT_FOUND,
-            ),
-            (
-                AgentCardError::refusal(
-                    AgentCardRefusalKind::IdentityUnnameable,
-                    "no portable identity".to_string(),
-                ),
-                CODE_IDENTITY_UNNAMEABLE,
-            ),
-            (
-                AgentCardError::refusal(
-                    AgentCardRefusalKind::BudgetOverflow,
-                    "card exceeded its budget".to_string(),
-                ),
-                CODE_BUDGET_OVERFLOW,
-            ),
-            (
-                AgentCardError::refusal(
-                    AgentCardRefusalKind::IncompleteInventory,
-                    "the candidate inventory was truncated".to_string(),
-                ),
-                // A truncated or unverified repo-wide seam inventory raises
-                // this refusal on the card read (#9231); a kind must map to
-                // the same machine state on every transport.
-                CODE_INCOMPLETE_INVENTORY,
-            ),
-            (
-                AgentCardError::operational("the producer could not complete".to_string()),
-                CODE_ANALYSIS_FAILED,
-            ),
-        ];
-        for (error, expected) in cases {
-            let failure = agent_card_failure(error);
-            if failure.code != expected {
-                return Err(format!(
-                    "expected {expected}, got {} ({})",
-                    failure.code, failure.detail
-                ));
-            }
-            if failure.detail.is_empty() || failure.recovery.is_empty() {
-                return Err("typed failures must carry detail and recovery".to_string());
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn seam_binding_requires_the_gap_owner_match() -> Result<(), String> {
-        let entry = weakly_gripped_entry();
-        repair_packet_eligibility(&entry)
-            .readiness
-            .canonical_gap_id
-            .as_ref()
-            .ok_or_else(|| "fixture seam must name a canonical gap".to_string())?;
-        let output = output(std::slice::from_ref(&super::super::gaps::test_finding()?))?;
-        let mut snapshot = Snapshot::from_output(&output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        // The binding names the snapshot item itself (`gap:test:1`), so the
-        // read proceeds past binding selection and the fail-closed result
-        // can only come from the owner discrimination: the fixture finding's
-        // gap owner (`checkout`) is not the seam's owner
-        // (`pricing::discounted_total`), so no committed finding names this
-        // item with the bound seam's owner.
-        snapshot.card_producers = Some(SnapshotCardProducers {
-            config: RiprConfig::default(),
-            consumed_sources: Default::default(),
-            repository_head: "abc123".to_string(),
-            bindings: vec![binding_for(&entry, "gap:test:1")],
-            candidate_seams: vec![entry.clone()],
-            completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
-        });
-        let session = WorkspaceSession {
-            last_good: Some(Arc::new(snapshot)),
-            ..WorkspaceSession::default()
-        };
-        match session.repair_card_document("gap:test:1", None, None) {
-            Ok(value) => Err(format!(
-                "owner-mismatched binding must fail closed: {value}"
-            )),
-            Err(failure) if failure.code == CODE_SEAM_NOT_FOUND => Ok(()),
-            Err(failure) => Err(format!("unexpected code: {}", failure.code)),
-        }
-    }
-
-    #[test]
-    fn item_binding_owner_discriminates_at_bind_time() -> Result<(), String> {
-        let entry = weakly_gripped_entry();
-        let canonical_id = repair_packet_eligibility(&entry)
-            .readiness
-            .canonical_gap_id
-            .clone()
-            .ok_or_else(|| "fixture seam must name a canonical gap".to_string())?;
-        let owner = entry.seam.owner().to_string();
-        // Positive: a finding that names the readiness gap with this seam's
-        // owner credits the seam with the item at bind time.
-        let mut finding = super::super::gaps::test_finding()?;
-        let gap = finding
-            .canonical_gap
-            .as_mut()
-            .ok_or_else(|| "fixture finding must name a canonical gap".to_string())?;
-        gap.id = canonical_id.clone();
-        gap.owner = owner;
-        let matched_output = output(std::slice::from_ref(&finding))?;
-        let snapshot = Snapshot::from_output(&matched_output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        let bound = item_bound_by_seam(&snapshot, &entry, std::slice::from_ref(&entry))
-            .ok_or_else(|| "owner-matching seam must bind its item at bind time".to_string())?;
-        if bound.canonical_id != canonical_id {
-            return Err(format!("bound the wrong item: {}", bound.canonical_id));
-        }
-        // Negative: a finding that names the same gap with a different owner
-        // must not credit this seam with the item — the committed finding is
-        // the producer of the gap-to-owner record, so the bind fails closed.
-        let mut other = super::super::gaps::test_finding()?;
-        let other_gap = other
-            .canonical_gap
-            .as_mut()
-            .ok_or_else(|| "fixture finding must name a canonical gap".to_string())?;
-        other_gap.id = canonical_id;
-        other_gap.owner = "checkout".to_string();
-        let other_output = output(std::slice::from_ref(&other))?;
-        let other_snapshot = Snapshot::from_output(&other_output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        if item_bound_by_seam(&other_snapshot, &entry, std::slice::from_ref(&entry)).is_some() {
-            return Err("owner-mismatched seam must bind no item at bind time".to_string());
-        }
-        Ok(())
-    }
-
-    /// A live-shaped headline seam: the file and rust-index symbol-id owner a
-    /// produced B4-style finding names, with no related-test evidence (the
-    /// bind needs identity only, never grip).
-    fn live_shaped_entry() -> ClassifiedSeam {
-        live_shaped_entry_at(12)
-    }
-
-    fn live_shaped_entry_at(byte_offset: usize) -> ClassifiedSeam {
-        let seam = RepoSeam::new(
-            "src/lib.rs",
-            "src/lib.rs::discounted_total",
-            SeamKind::PredicateBoundary,
-            byte_offset,
-            2,
-            "amount > discount_threshold",
-            RequiredDiscriminator::BoundaryValue {
-                description: "amount > discount_threshold".to_string(),
-            },
-            ExpectedSink::ReturnValue,
-        );
-        let seam_id = seam.id().clone();
-        ClassifiedSeam {
-            seam,
-            evidence: TestGripEvidence {
-                seam_id,
-                related_tests: vec![Arc::new(RelatedTestGrip {
-                    test_name: "discounted_total_boundary".to_string(),
-                    file: PathBuf::from("tests/pricing.rs"),
-                    line: 12,
-                    test_target: Some(TestTargetEvidence::fixture(
-                        "discounted_total_boundary",
-                        Path::new("tests/pricing.rs"),
-                        12,
-                    )),
-                    oracle_kind: OracleKind::ExactValue,
-                    oracle_strength: OracleStrength::Strong,
-                    evidence_summary: "asserts the discounted total".to_string(),
-                    relation_reason: crate::domain::RelationReason::DirectOwnerCall,
-                    relation_confidence: crate::domain::RelationConfidence::High,
-                })],
-                reach: stage(crate::domain::StageState::Yes),
-                activate: stage(crate::domain::StageState::Yes),
-                propagate: stage(crate::domain::StageState::Yes),
-                observe: stage(crate::domain::StageState::Yes),
-                discriminate: stage(crate::domain::StageState::No),
-                observed_values: Vec::new(),
-                missing_discriminators: Vec::new(),
-                statically_contradicted_related_tests: 0,
-                new_test_target: None,
-            },
-            class: SeamGripClass::WeaklyGripped,
-        }
-    }
-
-    /// #7162: a produced finding whose gap structurally names the seam binds
-    /// the seam to the finding's item — the join the content-hash branch can
-    /// never make. A sibling owner and an ambiguous duplicate twin both bind
-    /// nothing.
-    #[test]
-    fn producer_shaped_finding_binds_its_item_at_bind_time() -> Result<(), String> {
-        let entry = live_shaped_entry();
-        let producer_id = "gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:amount==discount_threshold";
-        let seam_gap_id = repair_packet_eligibility(&entry)
-            .readiness
-            .canonical_gap_id
-            .clone()
-            .ok_or_else(|| "fixture seam must name a canonical gap".to_string())?;
-        if producer_id == seam_gap_id {
-            return Err("the producer id must differ from the content-hash id".to_string());
-        }
-        // Positive: the unique producer match binds the finding's item.
-        let mut finding = super::super::gaps::test_finding()?;
-        let gap = finding
-            .canonical_gap
-            .as_mut()
-            .ok_or_else(|| "fixture finding must name a canonical gap".to_string())?;
-        gap.id = producer_id.to_string();
-        gap.file = "src/lib.rs".to_string();
-        gap.owner = "discounted_total".to_string();
-        gap.probe_kind = "predicate".to_string();
-        // #7177: the probe line must fall on the seam.
-        finding.probe.location.line = entry.seam.display_line();
-        let matched_output = output(std::slice::from_ref(&finding))?;
-        let snapshot = Snapshot::from_output(&matched_output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        let bound = item_bound_by_seam(&snapshot, &entry, std::slice::from_ref(&entry))
-            .ok_or_else(|| "producer-shaped seam must bind its item at bind time".to_string())?;
-        if bound.canonical_id != producer_id {
-            return Err(format!("bound the wrong item: {}", bound.canonical_id));
-        }
-        // Negative: the same gap shape with a sibling owner binds nothing.
-        let mut other = super::super::gaps::test_finding()?;
-        let other_gap = other
-            .canonical_gap
-            .as_mut()
-            .ok_or_else(|| "fixture finding must name a canonical gap".to_string())?;
-        other_gap.id = producer_id.to_string();
-        other_gap.file = "src/lib.rs".to_string();
-        other_gap.owner = "other_total".to_string();
-        other_gap.probe_kind = "predicate".to_string();
-        let other_output = output(std::slice::from_ref(&other))?;
-        let other_snapshot = Snapshot::from_output(&other_output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        if item_bound_by_seam(&other_snapshot, &entry, std::slice::from_ref(&entry)).is_some() {
-            return Err("a sibling owner's gap must bind no item at bind time".to_string());
-        }
-        // Negative: twin findings sharing the shape are ambiguous and bind
-        // nothing rather than crediting the seam with a sibling's item.
-        let mut twin = finding.clone();
-        twin.id = "finding:test:2".to_string();
-        let twin_output = output(&[finding, twin])?;
-        let twin_snapshot = Snapshot::from_output(&twin_output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        if item_bound_by_seam(&twin_snapshot, &entry, std::slice::from_ref(&entry)).is_some() {
-            return Err("ambiguous producer twins must bind no item at bind time".to_string());
-        }
-        Ok(())
-    }
-
-    /// #7162: binding is not projection — an exposed finding (which the
-    /// witness authority deliberately refuses to relabel as a gap) still binds
-    /// its seam to its item; the card simply carries no witness, exactly like
-    /// the CLI card for the same seam.
-    #[test]
-    fn exposed_finding_binds_its_item_without_projecting_a_witness() -> Result<(), String> {
-        let entry = live_shaped_entry();
-        let producer_id = "gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:amount==discount_threshold";
-        let mut finding = super::super::gaps::test_finding()?;
-        finding.class = ExposureClass::Exposed;
-        finding.activation.missing_discriminators.clear();
-        let gap = finding
-            .canonical_gap
-            .as_mut()
-            .ok_or_else(|| "fixture finding must name a canonical gap".to_string())?;
-        gap.id = producer_id.to_string();
-        gap.file = "src/lib.rs".to_string();
-        gap.owner = "discounted_total".to_string();
-        gap.probe_kind = "predicate".to_string();
-        // #7177: the probe line must fall on the seam.
-        finding.probe.location.line = entry.seam.display_line();
-        let matched_output = output(std::slice::from_ref(&finding))?;
-        let snapshot = Snapshot::from_output(&matched_output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-        let bound = item_bound_by_seam(&snapshot, &entry, std::slice::from_ref(&entry))
-            .ok_or_else(|| "an exposed finding must still bind its item".to_string())?;
-        if bound.canonical_id != producer_id {
-            return Err(format!("bound the wrong item: {}", bound.canonical_id));
-        }
-        let readiness = repair_packet_eligibility(&entry).readiness;
-        if witness_from_findings(
-            &snapshot.findings,
-            &entry,
-            readiness.canonical_gap_id.as_deref(),
-            std::slice::from_ref(&entry),
-        )
-        .is_some()
-        {
-            return Err("an exposed finding must project no witness".to_string());
-        }
-        Ok(())
-    }
-
-    /// #7179: nested-span collision — two headline predicate boundaries in one
-    /// function (same file/owner/kind) where an outer span strictly encloses an
-    /// inner span (e.g. `(a > 10) == flag` lines 2..4 vs `a > 10` line 2..2).
-    /// One producer finding at the inner comparison's line binds the inner seam
-    /// only and never the outer seam, preserving the inner binding in MCP.
-    #[test]
-    fn nested_seam_binds_inner_and_refuses_outer_at_bind_time() -> Result<(), String> {
-        let outer_span = crate::analysis::seams::SeamSpan {
-            start_line: 2,
-            start_column: 1,
-            end_line: 4,
-            end_column: 10,
-        };
-        let inner_span = crate::analysis::seams::SeamSpan {
-            start_line: 2,
-            start_column: 5,
-            end_line: 2,
-            end_column: 11,
-        };
-        let mut outer = live_shaped_entry_at(12);
-        outer.seam = outer.seam.with_span(outer_span);
-        let mut inner = live_shaped_entry_at(16);
-        inner.seam = inner.seam.with_span(inner_span);
-        let candidates = [outer.clone(), inner.clone()];
-
-        let producer_id = "gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:amount==discount_threshold";
-        let mut finding = super::super::gaps::test_finding()?;
-        let gap = finding
-            .canonical_gap
-            .as_mut()
-            .ok_or_else(|| "fixture finding must name a canonical gap".to_string())?;
-        gap.id = producer_id.to_string();
-        gap.file = "src/lib.rs".to_string();
-        gap.owner = "discounted_total".to_string();
-        gap.probe_kind = "predicate".to_string();
-        finding.probe.location.line = 2;
-
-        let matched_output = output(std::slice::from_ref(&finding))?;
-        let snapshot = Snapshot::from_output(&matched_output, Some("root:sha256:a"))
-            .map_err(|failure| failure.detail)?;
-
-        let inner_bound = item_bound_by_seam(&snapshot, &inner, &candidates);
-        if inner_bound.is_none() {
-            return Err("the inner seam must bind the finding on its span".to_string());
-        }
-
-        let outer_bound = item_bound_by_seam(&snapshot, &outer, &candidates);
-        if outer_bound.is_some() {
-            return Err("the outer seam must not bind the inner finding's item".to_string());
-        }
-
-        // When candidates are recorded, inner resolves the card document while
-        // outer fails closed with seam_not_found.
-        let mut session_snapshot = snapshot;
-        session_snapshot.card_producers = Some(SnapshotCardProducers {
-            config: RiprConfig::default(),
-            consumed_sources: Default::default(),
-            repository_head: "abc123".to_string(),
-            bindings: vec![binding_for(&inner, producer_id)],
-            candidate_seams: candidates.to_vec(),
-            completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
-        });
-        let session = WorkspaceSession {
-            last_good: Some(Arc::new(session_snapshot)),
-            ..WorkspaceSession::default()
-        };
-        let root = temp_root()?;
-        std::fs::create_dir_all(&root).map_err(|error| format!("create temp root: {error}"))?;
-        let read = session.repair_card_document(producer_id, None, Some(&root));
-        std::fs::remove_dir_all(&root).map_err(|error| format!("clean temp root: {error}"))?;
-        let card_doc =
-            read.map_err(|fail| format!("inner repair card document failed: {}", fail.detail))?;
-        if card_doc.is_null() {
-            return Err("inner repair card document must not be null".to_string());
-        }
-
-        // Negative: if outer were somehow bound, re-verification at read time refuses outer.
-        let mut outer_session_snapshot =
-            Snapshot::from_output(&matched_output, Some("root:sha256:a"))
-                .map_err(|failure| failure.detail)?;
-        outer_session_snapshot.card_producers = Some(SnapshotCardProducers {
-            config: RiprConfig::default(),
-            consumed_sources: Default::default(),
-            repository_head: "abc123".to_string(),
-            bindings: vec![binding_for(&outer, producer_id)],
-            candidate_seams: candidates.to_vec(),
-            completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
-        });
-        let outer_session = WorkspaceSession {
-            last_good: Some(Arc::new(outer_session_snapshot)),
-            ..WorkspaceSession::default()
-        };
-        let root = temp_root()?;
-        std::fs::create_dir_all(&root).map_err(|error| format!("create temp root: {error}"))?;
-        let outer_read = outer_session.repair_card_document(producer_id, None, Some(&root));
-        std::fs::remove_dir_all(&root).map_err(|error| format!("clean temp root: {error}"))?;
-        match outer_read {
-            Err(failure) if failure.code == CODE_SEAM_NOT_FOUND => {}
-            other => {
-                return Err(format!(
-                    "outer seam must fail with seam_not_found, got: {other:?}"
-                ));
-            }
-        }
-
-        Ok(())
-    }
-
-    /// #7162: an item claimed by two sibling seams binds neither — the
-    /// ambiguity is refused at commit time instead of letting the read bind
-    /// the first claimant.
-    #[test]
-    fn retain_unambiguous_item_bindings_drops_shared_items() -> Result<(), String> {
-        let entry = weakly_gripped_entry();
-        let mut bindings = vec![
-            binding_for(&entry, "gap:shared"),
-            binding_for(&entry, "gap:shared"),
-            binding_for(&entry, "gap:single"),
-        ];
-        retain_unambiguous_item_bindings(&mut bindings);
-        if bindings.len() != 1 {
-            return Err(format!(
-                "shared claims must drop, leaving one binding: {}",
-                bindings.len()
-            ));
-        }
-        if bindings[0].item_canonical_id != "gap:single" {
-            return Err("the singleton claim must survive".to_string());
-        }
-        Ok(())
-    }
-}
+mod tests;

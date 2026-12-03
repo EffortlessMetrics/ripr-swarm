@@ -261,6 +261,17 @@ pub(crate) fn render_with_config(
                 .map(|entry| (entry.finding_id.as_str(), entry.selector.as_str()))
         })
         .collect();
+    // #13819: findings withheld because their changed owner opted out.
+    let withheld_reasons: BTreeMap<&str, (&str, &str)> = output
+        .owner_opt_outs
+        .iter()
+        .map(|opt_out| {
+            (
+                opt_out.finding_id.as_str(),
+                (opt_out.reason.as_str(), opt_out.scope.as_str()),
+            )
+        })
+        .collect();
     // Streaming byte cutoff (#5203): findings render in the pipeline's
     // deterministic `sort_findings` order; once the emitted array bytes
     // (payloads plus separators) exceed the budget, the rest is disclosed
@@ -280,9 +291,14 @@ pub(crate) fn render_with_config(
             2,
             config,
             &canonical_gap_counts,
-            suppressed_selectors
-                .get(output.findings[idx].id.as_str())
-                .copied(),
+            FindingMarks {
+                suppressed_by: suppressed_selectors
+                    .get(output.findings[idx].id.as_str())
+                    .copied(),
+                withheld_by: withheld_reasons
+                    .get(output.findings[idx].id.as_str())
+                    .copied(),
+            },
             &output.root,
         );
     };
@@ -368,6 +384,15 @@ pub(crate) fn render_with_config(
             true,
         );
         array_field(&mut out, 2, "warnings", &suppression.warnings, false);
+        out.push_str("  }");
+    }
+    // Additive (#13819): emitted only when a changed owner's
+    // `#[mutants::skip]` withheld at least one finding. Absent otherwise, so
+    // existing goldens and consumers see identical output.
+    if let Some(first) = output.owner_opt_outs.first() {
+        out.push_str(",\n  \"owner_opt_outs\": {\n");
+        number_field(&mut out, 2, "withheld", output.owner_opt_outs.len(), true);
+        field(&mut out, 2, "reason", first.reason.as_str(), false);
         out.push_str("  }");
     }
     // Additive advisory field — emitted only when at least one enabled language
@@ -484,6 +509,17 @@ pub(crate) fn render_with_config(
             true,
         );
         field(&mut out, 2, "stop_reason", scope.stop_reason.as_str(), true);
+        // #13641: files that alone exceed the analysis-cost line limit and
+        // were left out instead of refusing. Emitted only when present, so
+        // existing partial-scope goldens are unchanged.
+        if !scope.over_limit_files.is_empty() {
+            let paths: Vec<String> = scope
+                .over_limit_files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect();
+            array_field(&mut out, 2, "over_limit_files", &paths, true);
+        }
         field(
             &mut out,
             2,
@@ -585,6 +621,15 @@ pub(crate) fn render_with_config(
             &output.ignored_working_tree_source_paths,
             false,
         );
+    }
+    if let Some(count) = output
+        .summary
+        .typescript_repo_scope_excluded_files
+        .filter(|&n| n > 0)
+    {
+        out.push_str(&format!(
+            ",\n  \"typescript_repo_scope_excluded_files\": {count}"
+        ));
     }
     // Additive advisory field — emitted only when preview-language files were
     // in scope. Absent for pure-Rust diffs (RIPR-SPEC-0082).
@@ -765,6 +810,14 @@ pub(crate) fn render_with_config(
         out.push_str(",\n  \"language_completeness\": ");
         out.push_str(&view.to_json_value().to_string());
     }
+    // Additive verbose-only file-fact cache telemetry (#4975). Default JSON
+    // stays byte-identical; `-v`/`--verbose` names reuse/recompute/failures.
+    if crate::is_verbose() {
+        crate::output::check_file_fact_cache::append_verbose_json_fields(
+            &mut out,
+            output.file_fact_cache.as_ref(),
+        );
+    }
     out.push_str("}\n");
     out
 }
@@ -821,6 +874,15 @@ fn summary_json(out: &mut String, output: &CheckOutput) {
             suppression.suppressed.len()
         ));
     }
+    // Additive (#13819): present only when an owner opt-out withheld a
+    // finding. Buckets plus `suppressed_by_policy` plus this count add back
+    // up to `findings`.
+    if !output.owner_opt_outs.is_empty() {
+        out.push_str(&format!(
+            ",\"withheld_by_owner_opt_out\":{}",
+            output.owner_opt_outs.len()
+        ));
+    }
     out.push('}');
 }
 
@@ -832,9 +894,18 @@ pub(super) fn finding_json(out: &mut String, finding: &Finding, indent: usize) {
         indent,
         &RiprConfig::default(),
         &BTreeMap::new(),
-        None,
+        FindingMarks::default(),
         Path::new("."),
     );
+}
+
+/// Additive per-finding markers: the `--suppression-policy` selector that
+/// suppressed it (#1441) and the owner opt-out reason and scope that withheld
+/// it (#13819, #13910). Both are `None` for an ordinary finding.
+#[derive(Clone, Copy, Default)]
+struct FindingMarks<'a> {
+    suppressed_by: Option<&'a str>,
+    withheld_by: Option<(&'a str, &'a str)>,
 }
 
 fn finding_json_with_config_and_counts(
@@ -843,7 +914,7 @@ fn finding_json_with_config_and_counts(
     indent: usize,
     config: &RiprConfig,
     canonical_gap_counts: &BTreeMap<&str, usize>,
-    suppressed_selector: Option<&str>,
+    marks: FindingMarks<'_>,
     root: &Path,
 ) {
     let sp = "  ".repeat(indent);
@@ -852,12 +923,21 @@ fn finding_json_with_config_and_counts(
     // Additive: present only on findings suppressed by an explicit
     // `--suppression-policy` (#1441). The finding stays fully rendered so
     // suppression is visible, not hidden.
-    if let Some(selector) = suppressed_selector {
+    if let Some(selector) = marks.suppressed_by {
         out.push_str(&format!(
             "{}\"suppressed\": true,\n",
             "  ".repeat(indent + 1)
         ));
         field(out, indent + 1, "suppressed_by", selector, true);
+    }
+    // Additive (#13819): present only on findings withheld because their
+    // changed owner opted out (`owner_mutants_skip`). The finding stays fully
+    // rendered with its unchanged class, so the withholding is visible.
+    // `withheld_scope` (#13910) names the scope that carried the attribute:
+    // `fn`, `impl`, `trait`, `module` or `file`.
+    if let Some((reason, scope)) = marks.withheld_by {
+        field(out, indent + 1, "withheld_by", reason, true);
+        field(out, indent + 1, "withheld_scope", scope, true);
     }
     if let Some(gap) = &finding.canonical_gap {
         field(out, indent + 1, "canonical_gap_id", &gap.id, true);
@@ -972,6 +1052,10 @@ fn finding_json_with_config_and_counts(
         false,
     );
     out.push_str(&format!("{} }},\n", "  ".repeat(indent + 1)));
+    // RIPR-SPEC-0429: the staged-evidence rows, additive beside the `ripr`
+    // stages they project. The human Evidence block stays prose; this is the
+    // row form machine consumers read instead of parsing `evidence_path`.
+    crate::output::stage_rows::stage_rows_json(out, indent + 1, finding, true);
     let evidence_path = evidence_path_values(finding);
     array_field(out, indent + 1, "evidence_path", &evidence_path, true);
     flow_sinks_json(out, finding, indent + 1);
@@ -1149,6 +1233,12 @@ fn finding_json_with_config_and_counts(
     if let Some(alignment_reason) = &finding.alignment_reason {
         field(out, indent + 1, "alignment_reason", alignment_reason, true);
     }
+    // #15335: the old-file line of a finding on removed code. `probe.line`
+    // stays the current-file position; this optional field is present only
+    // when the producer named exactly one removed line.
+    if let Some(base_line) = finding.base_line {
+        number_field(out, indent + 1, "base_line", base_line, true);
+    }
     // Producer-owned source-currentness disposition (#3280): always
     // emitted, with `unresolved_subject` as the explicit unknown for
     // producers that do not resolve it.
@@ -1320,10 +1410,13 @@ fn strongest_related_test(finding: &Finding) -> Option<&RelatedTest> {
     ) {
         return crate::output::related_test_miss::typescript_script_preview_related_test(finding);
     }
+    // #14483: the shared observation tier leads, so the summary never
+    // describes a row whose assertion cannot observe the change while a row
+    // that can is listed; strength then picks within the tier.
     finding
         .related_tests
         .iter()
-        .max_by_key(|test| test.oracle_strength.rank())
+        .max_by_key(|test| (test.observation_tier(), test.oracle_strength.rank()))
 }
 
 /// The observed values the check JSON renders for a finding: every value up
@@ -1496,7 +1589,9 @@ fn missing_discriminator_json(out: &mut String, fact: &MissingDiscriminatorFact,
     out.push_str(&format!("{sp}}}"));
 }
 
-fn flow_sink_json(out: &mut String, sink: &FlowSinkFact) {
+/// One flow sink as `{kind,text,line}`, the shape both `check` findings and
+/// context packets use for `missing_discriminators[].flow_sink` (#10516).
+pub(super) fn flow_sink_json(out: &mut String, sink: &FlowSinkFact) {
     out.push_str(&format!(
         "{{\"kind\":\"{}\",\"text\":\"{}\",\"line\":{}}}",
         sink.kind.as_str(),
@@ -1510,6 +1605,7 @@ struct RepairPlacement {
     suggested_test_name: String,
     suggested_test_node_id: Option<String>,
     verify_command: String,
+    verify_cwd: Option<String>,
     verify_command_confidence: String,
 }
 
@@ -1530,6 +1626,7 @@ fn repair_placement_from_evidence(finding: &Finding) -> Option<RepairPlacement> 
             "suggested_verify_command_confidence: ",
         )?
         .to_string(),
+        verify_cwd: evidence_value(finding, "suggested_verify_cwd: ").map(ToString::to_string),
     })
 }
 
@@ -1571,6 +1668,9 @@ fn repair_placement_json(out: &mut String, placement: &RepairPlacement, indent: 
         &placement.verify_command,
         true,
     );
+    if let Some(cwd) = &placement.verify_cwd {
+        field(out, indent + 1, "verify_cwd", cwd, true);
+    }
     field(
         out,
         indent + 1,
@@ -1686,6 +1786,9 @@ fn python_repair_card_json(out: &mut String, card: &PythonRepairCard, indent: us
     out.push_str(&format!("{} }},\n", "  ".repeat(indent + 1)));
     out.push_str(&format!("{}\"verify\": {{\n", "  ".repeat(indent + 1)));
     field(out, indent + 2, "command", &card.verify_command, true);
+    if let Some(cwd) = &card.verify_cwd {
+        field(out, indent + 2, "cwd", cwd, true);
+    }
     field(
         out,
         indent + 2,
@@ -1865,379 +1968,10 @@ pub(super) fn related_test_json(
 }
 
 #[cfg(test)]
-mod provenance_tests {
-    use super::*;
-    use crate::domain::{ValueContext, ValueFact};
-
-    fn fact(line: usize, value: &str, text: &str) -> ValueFact {
-        ValueFact {
-            line,
-            text: text.to_string(),
-            value: value.to_string(),
-            context: ValueContext::FunctionArgument,
-        }
-    }
-
-    fn render(facts: &[ValueFact]) -> Vec<serde_json::Value> {
-        let shared = shared_assertion_text_map(facts);
-        let mut out = String::new();
-        value_facts_array_json(&mut out, "observed_values", facts, 0, &shared);
-        serde_json::from_str::<serde_json::Value>(&format!("{{{out}}}"))
-            .map_err(|error| error.to_string())
-            .and_then(|value| {
-                value
-                    .get("observed_values")
-                    .cloned()
-                    .ok_or_else(|| "missing observed_values key".to_string())
-            })
-            .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))
-            .unwrap_or_default()
-    }
-
-    // The deferred #3295 follow-up: a computed fact whose text differs
-    // from the line's shared assertion source carries per-value
-    // provenance; a plain assertion-source fact stays deduped.
-    #[test]
-    fn provenance_appears_only_for_non_shared_fact_text() -> Result<(), String> {
-        let facts = [
-            fact(
-                5,
-                "\"matched\"",
-                "assert_eq!(body_of(\"pre-fix\"), \"matched\");",
-            ),
-            fact(
-                5,
-                "body == \"fix\"",
-                "assert_eq!(body_of(\"pre-fix\"), \"matched\"); | body = \"fix\" via strip_prefix -> map_or",
-            ),
-        ];
-        let parsed = render(&facts);
-        if parsed.len() != 2 {
-            let shared = shared_assertion_text_map(&facts);
-            let mut raw = String::new();
-            value_facts_array_json(&mut raw, "observed_values", &facts, 0, &shared);
-            return Err(format!("expected 2 facts, got {}: {raw}", parsed.len()));
-        }
-        assert!(
-            parsed[0].get("provenance").is_none(),
-            "shared-source fact must stay deduped: {parsed:?}"
-        );
-        let provenance = parsed[1]
-            .get("provenance")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| format!("computed fact must carry provenance: {parsed:?}"))?;
-        assert!(
-            provenance.contains("via strip_prefix"),
-            "provenance must carry the evaluation chain: {provenance}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn all_shared_facts_omit_provenance() -> Result<(), String> {
-        let facts = [fact(9, "50", "assert_eq!(score(50), 50);")];
-        let parsed = render(&facts);
-        assert_eq!(
-            parsed.len(),
-            1,
-            "one fact in, one fact out (and the render must parse)"
-        );
-        assert!(
-            parsed[0].get("provenance").is_none(),
-            "deduped fact must not carry provenance: {parsed:?}"
-        );
-        Ok(())
-    }
-}
+mod provenance_tests;
 
 #[cfg(test)]
-mod harness_projection_tests {
-    use super::*;
-    use crate::analysis::harness_projection::{
-        HarnessLimitationFact, HarnessSelectorCapability, HarnessSubjectClaim, HarnessSubjectFact,
-        TestHarnessProjection,
-    };
-    use crate::app::Mode;
-    use crate::domain::Summary;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    fn output_with(projections: Vec<TestHarnessProjection>) -> CheckOutput {
-        CheckOutput {
-            value_origins: Default::default(),
-            harness_projections: projections,
-            schema_version: "0.2".to_string(),
-            tool: "ripr".to_string(),
-            mode: Mode::Draft,
-            root: std::path::PathBuf::from("repo"),
-            base: Some("origin/main".to_string()),
-            analysis_outcome: None,
-            summary: Summary::default(),
-            findings: Vec::new(),
-            preview_language_advisories: Vec::new(),
-            language_runs: Vec::new(),
-            no_scope_provided: false,
-            unanalyzed_working_tree: false,
-            untracked_working_tree_source_paths: Vec::new(),
-            ignored_working_tree_source_paths: Vec::new(),
-            unlinked_python_tests: None,
-            suppression: None,
-            partial_scope: None,
-            analyzed_revisions: None,
-        }
-    }
-
-    fn subject(name: &str) -> HarnessSubjectFact {
-        HarnessSubjectFact {
-            registration_id: "mimic-suite".to_string(),
-            harness_kind: "custom_harness".to_string(),
-            adapter: "libtest_mimic_v1".to_string(),
-            marker: "libtest_mimic".to_string(),
-            name: name.to_string(),
-            file: std::path::PathBuf::from("tests/price_mimic.rs"),
-            start_line: 9,
-            end_line: 9,
-            body: "Trial::test(...)".to_string(),
-            calls: Vec::new(),
-            assertions: Vec::new(),
-            literals: Vec::new(),
-            selector: HarnessSelectorCapability::NamedUnexecuted,
-            claim: HarnessSubjectClaim::NamedInvocation,
-            provenance: "ripr.toml [analysis.test_harnesses]".to_string(),
-        }
-    }
-
-    fn parse(rendered: &str) -> Result<serde_json::Value, serde_json::Error> {
-        serde_json::from_str(rendered)
-    }
-
-    /// RIPR-SPEC-0255 (#7536): a loaded `ripr.toml` is named by the
-    /// top-level `config_path`; built-in defaults omit the member entirely.
-    #[test]
-    fn config_path_names_the_loaded_file_and_defaults_omit_it() -> TestResult {
-        let output = output_with(Vec::new());
-        let defaults = parse(&render_with_config(&output, &RiprConfig::default(), None))?;
-        assert!(defaults.get("config_path").is_none());
-
-        let loaded = RiprConfig {
-            source_path: Some(std::path::PathBuf::from("repo/ripr.toml")),
-            ..RiprConfig::default()
-        };
-        let rendered = parse(&render_with_config(&output, &loaded, None))?;
-        assert_eq!(
-            rendered.get("config_path").and_then(|value| value.as_str()),
-            Some("repo/ripr.toml")
-        );
-
-        // The machine field keeps the lossless envelope encoding (like
-        // `root`): a literal percent in the directory name is escaped, so
-        // distinct files stay distinct.
-        let percent = RiprConfig {
-            source_path: Some(std::path::PathBuf::from("repo/100%/ripr.toml")),
-            ..RiprConfig::default()
-        };
-        let rendered = parse(&render_with_config(&output, &percent, None))?;
-        assert_eq!(
-            rendered.get("config_path").and_then(|value| value.as_str()),
-            Some("repo/100%25/ripr.toml")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn absent_without_registrations() -> TestResult {
-        let rendered = render_with_config(&output_with(Vec::new()), &RiprConfig::default(), None);
-        let value = parse(&rendered)?;
-        assert!(value.get("test_harnesses").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn present_with_kind_provenance_subject_and_selector() -> TestResult {
-        let projection = TestHarnessProjection {
-            registration_id: "mimic-suite".to_string(),
-            harness_kind: "custom_harness".to_string(),
-            adapter: "libtest_mimic_v1".to_string(),
-            marker: "libtest_mimic".to_string(),
-            target: std::path::PathBuf::from("tests/price_mimic.rs"),
-            provenance: "ripr.toml [analysis.test_harnesses]".to_string(),
-            subjects: vec![subject("alpha_parses")],
-            limitations: vec![HarnessLimitationFact {
-                registration_id: "mimic-suite".to_string(),
-                code: "dynamic_trial_name".to_string(),
-                file: std::path::PathBuf::from("tests/price_mimic.rs"),
-                line: 17,
-                detail: "trial name is not a simple string literal".to_string(),
-            }],
-        };
-        let rendered =
-            render_with_config(&output_with(vec![projection]), &RiprConfig::default(), None);
-        let value = parse(&rendered)?;
-        let harness = value
-            .get("test_harnesses")
-            .and_then(|entry| entry.as_array())
-            .ok_or("test_harnesses array missing")?;
-        assert_eq!(harness.len(), 1);
-        let entry = &harness[0];
-        assert_eq!(entry["registration_id"], "mimic-suite");
-        assert_eq!(entry["harness_kind"], "custom_harness");
-        assert_eq!(entry["adapter"], "libtest_mimic_v1");
-        assert_eq!(entry["marker"], "libtest_mimic");
-        assert_eq!(entry["target"], "tests/price_mimic.rs");
-        assert_eq!(entry["provenance"], "ripr.toml [analysis.test_harnesses]");
-        let subjects = entry["subjects"]
-            .as_array()
-            .ok_or("subjects array missing")?;
-        assert_eq!(subjects.len(), 1);
-        assert_eq!(subjects[0]["name"], "alpha_parses");
-        assert_eq!(subjects[0]["selector"], "named_unexecuted");
-        assert_eq!(subjects[0]["claim"], "named_invocation");
-        let limitations = entry["limitations"]
-            .as_array()
-            .ok_or("limitations array missing")?;
-        assert_eq!(limitations[0]["code"], "dynamic_trial_name");
-        assert_eq!(limitations[0]["line"], 17);
-        Ok(())
-    }
-}
+mod harness_projection_tests;
 
 #[cfg(test)]
-mod evidence_path_separator_tests {
-    use super::evidence_path_values;
-    use crate::domain::{
-        ActivationEvidence, Confidence, DeltaKind, ExposureClass, Finding, OracleKind,
-        OracleStrength, Probe, ProbeFamily, ProbeId, RelatedTest, RevealEvidence, RiprEvidence,
-        SourceLocation, StageEvidence, StageState, SymbolId,
-    };
-    use std::path::PathBuf;
-
-    #[test]
-    fn finding_serde_skips_an_empty_confidence_basis_and_round_trips_a_set_one()
-    -> Result<(), String> {
-        let mut finding = finding_with_related("src/lib.rs");
-        let empty = serde_json::to_value(&finding).map_err(|e| e.to_string())?;
-        assert!(empty.get("confidence_basis").is_none());
-        finding.confidence_basis = vec![crate::domain::ConfidenceCap::NoRelatedTest];
-        let set = serde_json::to_value(&finding).map_err(|e| e.to_string())?;
-        assert_eq!(set["confidence_basis"][0], "no_related_test");
-        let back: Finding = serde_json::from_value(set).map_err(|e| e.to_string())?;
-        assert_eq!(back.confidence_basis, finding.confidence_basis);
-        Ok(())
-    }
-
-    fn finding_with_related(file: &str) -> Finding {
-        Finding {
-            analysis_scope: crate::domain::AnalysisScope::Diff,
-            confidence_basis: Vec::new(),
-            id: "probe:src_lib_rs:9:error_path".to_string(),
-            canonical_gap: None,
-            probe: Probe {
-                id: ProbeId("probe:src_lib_rs:9:error_path".to_string()),
-                location: SourceLocation::new("src/lib.rs", 9, 1),
-                owner: Some(SymbolId("crate::sample".to_string())),
-                family: ProbeFamily::Predicate,
-                delta: DeltaKind::Control,
-                before: None,
-                after: None,
-                expression: "x >= 0".to_string(),
-                expected_sinks: vec![],
-                required_oracles: vec![],
-            },
-            class: ExposureClass::WeaklyExposed,
-            ripr: RiprEvidence {
-                reach: StageEvidence::new(StageState::Yes, Confidence::Medium, "reach"),
-                infect: StageEvidence::new(StageState::Yes, Confidence::Medium, "infect"),
-                propagate: StageEvidence::new(StageState::Yes, Confidence::Medium, "propagate"),
-                reveal: RevealEvidence {
-                    observe: StageEvidence::new(StageState::Yes, Confidence::Medium, "observe"),
-                    discriminate: StageEvidence::new(
-                        StageState::Yes,
-                        Confidence::Medium,
-                        "discriminate",
-                    ),
-                },
-            },
-            confidence: 0.5,
-            evidence: vec![],
-            missing: vec![],
-            flow_sinks: vec![],
-            activation: ActivationEvidence::default(),
-            stop_reasons: vec![],
-            related_tests_matched_total: None,
-            related_tests: vec![RelatedTest {
-                name: "applies the discount".to_string(),
-                file: PathBuf::from(file),
-                line: 4,
-                oracle: None,
-                oracle_kind: OracleKind::ExactValue,
-                oracle_strength: OracleStrength::Strong,
-                relation_reason: None,
-                relation_confidence: None,
-                miss: None,
-                miss_support: None,
-                role: crate::domain::RelatedTestRole::Contributing,
-            }],
-            recommended_next_step: None,
-            language: None,
-            language_status: None,
-            owner_kind: None,
-            static_limit_kind: None,
-            changed_sink: None,
-            observed_sink: None,
-            oracle_alignment: None,
-            alignment_reason: None,
-            source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
-        }
-    }
-
-    fn related_line(file: &str) -> Result<String, String> {
-        evidence_path_values(&finding_with_related(file))
-            .into_iter()
-            .find(|line| line.starts_with("related test "))
-            .ok_or_else(|| format!("missing related-test evidence for {file}"))
-    }
-
-    #[test]
-    fn related_test_paths_use_stable_slashes() -> Result<(), String> {
-        let windows = related_line("tests\\discount.test.ts")?;
-        if windows.contains('\\') {
-            return Err(format!("evidence_path kept a backslash: {windows}"));
-        }
-        if windows
-            != "related test tests/discount.test.ts:4 applies the discount uses strong exact value oracle"
-        {
-            return Err(format!("unexpected evidence_path line: {windows}"));
-        }
-        let posix = related_line("tests/discount.test.ts")?;
-        if posix
-            != "related test tests/discount.test.ts:4 applies the discount uses strong exact value oracle"
-        {
-            return Err(format!("posix path must stay slash-separated: {posix}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn unknown_sink_text_restating_label_renders_once() -> Result<(), String> {
-        let mut finding = finding_with_related("src/lib.rs");
-        finding.flow_sinks = vec![crate::domain::FlowSinkFact {
-            kind: crate::domain::FlowSinkKind::Unknown,
-            text: "unknown sink".to_string(),
-            line: 3,
-            owner: None,
-        }];
-        let line = evidence_path_values(&finding)
-            .into_iter()
-            .find(|line| line.starts_with("local flow reaches "))
-            .ok_or_else(|| "missing flow-sink evidence line".to_string())?;
-        if line.contains("unknown sink: unknown sink") {
-            return Err(format!(
-                "evidence_path rendered the sink tautologically: {line}"
-            ));
-        }
-        if line != "local flow reaches unknown sink (line 3)" {
-            return Err(format!("unexpected flow-sink evidence line: {line}"));
-        }
-        Ok(())
-    }
-}
+mod evidence_path_separator_tests;
