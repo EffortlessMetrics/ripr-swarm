@@ -237,7 +237,7 @@ analysis and receipt.
 - `crates/ripr/src/edit_cage/inline_test_region/attempt_tests.rs::rewriting_an_existing_comment_beside_an_inserted_test_is_violated`
 - `crates/ripr/src/edit_cage/inline_test_region/attempt_tests.rs::a_new_test_with_comments_and_blank_lines_is_compliant`
 - `crates/ripr/src/edit_cage/inline_test_region/attempt_tests.rs::a_configured_generated_target_cannot_be_captured`
-- `crates/ripr/src/app/repair_card_handoff.rs::inline_repair_card_stop_conditions_name_the_module_confinement`
+- `crates/ripr/src/app/repair_card_handoff/tests.rs::inline_repair_card_stop_conditions_name_the_module_confinement`
 - `crates/ripr/src/analysis/new_test_target/tests.rs::owner_inline_region_rides_with_an_existing_target_in_the_same_file`
 
 ## Implementation Mapping

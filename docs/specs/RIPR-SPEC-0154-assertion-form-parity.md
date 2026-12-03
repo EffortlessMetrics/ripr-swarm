@@ -118,10 +118,9 @@ panic and bail refusals, are mapped in `.ripr/traceability.toml` (#5713).
 
 ## Test Mapping
 
-`analysis/extract/oracles/scan.rs` `err_guard_parity_tests` (twin parity,
-opaque rejection); `analysis/probes/repo.rs` `cfg_test_leak_tests` (repo
-leak + production control); `analysis/syntax/ra.rs`
-`cfg_all_test_tests` (role pin); fixtures `assertion_form_parity_*`.
+`crates/ripr/src/analysis/extract/oracles/scan/err_guard_parity_tests.rs` (twin parity,
+opaque rejection); `crates/ripr/src/analysis/probes/repo/cfg_test_leak_tests.rs` (repo
+leak + production control); `crates/ripr/src/analysis/syntax/ra/cfg_all_test_tests.rs` (role pin); fixtures `assertion_form_parity_*`.
 
 `analysis/extract/oracles/discarded_matches_tests.rs` pins lexical/parsed
 layout parity and condition ownership; `analysis/facts/harness_registry/tests.rs`

@@ -608,7 +608,7 @@ Initial implementation should add tests for:
   executing a mutation engine;
 - `impacted_evidence` refusal cleanup keeps outputs a concurrent run wrote,
   removes outputs that predate the run, and reports unreadable stamps
-  (`crates/ripr/src/app/impacted_evidence.rs::tests::output_written_while_evidence_is_read_is_left_by_the_real_run`
+  (`crates/ripr/src/app/impacted_evidence/tests.rs::output_written_while_evidence_is_read_is_left_by_the_real_run`
   and the `refus*`/`*partner*`/`*unreadable*` tests beside it);
 - high-confidence candidate filtering;
 - configured severity and suppression behavior;

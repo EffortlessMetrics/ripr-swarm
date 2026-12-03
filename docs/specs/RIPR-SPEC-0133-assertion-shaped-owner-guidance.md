@@ -160,17 +160,17 @@ surfaces continue to consume `Finding.recommended_next_step` through
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/owner_shape.rs::tests` — dominance rule,
+- `crates/ripr/src/analysis/classify/owner_shape/tests.rs` — dominance rule,
   caller rule, word-boundary, comment/string stripping, fail-closed cases.
-- `crates/ripr/src/analysis/classify/decision.rs::tests::recommended_next_step_reframes_guidance_for_assertion_shaped_owners`
+- `crates/ripr/src/analysis/classify/decision/tests.rs::recommended_next_step_reframes_guidance_for_assertion_shaped_owners`
   — every class maps to the reframed const or keeps standard behavior.
-- `crates/ripr/src/analysis/classify/decision.rs::tests::assertion_shaped_guidance_states_the_rule_and_avoids_test_of_test_advice`
+- `crates/ripr/src/analysis/classify/decision/tests.rs::assertion_shaped_guidance_states_the_rule_and_avoids_test_of_test_advice`
   — each reframed string embeds the one-sentence rule and never asks for a
   co-located test of the oracle.
-- `crates/ripr/src/analysis/classifier.rs::tests::given_assertion_shaped_owner_when_classifying_then_guidance_is_reframed_not_reclassified`
+- `crates/ripr/src/analysis/classifier/tests.rs::given_assertion_shaped_owner_when_classifying_then_guidance_is_reframed_not_reclassified`
   — end-to-end through `classify_probe`: class kept, guidance reframed,
   `owner_shape` evidence line present.
-- `crates/ripr/src/analysis/classifier.rs::tests::given_assertion_heavy_owner_with_production_caller_when_classifying_then_guidance_is_standard`
+- `crates/ripr/src/analysis/classifier/tests.rs::given_assertion_heavy_owner_with_production_caller_when_classifying_then_guidance_is_standard`
   — the caller rule blocks the reframe end-to-end.
 
 ## Implementation Mapping

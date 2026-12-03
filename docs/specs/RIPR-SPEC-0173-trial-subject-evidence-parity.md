@@ -335,7 +335,7 @@ variant, in `docs/OUTPUT_SCHEMA.md`'s `subjects[].claim` and
 - `crates/ripr/src/analysis/facts/harness_registry/tests.rs::given_unresolvable_run_argument_then_trials_stay_admitted_and_disclosed`
 - `crates/ripr/src/analysis/facts/harness_registry/tests.rs::warm_file_fact_cache_applies_reachability_identically`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::previous_generation_classified_seam_envelope_with_identical_identity_is_a_miss`
-- `crates/ripr/src/analysis/seam_cache.rs::tests::schema_versions_pin_the_role_composition_generation`
+- `crates/ripr/src/analysis/seam_cache/tests.rs::schema_versions_pin_the_role_composition_generation`
 
 ## Implementation Mapping
 

@@ -306,7 +306,7 @@ build artifacts; a stale cross-worktree binary is not proof of this slice.
 ## Test Mapping
 
 - Rust vocabulary, version, envelope, and boundary tests live in
-  `crates/ripr/src/lsp/agent_protocol.rs`.
+  `crates/ripr/src/lsp/agent_protocol/tests.rs`.
 - Route-slot coverage (#1617 slice 4) lives in the same module:
   `schema_minor_bump_stays_additive_within_major_zero` (additive minor bump,
   protocol version unchanged), `route_readiness_vocabulary_is_closed` (the

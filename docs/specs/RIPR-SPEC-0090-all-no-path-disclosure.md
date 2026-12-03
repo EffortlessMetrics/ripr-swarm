@@ -251,15 +251,15 @@ This human-only value is not a stored baseline identity (#9791).
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_exposed_finding_exists`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_zero_findings`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_uses_finding_count_not_probe_count`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_uses_conservative_static_language`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_counts_linked_related_tests`
-- `crates/ripr/src/output/human.rs::tests::digest_related_test_line_names_matched_rows_not_tests`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_exposed_finding_exists`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_zero_findings`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_uses_finding_count_not_probe_count`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_uses_conservative_static_language`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_counts_linked_related_tests`
+- `crates/ripr/src/output/human/tests.rs::digest_related_test_line_names_matched_rows_not_tests`
 - `fixtures/all_no_path_disclosure` (golden fixture)
 
 ## Implementation Mapping

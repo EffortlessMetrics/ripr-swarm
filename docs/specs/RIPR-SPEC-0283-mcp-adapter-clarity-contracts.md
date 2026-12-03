@@ -184,11 +184,11 @@ changes four observable contracts:
 
 - `crates/ripr/tests/mcp_stdio.rs::encoded_resource_ids_fail_closed_when_raw_and_decoded_both_exist`
 - `crates/ripr/src/mcp/server_tests.rs::resource_id_document_resolves_raw_decoded_and_ambiguous_spellings`
-- `crates/ripr/src/mcp/gaps.rs::tests::percent_decoding_resource_id_segments`
-- `crates/ripr/src/mcp/gaps.rs::tests::snapshot_resource_id_decodes_one_segment_once`
+- `crates/ripr/src/mcp/gaps/tests.rs::percent_decoding_resource_id_segments`
+- `crates/ripr/src/mcp/gaps/tests.rs::snapshot_resource_id_decodes_one_segment_once`
 - `crates/ripr/tests/mcp_stdio.rs::resource_reads_match_tools_after_refresh`
 - `crates/ripr/tests/agentic_bench_mcp.rs::attempt_inventory::inventory_page_limit_echoes_the_effective_cap`
-- `crates/ripr/src/mcp/protocol.rs::tests::tool_descriptions_state_positive_contracts_and_bounds`
+- `crates/ripr/src/mcp/protocol/tests.rs::tool_descriptions_state_positive_contracts_and_bounds`
 
 ## Implementation Mapping
 
