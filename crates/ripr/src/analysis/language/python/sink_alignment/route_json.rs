@@ -491,6 +491,147 @@ pub(super) fn reads_response_json(text: &str, name: &str, changed_keys: &[String
     (reads(left) && literal_expected(right)) || (reads(right) && literal_expected(left))
 }
 
+/// Read the actual operands of a plain pytest equality. For a whole-body
+/// assertion require the literal mapping to match one side of the edit. An
+/// unrelated dict (e.g. a 422 error envelope) cannot witness the change.
+pub(super) fn exact_route_json(
+    text: &str,
+    test: &PythonTest,
+    owner: &PythonOwner,
+    keys: &[String],
+    bodies: Option<&(LiteralBody, LiteralBody)>,
+) -> bool {
+    let Some((old, new)) = bodies else {
+        return false;
+    };
+    compares_owned_response(text, test, owner, |key, expected_text| {
+        if let Some(key) = key {
+            let Some(expected) = json_normal_form(expected_text) else {
+                return false;
+            };
+            keys.iter().any(|changed| changed == key)
+                && old.get(key) != new.get(key)
+                && (old.get(key) == Some(&expected) || new.get(key) == Some(&expected))
+        } else {
+            let Some(expected) = literal_body(expected_text) else {
+                return false;
+            };
+            keys.iter()
+                .any(|key| expected.contains_key(key) && old.get(key) != new.get(key))
+                && (old == &expected || new == &expected)
+        }
+    })
+}
+
+pub(in super::super) fn asserts_literal_response(
+    text: &str,
+    test: &PythonTest,
+    owner: &PythonOwner,
+) -> bool {
+    compares_owned_response(text, test, owner, |key, expected| {
+        if key.is_some() {
+            json_normal_form(expected).is_some()
+        } else {
+            literal_body(expected).is_some()
+        }
+    })
+}
+
+fn compares_owned_response(
+    text: &str,
+    test: &PythonTest,
+    owner: &PythonOwner,
+    matches_expected: impl Fn(Option<&str>, &str) -> bool,
+) -> bool {
+    use rustpython_parser::{
+        Parse,
+        ast::{CmpOp, Constant, Ranged},
+    };
+    let Some(source) = text.trim().strip_prefix("assert ") else {
+        return false;
+    };
+    let Ok(Expr::Compare(compare)) = Expr::parse(source, "<assert>") else {
+        return false;
+    };
+    let ([CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
+        return false;
+    };
+    let reads = |operand: &Expr, expected: &Expr| {
+        let (body, key) = match operand {
+            Expr::Subscript(sub) => {
+                let Expr::Constant(key) = sub.slice.as_ref() else {
+                    return false;
+                };
+                let Constant::Str(key) = &key.value else {
+                    return false;
+                };
+                (sub.value.as_ref(), Some(key.as_str()))
+            }
+            body => (body, None),
+        };
+        let Expr::Call(json) = body else { return false };
+        let Expr::Attribute(attr) = json.func.as_ref() else {
+            return false;
+        };
+        if attr.attr.as_str() != "json" || !json.args.is_empty() || !json.keywords.is_empty() {
+            return false;
+        }
+        let expected_text = &source[std::ops::Range::<usize>::from(expected.range())];
+        if !is_json_literal(expected) || !matches_expected(key, expected_text) {
+            return false;
+        }
+        match attr.value.as_ref() {
+            Expr::Call(call) => {
+                super::super::related_tests::identified_response_call(test, owner, call)
+            }
+            Expr::Name(name) => {
+                super::super::related_tests::identified_route_response_names(test, owner)
+                    .iter()
+                    .any(|bound| bound == name.id.as_str())
+            }
+            _ => false,
+        }
+    };
+    reads(&compare.left, right) || reads(right, &compare.left)
+}
+
+fn is_json_literal(expr: &Expr) -> bool {
+    use ast::Constant;
+    match expr {
+        Expr::Constant(value) => matches!(value.value, Constant::Str(_) | Constant::Bool(_) | Constant::Int(_) | Constant::Float(_) | Constant::None),
+        Expr::UnaryOp(unary) => unary.op == ast::UnaryOp::USub && matches!(unary.operand.as_ref(), Expr::Constant(value) if matches!(value.value, Constant::Int(_) | Constant::Float(_))),
+        Expr::List(list) => list.elts.iter().all(is_json_literal),
+        Expr::Dict(dict) => dict.keys.iter().all(|key| matches!(key, Some(Expr::Constant(value)) if matches!(value.value, Constant::Str(_)))) && dict.values.iter().all(is_json_literal),
+        _ => false,
+    }
+}
+
+pub(super) type LiteralBody = std::collections::BTreeMap<String, String>;
+
+pub(super) fn literal_body(source: &str) -> Option<LiteralBody> {
+    use rustpython_parser::{
+        Parse,
+        ast::{Constant, Ranged},
+    };
+    let Expr::Dict(dict) = Expr::parse(source, "<dict>").ok()? else {
+        return None;
+    };
+    let mut fields = std::collections::BTreeMap::new();
+    for (key, value) in dict.keys.iter().zip(&dict.values) {
+        let Expr::Constant(key) = key.as_ref()? else {
+            return None;
+        };
+        let Constant::Str(key) = &key.value else {
+            return None;
+        };
+        let value = json_normal_form(&source[std::ops::Range::<usize>::from(value.range())])?;
+        if fields.insert(key.clone(), value).is_some() {
+            return None;
+        }
+    }
+    Some(fields)
+}
+
 /// The two arguments of `self.assertEqual(first, second)`, split at the one
 /// top-level comma. A third argument, a keyword argument, an escaped string or
 /// unbalanced brackets yield nothing.
