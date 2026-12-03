@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0233"
+tests = ["crates/ripr/tests/invisible_change.rs::a_bare_integer_pin_requires_an_unshadowed_width"]
+
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = ["crates/ripr/tests/invisible_change.rs::wrapped_bool_arithmetic_requires_an_unshadowed_width"]

@@ -30,7 +30,7 @@ use crate::analysis::facts::cfg_predicates::{attributes_require_test, split_lead
 use crate::analysis::language::changed_let_binding;
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::domain::{Probe, ProbeFamily, SourceLocation};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Test surface: the probe vec without the #3294 relations. Production
@@ -73,6 +73,9 @@ pub(crate) fn probes_for_file_with_relations(
     // added line at every step of the run, once per added line (#7524).
     let added_run_starts = changed.added_run_starts();
     let mut emitted_parser_shapes = std::collections::BTreeMap::<(usize, String), usize>::new();
+    let mut unsafe_boundaries = Vec::new();
+    let mut unsafe_context_lines = BTreeMap::new();
+    let counterparts = changed.replacement_counterparts();
     let propagation_subjects = super::propagation_boundary::closing_propagation_subjects(
         index,
         &changed.path,
@@ -80,8 +83,12 @@ pub(crate) fn probes_for_file_with_relations(
     );
     // Old-side line numbers of this file's removed lines whose positional
     // replacement is a guard-only arm edit, one entry per such edit: that
-    // edit's predicate already carries the old guard as `before`.
+    // edit's predicate already carries the old guard as `before`. #7945: also
+    // the old lines of a multi-line `&&`/`||` chain that an added predicate
+    // carries whole as `before` (`family_before`).
     let mut guard_edit_counterparts = Vec::<usize>::new();
+    // #14938: old lines whose replacement only respelled a returned constant.
+    let mut equal_constant_counterparts = Vec::<usize>::new();
     let mut skip_added = structural_lines_covered_by_run(&changed.added_lines);
     let mut skip_removed = structural_lines_covered_by_run(&changed.removed_lines);
     // Rebuilt once per file and shared by every reader of the old file (#7637).
@@ -116,6 +123,18 @@ pub(crate) fn probes_for_file_with_relations(
     let removed_string_continuations = old_source
         .map(crate::analysis::syntax::string_literal_continuation_lines)
         .unwrap_or_default();
+    // #14181: lines of a build-time `const { assert!(..) }` block, also when
+    // rustfmt splits it, select no runtime family.
+    // #15933: lines of a `compile_error!` invocation are build-time too.
+    let build_time_lines = |source: &str| {
+        let mut lines = super::lexical::inline_const_assertion_lines(source);
+        lines.extend(super::lexical::compile_error_lines(source));
+        lines
+    };
+    let added_const_assertions = find_file_facts(index, &changed.path)
+        .map(|facts| build_time_lines(&facts.source))
+        .unwrap_or_default();
+    let removed_const_assertions = old_source.map(build_time_lines).unwrap_or_default();
     // RIPR-SPEC-0368: contract attributes and ghost/logic items are read by a
     // verifier, never by a test; the run discloses them as a typed limitation
     // instead of probing them.
@@ -131,6 +150,25 @@ pub(crate) fn probes_for_file_with_relations(
     for (flag, line) in skip_removed.iter_mut().zip(&changed.removed_lines) {
         *flag |= removed_verification.contains(&line.line);
     }
+    // Where each side's actual trailing line comments start, read from the
+    // whole file so a `//` inside a string or block comment is never one.
+    let added_comments = find_file_facts(index, &changed.path)
+        .map(|facts| super::unchanged_code_line::line_comment_columns(&facts.source))
+        .unwrap_or_default();
+    let removed_comments = old_source
+        .map(super::unchanged_code_line::line_comment_columns)
+        .unwrap_or_default();
+    // Both files as the lexical scanner reads them, built only when a pair
+    // needs it. Without the old file there is no reading of the removed
+    // side, so such a pair stays probed.
+    let lexical_lines = std::cell::OnceCell::new();
+    let read_lexical_lines = || {
+        let new = find_file_facts(index, &changed.path)?;
+        Some((
+            super::unchanged_code_line::LexicalLines::of(&new.source),
+            super::unchanged_code_line::LexicalLines::of(old_source?),
+        ))
+    };
     let added_at = changed
         .added_lines
         .iter()
@@ -163,14 +201,145 @@ pub(crate) fn probes_for_file_with_relations(
                 && !removed_position.contains(&removed.line)
                 && !added_string_continuations.contains(&new_side_line)
                 && !removed_string_continuations.contains(&removed.line);
-        if respelling || whitespace_only {
+        // #14175: the same code with a trailing line comment added, removed
+        // or reworded is the same program.
+        let added_comment = added_comments.get(&new_side_line).copied();
+        let removed_comment = removed_comments.get(&removed.line).copied();
+        let comment_only = super::unchanged_code_line::is_trailing_line_comment_only_change(
+            added_text,
+            added_comment,
+            removed_text,
+            removed_comment,
+        );
+        // #14175: a positional pair whose parsed text is the same changed
+        // only in bytes the diff reader drops: its line ending (a CRLF/LF
+        // rewrite, a final newline added or removed) or a line-1 byte-order
+        // mark. Rust reads CRLF as LF everywhere, string literals included,
+        // so the pair is the same program text.
+        let line_ending_only =
+            added_text.trim_end_matches('\r') == removed_text.trim_end_matches('\r');
+        // Equal text can still change meaning when another edited line moved
+        // a comment or string boundary (a block comment turned into line
+        // comments around a statement), so both rules also need the two
+        // lines to read as the same code in their own files.
+        let unchanged_code = (comment_only || line_ending_only)
+            && match (lexical_lines.get_or_init(read_lexical_lines), comment_only) {
+                (Some((new, old)), true) => super::unchanged_code_line::same_code_context(
+                    new,
+                    new_side_line,
+                    added_comment,
+                    old,
+                    removed.line,
+                    removed_comment,
+                ),
+                (Some((new, old)), false) => super::unchanged_code_line::same_code_context(
+                    new,
+                    new_side_line,
+                    None,
+                    old,
+                    removed.line,
+                    None,
+                ),
+                (None, _) => false,
+            };
+        // The same code with a block comment inside the line added, removed
+        // or reworded (`if x > 1 /* old */ {`). Both lines must read alone
+        // as they do in their files, and position macros on either line
+        // (`column!`) keep their probes.
+        let inline_comment_only = super::unchanged_code_line::is_inline_block_comment_only_change(
+            added_text,
+            removed_text,
+        ) && !added_position.contains(&new_side_line)
+            && !removed_position.contains(&removed.line)
+            && !added_string_continuations.contains(&new_side_line)
+            && !removed_string_continuations.contains(&removed.line)
+            && lexical_lines
+                .get_or_init(read_lexical_lines)
+                .as_ref()
+                .is_some_and(|(new, old)| {
+                    super::unchanged_code_line::reads_alone_as_in_file(
+                        new,
+                        new_side_line,
+                        added_text,
+                    ) && super::unchanged_code_line::reads_alone_as_in_file(
+                        old,
+                        removed.line,
+                        removed_text,
+                    )
+                });
+        if respelling || whitespace_only || unchanged_code || inline_comment_only {
             skip_added[added_index] = true;
             skip_removed[removed_index] = true;
+        }
+    }
+    // #14760: a line that only applies an identifier rename this file's diff
+    // proves at the declaration (`HEADER_NAME_MAP[b]` -> `TOKEN_MAP[b]`)
+    // reads the same item, and the declaration line only renames it.
+    if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
+        let rename_only =
+            super::identifier_rename::rename_only_lines(changed, &facts.source, old_source);
+        for &new_side_line in &rename_only.added {
+            if let Some(&added_index) = added_at.get(&new_side_line) {
+                skip_added[added_index] = true;
+            }
+        }
+        for old_line in &rename_only.removed {
+            if let Some(&removed_index) = removed_at.get(old_line) {
+                skip_removed[removed_index] = true;
+            }
+        }
+    }
+    // RIPR-SPEC-0348 Rule 5: `Self` written for the implementing type's own
+    // name, or the reverse, names the same item. A position macro on the
+    // line still sees its column move.
+    if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
+        let respelled = super::self_type_respelling::self_type_respelled_lines(
+            changed,
+            &facts.source,
+            old_source,
+        );
+        for (&new_side_line, removed) in &changed.replacement_counterparts() {
+            if !respelled.added.contains(&new_side_line)
+                || !respelled.removed.contains(&removed.line)
+                || added_position.contains(&new_side_line)
+                || removed_position.contains(&removed.line)
+            {
+                continue;
+            }
+            if let (Some(&added_index), Some(&removed_index)) =
+                (added_at.get(&new_side_line), removed_at.get(&removed.line))
+            {
+                skip_added[added_index] = true;
+                skip_removed[removed_index] = true;
+            }
+        }
+    }
+    // #15110: a complete item moved within its owner, with no other change,
+    // is the same program.
+    if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
+        let moved = super::moved_item::moved_item_lines(changed, &facts.source, old_source);
+        for (flag, line) in skip_added.iter_mut().zip(&changed.added_lines) {
+            *flag |= moved.added.contains(&line.new_side_line);
+        }
+        for (flag, line) in skip_removed.iter_mut().zip(&changed.removed_lines) {
+            *flag |= moved.removed.contains(&line.line);
         }
     }
     // A line that is byte-identical on both sides of one replacement run
     // (unchanged or moved inside a rewritten block) is not an edit (#8389).
     for (new_side_line, old_line) in changed.identical_replacement_lines() {
+        if let (Some(&added_index), Some(&removed_index)) =
+            (added_at.get(&new_side_line), removed_at.get(&old_line))
+        {
+            skip_added[added_index] = true;
+            skip_removed[removed_index] = true;
+        }
+    }
+    // #14428: a `match` rewritten as `let ... else` (clippy
+    // `manual_let_else`) keeps its diverging statement. The removed
+    // `None => return R,` arm and the added `return R;` are the same
+    // statement when the scrutinee pairs, so neither seeds a probe.
+    for (new_side_line, old_line) in changed.let_else_diverging_pairs() {
         if let (Some(&added_index), Some(&removed_index)) =
             (added_at.get(&new_side_line), removed_at.get(&old_line))
         {
@@ -231,6 +400,13 @@ pub(crate) fn probes_for_file_with_relations(
     let removed_attribute_lines = old_source
         .map(attribute_continuation_lines)
         .unwrap_or_default();
+    // #8389: the entries of a multi-line `use a::{\n    B,\n    C,\n};` sit on
+    // lines that do not start with `use`, but they are import text, like the
+    // single-line form `should_ignore_changed_line` already skips.
+    let added_use_lines = find_file_facts(index, &changed.path)
+        .map(|facts| use_continuation_lines(&facts.source))
+        .unwrap_or_default();
+    let removed_use_lines = old_source.map(use_continuation_lines).unwrap_or_default();
     let removed_bounds = removed_type_bounds(root, registrations, old_source, changed);
     let old_test_module_ranges = removed_bounds
         .old_index
@@ -242,6 +418,20 @@ pub(crate) fn probes_for_file_with_relations(
     } else {
         added_type_bound_lines(index, changed)
     };
+    // Added lines whose only lexical family is `static_unknown`: a type-bound
+    // line, or (#14094) a string-literal continuation line, whose text is
+    // data even when it reads like code, or (#14181) a line of a build-time
+    // `const { assert!(..) }` block. A removed line pairs with them on that
+    // family alone.
+    let added_static_only = added_bounds
+        .iter()
+        .zip(&changed.added_lines)
+        .map(|(bound, line)| {
+            *bound
+                || added_string_continuations.contains(&line.new_side_line)
+                || added_const_assertions.contains(&line.new_side_line)
+        })
+        .collect::<Vec<_>>();
 
     // #8999: a line inside a `macro_rules!` definition is matcher/transcriber
     // token text, not a Rust expression. One `static_unknown` probe per
@@ -285,8 +475,10 @@ pub(crate) fn probes_for_file_with_relations(
         // `should_ignore_changed_line` exclusions (`#`, `use`, `mod`) apply
         // after macro membership: inside a `macro_rules!` transcriber they
         // are emitted tokens, so an edit there is a macro-definition edit.
+        // `//` inside a string literal is string data, not a comment (#14094).
         if text.is_empty()
-            || text.starts_with("//")
+            || (text.starts_with("//")
+                && !added_string_continuations.contains(&added.new_side_line))
             || skip_added[added_index]
             || added_block_comments.contains(&added.new_side_line)
         {
@@ -316,9 +508,12 @@ pub(crate) fn probes_for_file_with_relations(
             }
             continue;
         }
-        if should_ignore_changed_line(text)
+        if (should_ignore_changed_line(text)
+            && !added_string_continuations.contains(&added.new_side_line))
             || added_attribute_lines.contains(&added.new_side_line)
+            || added_use_lines.contains(&added.new_side_line)
             || is_item_level_closing_brace(index, &changed.path, added.new_side_line, text)
+            || is_slid_function_closer(index, changed, added_index)
         {
             continue;
         }
@@ -388,16 +583,20 @@ pub(crate) fn probes_for_file_with_relations(
                 }
             }
         }
-        let removed_counterpart = replaced_line_counterpart(added.new_side_line, changed);
+        let removed_counterpart = counterparts
+            .get(&added.new_side_line)
+            .map(|line| line.text.trim());
         let parser_shapes = parser_probe_shapes_for_changed_line_against(
             index,
             &changed.path,
             added.new_side_line,
             text,
-            removed_counterpart.as_deref(),
+            removed_counterpart,
         );
+        let in_const_assertion = added_const_assertions.contains(&added.new_side_line);
         let parser_shapes = parser_shapes
             .into_iter()
+            .filter(|_| !in_const_assertion)
             .filter(|shape| shape.family != ProbeFamily::CallDeletion || shape.standalone_call)
             .filter(|shape| propagation_subject.is_none() || shape.family != ProbeFamily::ErrorPath)
             .collect::<Vec<_>>();
@@ -418,7 +617,7 @@ pub(crate) fn probes_for_file_with_relations(
             // the whole edit, so the line keeps a probe for what did change.
             let unchanged_return = |shape: &super::classify::ParserProbeShape| {
                 shape.family == ProbeFamily::ReturnValue
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         let removed = removed.trim();
                         shape_outside_edit(text, &canonical_probe_text(text, shape.text), removed)
                             && canonical_shapes.iter().any(|other| {
@@ -440,7 +639,7 @@ pub(crate) fn probes_for_file_with_relations(
             // test notices it.
             let respelled_return = |shape: &super::classify::ParserProbeShape| {
                 shape.family == ProbeFamily::ReturnValue
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         let shape_text = canonical_probe_text(text, shape.text);
                         removed_span_of_shape(text, &shape_text, removed.trim())
                             .is_some_and(|before| is_integer_respelling(&shape_text, &before))
@@ -449,6 +648,55 @@ pub(crate) fn probes_for_file_with_relations(
                                 .any(|other| other.family != ProbeFamily::ReturnValue)
                     })
             };
+            // #14938: a returned constant respelled as the same value
+            // (`65` as `0x41`, `"A"` as `"\x41"`, `1.0` as `1e0`) changed
+            // no behavior, so no test could notice it and the line seeds no
+            // probe. Only a line that is wholly that value (a tail, maybe
+            // `return`ed, with its `;` or `,`) qualifies, so text outside
+            // the shape is known unchanged and a string or comment elsewhere
+            // on the line cannot hide an edit.
+            let equal_constant_return = |shape: &super::classify::ParserProbeShape| {
+                shape.family == ProbeFamily::ReturnValue
+                    && removed_counterpart.is_some_and(|removed| {
+                        let shape_text = canonical_probe_text(text, shape.text);
+                        let bare = |line: &str| {
+                            let line = line.trim();
+                            let line = line.strip_prefix("return ").unwrap_or(line);
+                            line.strip_suffix([';', ','])
+                                .unwrap_or(line)
+                                .trim()
+                                .to_string()
+                        };
+                        // The statement envelope must match too: `65;`
+                        // becoming `return 0x41;` adds an early return.
+                        let envelope = |line: &str| {
+                            let line = line.trim();
+                            (
+                                line.starts_with("return "),
+                                line.ends_with(';'),
+                                line.ends_with(','),
+                            )
+                        };
+                        let value = bare(&shape_text);
+                        bare(text) == value
+                            && envelope(text) == envelope(removed)
+                            && crate::analysis::classify::is_equal_constant_respelling(
+                                &bare(removed),
+                                &value,
+                            )
+                    })
+            };
+            // The removed line it replaced is the same value too, so it seeds
+            // no deleted-behavior probe either.
+            // The line is wholly that constant, so every other shape on it
+            // (`true == false` inside `return !false == false;`) lies inside
+            // the same unchanged value and is dropped too.
+            let equal_constant_line = canonical_shapes.iter().any(&equal_constant_return);
+            if let Some(removed) = changed.replaced_line_counterpart(added.new_side_line)
+                && equal_constant_line
+            {
+                equal_constant_counterparts.push(removed.line);
+            }
             // A guard-only edit (`n if 0 > n =>` from `n if n < 0 =>`) is
             // the guard's predicate finding: its boundary pairing is the
             // discriminator the edit needs, and arm selection never
@@ -456,7 +704,7 @@ pub(crate) fn probes_for_file_with_relations(
             // predicate inside its guard holds the whole edit.
             let guard_only_arm = |shape: &super::classify::ParserProbeShape| {
                 shape.family == ProbeFamily::MatchArm
-                    && removed_counterpart.as_deref().is_some_and(|removed| {
+                    && removed_counterpart.is_some_and(|removed| {
                         let removed = removed.trim();
                         let arm = canonical_probe_text(text, shape.text);
                         let Some(guard) = arm.find(" if ").map(|at| &arm[at + 4..]) else {
@@ -482,19 +730,110 @@ pub(crate) fn probes_for_file_with_relations(
             {
                 guard_edit_counterparts.push(removed.line);
             }
+            // A `match` header whose edit sits wholly inside its scrutinee
+            // (`match name.rfind(..)` to `match name.find(..)`) changed no
+            // arm, so arm confirmation (an assertion naming the changed arm)
+            // is the wrong discriminator for it (#14722). Another shape inside
+            // the scrutinee carries the edit when the line has one; otherwise
+            // the header reads as an unclassified change, as the same
+            // expression edit does on a plain line.
+            let scrutinee_only_header = |shape: &super::classify::ParserProbeShape| {
+                shape.family == ProbeFamily::MatchArm
+                    && removed_counterpart.is_some_and(|removed| {
+                        let header = canonical_probe_text(text, shape.text);
+                        // A `=>` in a string literal (`match t.find("=>")`)
+                        // is not an arm on the header line.
+                        header.starts_with("match ")
+                            && !mask_comments_and_strings(&header).contains("=>")
+                            && removed_span_of_shape(text, &header, removed.trim())
+                                .is_some_and(|old| old != header && old.starts_with("match "))
+                    })
+            };
+            // The other shape must hold the whole edit itself (its own old
+            // cut differs), not merely sit unchanged inside the scrutinee,
+            // and must survive the filters below as a probe of its own.
+            let scrutinee_carried = |shape: &super::classify::ParserProbeShape| {
+                let header = canonical_probe_text(text, shape.text);
+                removed_counterpart.is_some_and(|removed| {
+                    canonical_shapes.iter().any(|other| {
+                        let other_text = canonical_probe_text(text, other.text);
+                        other.family != ProbeFamily::MatchArm
+                            && other.family != ProbeFamily::StaticUnknown
+                            && !unchanged_return(other)
+                            && !respelled_return(other)
+                            && header.contains(other_text.as_str())
+                            && removed_span_of_shape(text, &other_text, removed.trim())
+                                .is_some_and(|old| old != other_text)
+                    })
+                })
+            };
+            let carried_header = |shape: &super::classify::ParserProbeShape| {
+                scrutinee_only_header(shape) && scrutinee_carried(shape)
+            };
+            // A shape inside a scrutinee-only header that does not hold the
+            // edit (`a >= b` in `match foo(a >= b)` to `match bar(a >= b)`)
+            // did not change; the header's unclassified probe stands for the
+            // edit, so the unchanged shape is not a finding of its own.
+            let unchanged_in_header = |shape: &super::classify::ParserProbeShape| {
+                let shape_text = canonical_probe_text(text, shape.text);
+                shape.family != ProbeFamily::MatchArm
+                    && shape.family != ProbeFamily::StaticUnknown
+                    && removed_counterpart.is_some_and(|removed| {
+                        match removed_span_of_shape(text, &shape_text, removed.trim()) {
+                            Some(old) => old == shape_text,
+                            // No locatable cut: unchanged only when the old
+                            // line holds the text, with no operand syntax
+                            // extending it, at least as often as the new one.
+                            // `total > limit` is not inside `subtotal > limit`,
+                            // `total > limit.max` or `x.total > limit`, and a
+                            // comparison repeated on the new line is not all
+                            // unchanged when the old line held it once.
+                            None => {
+                                let old = super::classify::operand_bounded_token_run_count(
+                                    removed,
+                                    &shape_text,
+                                );
+                                old > 0
+                                    && old
+                                        >= super::classify::operand_bounded_token_run_count(
+                                            text,
+                                            &shape_text,
+                                        )
+                            }
+                        }
+                    })
+                    && canonical_shapes.iter().any(|header| {
+                        scrutinee_only_header(header)
+                            && !scrutinee_carried(header)
+                            && canonical_probe_text(text, header.text).contains(shape_text.as_str())
+                    })
+            };
             let canonical_shapes = canonical_shapes
                 .iter()
                 .filter(|shape| {
-                    !unchanged_return(shape) && !respelled_return(shape) && !guard_only_arm(shape)
+                    !unchanged_return(shape)
+                        && !respelled_return(shape)
+                        && !equal_constant_line
+                        && !guard_only_arm(shape)
+                        && !carried_header(shape)
+                        && !unchanged_in_header(shape)
                 })
-                .cloned()
+                .map(|shape| {
+                    let mut shape = shape.clone();
+                    if scrutinee_only_header(&shape) {
+                        shape.family = ProbeFamily::StaticUnknown;
+                    }
+                    shape
+                })
                 .collect::<Vec<_>>();
             for shape in canonical_shapes {
-                let key = (shape.start_byte, shape.family.as_str().to_string());
-                if emitted_parser_shapes.contains_key(&key) {
-                    continue;
+                if shape.unsafe_boundary.is_none() {
+                    let key = (shape.start_byte, shape.family.as_str().to_string());
+                    if emitted_parser_shapes.contains_key(&key) {
+                        continue;
+                    }
+                    emitted_parser_shapes.insert(key, probes.len());
                 }
-                emitted_parser_shapes.insert(key, probes.len());
                 let canonical_text = canonical_probe_text(text, shape.text);
                 if shape.family == ProbeFamily::StaticUnknown
                     && skip_added_string_continuation(shape.start_line, text)
@@ -507,11 +846,13 @@ pub(crate) fn probes_for_file_with_relations(
                     new_side_line: shape.start_line,
                     text: canonical_text.clone(),
                 };
-                let before = removed_before(
+                let before = family_before(
+                    &shape.family,
                     shape.start_line,
                     &canonical_text,
                     changed,
                     &added_run_starts,
+                    &mut guard_edit_counterparts,
                 );
                 // #5312 (widening #6995): a canonical shape's `after` is the
                 // parser shape, not the whole line, so cut the same span from
@@ -523,6 +864,11 @@ pub(crate) fn probes_for_file_with_relations(
                 // keeps reading it as unknown: which arm changed is not
                 // established there.
                 let before = before.map(|line| {
+                    // #15274: the old arm value of an inline tail `if` arm
+                    // edit, placed by the parser where a text cut cannot.
+                    if let Some(removed_arm) = &shape.removed_arm {
+                        return removed_arm.clone();
+                    }
                     if shape.family == ProbeFamily::MatchArm && line.matches("=>").count() > 1 {
                         return line;
                     }
@@ -560,13 +906,46 @@ pub(crate) fn probes_for_file_with_relations(
                         None => line,
                     }
                 });
-                let probe = build_probe(
+                // #14333: a line inside an unsafe boundary opened earlier
+                // (`let repr = unsafe { .. };` in an `unsafe fn`) shows the
+                // edited line as its changed text. The boundary label stays
+                // the expression, so the probe id, gap id and unsafe
+                // obligation are unchanged, and `before` (the old line) and
+                // `after` now name the same edit.
+                // A line of only closers, separators or a comment (`}`,
+                // `})`, `);`) names no edit, so it keeps the label.
+                let after = if shape.unsafe_interior && names_an_edit(text) {
+                    text.to_string()
+                } else {
+                    canonical_text.clone()
+                };
+                // #15420: a predicate whose `before` stayed the whole old
+                // line carries the old head's condition beside it, when
+                // this line's one head holds `after` as its condition.
+                let before_condition = (shape.family == ProbeFamily::Predicate)
+                    .then(|| {
+                        super::old_condition::old_condition_for_edit(
+                            text,
+                            &after,
+                            before.as_deref()?,
+                        )
+                    })
+                    .flatten();
+                let mut probe = build_probe(
                     &build_context,
                     &canonical_line,
                     shape.family,
                     before,
-                    Some(canonical_text.clone()),
+                    Some(after),
                 );
+                if let Some(boundary) = shape.unsafe_boundary {
+                    unsafe_boundaries.push((probes.len(), shape.start_byte, boundary));
+                    if boundary == super::classify::UnsafeBoundary::Enclosing {
+                        unsafe_context_lines
+                            .insert(added.new_side_line, (text, removed_counterpart));
+                    }
+                }
+                probe.before_condition = before_condition;
                 probes.push(SeededProbe::maybe_with_span(probe, parser_span));
             }
             continue;
@@ -578,8 +957,15 @@ pub(crate) fn probes_for_file_with_relations(
                 {
                     continue;
                 }
-                let before = removed_before(added.new_side_line, text, changed, &added_run_starts)
-                    .map(|line| arm_before(&shape.family, line, changed, old_source));
+                let before = family_before(
+                    &shape.family,
+                    added.new_side_line,
+                    text,
+                    changed,
+                    &added_run_starts,
+                    &mut guard_edit_counterparts,
+                )
+                .map(|line| arm_before(&shape.family, line, changed, old_source));
                 probes.push(SeededProbe::from_probe(build_probe(
                     &build_context,
                     added,
@@ -590,10 +976,20 @@ pub(crate) fn probes_for_file_with_relations(
             }
             continue;
         }
-        let families = classify_changed_line_against(text, removed_counterpart.as_deref())
-            .into_iter()
-            .filter(|family| propagation_subject.is_none() || *family != ProbeFamily::ErrorPath)
-            .collect::<Vec<_>>();
+        // #14094: a line wholly inside a multi-line string literal holds no
+        // code. Its text (`if x > 3 { return Err(e) }` in a help message)
+        // selects no behavioral family; the literal's own rule below decides
+        // whether the edited text keeps one `static_unknown`.
+        let families = if added_string_continuations.contains(&added.new_side_line)
+            || in_const_assertion
+        {
+            vec![ProbeFamily::StaticUnknown]
+        } else {
+            classify_changed_line_against(text, removed_counterpart)
+                .into_iter()
+                .filter(|family| propagation_subject.is_none() || *family != ProbeFamily::ErrorPath)
+                .collect::<Vec<_>>()
+        };
         // #3294: a changed simple `let` initializer that only lands in the
         // static-unknown catch-all retargets to its same-function predicate
         // uses when the binding reaches them directly. The changed
@@ -609,7 +1005,32 @@ pub(crate) fn probes_for_file_with_relations(
             && let Some(retargeted) =
                 retarget_changed_binding_predicates(&build_context, added, text, &changed_lines)
         {
-            probes.extend(retargeted);
+            // #14132: two changed bindings that are operands of one comparison
+            // (`let hix = ..; let tix = ..; if hix < tix`) each retarget to
+            // it. The comparison is one changed behavior, so it keeps the one
+            // probe the first changed binding seeded. Bindings in different
+            // terms of one line (`a < b && c < d`) keep their own probes.
+            for seeded in retargeted {
+                let already_retargeted = probes.iter().any(|kept| {
+                    kept.probe.family == seeded.probe.family
+                        && kept.probe.location.line == seeded.probe.location.line
+                        && kept.probe.expression == seeded.probe.expression
+                        && kept
+                            .binding_relation
+                            .as_ref()
+                            .zip(seeded.binding_relation.as_ref())
+                            .is_some_and(|(kept, seeded)| {
+                                bindings_share_a_comparison(
+                                    &seeded.predicate_expression,
+                                    &kept.binding,
+                                    &seeded.binding,
+                                )
+                            })
+                });
+                if !already_retargeted {
+                    probes.push(seeded);
+                }
+            }
             continue;
         }
         // #11400: a changed `const` value is its readers' new return value.
@@ -637,8 +1058,15 @@ pub(crate) fn probes_for_file_with_relations(
             {
                 continue;
             }
-            let before = removed_before(added.new_side_line, text, changed, &added_run_starts)
-                .map(|line| arm_before(&family, line, changed, old_source));
+            let before = family_before(
+                &family,
+                added.new_side_line,
+                text,
+                changed,
+                &added_run_starts,
+                &mut guard_edit_counterparts,
+            )
+            .map(|line| arm_before(&family, line, changed, old_source));
             let mut seeded = SeededProbe::from_probe(build_probe(
                 &build_context,
                 added,
@@ -651,7 +1079,77 @@ pub(crate) fn probes_for_file_with_relations(
         }
     }
 
+    // Only candidate-side probes actually emitted for this file can carry the
+    // edit. A parser shape that was filtered or downgraded cannot hide a note.
+    // Select the first surviving projection per boundary, so a classified edit
+    // cannot consume the fallback needed for a different line in the same body.
+    if !unsafe_boundaries.is_empty() {
+        let replacement_runs = changed
+            .removed_lines
+            .iter()
+            .map(|old| added_run_start(old.new_side_line, &added_run_starts))
+            .collect::<BTreeSet<_>>();
+        let carriers = probes
+            .iter()
+            .enumerate()
+            .map(|(index, seed)| (index, &seed.probe))
+            .filter(|(_, probe)| probe.family != ProbeFamily::StaticUnknown)
+            .filter_map(|(index, probe)| {
+                let line = probe.location.line;
+                let &(added, removed) = unsafe_context_lines.get(&line)?;
+                // A predicate can be present on an edited line even when only
+                // the statement beside it changed. Require the classified
+                // expression to carry the edit; an unpaired replacement is
+                // ambiguous, while every expression on a pure addition is new.
+                let carries_edit = match removed {
+                    Some(old) => {
+                        (added == probe.expression && added != old)
+                            || removed_span_of_shape(added, &probe.expression, old)
+                                .is_some_and(|before| before != probe.expression)
+                    }
+                    None => !replacement_runs.contains(&added_run_start(line, &added_run_starts)),
+                };
+                carries_edit.then_some((index, (line, probe.owner.clone()?)))
+            })
+            .collect::<Vec<_>>();
+        let classified = carriers
+            .iter()
+            .map(|(_, key)| key.clone())
+            .collect::<BTreeSet<_>>();
+        let mut retained = BTreeSet::new();
+        let mut keep = vec![true; probes.len()];
+        // #16302: a withdrawn boundary that carried an `unsafe_obligation`
+        // hands it to the classified probes that carry the edit on its line
+        // and owner; an unchanged predicate beside the edit gets nothing.
+        let mut obligations = BTreeSet::new();
+        for (index, boundary, context_only) in unsafe_boundaries {
+            let probe = &probes[index].probe;
+            let shadowed = context_only == super::classify::UnsafeBoundary::Enclosing
+                && probe.owner.as_ref().is_some_and(|owner| {
+                    classified.contains(&(probe.location.line, owner.clone()))
+                });
+            if shadowed
+                && crate::analysis::classify::is_unsafe_obligation(probe)
+                && let Some(owner) = probe.owner.clone()
+            {
+                obligations.insert((probe.location.line, owner));
+            }
+            keep[index] = !shadowed && retained.insert(boundary);
+        }
+        for (index, key) in &carriers {
+            if obligations.contains(key) {
+                probes[*index].enclosing_unsafe_obligation = true;
+            }
+        }
+        probes = probes
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(probe, keep)| keep.then_some(probe))
+            .collect();
+    }
+
     let represented_short_lines = represented_short_replacements(changed, &probes);
+    let represented_value_lines = represented_value_replacements(changed, &probes);
     for (removed_index, removed) in changed.removed_lines.iter().enumerate() {
         if crate::analysis::cancellation::checkpoint().is_err() {
             break;
@@ -697,6 +1195,9 @@ pub(crate) fn probes_for_file_with_relations(
         if guard_edit_counterparts.contains(&removed.line) {
             continue;
         }
+        if equal_constant_counterparts.contains(&removed.line) {
+            continue;
+        }
         if let Some(definition) = removed_macros
             .as_ref()
             .and_then(|map| map.owner_of_line(removed.line))
@@ -712,10 +1213,17 @@ pub(crate) fn probes_for_file_with_relations(
             }
             continue;
         }
-        if should_ignore_changed_line(text) || removed_attribute_lines.contains(&removed.line) {
+        if should_ignore_changed_line(text)
+            || removed_attribute_lines.contains(&removed.line)
+            || removed_use_lines.contains(&removed.line)
+        {
             continue;
         }
-        let families = if removed_bounds.lines[removed_index] {
+        // #14094: deleted string-literal text is not deleted code either.
+        let families = if removed_bounds.lines[removed_index]
+            || removed_string_continuations.contains(&removed.line)
+            || removed_const_assertions.contains(&removed.line)
+        {
             vec![ProbeFamily::StaticUnknown]
         } else {
             classify_changed_line(text)
@@ -733,7 +1241,7 @@ pub(crate) fn probes_for_file_with_relations(
                 removed,
                 &family,
                 changed,
-                &added_bounds,
+                &added_static_only,
                 &added_run_starts,
             ) || represented_short_lines.contains(&(removed.line, family.as_str())))
                 && (!removed_bounds.lines[removed_index]
@@ -743,11 +1251,52 @@ pub(crate) fn probes_for_file_with_relations(
             {
                 continue;
             }
+            // #14181: an edited line of a build-time `const { assert!(..) }`
+            // block is judged by its replacement's probe, which carries this
+            // text as `before`; the short operands (`N`) give the token
+            // pairing above nothing to match.
+            if family == ProbeFamily::StaticUnknown
+                && removed_const_assertions.contains(&removed.line)
+                && added_const_assertions.contains(&removed.new_side_line)
+                && probes
+                    .iter()
+                    .any(|seeded| seeded.probe.before.as_deref() == Some(text))
+            {
+                continue;
+            }
             if family == ProbeFamily::StaticUnknown
                 && has_adjacent_reordered_added_line(removed, changed, &added_run_starts)
                 && probes
                     .iter()
                     .any(|seeded| seeded.probe.before.as_deref() == Some(text))
+            {
+                continue;
+            }
+            // #14325: a removed bare literal (`1200`, `"v1",`, `true`) carries
+            // no behavior beyond its value. When the added line that the
+            // block pairing names as THIS removed line's replacement already
+            // has a modeled-family probe whose `before` is this text, that
+            // probe judges the replaced value, so a second, base-side
+            // static-unknown catch-all would only keep verification refused
+            // for code no test can reach any more. Pairing is by line
+            // identity, not text: an equal literal deleted elsewhere in the
+            // file keeps its own probe.
+            if family == ProbeFamily::StaticUnknown
+                && let Some(literal) = bare_literal_body(text)
+                && replaced_literal_is_paired(removed, text, literal, changed, &probes)
+            {
+                continue;
+            }
+            // #7807: the same holds for any removed line that reads only the
+            // catch-all because it is classified without its context (a tail
+            // `x * 5` or `input`), when its block replacement's probe models
+            // the value at that position (`return_value`, `error_path`) and
+            // carries the WHOLE removed text as `before`. That probe already
+            // judges the replaced code; the base-side twin only repeats it.
+            // Any other replacement family (an operator swap read as
+            // `call_deletion`) is a weaker model, so the twin stays.
+            if family == ProbeFamily::StaticUnknown
+                && represented_value_lines.contains(&removed.line)
             {
                 continue;
             }
@@ -777,6 +1326,135 @@ pub(crate) fn probes_for_file_with_relations(
     dedup_probe_ids(&mut probes);
 
     probes
+}
+
+/// Whether an added line that `replaced_line_counterpart` pairs with
+/// `removed` carries a non-static-unknown probe whose `before` is the
+/// removed text, or its literal body when the parser cut `before` to the
+/// literal's span (a trailing `,`/`;`). The `nearby_removed_line` fallback
+/// is not a pairing, so an unpaired deletion fails closed.
+fn replaced_literal_is_paired(
+    removed: &ChangedLine,
+    text: &str,
+    literal: &str,
+    changed: &ChangedFile,
+    probes: &[SeededProbe],
+) -> bool {
+    changed.added_lines.iter().any(|added| {
+        changed
+            .replaced_line_counterpart(added.new_side_line)
+            .is_some_and(|counterpart| counterpart.line == removed.line)
+            && probes.iter().any(|seeded| {
+                seeded.probe.family != ProbeFamily::StaticUnknown
+                    && seeded.probe.location.line == added.new_side_line
+                    && seeded
+                        .probe
+                        .before
+                        .as_deref()
+                        .is_some_and(|before| before == text || before == literal)
+            })
+    })
+}
+
+/// #14333: whether a trimmed changed line inside an unsafe boundary names an
+/// edit of its own. A `//` comment or a line of only closers and separators
+/// (`}`, `})`, `);`) does not, so its probe keeps the boundary label.
+pub(super) fn names_an_edit(text: &str) -> bool {
+    !text.starts_with("//")
+        && text
+            .chars()
+            .any(|character| !character.is_whitespace() && !"{}()[];,".contains(character))
+}
+
+/// Old-side lines of removed lines whose positional replacement (one map of
+/// [`ChangedFile::replacement_counterparts`], built once per file) carries a
+/// `return_value` or `error_path` probe whose `before` is the whole removed
+/// text (#7807). A removed line holding more than one statement
+/// (`*state = 1; x * 5`, a `;` before its end) is never included: the value
+/// probe models only the returned expression, not the other statement.
+fn represented_value_replacements(
+    changed: &ChangedFile,
+    probes: &[SeededProbe],
+) -> std::collections::BTreeSet<usize> {
+    let counterparts = changed.replacement_counterparts();
+    probes
+        .iter()
+        .filter(|seeded| {
+            matches!(
+                seeded.probe.family,
+                ProbeFamily::ReturnValue | ProbeFamily::ErrorPath
+            )
+        })
+        .filter_map(|seeded| {
+            let removed = counterparts.get(&seeded.probe.location.line)?;
+            let text = removed.text.trim();
+            let single_statement = !text.strip_suffix(';').unwrap_or(text).contains(';');
+            (single_statement && seeded.probe.before.as_deref() == Some(text))
+                .then_some(removed.line)
+        })
+        .collect()
+}
+
+/// True when a trimmed changed line is one literal and nothing else: a
+/// number (sign, digits, `_`, one fractional `.`, type suffix), `true`/`false`,
+/// or one quoted string/char (no raw or byte prefix), optionally followed by
+/// a single `,` or `;`. Anything with an operator, call, path or second
+/// token is not bare, so the removed-side probe stays (fail closed).
+#[cfg(test)]
+fn is_bare_literal_line(text: &str) -> bool {
+    bare_literal_body(text).is_some()
+}
+
+/// The literal of a bare-literal line without its trailing `,`/`;`, or
+/// `None` when the line is not one bare literal (see `is_bare_literal_line`).
+fn bare_literal_body(text: &str) -> Option<&str> {
+    let body = text
+        .strip_suffix(',')
+        .or_else(|| text.strip_suffix(';'))
+        .unwrap_or(text)
+        .trim_end();
+    if body.is_empty() {
+        return None;
+    }
+    if body == "true" || body == "false" {
+        return Some(body);
+    }
+    if let Some(open) = body.chars().next()
+        && (open == '"' || open == '\'')
+    {
+        let mut escaped = false;
+        for (index, character) in body.char_indices().skip(1) {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == open {
+                return (index + character.len_utf8() == body.len()).then_some(body);
+            }
+        }
+        return None;
+    }
+    let digits = body.strip_prefix('-').unwrap_or(body);
+    // At most one `.`, and only before a digit or at the end (`2.5`, `1.`),
+    // so a method on a literal (`1.max`, `1.0.abs`) is not bare.
+    let mut dots = digits.match_indices('.');
+    let fractional = match (dots.next(), dots.next()) {
+        (None, _) => true,
+        (Some((index, _)), None) => digits[index + 1..]
+            .chars()
+            .next()
+            .is_none_or(|next| next.is_ascii_digit()),
+        (Some(_), Some(_)) => false,
+    };
+    let numeric = fractional
+        && digits
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_digit())
+        && digits.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '.'
+        });
+    numeric.then_some(body)
 }
 
 /// Which changed lines of one diff side are structural delimiters
@@ -931,7 +1609,7 @@ fn retarget_changed_const_readers(
     if readers.is_empty()
         || readers
             .iter()
-            .any(|shape| changed_lines.contains(&shape.start_line))
+            .any(|shape| changed_lines.contains(&shape.start_line()))
     {
         return None;
     }
@@ -940,8 +1618,8 @@ fn retarget_changed_const_readers(
             .iter()
             .map(|shape| {
                 let line = ChangedLine {
-                    line: shape.start_line,
-                    new_side_line: shape.start_line,
+                    line: shape.start_line(),
+                    new_side_line: shape.start_line(),
                     text: shape.text.to_string(),
                 };
                 let mut seeded = SeededProbe::from_probe(build_probe(
@@ -1269,14 +1947,82 @@ fn join_tokens(lines: &[&str]) -> String {
 /// (#4216); so does a file with no indexed functions or no file facts, where
 /// "outside every function" is not established.
 fn is_item_level_closing_brace(index: &RustIndex, path: &Path, line: usize, text: &str) -> bool {
+    is_closers_only(text)
+        && find_file_facts(index, path).is_some_and(|facts| !facts.functions.is_empty())
+        && find_owner_function(index, path, line).is_none()
+}
+
+/// A function's own closing `}` that git's diff slider reported as added
+/// (#15270). Appending an item after a function (`agent stub --write` adds
+/// `#[cfg(test)] mod ripr_tests { .. }`) lets git align the function's old
+/// closer with the new item's closer, so the function's `}` reads as the
+/// first line of the added run and the item's closer as unchanged context.
+/// Both alignments describe the same two files; this one is chosen only when
+/// the alternative leaves nothing to probe:
+///
+/// - the line is closers only and is its owner function's `end_line`;
+/// - the added lines run contiguously from it to some line `b`;
+/// - line `b + 1` is unchanged context with the same text; and
+/// - that context line is an item-level closer, which seeds no probe either
+///   way (#10090).
+///
+/// Then sliding the added run down one line makes the function's closer
+/// context and the item's closer the added line, so no behavior changed on
+/// this line. A closer that ends a new branch inside a function is not its
+/// function's `end_line`, so it keeps its probe (#4216).
+fn is_slid_function_closer(index: &RustIndex, changed: &ChangedFile, added_index: usize) -> bool {
+    let Some(added) = changed.added_lines.get(added_index) else {
+        return false;
+    };
+    let line = added.new_side_line;
+    if !is_closers_only(&added.text)
+        || find_owner_function(index, &changed.path, line).is_none_or(|f| f.end_line != line)
+    {
+        return false;
+    }
+    let mut run_end = line;
+    for next in changed.added_lines.iter().skip(added_index + 1) {
+        if next.new_side_line != run_end + 1 {
+            break;
+        }
+        run_end = next.new_side_line;
+    }
+    if run_end == line {
+        return false;
+    }
+    let context_line = run_end + 1;
+    if changed
+        .added_lines
+        .iter()
+        .any(|other| other.new_side_line == context_line)
+    {
+        return false;
+    }
+    let Some(context_text) = find_file_facts(index, &changed.path).and_then(|facts| {
+        facts
+            .source
+            .lines()
+            .nth(context_line - 1)
+            .map(str::to_string)
+    }) else {
+        return false;
+    };
+    // A slide needs byte-identical lines: indentation must match, so a nested
+    // closer never pairs with an outer one. Only a CRLF carriage return is
+    // ignored (`lines()` already strips it from the context side).
+    context_text.trim_end_matches('\r') == added.text.trim_end_matches('\r')
+        && is_item_level_closing_brace(index, &changed.path, context_line, &context_text)
+}
+
+/// Text that is only closing delimiters (`}`, `};`, `},`, `)`, `]`) once
+/// comments and strings are masked.
+fn is_closers_only(text: &str) -> bool {
     let masked = mask_comments_and_strings(text);
     let body = masked.trim().trim_end_matches([';', ',']).trim_end();
     !body.is_empty()
         && body
             .chars()
             .all(|ch| matches!(ch, '}' | ')' | ']') || ch.is_whitespace())
-        && find_file_facts(index, path).is_some_and(|facts| !facts.functions.is_empty())
-        && find_owner_function(index, path, line).is_none()
 }
 
 /// 1-based lines of `source` that continue a multi-line outer or inner
@@ -1333,6 +2079,84 @@ fn attribute_continuation_lines(source: &str) -> std::collections::BTreeSet<usiz
             out.extend(at + 2..=last + 1);
         }
         at = end + 1;
+    }
+    out
+}
+
+/// 1-based lines of `source` that continue a multi-line `use` declaration
+/// (`use std::collections::{\n    BTreeMap,\n    HashMap,\n};`): every line
+/// after the one whose first token is `use` or `pub use`, through the line
+/// holding the terminating `;`. The openers are exactly the single-line forms
+/// `should_ignore_changed_line` skips, so a visibility-qualified re-export
+/// (`pub(crate) use`) keeps its probes on every line. Read from
+/// comment/string-masked text. Fail closed: the closing line counts only when
+/// nothing but whitespace follows the `;`, and a declaration that never
+/// closes, closes outside its braces, or holds a character no `use` tree can
+/// hold marks nothing, and neither does a line inside a token-observing
+/// macro invocation ([`token_macro_lines`]). A declaration that opens on the
+/// line where the previous one closed (`}; use b::{`) is not an opener, so its
+/// entries keep their probes.
+fn use_continuation_lines(source: &str) -> std::collections::BTreeSet<usize> {
+    let mut out = std::collections::BTreeSet::new();
+    // Cheap reject: most files hold no wrapped import.
+    if !source.contains("use ") {
+        return out;
+    }
+    let masked = mask_comments_and_strings(source);
+    let lines = masked.lines().collect::<Vec<_>>();
+    let mut at = 0;
+    while at < lines.len() {
+        let rest = lines[at].trim_start();
+        let Some(mut text) = rest
+            .strip_prefix("pub use ")
+            .or_else(|| rest.strip_prefix("use "))
+        else {
+            at += 1;
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut end = at;
+        // `Some(clean)` once the terminating `;` is found; `clean` is whether
+        // only whitespace follows it. `None` when the text is not a `use` tree.
+        let closed = 'scan: loop {
+            for (offset, ch) in text.char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => match depth.checked_sub(1) {
+                        Some(next) => depth = next,
+                        None => break 'scan None,
+                    },
+                    ';' if depth == 0 => {
+                        break 'scan Some(text[offset + 1..].trim().is_empty());
+                    }
+                    ':' | ',' | '*' | '_' | '#' | '$' => {}
+                    ch if ch.is_alphanumeric() || ch.is_whitespace() => {}
+                    _ => break 'scan None,
+                }
+            }
+            end += 1;
+            match lines.get(end) {
+                Some(next) => text = next,
+                None => break None,
+            }
+        };
+        let Some(clean_close) = closed else {
+            at += 1;
+            continue;
+        };
+        if end > at {
+            // 1-based: line index `at` is line `at + 1`.
+            let last = if clean_close { end } else { end - 1 };
+            out.extend(at + 2..=last + 1);
+        }
+        at = end + 1;
+    }
+    // A token-observing macro (`stringify!`, `assert!`, ..) turns its
+    // arguments into data, so import-shaped tokens inside one are not an
+    // import and keep their probes.
+    if !out.is_empty() {
+        let observed = token_macro_lines(source);
+        out.retain(|line| !observed.contains(line));
     }
     out
 }
@@ -1940,7 +2764,7 @@ fn inline_test_module_ranges(source: &str) -> Vec<InlineModuleRange> {
             // Out-of-line `mod name;` (no brace index) and self-closed
             // blocks contribute no scope; the composer owns cross-file
             // roles and bare syntax lines stay eligible.
-            let (opens, closes) = brace_delta(&masked_line[brace..]);
+            let (opens, closes) = brace_delta(masked_line.get(brace..).unwrap_or_default());
             if opens > closes {
                 stack.push((depth + 1, requires_test, line_number));
             }
@@ -1993,7 +2817,13 @@ fn parse_inline_module(
     index: usize,
 ) -> Option<(bool, Option<usize>)> {
     let mut attributes: Vec<String> = Vec::new();
-    let mut masked_rest = masked_lines[index].trim();
+    let masked_line = masked_lines[index];
+    // #14089: every step below only drops a prefix, so `masked_rest` stays a
+    // suffix of `masked_line` and the brace offset can be returned relative
+    // to the whole line. Trimming the end too left the offset relative to
+    // the rest after attributes and indentation, and the caller sliced the
+    // whole line there, inside a multibyte char on `#[cfg(test)] mod dक्x {`.
+    let mut masked_rest = masked_line.trim_start();
     let mut original_rest = original_lines[index].trim();
     // Same-line attributes, in lockstep: structure from masked text, text
     // from the original. Divergence fails closed (fewer attributes).
@@ -2002,7 +2832,7 @@ fn parse_inline_module(
         split_leading_attribute(original_rest),
     ) {
         attributes.push(attribute.to_string());
-        masked_rest = masked_remainder.trim();
+        masked_rest = masked_remainder.trim_start();
         original_rest = original_remainder.trim();
     }
     let masked_rest = strip_visibility(masked_rest);
@@ -2010,15 +2840,16 @@ fn parse_inline_module(
     if after_mod
         .chars()
         .next()
-        .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_')
+        .is_some_and(|next| next == '_' || unicode_ident::is_xid_continue(next))
     {
         return None;
     }
     let name_start = masked_rest.len() - after_mod.trim_start().len();
     let name = after_mod.trim_start();
-    // Module name: one identifier; anything else is not an item we scope.
+    // Module name: one identifier (Unicode `XID_Continue`, #14089); anything
+    // else is not an item we scope.
     let end = name
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(character == '_' || unicode_ident::is_xid_continue(character)))
         .unwrap_or(name.len());
     if end == 0 {
         return None;
@@ -2050,9 +2881,10 @@ fn parse_inline_module(
             }
         }
     }
+    let rest_start = masked_line.len() - masked_rest.len();
     Some((
         attributes_require_test(&attributes),
-        Some(name_start + end + brace_offset),
+        Some(rest_start + name_start + end + brace_offset),
     ))
 }
 
@@ -2069,7 +2901,7 @@ pub(super) fn strip_visibility(text: &str) -> &str {
     if after_pub
         .chars()
         .next()
-        .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_')
+        .is_some_and(|next| next == '_' || unicode_ident::is_xid_continue(next))
     {
         return text;
     }
@@ -2211,6 +3043,7 @@ fn build_probe(
         delta,
         before,
         after,
+        before_condition: None,
         expression: text.to_string(),
         expected_sinks,
         required_oracles,
@@ -2250,6 +3083,27 @@ pub(crate) fn resolve_probe_source_currentness(
     }
 }
 
+/// The old-file line of a removed-only probe's source (#15335).
+///
+/// A removed-only probe keeps the projected current-file coordinate in its
+/// location, and every line of one removed run shares that coordinate. The
+/// old line is read back from the diff: the removed line at the probe's
+/// coordinate whose trimmed text is the probe's `before`. Two removed lines
+/// with the same text in one run cannot be told apart from the probe, so
+/// that case, a candidate-side probe and a probe with no match all return
+/// `None` instead of guessing.
+pub(crate) fn resolve_probe_base_line(changed: &ChangedFile, probe: &Probe) -> Option<usize> {
+    if probe.after.is_some() {
+        return None;
+    }
+    let before = probe.before.as_deref()?.trim();
+    let mut matches = changed.removed_lines.iter().filter(|removed| {
+        removed.new_side_line == probe.location.line && removed.text.trim() == before
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first.line)
+}
+
 // A removed line and an added line are considered a plausible pairing only
 // when their new-file coordinates are adjacent. Compare `new_side_line` (not
 // `line`, the old-side coordinate) on both sides: `new_side_line` is the
@@ -2277,11 +3131,25 @@ fn added_run_start(
     ChangedFile::added_run_start_from(starts, added_new_side_line)
 }
 
+/// Whether two bindings are named in the same `&&`/`||` term of a predicate
+/// line, so they are operands of one comparison (#14132).
+fn bindings_share_a_comparison(predicate_line: &str, first: &str, second: &str) -> bool {
+    let names = |term: &str, name: &str| {
+        term.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == name)
+    };
+    // Comment and string text is not an operand: `a < lo && c < hi { // a`.
+    mask_comments_and_strings(predicate_line)
+        .split("&&")
+        .flat_map(|term| term.split("||"))
+        .any(|term| names(term, first) && names(term, second))
+}
+
 fn has_matching_added_line(
     removed_line: &ChangedLine,
     removed_family: &ProbeFamily,
     changed: &ChangedFile,
-    added_bounds: &[bool],
+    added_static_only: &[bool],
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
 ) -> bool {
     let removed_tokens = extract_identifier_tokens(&removed_line.text);
@@ -2293,7 +3161,7 @@ fn has_matching_added_line(
             {
                 return false;
             }
-            let added_families = if added_bounds[index] {
+            let added_families = if added_static_only[index] {
                 vec![ProbeFamily::StaticUnknown]
             } else {
                 classify_changed_line(line.text.trim())
@@ -2303,7 +3171,7 @@ fn has_matching_added_line(
             // reads `static_unknown` rather than `call_deletion` (#8027).
             // A different callee is a real deletion and does not pair.
             let accumulator_rewrite = *removed_family == ProbeFamily::CallDeletion
-                && !added_bounds[index]
+                && !added_static_only[index]
                 && is_accumulator_rewrite_of(&removed_line.text, &line.text);
             if !accumulator_rewrite && !added_families.iter().any(|family| family == removed_family)
             {
@@ -2583,6 +3451,113 @@ fn removed_before(
         .or_else(|| nearby_removed_line(added_new_side_line, added, changed, added_run_starts))
 }
 
+/// A probe's `before` text for its family. A predicate whose old side
+/// continues one `&&`/`||` chain across removed lines reads that whole
+/// chain (`removed_connective_block`); everything else reads
+/// `removed_before`.
+///
+/// The chain's old lines go to `represented`: the predicate now holds them
+/// as its old side, so probing each again as deleted behavior would read one
+/// operand of the chain (`if other > 0`) as a predicate of its own and
+/// credit an input at that operand's boundary (#7945).
+fn family_before(
+    family: &ProbeFamily,
+    added_new_side_line: usize,
+    added: &str,
+    changed: &ChangedFile,
+    added_run_starts: &std::collections::BTreeMap<usize, usize>,
+    represented: &mut Vec<usize>,
+) -> Option<String> {
+    if *family == ProbeFamily::Predicate
+        && let Some((block, chain_lines)) =
+            removed_connective_block(added_new_side_line, changed, added_run_starts)
+    {
+        represented.extend(chain_lines);
+        return Some(block);
+    }
+    removed_before(added_new_side_line, added, changed, added_run_starts)
+}
+
+/// The whole old side of a replacement block whose removed lines continue
+/// one `&&`/`||` chain across lines (rustfmt's `if a` / `&& b` / `{`), with
+/// the old-side numbers of the chain's lines: each line that starts or ends
+/// with a connective and the neighbour it continues. `None` unless the block
+/// removes at least two consecutive old lines, one of them starts or ends
+/// with a connective, and the block is one statement head: outside strings
+/// and comments it holds no `;`, no `}` and at most one `{`.
+///
+/// #7945: pairing names one removed line as a predicate's `before`, which
+/// hides an operand on another line from `same_connectives`, so a dropped
+/// conjunct kept the surviving comparison's boundary credit. The lines are
+/// joined into the chain's one-line spelling so the shape cut and the
+/// connective comparison read it as they read a one-line edit. A block
+/// holding a comment keeps its line breaks instead, so a `//` comment cannot
+/// swallow the lines after it; such a block is never cut and is compared
+/// whole.
+///
+/// A block holding more than one statement head (`if a &&` / `b { return
+/// 1; }` / `if points < 100 {`) is not read whole: its connectives belong to
+/// several predicates, and one predicate's old `&&` could stand in for an
+/// operand another predicate gained. Such a block keeps the single-line
+/// pairing of `removed_before`, and its lines keep their own probes.
+fn removed_connective_block(
+    added_new_side_line: usize,
+    changed: &ChangedFile,
+    added_run_starts: &std::collections::BTreeMap<usize, usize>,
+) -> Option<(String, Vec<usize>)> {
+    let run_start = added_run_start(added_new_side_line, added_run_starts);
+    let block = changed
+        .removed_lines
+        .iter()
+        .filter(|line| line.new_side_line == run_start)
+        .collect::<Vec<_>>();
+    if block.len() < 2
+        || block
+            .windows(2)
+            .any(|pair| pair[1].line != pair[0].line + 1)
+    {
+        return None;
+    }
+    let source = block
+        .iter()
+        .map(|line| line.text.trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Masked, so a connective inside a string or comment is not one. Masking
+    // keeps byte offsets and line breaks.
+    let masked = crate::analysis::extract::mask_comments_and_strings(&source);
+    if masked.contains([';', '}']) || masked.matches('{').count() > 1 {
+        return None;
+    }
+    let masked = masked.lines().map(str::trim).collect::<Vec<_>>();
+    let leads = |line: &str| line.starts_with("&&") || line.starts_with("||");
+    let trails = |line: &str| line.ends_with("&&") || line.ends_with("||");
+    let mut chain_lines = Vec::new();
+    for (at, removed) in block.iter().enumerate() {
+        let line = masked.get(at).copied().unwrap_or_default();
+        let next = masked.get(at + 1).copied().unwrap_or_default();
+        let previous = at
+            .checked_sub(1)
+            .and_then(|previous| masked.get(previous).copied())
+            .unwrap_or_default();
+        if leads(line) || trails(line) || leads(next) || trails(previous) {
+            chain_lines.push(removed.line);
+        }
+    }
+    if chain_lines.is_empty() {
+        return None;
+    }
+    // Raw text, so a `//` inside a string keeps the line breaks too: that
+    // only forgoes the cut.
+    let commented = source.contains("//") || source.contains("/*");
+    let block = if commented {
+        source
+    } else {
+        source.replace('\n', " ")
+    };
+    Some((block, chain_lines))
+}
+
 /// A match-arm probe's whole old line, with an uncut arm head joined to
 /// its body (`with_old_arm_body`); any other family's line as it was.
 fn arm_before(
@@ -2754,4785 +3729,7 @@ fn nearby_removed_line(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::super::diff::ChangedLine;
-    use super::super::super::rust_index::{
-        FileFacts, FunctionFact, ProbeShapeFact, ProbeShapeKind, RustIndex,
-    };
-    use super::*;
-    use crate::analysis::facts::{
-        FunctionSourceRole, SourceRoleProvenance, SourceRoleProvenanceEdge,
-        SourceRoleProvenanceEdgeKind,
-    };
-    use crate::domain::SymbolId;
-    use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    #[test]
-    fn removed_entire_function_body_does_not_borrow_neighbour_owner() -> Result<(), String> {
-        let candidate = "pub struct Wrapper(pub u32);\n\npub trait Ext: Sized {\n    fn take(self, limit: u64) -> u64 {\n        limit + 1\n    }\n}\n";
-        let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,14 +1,7 @@\n pub struct Wrapper(pub u32);\n \n pub trait Ext: Sized {\n     fn take(self, limit: u64) -> u64 {\n         limit + 1\n     }\n-\n-    fn compat(self) -> Wrapper\n-    where\n-        Self: Into<u32>,\n-    {\n-        Wrapper::new(self)\n-    }\n }\n";
-        let path = PathBuf::from("src/lib.rs");
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), candidate.to_string()),
-        );
-        let changed = crate::analysis::diff::parse_unified_diff(diff)
-            .into_iter()
-            .next()
-            .ok_or_else(|| "diff fixture yields no changed file".to_string())?;
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let body = probes
-            .iter()
-            .find(|probe| probe.before.as_deref() == Some("Wrapper::new(self)"))
-            .ok_or_else(|| format!("expected deleted compat body probe: {probes:?}"))?;
-        assert_eq!(
-            body.owner, None,
-            "deleted compat body must not borrow take as owner: {body:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn probes_for_file_uses_syntax_shape_owner_and_removed_context() {
-        let path = PathBuf::from("src/lib.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "if amount >= threshold {".to_string(),
-            }],
-            removed_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "if amount > threshold {".to_string(),
-            }],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    functions: vec![FunctionFact {
-                        id: SymbolId("pricing::discounted_total".to_string()),
-                        name: "discounted_total".to_string(),
-                        file: path.clone(),
-                        start_line: 1,
-                        end_line: 5,
-                        body: "fn discounted_total() { if amount >= threshold {} }".into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        item: Default::default(),
-                        impl_context: Default::default(),
-                    }],
-                    probe_shapes: vec![ProbeShapeFact {
-                        start_line: 3,
-                        end_line: 3,
-                        start_byte: 20,
-                        end_byte: 44,
-                        kind: ProbeShapeKind::Predicate,
-                        text: "if amount >= threshold {".into(),
-                        value_consumed: false,
-                        source_lines: None,
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        assert_eq!(probes.len(), 1);
-        let probe = &probes[0];
-        assert_eq!(probe.id.0, "probe:src_lib.rs:predicate:b6638ef3");
-        assert_eq!(probe.family, ProbeFamily::Predicate);
-        assert_eq!(
-            probe.owner,
-            Some(SymbolId("pricing::discounted_total".to_string()))
-        );
-        assert_eq!(probe.before, Some("if amount > threshold {".to_string()));
-        assert_eq!(probe.after, Some("if amount >= threshold {".to_string()));
-        assert!(
-            probe
-                .expected_sinks
-                .iter()
-                .any(|sink| sink == "branch result")
-        );
-    }
-
-    #[test]
-    fn block_comment_prose_seeds_no_probe_but_the_same_text_as_code_does() {
-        // dogfood (regex `e358341`): `For example:` inside a block doc comment
-        // was read as a `name: value` field construction.
-        let path = PathBuf::from("src/lib.rs");
-        let probes_for = |source: &str| {
-            let changed = ChangedFile {
-                path: path.clone(),
-                added_lines: vec![ChangedLine {
-                    line: 2,
-                    new_side_line: 2,
-                    text: "limit: threshold,".to_string(),
-                }],
-                removed_lines: vec![],
-            };
-            let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-                files: BTreeMap::from([(
-                    path.clone(),
-                    FileFacts {
-                        path: path.clone(),
-                        source: source.into(),
-                        ..FileFacts::default()
-                    },
-                )]),
-                ..Default::default()
-            });
-            probes_for_file(Path::new("workspace"), &changed, &index)
-        };
-        let as_code = probes_for("let c = Config {\n limit: threshold,\n};\n");
-        assert!(
-            !as_code.is_empty(),
-            "control: the same text outside a comment must still seed a probe"
-        );
-        let in_comment = probes_for("/*\n limit: threshold,\n*/\n");
-        assert!(in_comment.is_empty(), "{in_comment:?}");
-    }
-
-    #[test]
-    fn multiline_string_literal_continuation_lines_seed_one_probe_on_the_opening_line() {
-        // #9174: string literal text is data, not behavior.
-        let source = "pub fn value() -> u32 { 1 }\npub const TEMPLATE: &str = \"\\\npub mod generated {\n    pub use crate::value;\n}\n\";\n";
-        let probes = block_probes(
-            source,
-            &[
-                (2, "pub const TEMPLATE: &str = \"\\"),
-                (3, "pub mod generated {"),
-                (4, "    pub use crate::value;"),
-                (5, "}"),
-                (6, "\";"),
-            ],
-            &[],
-        );
-        assert_eq!(probes.len(), 1, "{probes:?}");
-        assert_eq!(probes[0].location.line, 2);
-    }
-
-    #[test]
-    fn code_after_a_multiline_string_closing_quote_on_the_same_line_still_seeds_a_probe() {
-        let source = "let s = \"a\nb\"; let live = 1;\n";
-        let probes = block_probes(source, &[(3, "b\"; let live = 1;")], &[]);
-        assert_eq!(probes.len(), 1, "{probes:?}");
-        assert_eq!(probes[0].location.line, 3);
-    }
-
-    #[test]
-    fn multi_line_attribute_entries_seed_no_probe_but_the_same_text_as_code_does() {
-        // #10089, dogfood (serde `56c29b3`): a renamed lint inside a
-        // multi-line `#![allow(..)]` is attribute text, not behavior.
-        let path = PathBuf::from("src/lib.rs");
-        let probes_for = |source: &str| {
-            // The changed line is wherever the entry sits in this source.
-            let at = source
-                .lines()
-                .position(|line| line.trim() == "limit: threshold,")
-                .map_or(0, |index| index + 1);
-            assert!(at > 0, "premise: the source holds the entry: {source}");
-            let changed = ChangedFile {
-                path: path.clone(),
-                added_lines: vec![ChangedLine {
-                    line: at,
-                    new_side_line: at,
-                    text: "limit: threshold,".to_string(),
-                }],
-                removed_lines: vec![],
-            };
-            let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-                files: BTreeMap::from([(
-                    path.clone(),
-                    FileFacts {
-                        path: path.clone(),
-                        source: source.into(),
-                        ..FileFacts::default()
-                    },
-                )]),
-                ..Default::default()
-            });
-            probes_for_file(Path::new("workspace"), &changed, &index)
-        };
-        let as_code = probes_for("let c = Config {\n limit: threshold,\n};\n");
-        assert!(
-            !as_code.is_empty(),
-            "control: the same text outside an attribute must still seed a probe"
-        );
-        for attribute in [
-            "#![allow(\n limit: threshold,\n)]\n",
-            "#[cfg_attr(\n    feature = \"x\",\n    allow(\n limit: threshold,\n    ),\n)]\nfn f() {}\n",
-        ] {
-            let in_attribute = probes_for(attribute);
-            assert!(in_attribute.is_empty(), "{attribute}: {in_attribute:?}");
-        }
-    }
-
-    #[test]
-    fn attribute_continuation_lines_cover_the_span_and_fail_closed() {
-        let lines = |source: &str| {
-            attribute_continuation_lines(source)
-                .into_iter()
-                .collect::<Vec<_>>()
-        };
-        // Lines after the opener through the closing `)]`.
-        assert_eq!(
-            lines("#![allow(\n    a,\n    b,\n)]\nfn f() {}\n"),
-            [2, 3, 4]
-        );
-        // A one-line attribute has no continuation line.
-        assert!(lines("#[allow(a)]\nfn f() {}\n").is_empty());
-        // The closing line counts only when nothing follows the bracket.
-        assert_eq!(lines("#[allow(\n    a,\n)] fn f() {\n    g();\n}\n"), [2]);
-        // Bracket text in a string or comment does not move the span, and an
-        // attribute that never closes marks nothing.
-        assert_eq!(lines("#[doc = \"]\"]\nfn f() {}\n"), Vec::<usize>::new());
-        assert_eq!(lines("#[a(\n    \"]\", // ]\n    b,\n)]\n"), [2, 3, 4]);
-        assert!(lines("#[allow(\n    a,\nfn f() {}\n").is_empty());
-        // A `#[` that is not the first token of its line starts nothing.
-        assert!(lines("let v = x; #[allow(\n    a,\n)]\n").is_empty());
-    }
-
-    #[test]
-    fn an_item_level_closing_brace_seeds_no_probe_but_one_inside_a_function_does() {
-        // #10090, dogfood (itertools `b2a978a`): appending `fn two` and a
-        // struct after a trait method makes git report the trait's closing
-        // `}` as added. It closes an item, not a branch.
-        let path = PathBuf::from("src/lib.rs");
-        let function = |name: &str, start_line: usize, end_line: usize| FunctionFact {
-            id: SymbolId(name.to_string()),
-            name: name.to_string(),
-            file: path.clone(),
-            start_line,
-            end_line,
-            body: String::new().into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: vec![],
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        };
-        let index = |functions: Vec<FunctionFact>| {
-            RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-                files: BTreeMap::from([(
-                    path.clone(),
-                    FileFacts {
-                        path: path.clone(),
-                        functions,
-                        ..FileFacts::default()
-                    },
-                )]),
-                ..Default::default()
-            })
-        };
-        let probe_lines = |index: &RustIndex, added: &[(usize, &str)]| {
-            let changed = ChangedFile {
-                path: path.clone(),
-                added_lines: added
-                    .iter()
-                    .map(|(line, text)| ChangedLine {
-                        line: *line,
-                        new_side_line: *line,
-                        text: (*text).to_string(),
-                    })
-                    .collect(),
-                removed_lines: vec![],
-            };
-            probes_for_file(Path::new("workspace"), &changed, index)
-                .iter()
-                .map(|probe| probe.location.line)
-                .collect::<Vec<_>>()
-        };
-
-        // `trait Ext` is lines 1-9, `fn one` 2-4, the new `fn two` 6-8.
-        let trait_index = index(vec![function("one", 2, 4), function("two", 6, 8)]);
-        let appended = [
-            (7, "        self.one() + 1"),
-            (9, "}"),
-            (11, "pub struct Err {"),
-            (12, "    pub x: i32,"),
-        ];
-        let lines = probe_lines(&trait_index, &appended);
-        assert!(
-            lines.contains(&7),
-            "control: the body line stays: {lines:?}"
-        );
-        assert!(!lines.contains(&9), "{lines:?}");
-        for closer in ["}", "};", "},", "} // end", "})", "],", "];"] {
-            let lines = probe_lines(&trait_index, &[(9, closer)]);
-            assert!(lines.is_empty(), "`{closer}`: {lines:?}");
-        }
-        // A closer that is part of a changed expression line is not delimiter-only.
-        let lines = probe_lines(&trait_index, &[(9, "    foo(x) }")]);
-        assert!(lines.contains(&9), "expression closer: {lines:?}");
-
-        // The same closer inside a function body keeps its probe (#4216): it
-        // can end a branch that moves existing code.
-        let body_index = index(vec![function("f", 1, 6)]);
-        let lines = probe_lines(&body_index, &[(3, "        a();"), (4, "    }")]);
-        assert!(lines.contains(&4), "{lines:?}");
-        // A closer exactly on a function's `end_line` is inside its span.
-        let lines = probe_lines(&body_index, &[(6, "}")]);
-        assert!(lines.contains(&6), "{lines:?}");
-        // A file with no indexed function cannot show "outside every function".
-        let lines = probe_lines(&index(vec![]), &[(9, "}")]);
-        assert!(lines.contains(&9), "{lines:?}");
-        // Nor can a file with no file facts at all.
-        let lines = probe_lines(&RustIndex::default(), &[(9, "}")]);
-        assert!(lines.contains(&9), "{lines:?}");
-    }
-
-    #[test]
-    fn an_accumulator_rewrite_of_a_call_leaves_no_removed_call_deletion() {
-        // #8027: the removed `total = compute(x);` is paired away by its
-        // accumulator rewrite instead of minting a base-side call_deletion.
-        for (removed, added) in [
-            (
-                "        total = compute(*x);",
-                "        total += compute(*x);",
-            ),
-            (
-                "        count = count + line.split_whitespace().count();",
-                "        count += line.split_whitespace().count();",
-            ),
-        ] {
-            let probes = shapes_probes(added, removed, &[], "");
-            assert!(
-                probes
-                    .iter()
-                    .all(|probe| probe.family != ProbeFamily::CallDeletion),
-                "{removed} -> {added}: {probes:?}"
-            );
-        }
-        // A real call deletion on the removed side is still reported: the
-        // update calls nothing, another callee, only the deleted call's
-        // argument, the same method on another receiver, or appends to
-        // another accumulator.
-        for (removed, added) in [
-            ("        notify(total);", "        total += 1;"),
-            ("        notify(total);", "        total += compute(*x);"),
-            (
-                "        notify(total);",
-                "        total = total + compute(*x);",
-            ),
-            (
-                "        notify(compute(*x));",
-                "        total += compute(*x);",
-            ),
-            (
-                "        total = notify.compute(*x);",
-                "        total += other.compute(*x);",
-            ),
-            (
-                "        notify.push_str(&format!(\"{}\", x));",
-                "        total += &format!(\"{}\", x);",
-            ),
-        ] {
-            let probes = shapes_probes(added, removed, &[], "");
-            assert!(
-                probes
-                    .iter()
-                    .any(|probe| probe.family == ProbeFamily::CallDeletion
-                        && (probe.expression.contains("notify")
-                            || probe
-                                .before
-                                .as_deref()
-                                .is_some_and(|before| before.contains("notify")))),
-                "{removed} -> {added}: {probes:?}"
-            );
-        }
-    }
-
-    /// One changed line `removed` -> `added` with a single parser shape.
-    /// `file_source` is the file text the shape offsets resolve against; call
-    /// shapes need the real bytes (a line-leading shape followed by `;`) to
-    /// route as standalone, while other families only need the shape text.
-    fn single_shape_probes(
-        added: &str,
-        removed: &str,
-        kind: ProbeShapeKind,
-        shape_text: &str,
-        file_source: &str,
-    ) -> Vec<Probe> {
-        shapes_probes(added, removed, &[(kind, shape_text)], file_source)
-    }
-
-    /// Probes for one changed line whose parser shapes are `shapes`, each
-    /// found by its first occurrence in `file_source`, else on the added line.
-    fn shapes_probes(
-        added: &str,
-        removed: &str,
-        shapes: &[(ProbeShapeKind, &str)],
-        file_source: &str,
-    ) -> Vec<Probe> {
-        let path = PathBuf::from("src/lib.rs");
-        let line = |text: &str| ChangedLine {
-            line: 3,
-            new_side_line: 3,
-            text: text.to_string(),
-        };
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![line(added)],
-            removed_lines: vec![line(removed)],
-        };
-        let probe_shapes = shapes
-            .iter()
-            .map(|(kind, shape_text)| {
-                let start_byte = file_source
-                    .find(shape_text)
-                    .unwrap_or_else(|| 20 + added.find(shape_text).unwrap_or(0));
-                ProbeShapeFact {
-                    start_line: 3,
-                    end_line: 3,
-                    start_byte,
-                    end_byte: start_byte + shape_text.len(),
-                    kind: *kind,
-                    text: (*shape_text).into(),
-                    value_consumed: false,
-                    source_lines: None,
-                }
-            })
-            .collect();
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    functions: vec![FunctionFact {
-                        id: SymbolId("buf::format".to_string()),
-                        name: "format".to_string(),
-                        file: path.clone(),
-                        start_line: 1,
-                        end_line: 5,
-                        body: format!("fn format() {{ {added} }}").into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        item: Default::default(),
-                        impl_context: Default::default(),
-                    }],
-                    probe_shapes,
-                    source: file_source.into(),
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-        probes_for_file(Path::new("workspace"), &changed, &index)
-    }
-
-    /// Pair wiring: a neutral respelling beside a real change in one hunk
-    /// seeds no probe for the neutral pair and still probes the real change,
-    /// with old-file line numbers that differ from the new-side ones.
-    #[test]
-    fn a_neutral_pair_is_skipped_beside_a_changed_pair() {
-        let path = PathBuf::from("src/lib.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![
-                ChangedLine {
-                    line: 13,
-                    new_side_line: 13,
-                    text: "fn next(&mut self) -> Option<Chunk<'_>> {".to_string(),
-                },
-                ChangedLine {
-                    line: 14,
-                    new_side_line: 14,
-                    text: "fn peek(&mut self) -> Option<Other> {".to_string(),
-                },
-            ],
-            removed_lines: vec![
-                ChangedLine {
-                    line: 3,
-                    new_side_line: 13,
-                    text: "fn next(&mut self) -> Option<Chunk> {".to_string(),
-                },
-                ChangedLine {
-                    line: 4,
-                    new_side_line: 13,
-                    text: "fn peek(&mut self) -> Option<Chunk> {".to_string(),
-                },
-            ],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    source: "".into(),
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        assert!(
-            probes.iter().all(|probe| probe.location.line == 14),
-            "{probes:?}"
-        );
-        assert!(!probes.is_empty(), "the changed pair keeps its probe");
-    }
-
-    fn replacement(removed: &[(usize, &str)], added: &[(usize, &str)]) -> ChangedFile {
-        let start = added.first().map_or(1, |(line, _)| *line);
-        let line = |(line, text): &(usize, &str), new_side_line: usize| ChangedLine {
-            line: *line,
-            new_side_line,
-            text: (*text).to_string(),
-        };
-        ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: added.iter().map(|l| line(l, l.0)).collect(),
-            removed_lines: removed.iter().map(|l| line(l, start)).collect(),
-        }
-    }
-
-    /// #8389 (syn 96801f7): a line identical on both sides of an uneven
-    /// replacement block is unchanged, so it seeds no probe, while the real
-    /// edit beside it still does.
-    #[test]
-    fn an_identical_line_inside_a_replacement_block_seeds_no_probe() {
-        let same = "end: span.end.prev_span(),";
-        let changed = replacement(
-            &[(10, "start: old_start.offset(1),"), (11, same)],
-            &[
-                (20, same),
-                (21, "start: new_start.offset(1),"),
-                (22, "extra: span.len(),"),
-            ],
-        );
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-        assert!(
-            probes.iter().all(|probe| probe.expression != same),
-            "the unchanged line must not seed a probe: {probes:?}"
-        );
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.expression == "start: new_start.offset(1),"),
-            "the real edit keeps its probe: {probes:?}"
-        );
-    }
-
-    /// Fail-closed: a repeated identical line pairs by guess, so it keeps
-    /// its probes; a line edited by one character is still a change.
-    #[test]
-    fn identical_line_suppression_is_fail_closed() {
-        let same = "end: span.end.prev_span(),";
-        let twice = replacement(
-            &[(10, same), (11, same)],
-            &[(20, same), (21, same), (22, "extra: span.len(),")],
-        );
-        assert!(twice.identical_replacement_lines().is_empty());
-        let probes = probes_for_file(Path::new("workspace"), &twice, &RustIndex::default());
-        assert!(
-            probes.iter().any(|probe| probe.expression == same),
-            "{probes:?}"
-        );
-        let edited = replacement(
-            &[(10, "end: span.start.prev_span(),"), (11, "let z = 1;")],
-            &[(20, same), (21, "let y = 2;"), (22, "let w = 3;")],
-        );
-        assert!(edited.identical_replacement_lines().is_empty());
-        let probes = probes_for_file(Path::new("workspace"), &edited, &RustIndex::default());
-        assert!(
-            probes.iter().any(|probe| probe.expression == same),
-            "{probes:?}"
-        );
-    }
-
-    /// Review of #8913: pairing must not hide a reorder, an argument swap, or a
-    /// line hoisted across a block boundary; each is an edit.
-    #[test]
-    fn identical_line_pairing_never_hides_reorders_or_block_moves() {
-        let reordered = replacement(
-            &[(10, "validate(x);"), (11, "commit(x);")],
-            &[(20, "commit(x);"), (21, "validate(x);")],
-        );
-        assert!(reordered.identical_replacement_lines().is_empty());
-        let swapped_args = replacement(
-            &[(10, "f("), (11, "a,"), (12, "b,"), (13, ")")],
-            &[(20, "f("), (21, "b,"), (22, "a,"), (23, ")")],
-        );
-        assert!(swapped_args.identical_replacement_lines().is_empty());
-        let hoisted = replacement(
-            &[(10, "if a {"), (11, "x"), (12, "}")],
-            &[(20, "if a {"), (21, "}"), (22, "x")],
-        );
-        assert!(hoisted.identical_replacement_lines().is_empty());
-        let closed_early = replacement(&[(10, "x")], &[(20, "}"), (21, "x")]);
-        assert!(closed_early.identical_replacement_lines().is_empty());
-        let in_order = replacement(
-            &[(10, "let a = 1;"), (11, "end: span.end.prev_span(),")],
-            &[(20, "let b = 2;"), (21, "end: span.end.prev_span(),")],
-        );
-        assert_eq!(in_order.identical_replacement_lines().len(), 1);
-        let moved_continuation = replacement(
-            &[
-                (10, "let a = load();"),
-                (11, "let b = load2()"),
-                (12, ".unwrap_or_default();"),
-            ],
-            &[
-                (20, "let a = load()"),
-                (21, ".unwrap_or_default();"),
-                (22, "let b = load2();"),
-            ],
-        );
-        assert!(moved_continuation.identical_replacement_lines().is_empty());
-        let crossed_edit = replacement(
-            &[(10, "report_state();"), (11, "update_state(2);")],
-            &[(20, "update_state(1);"), (21, "report_state();")],
-        );
-        assert!(crossed_edit.identical_replacement_lines().is_empty());
-        let commented_out = replacement(
-            &[(10, "deploy();")],
-            &[(20, "/*"), (21, "deploy();"), (22, "*/")],
-        );
-        assert!(commented_out.identical_replacement_lines().is_empty());
-        let revived = replacement(
-            &[(10, "/*"), (11, "deploy();"), (12, "*/")],
-            &[(20, "deploy();")],
-        );
-        assert!(revived.identical_replacement_lines().is_empty());
-        let trailing_space = replacement(&[(10, "Usage: foo ")], &[(20, "Usage: foo")]);
-        assert!(trailing_space.identical_replacement_lines().is_empty());
-        let arm_order = replacement(
-            &[(10, "first(),"), (11, "second(),")],
-            &[(20, "second(),"), (21, "third(),")],
-        );
-        assert!(arm_order.identical_replacement_lines().is_empty());
-        let non_ascii = replacement(
-            &[(10, "é: x,"), (11, "a();")],
-            &[(20, "b();"), (21, "é: x,")],
-        );
-        let _ = non_ascii.identical_replacement_lines();
-        let reindented_string_line = replacement(&[(10, "payload")], &[(20, "    payload")]);
-        assert!(
-            reindented_string_line
-                .identical_replacement_lines()
-                .is_empty()
-        );
-    }
-
-    /// Probes for `source` (the new file) with the given added
-    /// `(new_side_line, text)` and removed `(old_line, new_side_line, text)`.
-    fn block_probes(
-        source: &str,
-        added: &[(usize, &str)],
-        removed: &[(usize, usize, &str)],
-    ) -> Vec<Probe> {
-        let path = PathBuf::from("src/lib.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: added
-                .iter()
-                .map(|&(line, text)| ChangedLine {
-                    line,
-                    new_side_line: line,
-                    text: text.to_string(),
-                })
-                .collect(),
-            removed_lines: removed
-                .iter()
-                .map(|&(line, new_side_line, text)| ChangedLine {
-                    line,
-                    new_side_line,
-                    text: text.to_string(),
-                })
-                .collect(),
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    source: source.into(),
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-        probes_for_file(Path::new("workspace"), &changed, &index)
-    }
-
-    /// #8747: two removed lines joined onto one added line, with the same
-    /// respelling, pair nothing by position yet change no behavior.
-    #[test]
-    fn a_rewrapped_respelling_seeds_no_probe_but_a_rewrapped_change_does() {
-        let source = "pub const MAX: SmallIndex = SmallIndex::new_unchecked(isize::MAX - 1);\n";
-        let neutral = block_probes(
-            source,
-            &[(
-                1,
-                "pub const MAX: SmallIndex = SmallIndex::new_unchecked(isize::MAX - 1);",
-            )],
-            &[
-                (7, 1, "pub const MAX: SmallIndex ="),
-                (8, 1, "    SmallIndex::new_unchecked(core::isize::MAX - 1);"),
-            ],
-        );
-        assert!(neutral.is_empty(), "{neutral:?}");
-        let changed_source =
-            "pub const MAX: SmallIndex = SmallIndex::new_unchecked(isize::MAX - 2);\n";
-        let changed = block_probes(
-            changed_source,
-            &[(
-                1,
-                "pub const MAX: SmallIndex = SmallIndex::new_unchecked(isize::MAX - 2);",
-            )],
-            &[
-                (7, 1, "pub const MAX: SmallIndex ="),
-                (8, 1, "    SmallIndex::new_unchecked(core::isize::MAX - 1);"),
-            ],
-        );
-        assert!(!changed.is_empty(), "a changed value keeps its probe");
-    }
-
-    /// #9450: a pure reformat — one line split across lines, the reverse
-    /// join, or a reindent — holds the same tokens, so it seeds no probe,
-    /// while the same split with one token changed still does.
-    #[test]
-    fn a_pure_reformat_rewrap_seeds_no_probe_but_a_changed_token_does() {
-        let split_source = "fn add(a: i32, b: i32) -> i32 {\n    let total =\n        a +\n        b;\n    total\n}\n";
-        let split = block_probes(
-            split_source,
-            &[
-                (2, "    let total ="),
-                (3, "        a +"),
-                (4, "        b;"),
-            ],
-            &[(2, 2, "    let total = a + b;")],
-        );
-        assert!(split.is_empty(), "{split:?}");
-        let joined_source =
-            "fn add(a: i32, b: i32) -> i32 {\n    let total = a + b;\n    total\n}\n";
-        let joined = block_probes(
-            joined_source,
-            &[(2, "    let total = a + b;")],
-            &[
-                (2, 2, "    let total ="),
-                (3, 2, "        a +"),
-                (4, 2, "        b;"),
-            ],
-        );
-        assert!(joined.is_empty(), "{joined:?}");
-        let changed_source = "fn add(a: i32, b: i32) -> i32 {\n    let total =\n        a +\n        c;\n    total\n}\n";
-        let changed = block_probes(
-            changed_source,
-            &[
-                (2, "    let total ="),
-                (3, "        a +"),
-                (4, "        c;"),
-            ],
-            &[(2, 2, "    let total = a + b;")],
-        );
-        assert!(!changed.is_empty(), "a changed token keeps its probe");
-        let reindented_source =
-            "fn add(a: i32, b: i32) -> i32 {\n        let total = a + b;\n    total\n}\n";
-        let reindented = block_probes(
-            reindented_source,
-            &[(2, "        let total = a + b;")],
-            &[(2, 2, "    let total = a + b;")],
-        );
-        assert!(reindented.is_empty(), "{reindented:?}");
-    }
-
-    /// #9450 witness shape: a one-line function body split at its braces.
-    #[test]
-    fn a_function_body_split_at_its_braces_seeds_no_probe() {
-        let source = "pub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n";
-        let split = block_probes(
-            source,
-            &[
-                (1, "pub fn add(a: i64, b: i64) -> i64 {"),
-                (2, "    a + b"),
-                (3, "}"),
-            ],
-            &[(1, 1, "pub fn add(a: i64, b: i64) -> i64 { a + b }")],
-        );
-        assert!(split.is_empty(), "{split:?}");
-    }
-
-    /// #9450: a one-line body split at its braces (`{ a + b }` over three
-    /// lines) joins at wrap points only; the bracket-adjacent spaces inside
-    /// the one-line side need the squeezed comparison.
-    #[test]
-    fn rewrap_squeezes_bracket_spaces_but_fails_closed_on_quotes() {
-        assert!(is_behavior_neutral_rewrap(
-            &["pub fn add(a: i64, b: i64) -> i64 {", "    a + b", "}"],
-            &["pub fn add(a: i64, b: i64) -> i64 { a + b }"]
-        ));
-        assert_eq!(squeeze_bracket_spaces("{ a + b }"), "{a + b}");
-        assert_eq!(squeeze_bracket_spaces("a & &b"), "a & &b");
-        assert_eq!(squeeze_bracket_spaces("a && b"), "a && b");
-        // A single quote anywhere in the block disables the squeezed
-        // comparison: a space can be literal content (`' '`), so a
-        // bracket-spacing difference beside a quote stays probed.
-        assert!(!is_behavior_neutral_rewrap(
-            &["let c = 'x'; f(a, b);"],
-            &["let c = 'x'; f(a,b);"]
-        ));
-    }
-
-    /// Review controls for #9450: position-observing macros, whitespace
-    /// character literals, and joint punctuation each keep a
-    /// formatting-only-looking change probed, because each changes the
-    /// program when the lines move.
-    #[test]
-    fn position_literal_and_joint_punct_guards_keep_reformats_probed() {
-        // `line!` expands to the line it sits on: splitting the statement
-        // moves it.
-        assert!(!is_behavior_neutral_rewrap(
-            &["    let l =", "        line!();"],
-            &["    let l = line!();"]
-        ));
-        // `column!` expands to its column: a pure reindent moves it.
-        assert!(!is_behavior_neutral_respelling(
-            "        let d = column!();",
-            "    let d = column!();"
-        ));
-        assert!(is_behavior_neutral_respelling(
-            "        let d = 1;",
-            "    let d = 1;"
-        ));
-        // A whitespace character literal (real tab) joined against a space
-        // literal would collapse to the same joined text.
-        assert!(has_whitespace_char_literal("let c = '\t';"));
-        assert!(!is_behavior_neutral_rewrap(
-            &["let c = ' ';", "f(a, b);"],
-            &["let c = '\t'; f(a, b);"]
-        ));
-        // Squeezing must not merge `-` and `>` into the joint punct `->`,
-        // or `<` and `=` into `<=`: macro matching distinguishes them.
-        assert_eq!(squeeze_bracket_spaces("m!(a -> b)"), "m!(a -> b)");
-        assert!(!is_behavior_neutral_rewrap(
-            &["let v = selector!(<=);"],
-            &["let v = selector!(< =);"]
-        ));
-        // A no-break space is whitespace to joining too, so a literal
-        // holding one vetoes neutrality like a space or tab literal.
-        assert!(has_whitespace_char_literal("let c = '\u{a0}';"));
-        // A wrap before a comma after another punct must not join them
-        // (`-` `,` into `-,`), and squeezing never touches commas.
-        assert_eq!(
-            join_tokens(&["let v = m!(a -", "    , b);"]),
-            "let v = m!(a - , b);"
-        );
-        assert!(!is_behavior_neutral_rewrap(
-            &["let v = m!(a -, b);"],
-            &["let v = m!(a -", "    , b);"]
-        ));
-        assert_eq!(squeeze_bracket_spaces("f(a, b)"), "f(a, b)");
-        assert!(!is_behavior_neutral_rewrap(
-            &["let v = m!(a -> b);"],
-            &["let v = m!(a -", "    > b);"]
-        ));
-    }
-
-    /// A position macro whose name and `!` sit on different lines names no
-    /// single line, so the per-line guard reads nothing; the whole-file
-    /// invocation-span scan must still keep the block probed, because the
-    /// rewrap moves the expansion's line.
-    #[test]
-    fn a_split_position_macro_keeps_its_rewrap_probed() {
-        let lines = position_macro_lines("fn f() {\n    line\n    !()\n}\n");
-        assert_eq!(lines, std::collections::BTreeSet::from([2, 3]), "{lines:?}");
-        // The rewrap changes the value (1 -> 2) while the joined token
-        // streams stay identical.
-        let source = "pub fn value() -> u32 {\n    line\n    !()\n}\n";
-        let split = block_probes(
-            source,
-            &[
-                (1, "pub fn value() -> u32 {"),
-                (2, "    line"),
-                (3, "    !()"),
-                (4, "}"),
-            ],
-            &[(1, 1, "pub fn value() -> u32 { line"), (2, 1, "!() }")],
-        );
-        assert!(
-            !split.is_empty(),
-            "a split line!() keeps its probe: {split:?}"
-        );
-    }
-
-    /// Indenting only the name of a split `column!()` moves its expansion
-    /// column while the replaced pair stays trim-equal, so the reindent path
-    /// must be vetoed by the whole-file span scan too.
-    #[test]
-    fn a_reindented_split_position_macro_keeps_its_probe() {
-        let new_source = "pub fn value() -> u32 {\n    column\n  !()\n}\n";
-        let reindented = block_probes(new_source, &[(2, "    column")], &[(2, 2, "  column")]);
-        assert!(
-            !reindented.is_empty(),
-            "a reindented split column!() keeps its probe: {reindented:?}"
-        );
-    }
-
-    #[test]
-    fn rewrap_normalization_keeps_word_boundaries() {
-        assert!(is_behavior_neutral_rewrap(
-            &["let max = i32::MAX;"],
-            &["let max =", "    core::i32::MAX;"],
-        ));
-        // Joining `let` and `max` into one word is a different program text.
-        assert!(!is_behavior_neutral_rewrap(
-            &["letmax = i32::MAX;"],
-            &["let", "max = core::i32::MAX;"],
-        ));
-        // A pure reformat holds no respelling, but its joined token stream
-        // is identical, so it is behavior-neutral too.
-        assert!(is_behavior_neutral_rewrap(
-            &["let a = b;"],
-            &["let a =", "b;"]
-        ));
-    }
-
-    /// A continuation line of a multi-line string literal carries no quote on
-    /// that line, yet it is output text, not code.
-    #[test]
-    fn a_respelling_inside_a_multiline_string_literal_is_not_neutral() {
-        let source =
-            "fn f() -> String {\n    format!(\"range\n        limit i32::MAX\n        end\")\n}\n";
-        let prose = prose_lines(source);
-        assert!(prose.contains(&3), "{prose:?}");
-        assert!(!prose.contains(&1) && !prose.contains(&5), "{prose:?}");
-        let inside = block_probes(
-            source,
-            &[(3, "        limit i32::MAX")],
-            &[(3, 3, "        limit core::i32::MAX")],
-        );
-        let code = block_probes(
-            "let a = i32::MAX;\n",
-            &[(1, "let a = i32::MAX;")],
-            &[(1, 1, "let a = core::i32::MAX;")],
-        );
-        assert!(code.is_empty(), "{code:?}");
-        assert!(!inside.is_empty(), "string text keeps its probe");
-    }
-
-    /// A character literal is masked like a string, but it is code.
-    #[test]
-    fn a_char_literal_line_still_reads_as_a_respelling() {
-        let code = block_probes(
-            "let c = 'x'; let m = i32::MAX;\n",
-            &[(1, "let c = 'x'; let m = i32::MAX;")],
-            &[(1, 1, "let c = 'x'; let m = core::i32::MAX;")],
-        );
-        assert!(code.is_empty(), "{code:?}");
-        let prose = prose_lines("let s = \"a\"; let c = 'x';\nlet c = 'x';\n");
-        assert_eq!(prose, std::collections::BTreeSet::from([1]));
-    }
-
-    #[test]
-    fn rewrap_joins_wrap_points_without_merging_operators() {
-        assert!(is_behavior_neutral_rewrap(
-            &["fn f() -> Foo<T> {"],
-            &["fn f() -> Foo<'_,", "    T> {"],
-        ));
-        assert!(!is_behavior_neutral_rewrap(
-            &["let m = a && b + i32::MAX;"],
-            &["let m = a & &b", " + core::i32::MAX;"],
-        ));
-    }
-
-    /// Old-file lines shift against new-side ones, and a prose line on only
-    /// one side keeps the block probed.
-    #[test]
-    fn a_prose_line_on_one_side_keeps_a_shifted_rewrap_probed() {
-        let source = "fn a() {}\nfn b() {}\nlet m = i32::MAX;\n";
-        let neutral = block_probes(
-            source,
-            &[(3, "let m = i32::MAX;")],
-            &[(9, 3, "let m ="), (10, 3, "    core::i32::MAX;")],
-        );
-        assert!(neutral.is_empty(), "{neutral:?}");
-        let string_source = "fn a() {}\nfn b() {}\nlet m = i32::MAX;\n";
-        let kept = block_probes(
-            string_source,
-            &[(3, "let m = i32::MAX;")],
-            &[(9, 3, "let m = \"x\" +"), (10, 3, "    core::i32::MAX;")],
-        );
-        assert!(
-            !kept.is_empty(),
-            "a quote on the removed side keeps the probe"
-        );
-    }
-
-    /// `stringify!` reads source tokens, so a respelled path inside it
-    /// changes the produced text.
-    #[test]
-    fn a_respelling_inside_stringify_is_not_neutral() {
-        assert!(!is_behavior_neutral_respelling(
-            "let label = stringify!(i32::MAX);",
-            "let label = stringify!(core::i32::MAX);",
-        ));
-        assert!(!is_behavior_neutral_rewrap(
-            &["let label = stringify!(i32::MAX);"],
-            &["let label = stringify!(", "    core::i32::MAX);"],
-        ));
-    }
-
-    /// Numeric-dot joins change the token stream even when joining the
-    /// raw text would make it identical. Exercise both production sides.
-    #[test]
-    fn numeric_dot_split_and_join_keep_their_probes() {
-        for (joined, split) in [
-            (
-                "pub fn value()->u32 { pick!(1.0) }",
-                ["pub fn value()->u32 { pick!(1", ".0) }"],
-            ),
-            (
-                "pub fn value()->u32 { pick!(1_.0) }",
-                ["pub fn value()->u32 { pick!(1_", ".0) }"],
-            ),
-            (
-                "pub fn value()->u32 { pick!(1.0) }",
-                ["pub fn value()->u32 { pick!(1.", "0) }"],
-            ),
-            (
-                "pub fn value()->u32 { pick!(1.e0) }",
-                ["pub fn value()->u32 { pick!(1.", "e0) }"],
-            ),
-        ] {
-            assert!(!is_behavior_neutral_rewrap(&split, &[joined]));
-            assert!(!is_behavior_neutral_rewrap(&[joined], &split));
-            assert_eq!(join_tokens(&["pick!(1", ".0)"]), "pick!(1 .0)");
-            assert_eq!(join_tokens(&["pick!(1.", "0)"]), "pick!(1. 0)");
-            assert_eq!(join_tokens(&["pick!(1_.", "0)"]), "pick!(1_. 0)");
-            assert_eq!(join_tokens(&["pick!(1.", "word)"]), "pick!(1. word)");
-            // Named methods (including a digit-ending receiver) and ordinary
-            // tuple fields still join when no numeric token can be formed.
-            assert_eq!(join_tokens(&["value2", ".method()"]), "value2.method()");
-            assert_eq!(join_tokens(&["value", ".0"]), "value.0");
-            for (source, added, removed) in [
-                (
-                    format!("{}\n{}\n", split[0], split[1]),
-                    vec![(1, split[0]), (2, split[1])],
-                    vec![(1, 1, joined)],
-                ),
-                (
-                    format!("{joined}\n"),
-                    vec![(1, joined)],
-                    vec![(1, 1, split[0]), (2, 1, split[1])],
-                ),
-            ] {
-                let probes = block_probes(&source, &added, &removed);
-                assert!(
-                    !probes.is_empty(),
-                    "changed float tokens keep probes: {probes:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn rewrap_keeps_separated_dots_apart() {
-        assert_eq!(join_tokens(&["a .", ". b"]), "a . . b");
-        assert_eq!(join_tokens(&["a", ".b()"]), "a.b()");
-        assert!(!is_behavior_neutral_rewrap(
-            &["let v = (x, i32::MAX); a .. b"],
-            &["let v = (x, core::i32::MAX); a .", ". b"],
-        ));
-    }
-
-    /// `assert!` and `dbg!` render their argument as source text too, and a
-    /// continuation line of a multi-line invocation holds neither the macro
-    /// name nor a quote.
-    #[test]
-    fn a_respelling_inside_a_token_macro_is_not_neutral() {
-        for line in [
-            "assert!(x == core::i32::MAX);",
-            "dbg!(core::i32::MAX);",
-            "debug_assert!(x == core::i32::MAX);",
-        ] {
-            assert!(observes_tokens(line), "{line}");
-        }
-        assert!(!observes_tokens("assert_eq!(x, core::i32::MAX);"));
-        assert!(!observes_tokens("let my_assert = core::i32::MAX;"));
-        assert!(!observes_tokens("let a = x.assert_ok(core::i32::MAX);"));
-        let source = "fn f() {\n    let a = 1;\n    let s = stringify!(\n        i32::MAX\n    );\n    let b = 2;\n}\n";
-        let lines = token_macro_lines(source);
-        assert_eq!(
-            lines,
-            std::collections::BTreeSet::from([3, 4, 5]),
-            "{lines:?}"
-        );
-        let multi = "fn f() {\n    assert!(\n        x == core::i32::MAX\n    );\n    dbg!(\n        core::i32::MAX,\n    );\n    assert_matches!(\n        y,\n        Some(core::i32::MAX)\n    );\n}\n";
-        let lines = token_macro_lines(multi);
-        assert_eq!(
-            lines,
-            std::collections::BTreeSet::from([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
-            "{lines:?}"
-        );
-        let inside = block_probes(
-            source,
-            &[(4, "        i32::MAX")],
-            &[(4, 4, "        core::i32::MAX")],
-        );
-        let outside = block_probes(
-            "let a = i32::MAX;\n",
-            &[(1, "let a = i32::MAX;")],
-            &[(1, 1, "let a = core::i32::MAX;")],
-        );
-        assert!(outside.is_empty(), "{outside:?}");
-        assert!(!inside.is_empty(), "macro argument text keeps its probe");
-        let in_assert = block_probes(
-            multi,
-            &[(3, "        x == i32::MAX")],
-            &[(3, 3, "        x == core::i32::MAX")],
-        );
-        assert!(
-            !in_assert.is_empty(),
-            "assert! argument text keeps its probe"
-        );
-        assert!(token_macro_lines("fn f() {\n    éassert!(\n        x\n    );\n}\n").is_empty());
-    }
-
-    #[test]
-    fn trivia_before_the_bang_still_reads_as_a_token_macro() {
-        for source in [
-            "fn f() {\n    let s = stringify !(\n        i32::MAX\n    );\n}\n",
-            "fn f() {\n    let s = stringify\n        !(\n        i32::MAX\n    );\n}\n",
-            "fn f() {\n    let s = stringify /* c */ !(\n        i32::MAX\n    );\n}\n",
-        ] {
-            let lines = token_macro_lines(source);
-            assert!(
-                lines.contains(&3) || lines.contains(&4),
-                "{source}: {lines:?}"
-            );
-        }
-        assert!(observes_tokens("dbg !(core::i32::MAX);"));
-        assert!(observes_tokens("assert /* c */ !(x);"));
-        assert!(!observes_tokens("let ok = dbg != 1;"));
-        let spaced = "fn f() {\n    let s = stringify !(\n        i32::MAX\n    );\n}\n";
-        let probes = block_probes(
-            spaced,
-            &[(3, "        i32::MAX")],
-            &[(3, 3, "        core::i32::MAX")],
-        );
-        assert!(
-            !probes.is_empty(),
-            "continuation-only change keeps its probe"
-        );
-        let unclosed = "assert!(x == 1;\n".repeat(2000);
-        assert!(token_macro_lines(&unclosed).len() >= 2000);
-        for (prefix, gap, after_bang) in
-            [("\u{85}", "", ""), ("", "\u{85}", ""), ("", "", "\u{85}")]
-        {
-            let source = format!(
-                "fn f() {{\n    let s = {prefix}stringify{gap}!{after_bang}(\n        i32::MAX\n    );\n}}\n"
-            );
-            let probes = block_probes(
-                &source,
-                &[(3, "        i32::MAX")],
-                &[(3, 3, "        core::i32::MAX")],
-            );
-            assert!(!probes.is_empty(), "{source:?}");
-        }
-        let combining = "fn f() {\n    e\u{301}assert!(\n        x\n    );\n}\n";
-        assert!(token_macro_lines(combining).is_empty());
-    }
-
-    #[test]
-    fn a_respelled_signature_line_seeds_no_probe_but_a_changed_one_does() {
-        let neutral = shapes_probes(
-            "fn next(&mut self) -> Option<Chunk<'_>> {",
-            "fn next(&mut self) -> Option<Chunk> {",
-            &[],
-            "",
-        );
-        assert!(neutral.is_empty(), "{neutral:?}");
-        let changed = shapes_probes(
-            "fn next(&mut self) -> Option<Chunk<'_>> {",
-            "fn next(&mut self) -> Option<Other> {",
-            &[],
-            "",
-        );
-        assert!(!changed.is_empty());
-    }
-
-    /// #9166: rustfmt spacing and trailing-comment spacing seed no probes; token
-    /// merges and literal whitespace stay probed.
-    #[test]
-    fn whitespace_only_line_edits_seed_no_probe() {
-        for (added, removed) in [
-            (
-                "self.0 as usize  ==  filter_as_usize(other.0)",
-                "self.0 as usize == filter_as_usize(other.0)",
-            ),
-            (
-                "'\\x1b' => self.inner.write_str(\"\\\\x1b\")?, // ESC",
-                "'\\x1b' => self.inner.write_str(\"\\\\x1b\")?,  // ESC",
-            ),
-        ] {
-            assert!(
-                is_whitespace_or_comment_spacing_only_change(added, removed),
-                "{added} vs {removed}"
-            );
-        }
-        assert!(!is_whitespace_or_comment_spacing_only_change(
-            "let x = a && b;",
-            "let x = a & & b;",
-        ));
-        assert!(!is_whitespace_or_comment_spacing_only_change(
-            r#"let x = "a b";"#,
-            r#"let x = "a  b";"#,
-        ));
-        let source = "match c {\n    'a' => f()?, // ESC\n    _ => {}\n}\n";
-        let probes = block_probes(
-            source,
-            &[(2, "    'a' => f()?, // ESC")],
-            &[(2, 2, "    'a' => f()?,  // ESC")],
-        );
-        assert!(probes.is_empty(), "{probes:?}");
-        let column_shift = block_probes(
-            "fn f() {\n    let c = column!();\n}\n",
-            &[(2, "    let c = column!();")],
-            &[(2, 2, "    let c  = column!();")],
-        );
-        assert!(
-            !column_shift.is_empty(),
-            "column!() column move keeps its probe: {column_shift:?}"
-        );
-        let multiline = "fn f() -> String {\n    format!(\"a\n        b c\n        end\")\n}\n";
-        let string_interior =
-            block_probes(multiline, &[(3, "        b c")], &[(3, 3, "        b  c")]);
-        assert!(
-            !string_interior.is_empty(),
-            "multiline literal interior whitespace keeps its probe: {string_interior:?}"
-        );
-    }
-
-    #[test]
-    fn behavior_neutral_respellings_seed_no_probe() {
-        for (added, removed) in [
-            (
-                "fn next(&mut self) -> Option<Result<Chunk<'_>>> {",
-                "fn next(&mut self) -> Option<Result<Chunk>> {",
-            ),
-            (
-                "let max = SmallIndex::new_unchecked(i32::MAX as usize - 1);",
-                "let max = SmallIndex::new_unchecked(core::i32::MAX as usize - 1);",
-            ),
-        ] {
-            assert!(is_behavior_neutral_respelling(added, removed), "{added}");
-        }
-        for (added, removed) in [
-            ("if digit >= b'9' {", "if digit > b'9' {"),
-            ("let max = u32::MAX;", "let max = u32::MIN;"),
-            ("let max = i32::MAX - 1;", "let max = core::i32::MAX;"),
-            ("let max = u32::MAX;", "let max = u32::MAX;"),
-            (
-                r#"panic!("bad i32::MAX")"#,
-                r#"panic!("bad core::i32::MAX")"#,
-            ),
-            ("x = myi32::MAX;", "x = mycore::i32::MAX;"),
-            ("x = foo::u8::MAX;", "x = foo::std::u8::MAX;"),
-        ] {
-            assert!(!is_behavior_neutral_respelling(added, removed), "{added}");
-        }
-    }
-
-    /// #6995: a predicate shape narrower than its line takes the same span
-    /// of the old line as `before`, so the two sides read alike
-    /// (`a > b` / `a >= b`, not `if a > b {` / `a >= b`).
-    #[test]
-    fn predicate_before_is_cut_to_the_parser_shape_span() {
-        let probes = single_shape_probes(
-            "if string.len() >= MAX_LEN {",
-            "if string.len() > MAX_LEN {",
-            ProbeShapeKind::Predicate,
-            "string.len() >= MAX_LEN",
-            "",
-        );
-
-        assert_eq!(probes.len(), 1);
-        let probe = &probes[0];
-        assert_eq!(probe.family, ProbeFamily::Predicate);
-        assert_eq!(probe.after.as_deref(), Some("string.len() >= MAX_LEN"));
-        assert_eq!(probe.before.as_deref(), Some("string.len() > MAX_LEN"));
-    }
-
-    /// `with_old_arm_body` over the old source rebuilt from `index`, as the
-    /// probe builder shares it per file.
-    fn joined_old_arm(line: &str, changed: &ChangedFile, index: &RustIndex) -> String {
-        let old = super::super::classify::old_source(index, changed);
-        with_old_arm_body(line, changed, old.as_deref())
-    }
-
-    /// #5992 review: an uncut old arm head is joined with the next old
-    /// line, removed or kept as context, so it never reads as a head cut of
-    /// the current line; other old lines come back unchanged.
-    #[test]
-    fn an_uncut_old_arm_head_carries_its_old_body() {
-        let line = |line: usize, text: &str| ChangedLine {
-            line,
-            new_side_line: line,
-            text: text.to_string(),
-        };
-        // Old: `match n {` / `0 =>` / `0,` / `1..=4 =>` / `2,` / `_ => 0,` / `}`
-        // New: `match n {` / `1..=2 => 3,` / `1..=5 =>` / `2,` / `_ => 0,` / `}`
-        let new_source = "match n {\n    1..=2 => 3,\n    1..=5 =>\n        2,\n    _ => 0,\n}\n";
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![line(2, "    1..=2 => 3,"), line(3, "    1..=5 =>")],
-            removed_lines: vec![
-                line(2, "    0 =>"),
-                line(3, "        0,"),
-                line(4, "    1..=4 =>"),
-            ],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                PathBuf::from("src/lib.rs"),
-                FileFacts {
-                    path: PathBuf::from("src/lib.rs"),
-                    source: new_source.into(),
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-        // The next old line was removed.
-        assert_eq!(joined_old_arm("0 =>", &changed, &index), "0 => 0,");
-        // The next old line was kept as context (review residual).
-        assert_eq!(joined_old_arm("1..=4 =>", &changed, &index), "1..=4 => 2,");
-        assert_eq!(joined_old_arm("_ => 0,", &changed, &index), "_ => 0,");
-        // Two heads with this text and different old bodies: which one was
-        // paired is not known, so the head is marked unread.
-        let mut duplicated = changed.clone();
-        duplicated.removed_lines.push(line(6, "    1..=4 =>"));
-        assert_eq!(
-            joined_old_arm("1..=4 =>", &duplicated, &index),
-            "1..=4 => /* old body unread */"
-        );
-        // One of the duplicated heads has no non-blank next old line.
-        let mut blank_after = changed.clone();
-        blank_after.removed_lines.push(line(8, "    1..=4 =>"));
-        assert_eq!(
-            joined_old_arm("1..=4 =>", &blank_after, &index),
-            "1..=4 => /* old body unread */"
-        );
-        // Without the old file the head is marked unread.
-        let unindexed = RustIndex::default();
-        assert_eq!(
-            joined_old_arm("1..=4 =>", &changed, &unindexed),
-            "1..=4 => /* old body unread */"
-        );
-    }
-
-    /// #5992 review: a head-only arm line whose "cut" is the whole old
-    /// line still reaches arm selection with its old body joined, never as
-    /// a bare head that reads like a cut of this line.
-    #[test]
-    fn a_whole_line_head_cut_carries_its_old_body() {
-        let probes = single_shape_probes(
-            "    1..=8 =>",
-            "    1..=9 =>",
-            ProbeShapeKind::MatchArm,
-            "1..=8 =>",
-            "match n {\n    0 => 0,\n    1..=8 =>\n        \"many\",\n    _ => \"x\",\n}\n",
-        );
-
-        let arm = probes
-            .iter()
-            .find(|probe| probe.family == ProbeFamily::MatchArm);
-        assert_eq!(
-            arm.and_then(|probe| probe.before.as_deref()),
-            Some("1..=9 => \"many\",")
-        );
-        // A trailing comment after the old head still leaves its body on
-        // the next line, and the joined text drops the comment.
-        let probes = single_shape_probes(
-            "    1..=8 => // many",
-            "    1..=9 => // many",
-            ProbeShapeKind::MatchArm,
-            "1..=8 =>",
-            "match n {\n    0 => 0,\n    1..=8 => // many\n        \"many\",\n    _ => \"x\",\n}\n",
-        );
-        let arm = probes
-            .iter()
-            .find(|probe| probe.family == ProbeFamily::MatchArm);
-        assert_eq!(
-            arm.and_then(|probe| probe.before.as_deref()),
-            Some("1..=9 => \"many\",")
-        );
-    }
-
-    /// #5992 review: when the diff changes another arm of the same
-    /// function, a changed pattern keeps its whole old line, so arm
-    /// selection never reads the rest of the current `match` as the
-    /// original one.
-    #[test]
-    fn a_changed_pattern_keeps_its_whole_old_line_when_another_arm_changed() {
-        let path = PathBuf::from("src/lib.rs");
-        let line = |line: usize, text: &str| ChangedLine {
-            line,
-            new_side_line: line,
-            text: text.to_string(),
-        };
-        let function = FunctionFact {
-            id: SymbolId("f".to_string()),
-            name: "f".to_string(),
-            file: path.clone(),
-            start_line: 1,
-            end_line: 7,
-            body: String::new().into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: vec![],
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    functions: vec![function],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-        // Old `9 =>` / `1..=8 =>` become new `0 =>` / `1..=9 =>`.
-        let both = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![
-                line(3, "        0 => \"zero\","),
-                line(4, "        1..=9 => \"digit\","),
-            ],
-            removed_lines: vec![
-                line(3, "        9 => \"digit\","),
-                line(4, "        1..=8 => \"digit\","),
-            ],
-        };
-        let line8 = "        1..=8 => \"digit\",";
-        assert!(keeps_whole_old_arm(line8, "1..=9 =>", 4, &both, &index));
-        // A guarded arm keeps its cut: arm selection never judges it.
-        assert!(!keeps_whole_old_arm(
-            "        x if x < 8 => \"digit\",",
-            "x if x < 9 =>",
-            4,
-            &both,
-            &index
-        ));
-        // One changed arm keeps its cut.
-        let one = ChangedFile {
-            path,
-            added_lines: vec![line(4, "        1..=9 => \"digit\",")],
-            removed_lines: vec![line(4, line8)],
-        };
-        assert!(!keeps_whole_old_arm(line8, "1..=9 =>", 4, &one, &index));
-    }
-
-    /// #7020: an edit inside a match arm's head cuts `before` to the old
-    /// head (`x if x < 10 =>`), so the arm body does not read as deleted.
-    #[test]
-    fn match_arm_head_edit_cuts_before_to_the_old_head() {
-        let probes = single_shape_probes(
-            "x if x <= 10 => panic!(\"old\"),",
-            "x if x < 10 => panic!(\"old\"),",
-            ProbeShapeKind::MatchArm,
-            "x if x <= 10 =>",
-            "",
-        );
-
-        let arm = probes
-            .iter()
-            .find(|probe| probe.family == ProbeFamily::MatchArm);
-        assert_eq!(
-            arm.and_then(|probe| probe.before.as_deref()),
-            Some("x if x < 10 =>"),
-            "{probes:?}"
-        );
-    }
-
-    /// #5312: the span cut is not predicate-only. A return shape narrower
-    /// than its line (the trailing `;` is framing) takes the same span of
-    /// the old line, so `before` reads against `after` like for like.
-    #[test]
-    fn return_value_before_is_cut_to_the_parser_shape_span() {
-        let probes = single_shape_probes(
-            "return Err(ParseError::InvalidData);",
-            "return Err(ParseError::UnexpectedEof);",
-            ProbeShapeKind::ReturnValue,
-            "return Err(ParseError::InvalidData)",
-            "",
-        );
-
-        assert_eq!(probes.len(), 1);
-        let probe = &probes[0];
-        assert_eq!(probe.family, ProbeFamily::ReturnValue);
-        assert_eq!(
-            probe.after.as_deref(),
-            Some("return Err(ParseError::InvalidData)")
-        );
-        assert_eq!(
-            probe.before.as_deref(),
-            Some("return Err(ParseError::UnexpectedEof)")
-        );
-    }
-
-    /// #5312: a call shape narrower than its line takes the same span of
-    /// the old line, like every other non-arm canonical shape.
-    #[test]
-    fn call_deletion_before_is_cut_to_the_parser_shape_span() {
-        let probes = single_shape_probes(
-            "record_effect(rows);",
-            "record_effect(&mut Vec::new());",
-            ProbeShapeKind::CallDeletion,
-            "record_effect(rows)",
-            "fn format() {\nrecord_effect(rows);\n}\n",
-        );
-
-        assert_eq!(probes.len(), 1);
-        let probe = &probes[0];
-        assert_eq!(probe.family, ProbeFamily::CallDeletion);
-        assert_eq!(probe.after.as_deref(), Some("record_effect(rows)"));
-        assert_eq!(
-            probe.before.as_deref(),
-            Some("record_effect(&mut Vec::new())")
-        );
-    }
-
-    /// #7037: the `match` scrutinee shape is a MatchArm shape too, so a
-    /// changed scrutinee is cut to the old scrutinee without the brace.
-    #[test]
-    fn match_scrutinee_edit_cuts_before_to_the_old_scrutinee() {
-        let probes = single_shape_probes(
-            "match kind.trim() {",
-            "match kind {",
-            ProbeShapeKind::MatchArm,
-            "match kind.trim()",
-            "",
-        );
-
-        let arm = probes
-            .iter()
-            .find(|probe| probe.family == ProbeFamily::MatchArm);
-        assert_eq!(
-            arm.and_then(|probe| probe.before.as_deref()),
-            Some("match kind"),
-            "{probes:?}"
-        );
-    }
-
-    /// #7020: a body edit falls outside the head shape, so `before` keeps
-    /// the whole old arm that `tuple_match` parses for its old result.
-    #[test]
-    fn match_arm_body_edit_keeps_the_whole_old_arm() {
-        let probes = single_shape_probes(
-            "(true, false) => \"new\",",
-            "(true, false) => \"old\",",
-            ProbeShapeKind::MatchArm,
-            "(true, false) =>",
-            "",
-        );
-
-        let arm = probes
-            .iter()
-            .find(|probe| probe.family == ProbeFamily::MatchArm);
-        assert_eq!(
-            arm.and_then(|probe| probe.before.as_deref()),
-            Some("(true, false) => \"old\","),
-            "{probes:?}"
-        );
-    }
-
-    /// #7074: an arm-head edit leaves the arm's return value untouched, so
-    /// the line carries only the arm probe, not a return-value probe that
-    /// would ask for a discriminator of a value that never changed.
-    #[test]
-    fn arm_head_edit_drops_the_unchanged_return_value() {
-        let probes = shapes_probes(
-            "\"warning\" | \"warn\" => Ok(Level::Warn),",
-            "\"warn\" => Ok(Level::Warn),",
-            &[
-                (ProbeShapeKind::MatchArm, "\"warning\" | \"warn\" =>"),
-                (ProbeShapeKind::ReturnValue, "Ok(Level::Warn)"),
-            ],
-            "",
-        );
-
-        let families = probes
-            .iter()
-            .map(|probe| probe.family.clone())
-            .collect::<Vec<_>>();
-        assert!(families.contains(&ProbeFamily::MatchArm), "{probes:?}");
-        assert!(!families.contains(&ProbeFamily::ReturnValue), "{probes:?}");
-    }
-
-    /// #7074 control: a body edit changes the return value itself, so its
-    /// probe stays.
-    #[test]
-    fn arm_body_edit_keeps_the_changed_return_value() {
-        let probes = shapes_probes(
-            "\"warn\" => Ok(Level::Error),",
-            "\"warn\" => Ok(Level::Warn),",
-            &[
-                (ProbeShapeKind::MatchArm, "\"warn\" =>"),
-                (ProbeShapeKind::ReturnValue, "Ok(Level::Error)"),
-            ],
-            "",
-        );
-
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.family == ProbeFamily::ReturnValue),
-            "{probes:?}"
-        );
-    }
-
-    /// #7074 control: when no other shape on the line holds the edit, the
-    /// return value is kept so the line still has a probe, even though the
-    /// edit (`warn()` to `log()`) lies outside it.
-    #[test]
-    fn unchanged_return_value_stays_when_no_other_shape_holds_the_edit() {
-        let probes = shapes_probes(
-            "log(); return Ok(Level::Warn);",
-            "warn(); return Ok(Level::Warn);",
-            &[(ProbeShapeKind::ReturnValue, "Ok(Level::Warn)")],
-            "",
-        );
-
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.family == ProbeFamily::ReturnValue),
-            "{probes:?}"
-        );
-    }
-
-    /// #7074 control: a return value that contains the shape holding the
-    /// edit changed with it, so it stays.
-    #[test]
-    fn a_return_value_containing_the_edit_stays() {
-        let probes = shapes_probes(
-            "Ok(if a >= b { 1 } else { 2 })",
-            "Ok(if a > b { 1 } else { 2 })",
-            &[
-                (ProbeShapeKind::Predicate, "a >= b"),
-                (
-                    ProbeShapeKind::ReturnValue,
-                    "Ok(if a >= b { 1 } else { 2 })",
-                ),
-            ],
-            "",
-        );
-
-        let families = probes
-            .iter()
-            .map(|probe| probe.family.clone())
-            .collect::<Vec<_>>();
-        assert!(families.contains(&ProbeFamily::Predicate), "{probes:?}");
-        assert!(families.contains(&ProbeFamily::ReturnValue), "{probes:?}");
-    }
-
-    /// A respelled integer literal in an arm's value holds the same value, so
-    /// the line keeps the arm probe and drops the return-value probe that
-    /// would ask for a discriminator of a value that never changed.
-    #[test]
-    fn a_respelled_arm_value_drops_the_return_value_probe() {
-        let probes = shapes_probes(
-            "\"ftp\" => Some(0x15),",
-            "\"ftp\" => Some(21),",
-            &[
-                (ProbeShapeKind::MatchArm, "\"ftp\" =>"),
-                (ProbeShapeKind::ReturnValue, "Some(0x15)"),
-            ],
-            "",
-        );
-
-        let families = probes
-            .iter()
-            .map(|probe| probe.family.clone())
-            .collect::<Vec<_>>();
-        assert!(families.contains(&ProbeFamily::MatchArm), "{probes:?}");
-        assert!(!families.contains(&ProbeFamily::ReturnValue), "{probes:?}");
-    }
-
-    /// Controls: a different value, a respelling that is not an equal integer
-    /// literal, and a respelled value with no other shape on the line all keep
-    /// the return-value probe.
-    #[test]
-    fn a_changed_or_unreadable_arm_value_keeps_the_return_value_probe() {
-        for (after, before, value) in [
-            (
-                "\"ftp\" => Some(0x16),",
-                "\"ftp\" => Some(21),",
-                "Some(0x16)",
-            ),
-            (
-                "\"ftp\" => Some(21u8),",
-                "\"ftp\" => Some(21),",
-                "Some(21u8)",
-            ),
-            (
-                "\"ftp\" => Some(1.5e0),",
-                "\"ftp\" => Some(1.5),",
-                "Some(1.5e0)",
-            ),
-            ("\"ftp\" => \"0x15\",", "\"ftp\" => \"21\",", "\"0x15\""),
-        ] {
-            let probes = shapes_probes(
-                after,
-                before,
-                &[
-                    (ProbeShapeKind::MatchArm, "\"ftp\" =>"),
-                    (ProbeShapeKind::ReturnValue, value),
-                ],
-                "",
-            );
-            assert!(
-                probes
-                    .iter()
-                    .any(|probe| probe.family == ProbeFamily::ReturnValue),
-                "{after}: {probes:?}"
-            );
-        }
-        let alone = shapes_probes(
-            "Some(0x15)",
-            "Some(21)",
-            &[(ProbeShapeKind::ReturnValue, "Some(0x15)")],
-            "",
-        );
-        assert!(
-            alone
-                .iter()
-                .any(|probe| probe.family == ProbeFamily::ReturnValue),
-            "{alone:?}"
-        );
-    }
-
-    #[test]
-    fn integer_respelling_compares_values_and_nothing_else() {
-        assert!(is_integer_respelling("Some(0x15)", "Some(21)"));
-        assert!(is_integer_respelling("n + 1_000", "n + 1000"));
-        assert!(is_integer_respelling("x = 0b101u8;", "x = 5u8;"));
-        assert!(is_integer_respelling("-0o17", "-15"));
-        assert!(!is_integer_respelling("Some(21)", "Some(21)"));
-        assert!(!is_integer_respelling("Some(0x16)", "Some(21)"));
-        // A suffix, a float, a tuple index and a longer token are not integers.
-        assert!(!is_integer_respelling("5u16", "5u8"));
-        assert!(!is_integer_respelling("1e3", "1000"));
-        assert!(!is_integer_respelling("x.0x1", "x.1"));
-        assert!(!is_integer_respelling("v0x15", "v21"));
-        assert!(!is_integer_respelling("na\u{ef}ve0x1", "na\u{ef}ve1"));
-        // Text that can observe its spelling is never a respelling.
-        assert!(!is_integer_respelling("f(\"a\", 0x15)", "f(\"a\", 21)"));
-        assert!(!is_integer_respelling("stringify!(0x15)", "stringify!(21)"));
-        assert!(!is_integer_respelling("'a' as u8 + 0x15", "'a' as u8 + 21"));
-    }
-
-    /// A guard-only edit is the guard's predicate finding: the arm head adds
-    /// a selection question arm selection cannot answer through a guard,
-    /// and the old line is not probed again as deleted behavior
-    /// (grid-match-guard).
-    #[test]
-    fn guard_only_edit_keeps_only_the_guard_predicate() {
-        let probes = shapes_probes(
-            "n if 0 > n => -1,",
-            "n if n < 0 => -1,",
-            &[
-                (ProbeShapeKind::MatchArm, "n if 0 > n =>"),
-                (ProbeShapeKind::Predicate, "0 > n"),
-            ],
-            "",
-        );
-
-        let families = probes
-            .iter()
-            .map(|probe| probe.family.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(families, vec![ProbeFamily::Predicate], "{probes:?}");
-        assert_eq!(probes[0].before.as_deref(), Some("n < 0"), "{probes:?}");
-    }
-
-    /// Control: an edit that also renames the arm's binding reaches past the
-    /// guard predicate, so the arm head keeps its probe.
-    #[test]
-    fn a_pattern_and_guard_edit_keeps_the_arm_head() {
-        let probes = shapes_probes(
-            "m if 0 > m => -1,",
-            "n if n < 0 => -1,",
-            &[
-                (ProbeShapeKind::MatchArm, "m if 0 > m =>"),
-                (ProbeShapeKind::Predicate, "0 > m"),
-            ],
-            "",
-        );
-
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.family == ProbeFamily::MatchArm),
-            "{probes:?}"
-        );
-    }
-
-    /// Control: a predicate edit in the arm body is not a guard edit, so the
-    /// arm head stays.
-    #[test]
-    fn a_body_predicate_edit_keeps_the_arm_head() {
-        let probes = shapes_probes(
-            "Some(v) => v >= 4,",
-            "Some(v) => v > 4,",
-            &[
-                (ProbeShapeKind::MatchArm, "Some(v) =>"),
-                (ProbeShapeKind::Predicate, "v >= 4"),
-            ],
-            "",
-        );
-
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.family == ProbeFamily::MatchArm
-                    && probe.after.as_deref() == Some("Some(v) =>")),
-            "{probes:?}"
-        );
-    }
-
-    #[test]
-    fn match_arm_head_edit_on_a_two_arrow_line_keeps_the_whole_old_line() {
-        for (added, removed, shape) in [
-            (
-                "\"a\" => 1, \"b\" | \"d\" => 2,",
-                "\"a\" => 1, \"b\" | \"c\" => 2,",
-                "\"b\" | \"d\" =>",
-            ),
-            (
-                "\"b\" | \"d\" => match n { 0 => 3, _ => 2 },",
-                "\"b\" | \"c\" => match n { 0 => 3, _ => 2 },",
-                "\"b\" | \"d\" =>",
-            ),
-        ] {
-            let probes = single_shape_probes(added, removed, ProbeShapeKind::MatchArm, shape, "");
-            let arm = probes
-                .iter()
-                .find(|probe| probe.family == ProbeFamily::MatchArm);
-            assert_eq!(
-                arm.and_then(|probe| probe.before.as_deref()),
-                Some(removed),
-                "{probes:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn same_connectives_reads_operators_not_empty_closures() {
-        // An edit inside one operand keeps the chain.
-        assert!(same_connectives("a > 0 && b < 1", "a > 0 && b <= 1"));
-        // A dropped or added operand changes it (#7898).
-        assert!(!same_connectives("b < 1", "a > 0 && b <= 1"));
-        assert!(!same_connectives("a > 0 || b < 1", "b <= 1"));
-        assert!(!same_connectives("a || b && c", "a && b || c"));
-        // `||` that opens an empty closure is not an operator.
-        assert!(same_connectives(
-            "x.unwrap_or_else(|| 0) > 1",
-            "x.unwrap_or_else(|| 0) >= 1"
-        ));
-        assert!(!same_connectives(
-            "n > 1",
-            "n.map_or_else(|| 0, f) >= 1 && ok"
-        ));
-        assert!(same_connectives("f(|| 1) && g", "f(|| 2) && g"));
-        assert!(same_connectives("move || 1", "return || 2"));
-        assert!(same_connectives("x => || 1", "x => || 2"));
-        assert!(same_connectives("Foo { f: || 1 }", "Foo { f: || 2 }"));
-        assert!(same_connectives("remove || a", "remove || b"));
-        // A name that merely ends in `move` or `return` is an operand.
-        assert!(!same_connectives("100 < p", "should_remove || 100 <= p"));
-        assert!(!same_connectives("100 < p", "early_return || 100 <= p"));
-        assert!(!same_connectives("100 < p", "café_move || 100 <= p"));
-        assert!(!same_connectives("100 < p", "r#move || 100 <= p"));
-        assert!(!same_connectives("100 < p", "r#return || 100 <= p"));
-        // A literal left of `||` is an operand, not a closure opener.
-        assert!(!same_connectives(
-            "100 < p",
-            "name == \"admin\" || 100 <= p"
-        ));
-        assert!(!same_connectives("100 < p", "c == 'x' || 100 <= p"));
-        assert!(!same_connectives("100 < p", "flag == '(' || 100 <= p"));
-        assert!(same_connectives("f(\"a\", || 1)", "f(\"b\", || 2)"));
-        // A comment before `||` changes neither reading.
-        assert!(!same_connectives("x || y", "f(/*c*/ || 1)"));
-        assert!(!same_connectives("100 < p", "a // note:\n || 100 <= p"));
-        // A line comment ending in a quote is not a literal.
-        assert!(same_connectives("f( // \"x\"\n || 1)", "f( // ok\n || 2)"));
-        assert!(same_connectives("f( // r#\n || 1)", "f( // ok\n || 2)"));
-        // A comment beside the literal does not hide it.
-        assert!(!same_connectives(
-            "a == \"x\" /* c */",
-            "a == \"x\" /* c */ || b"
-        ));
-        assert!(!same_connectives(
-            "a == 'x' /* c */",
-            "a == 'x' /* c */ || b"
-        ));
-        assert!(!same_connectives(
-            "a == /* c */ \"y\"",
-            "a == /* c */ \"y\" || b"
-        ));
-        assert!(!same_connectives(
-            "a == \"x\" // c\n",
-            "a == \"x\" // c\n || b"
-        ));
-        assert!(!same_connectives("a == r#\"x\"#", "a == r#\"x\"# || b"));
-        assert!(same_connectives(
-            "f(\"a\" /*c*/, || 1)",
-            "f(\"b\" /*c*/, || 2)"
-        ));
-        // Operators in strings or comments are masked.
-        assert!(same_connectives("s == \"a && b\"", "s != \"a && b\""));
-    }
-
-    #[test]
-    fn removed_span_of_shape_cuts_only_when_the_edit_is_inside_the_shape() {
-        assert_eq!(
-            removed_span_of_shape("if a >= b {", "a >= b", "if a > b {").as_deref(),
-            Some("a > b")
-        );
-        // The edit is the shape's whole tail, including the line's end.
-        assert_eq!(
-            removed_span_of_shape("x if x <= 10 =>", "x <= 10", "x if x < 10 =>").as_deref(),
-            Some("x < 10")
-        );
-        // Multibyte text around the edit keeps byte offsets on char boundaries.
-        assert_eq!(
-            removed_span_of_shape("if é >= ü {", "é >= ü", "if é > ü {").as_deref(),
-            Some("é > ü")
-        );
-        // A shape that ends its line is anchored by a common suffix inside it…
-        assert_eq!(
-            removed_span_of_shape("return a >= b", "a >= b", "return a > b").as_deref(),
-            Some("a > b")
-        );
-        // …and without one the old tail cannot be told apart from the shape.
-        assert_eq!(
-            removed_span_of_shape("if a != b", "a != b", "if a == b {"),
-            None
-        );
-        // An edit outside the shape has no faithful cut.
-        assert_eq!(
-            removed_span_of_shape("if a >= b {", "a >= b", "while a > b {"),
-            None
-        );
-        assert_eq!(
-            removed_span_of_shape("if a >= b {", "a >= b", "if a >= b { x"),
-            None
-        );
-        // A shape that is not on the added line.
-        assert_eq!(
-            removed_span_of_shape("if a >= b {", "c < d", "if a > b {"),
-            None
-        );
-        // Identical lines: nothing changed inside the shape.
-        assert_eq!(
-            removed_span_of_shape("if a >= b {", "a >= b", "if a >= b {"),
-            None
-        );
-        // A repeated shape text cannot say which occurrence the parser
-        // chose: an unchanged decoy before a changed predicate, and a changed
-        // decoy before an unchanged predicate, both keep the whole old line.
-        assert_eq!(
-            removed_span_of_shape(
-                "let d = \"a >= b\"; if a >= b {",
-                "a >= b",
-                "let d = \"a >= b\"; if a > b {"
-            ),
-            None
-        );
-        assert_eq!(
-            removed_span_of_shape(
-                "let d = \"a >= b\"; if a >= b {",
-                "a >= b",
-                "let d = \"a > b\"; if a >= b {"
-            ),
-            None
-        );
-    }
-
-    fn require_find(source: &str, needle: &str, label: &str) -> Result<usize, String> {
-        source
-            .find(needle)
-            .ok_or_else(|| format!("{label} {needle:?} missing from {source:?}"))
-    }
-
-    fn require_second(source: &str, needle: &str) -> Result<(usize, usize), String> {
-        let first = require_find(source, needle, "first")?;
-        let rest = source
-            .get(first.saturating_add(1)..)
-            .ok_or_else(|| format!("slice after first {needle:?} is not a scalar boundary"))?;
-        let second = rest
-            .find(needle)
-            .map(|offset| first.saturating_add(1).saturating_add(offset))
-            .ok_or_else(|| format!("second {needle:?} missing from {source:?}"))?;
-        Ok((first, second))
-    }
-
-    fn predicate_shape(
-        start_byte: usize,
-        text: &str,
-    ) -> super::super::classify::ParserProbeShape<'_> {
-        super::super::classify::ParserProbeShape {
-            family: ProbeFamily::Predicate,
-            start_line: 2,
-            start_byte,
-            text,
-            standalone_call: false,
-            unsafe_boundary: false,
-        }
-    }
-
-    #[test]
-    fn canonical_parser_span_skips_string_decoy_on_the_same_line() -> Result<(), String> {
-        const PREDICATE: &str = "montant_é > discount_threshold";
-        let path = PathBuf::from("src/lib.rs");
-        let source = concat!(
-            "pub fn price(montant_é: i32, discount_threshold: i32) -> bool {\n",
-            "    let decoy = \"montant_é > discount_threshold\"; if montant_é > discount_threshold { false } else { true }\n",
-            "}\n",
-        );
-        let (decoy, producer) = require_second(source, PREDICATE)?;
-        if decoy >= producer {
-            return Err(format!("decoy {decoy} is not before producer {producer}"));
-        }
-        let line = source
-            .lines()
-            .nth(1)
-            .ok_or_else(|| "missing predicate line".to_string())?
-            .to_string();
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 2,
-                new_side_line: 2,
-                text: line,
-            }],
-            removed_lines: vec![ChangedLine {
-                line: 2,
-                new_side_line: 2,
-                text: "    let decoy = \"montant_é > discount_threshold\"; if montant_é > discount_threshold { true } else { false }".to_string(),
-            }],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    source: source.into(),
-                    functions: vec![FunctionFact {
-                        id: SymbolId("price".to_string()),
-                        name: "price".to_string(),
-                        file: path.clone(),
-                        start_line: 1,
-                        end_line: 3,
-                        body: source.into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_context: Default::default(),
-                        item: Default::default(),
-                    }],
-                    probe_shapes: vec![ProbeShapeFact {
-                        start_line: 2,
-                        end_line: 2,
-                        start_byte: producer,
-                        end_byte: producer + PREDICATE.len(),
-                        kind: ProbeShapeKind::Predicate,
-                        text: PREDICATE.into(),
-                        value_consumed: false,
-                        source_lines: None,
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-        let seeded = probes_for_file_with_relations(Path::new("workspace"), &changed, &index, &[]);
-        let predicate = seeded
-            .iter()
-            .find(|item| item.probe.family == ProbeFamily::Predicate)
-            .ok_or_else(|| "predicate probe missing".to_string())?;
-        assert_eq!(
-            predicate.parser_span,
-            Some(crate::analysis::diagnostic_origin::ParserByteSpan {
-                start_byte: producer,
-            })
-        );
-        assert_ne!(
-            predicate.parser_span.map(|span| span.start_byte),
-            Some(decoy)
-        );
-        assert_eq!(predicate.probe.expression, PREDICATE);
-        Ok(())
-    }
-
-    #[test]
-    fn parser_span_is_dropped_when_canonical_text_differs_from_shape() {
-        let shape = predicate_shape(12, "montant_é > discount_threshold");
-        assert_eq!(
-            parser_span_for_canonical_shape("let _ = montant_é > discount_threshold;", &shape),
-            None
-        );
-        assert_eq!(
-            parser_span_for_canonical_shape(shape.text, &shape),
-            Some(ParserByteSpan { start_byte: 12 })
-        );
-    }
-
-    #[test]
-    fn parser_span_is_dropped_for_multiline_shape_text() {
-        let shape = predicate_shape(0, "montant_é >\ndiscount_threshold");
-        assert_eq!(parser_span_for_canonical_shape(shape.text, &shape), None);
-    }
-
-    #[test]
-    fn probes_for_file_emits_multiline_parser_shape_once() -> Result<(), String> {
-        let path = PathBuf::from("src/gate_watchdog.rs");
-        let expression = "watchdog_reason(\n    \"run-missing\",\n    receipt,\n)";
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![
-                ChangedLine {
-                    line: 10,
-                    new_side_line: 10,
-                    text: "watchdog_reason(".to_string(),
-                },
-                ChangedLine {
-                    line: 11,
-                    new_side_line: 11,
-                    text: "\"run-missing\",".to_string(),
-                },
-                ChangedLine {
-                    line: 12,
-                    new_side_line: 12,
-                    text: "receipt,".to_string(),
-                },
-                ChangedLine {
-                    line: 13,
-                    new_side_line: 13,
-                    text: ")".to_string(),
-                },
-            ],
-            removed_lines: vec![],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    source: format!("{expression};").into(),
-                    functions: vec![FunctionFact {
-                        id: SymbolId("gate_watchdog::classify".to_string()),
-                        name: "classify".to_string(),
-                        file: path.clone(),
-                        start_line: 1,
-                        end_line: 20,
-                        body: expression.into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        item: Default::default(),
-                        impl_context: Default::default(),
-                    }],
-                    probe_shapes: vec![ProbeShapeFact {
-                        start_line: 10,
-                        end_line: 13,
-                        start_byte: 0,
-                        end_byte: expression.len(),
-                        kind: ProbeShapeKind::CallDeletion,
-                        text: expression.into(),
-                        value_consumed: false,
-                        source_lines: None,
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        if probes.len() != 1 {
-            return Err(format!(
-                "expected one semantic probe for multiline call, got {probes:?}"
-            ));
-        }
-        let Some(probe) = probes.first() else {
-            return Err("missing semantic probe".to_string());
-        };
-        if probe.expression != expression || probe.location.line != 10 {
-            return Err(format!("unexpected semantic probe: {probe:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn probes_for_file_does_not_borrow_unchanged_outer_shape() -> Result<(), String> {
-        let path = PathBuf::from("src/hir.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 12,
-                new_side_line: 12,
-                text: "storage,".to_string(),
-            }],
-            removed_lines: vec![],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path,
-                    probe_shapes: vec![ProbeShapeFact {
-                        start_line: 10,
-                        end_line: 13,
-                        start_byte: 100,
-                        end_byte: 133,
-                        kind: ProbeShapeKind::ReturnValue,
-                        text: "HirLet {\n    name,\n    storage,\n}".into(),
-                        value_consumed: false,
-                        source_lines: None,
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let Some(probe) = probes.first() else {
-            return Err("expected physical-line fallback probe".to_string());
-        };
-        if probe.expression != "storage," || probe.family != ProbeFamily::ReturnValue {
-            return Err(format!(
-                "isolated field edit borrowed unchanged outer shape: {probe:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// R3 (OSS replay, tokio-rs/bytes 7930d93): the emitted probes, not only
-    /// the lexical classifier, keep a macro-argument arrow out of
-    /// `match_arm` on both diff sides, while real arms and `macro_rules!`
-    /// rule arms keep it.
-    #[test]
-    fn probes_for_file_keeps_macro_argument_arrows_out_of_match_arm() -> Result<(), String> {
-        let path = PathBuf::from("src/buf_impl.rs");
-        let line = |number: usize, text: &str| ChangedLine {
-            line: number,
-            new_side_line: number,
-            text: text.to_string(),
-        };
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![
-                line(20, "Some(v) => v + 1,"),
-                line(30, "buf_try_get_impl!(le => self, i64, 8);"),
-            ],
-            removed_lines: vec![
-                line(40, "buf_try_get_impl!(be => self, i64, 8);"),
-                line(50, "macro_rules! choose { ($v:expr) => { $v } }"),
-            ],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path,
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let families_at = |number: usize| -> Vec<ProbeFamily> {
-            probes
-                .iter()
-                .filter(|probe| probe.location.line == number)
-                .map(|probe| probe.family.clone())
-                .collect()
-        };
-        for number in [30, 40] {
-            let families = families_at(number);
-            if families.is_empty() || families.contains(&ProbeFamily::MatchArm) {
-                return Err(format!(
-                    "macro call on line {number} must probe without match_arm: {families:?}"
-                ));
-            }
-        }
-        for number in [20, 50] {
-            let families = families_at(number);
-            if !families.contains(&ProbeFamily::MatchArm) {
-                return Err(format!(
-                    "arm on line {number} must keep match_arm: {families:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn probes_for_file_preserves_wildcard_discard_head() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let changed_text = "let _ = compute_fee(amount * 9);";
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 4,
-                new_side_line: 4,
-                text: changed_text.to_string(),
-            }],
-            removed_lines: vec![],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path,
-                    probe_shapes: vec![ProbeShapeFact {
-                        start_line: 4,
-                        end_line: 4,
-                        start_byte: 40,
-                        end_byte: 63,
-                        kind: ProbeShapeKind::CallDeletion,
-                        text: "compute_fee(amount * 9)".into(),
-                        value_consumed: false,
-                        source_lines: None,
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let Some(probe) = probes.first() else {
-            return Err("expected wildcard-discard call probe".to_string());
-        };
-        if probe.expression != changed_text {
-            return Err(format!("wildcard discard context was erased: {probe:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn probes_for_file_skips_lines_owned_by_test_functions() {
-        let path = PathBuf::from("src/config.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "let config = toml::from_str(text)?;".to_string(),
-            }],
-            removed_lines: vec![],
-        };
-        let index_with = |source_role: FunctionSourceRole| {
-            RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-                files: BTreeMap::from([(
-                    path.clone(),
-                    FileFacts {
-                        path: path.clone(),
-                        functions: vec![FunctionFact {
-                            id: SymbolId("config::tests::parses".to_string()),
-                            name: "parses".to_string(),
-                            file: path.clone(),
-                            start_line: 1,
-                            end_line: 5,
-                            body: "fn parses() { let config = toml::from_str(text)?; }".into(),
-                            calls: crate::analysis::facts::SharedFactSlice::empty(),
-                            returns: vec![],
-                            literals: crate::analysis::facts::SharedFactSlice::empty(),
-                            source_role,
-                            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                            impl_attrs: Vec::new(),
-                            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                            item: Default::default(),
-                            impl_context: Default::default(),
-                        }],
-                        ..FileFacts::default()
-                    },
-                )]),
-                ..Default::default()
-            })
-        };
-
-        // Control: a production owner still probes the error path.
-        let production = probes_for_file(
-            Path::new("workspace"),
-            &changed,
-            &index_with(FunctionSourceRole::Production),
-        );
-        assert!(
-            !production.is_empty(),
-            "a non-test error path should still generate a probe"
-        );
-
-        // #1055: the same line owned by a `#[test]` function generates nothing —
-        // the test is the instrument, not the surface under test.
-        let in_test = probes_for_file(
-            Path::new("workspace"),
-            &changed,
-            &index_with(FunctionSourceRole::TestAttribute),
-        );
-        assert!(
-            in_test.is_empty(),
-            "a line owned by a test function must not generate probes, got {in_test:?}"
-        );
-    }
-
-    #[test]
-    fn ownerless_fields_consume_only_resolved_test_context() -> Result<(), String> {
-        let test_path = PathBuf::from("src/support.rs");
-        let production_path = PathBuf::from("src/model.rs");
-        let changed = |path: PathBuf| ChangedFile {
-            path,
-            added_lines: vec![ChangedLine {
-                line: 2,
-                new_side_line: 2,
-                text: "    allowed: usize,".to_string(),
-            }],
-            removed_lines: vec![],
-        };
-        let test_provenance = SourceRoleProvenance {
-            edges: vec![SourceRoleProvenanceEdge {
-                kind: SourceRoleProvenanceEdgeKind::Module,
-                parent: PathBuf::from("src/lib.rs"),
-                child: test_path.clone(),
-                declaration: "mod support;".to_string(),
-                line: 2,
-                requires_test: true,
-            }],
-            earliest_unresolved_reason: None,
-            ..Default::default()
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([
-                (
-                    test_path.clone(),
-                    FileFacts {
-                        path: test_path.clone(),
-                        role_provenance: test_provenance,
-                        ..FileFacts::default()
-                    },
-                ),
-                (production_path.clone(), FileFacts::default()),
-            ]),
-            ..Default::default()
-        });
-
-        let test_probes = probes_for_file(Path::new("workspace"), &changed(test_path), &index);
-        if !test_probes.is_empty() {
-            return Err(format!("resolved test field emitted {test_probes:?}"));
-        }
-        let production_probes =
-            probes_for_file(Path::new("workspace"), &changed(production_path), &index);
-        if production_probes.len() != 1
-            || production_probes.first().map(|probe| &probe.family)
-                != Some(&ProbeFamily::FieldConstruction)
-        {
-            return Err(format!(
-                "production field was hidden: {production_probes:?}"
-            ));
-        }
-
-        for provenance in [
-            SourceRoleProvenance::default(),
-            SourceRoleProvenance {
-                edges: vec![SourceRoleProvenanceEdge {
-                    kind: SourceRoleProvenanceEdgeKind::Module,
-                    parent: PathBuf::from("src/lib.rs"),
-                    child: PathBuf::from("src/support.rs"),
-                    declaration: "mod support;".to_string(),
-                    line: 2,
-                    requires_test: true,
-                }],
-                earliest_unresolved_reason: Some("rust_module_context_conflict".to_string()),
-                ..Default::default()
-            },
-            SourceRoleProvenance {
-                edges: vec![SourceRoleProvenanceEdge {
-                    kind: SourceRoleProvenanceEdgeKind::Module,
-                    parent: PathBuf::from("src/lib.rs"),
-                    child: PathBuf::from("src/support.rs"),
-                    declaration: "mod support;".to_string(),
-                    line: 2,
-                    requires_test: false,
-                }],
-                earliest_unresolved_reason: None,
-                ..Default::default()
-            },
-        ] {
-            let mut conservative_index = index.clone();
-            let facts = conservative_index
-                .file_data_mut(Path::new("src/support.rs"))
-                .ok_or("fixture support file is missing")?;
-            facts.role_provenance = provenance;
-            let probes = probes_for_file(
-                Path::new("workspace"),
-                &changed(PathBuf::from("src/support.rs")),
-                &conservative_index,
-            );
-            if probes.len() != 1 {
-                return Err(format!(
-                    "conservative context was incorrectly hidden: {probes:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// #4216 row 5: a newly added function seeds probes only on lines that
-    /// carry an expression. Brace-only and else-only lines emitted
-    /// `static_unknown` probes that inflated the summary; the tail value
-    /// `amount` is the else-branch return value and keeps its probe.
-    #[test]
-    fn probes_for_file_skips_brace_and_else_lines_of_new_function() {
-        let lines = [
-            (
-                28,
-                "pub fn loyalty_price(amount: u64, member_years: u32) -> u64 {",
-            ),
-            (29, "    if member_years >= 5 {"),
-            (30, "        amount - amount * 5 / 100"),
-            (31, "    } else {"),
-            (32, "        amount"),
-            (33, "    }"),
-            (34, "}"),
-        ];
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: lines
-                .iter()
-                .map(|(line, text)| ChangedLine {
-                    line: *line,
-                    new_side_line: *line,
-                    text: (*text).to_string(),
-                })
-                .collect(),
-            removed_lines: vec![],
-        };
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-        let mut probe_lines = probes
-            .iter()
-            .map(|probe| probe.location.line)
-            .collect::<Vec<_>>();
-        probe_lines.dedup();
-
-        assert_eq!(probe_lines, vec![28, 29, 30, 32], "probes: {probes:?}");
-    }
-
-    fn loyalty_index_and_change(removed_signature: bool) -> (RustIndex, ChangedFile) {
-        let source = "pub fn loyalty_price(amount: u64, member_years: u32) -> u64 {\n    if member_years >= 5 {\n        amount - amount * 5 / 100\n    } else {\n        amount\n    }\n}\n";
-        let path = PathBuf::from("src/lib.rs");
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let added_lines = source
-            .lines()
-            .enumerate()
-            .filter(|(offset, _)| !removed_signature || *offset == 0)
-            .map(|(offset, text)| ChangedLine {
-                line: offset + 1,
-                new_side_line: offset + 1,
-                text: text.to_string(),
-            })
-            .collect();
-        let removed_lines = if removed_signature {
-            vec![ChangedLine {
-                line: 1,
-                new_side_line: 1,
-                text: "pub fn loyalty_price(amount: u64, member_years: u8) -> u64 {".to_string(),
-            }]
-        } else {
-            Vec::new()
-        };
-        (
-            index,
-            ChangedFile {
-                path,
-                added_lines,
-                removed_lines,
-            },
-        )
-    }
-
-    /// RC walk: the signature of a new function repeated its body findings as
-    /// a `static_unknown` (later `no_static_path`) probe of its own; TS and
-    /// Python skip the same line.
-    #[test]
-    fn probes_for_file_skips_signature_line_of_new_function_with_added_body() {
-        let (index, changed) = loyalty_index_and_change(false);
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 2),
-            "premise: the body predicate is probed: {probes:?}"
-        );
-        assert!(
-            probes.iter().all(|probe| probe.location.line != 1),
-            "{probes:?}"
-        );
-    }
-
-    #[test]
-    fn probes_for_file_keeps_changed_signature_line() {
-        let (index, changed) = loyalty_index_and_change(true);
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 1),
-            "{probes:?}"
-        );
-    }
-
-    /// Review of #4428: git can pair the old signature with an unrelated
-    /// inserted line, so a changed signature whose body also changed would
-    /// read as a new function. A removed `fn` of the same name keeps it.
-    #[test]
-    fn probes_for_file_keeps_changed_signature_when_git_pairs_it_elsewhere() {
-        let (index, mut changed) = loyalty_index_and_change(false);
-        changed.removed_lines.push(ChangedLine {
-            line: 1,
-            new_side_line: 40,
-            text: "pub fn loyalty_price(amount: u64) -> u64 {".to_string(),
-        });
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 1),
-            "{probes:?}"
-        );
-    }
-
-    const WRAPPED_SIGNATURE: &str = "pub fn price(\n    amount: u64,\n    years: u32,\n) -> u64\nwhere\n    u64: Copy,\n{\n    if years >= 5 {\n        amount - 1\n    } else {\n        amount\n    }\n}\n";
-
-    fn wrapped_signature_change(
-        added: &[usize],
-        removed: &[(usize, &str)],
-    ) -> (RustIndex, ChangedFile) {
-        let path = PathBuf::from("src/lib.rs");
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(
-                path.clone(),
-                WRAPPED_SIGNATURE.to_string(),
-            ),
-        );
-        let lines = WRAPPED_SIGNATURE.lines().collect::<Vec<_>>();
-        let added_lines = added
-            .iter()
-            .map(|&line| ChangedLine {
-                line,
-                new_side_line: line,
-                text: lines[line - 1].to_string(),
-            })
-            .collect();
-        let removed_lines = removed
-            .iter()
-            .map(|&(line, text)| ChangedLine {
-                line,
-                new_side_line: line,
-                text: text.to_string(),
-            })
-            .collect();
-        (
-            index,
-            ChangedFile {
-                path,
-                added_lines,
-                removed_lines,
-            },
-        )
-    }
-
-    /// #8999: a new function whose signature wraps over several physical
-    /// lines (params, return type, body-opening brace) seeds no probe on those
-    /// lines, exactly like the one-line form; the `where` clause and its bound
-    /// keep their declaration probes (bound contract) and the body its own.
-    #[test]
-    fn probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound() {
-        let (index, changed) = wrapped_signature_change(&(1..=13).collect::<Vec<_>>(), &[]);
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 8),
-            "premise: the body predicate is probed: {probes:?}"
-        );
-        let signature = probes
-            .iter()
-            .filter(|probe| probe.location.line <= 7)
-            .map(|probe| (probe.location.line, probe.expression.as_str()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            signature,
-            vec![(5, "where"), (6, "u64: Copy,")],
-            "{probes:?}"
-        );
-    }
-
-    /// #8999: two physical lines of one existing signature changing is one
-    /// declaration change: one probe, kept on the first changed line.
-    #[test]
-    fn probes_for_file_groups_changed_wrapped_signature_lines_into_one_probe() -> Result<(), String>
-    {
-        // A parsed diff, so the removed lines carry the parser's real
-        // coordinates and the positional old counterparts pair as in production.
-        let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,4 +1,4 @@\n pub fn price(\n-    amount: u32,\n-    years: u8,\n+    amount: u64,\n+    years: u32,\n ) -> u64\n where\n";
-        let (index, _) = wrapped_signature_change(&[], &[]);
-        let changed = crate::analysis::diff::parse_unified_diff(diff)
-            .into_iter()
-            .next()
-            .ok_or_else(|| "diff fixture yields no changed file".to_string())?;
-        assert_eq!(changed.added_lines.len(), 2);
-        assert_eq!(changed.removed_lines.len(), 2);
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        let lines = probes
-            .iter()
-            .map(|probe| probe.location.line)
-            .collect::<Vec<_>>();
-        assert_eq!(lines, vec![2], "{probes:?}");
-        // The retained probe carries every grouped line's new text and old
-        // counterpart, so the second edited parameter keeps its evidence.
-        let after = probes[0].after.as_deref().unwrap_or_default();
-        let before = probes[0].before.as_deref().unwrap_or_default();
-        assert!(
-            after.contains("amount: u64,") && after.contains("years: u32,"),
-            "{probes:?}"
-        );
-        assert!(
-            before.contains("amount: u32,") && before.contains("years: u8,"),
-            "{probes:?}"
-        );
-        Ok(())
-    }
-
-    fn all_added_probes(source: &str) -> Vec<Probe> {
-        let path = PathBuf::from("src/lib.rs");
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let added_lines = source
-            .lines()
-            .enumerate()
-            .map(|(offset, text)| ChangedLine {
-                line: offset + 1,
-                new_side_line: offset + 1,
-                text: text.to_string(),
-            })
-            .collect();
-        let changed = ChangedFile {
-            path,
-            added_lines,
-            removed_lines: Vec::new(),
-        };
-        probes_for_file(Path::new("workspace"), &changed, &index)
-    }
-
-    /// #8999 review: a bound that shares a line with parameters or the body
-    /// opener is not grouped away from a new wrapped function.
-    #[test]
-    fn probes_for_file_keeps_bound_sharing_a_header_line_in_new_wrapped_function() {
-        let generic = all_added_probes("fn f<T: Clone>(\n    a: T,\n) -> T {\n    a.clone()\n}\n");
-        assert!(
-            generic.iter().any(|probe| probe.location.line == 1),
-            "inline generic bound lost: {generic:?}"
-        );
-        let opener =
-            all_added_probes("fn f<T>(\n    a: T,\n) -> T\nwhere T: Clone {\n    a.clone()\n}\n");
-        assert!(
-            opener.iter().any(|probe| probe.location.line == 4),
-            "where bound sharing the body opener lost: {opener:?}"
-        );
-        // Control: the plain parameter and return lines are still grouped away.
-        assert!(
-            generic.iter().all(|probe| probe.location.line != 2),
-            "{generic:?}"
-        );
-    }
-
-    /// #8999 negative: grouping stops at the signature. A changed body line
-    /// of the same function keeps its own probe beside the changed signature
-    /// line's probe.
-    #[test]
-    fn probes_for_file_keeps_body_probe_beside_changed_wrapped_signature() {
-        let (index, changed) =
-            wrapped_signature_change(&[3, 8], &[(3, "    years: u8,"), (8, "    if years > 5 {")]);
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        let mut lines = probes
-            .iter()
-            .map(|probe| probe.location.line)
-            .collect::<Vec<_>>();
-        lines.sort_unstable();
-        lines.dedup();
-        assert_eq!(lines, vec![3, 8], "{probes:?}");
-    }
-
-    /// #8999 review: the grouping skip needs the `fn` line itself to be an
-    /// added line. A parameter inserted into an existing wrapped signature
-    /// is a changed signature, not part of a new function, and keeps its probe.
-    #[test]
-    fn probes_for_file_keeps_parameter_inserted_into_existing_wrapped_signature() {
-        let (index, changed) = wrapped_signature_change(&[3], &[]);
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        let lines = probes
-            .iter()
-            .map(|probe| probe.location.line)
-            .collect::<Vec<_>>();
-        assert_eq!(lines, vec![3], "{probes:?}");
-    }
-
-    /// #8999 review: grouping reads an emitted probe, never assumes one. A
-    /// carrier line that was dropped (a block-comment line inside the header)
-    /// leaves the next changed line to keep its own probe.
-    #[test]
-    fn probes_for_file_keeps_probe_when_earlier_signature_line_emitted_none() {
-        let source = "pub fn price(\n    /* a */\n    amount: u32,\n) -> u64 {\n    amount\n}\n";
-        let path = PathBuf::from("src/lib.rs");
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let changed = ChangedFile {
-            path,
-            added_lines: vec![
-                ChangedLine {
-                    line: 2,
-                    new_side_line: 2,
-                    text: "    /* a */".to_string(),
-                },
-                ChangedLine {
-                    line: 3,
-                    new_side_line: 3,
-                    text: "    amount: u32,".to_string(),
-                },
-            ],
-            removed_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "    amount: u64,".to_string(),
-            }],
-        };
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 3),
-            "{probes:?}"
-        );
-    }
-
-    fn signature_open_line_of(source: &str, line: usize) -> Option<usize> {
-        let path = PathBuf::from("src/lib.rs");
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let function = find_owner_function(&index, &path, line)?;
-        signature_open_line(&index, &path, function, line, &SignatureContext::default())
-    }
-
-    /// #8999 review: the signature extent is claimed only when unambiguous.
-    #[test]
-    fn signature_open_line_fails_closed_on_ambiguous_headers() {
-        // Positive control: plain wrapped header.
-        assert_eq!(
-            signature_open_line_of(
-                "fn f<const N: usize>(\n    a: [u8; N],\n) -> u8 {\n    a[0]\n}\n",
-                1
-            ),
-            Some(3)
-        );
-        // One-line body.
-        assert_eq!(
-            signature_open_line_of("pub fn f(a: u8) -> u8 { a + 1 }\n", 1),
-            None
-        );
-        // Body-less trait declaration.
-        assert_eq!(
-            signature_open_line_of("trait T {\n    fn f(\n        a: u8,\n    ) -> u8;\n}\n", 2),
-            None
-        );
-        // Braces inside the header (array length expression).
-        assert_eq!(
-            signature_open_line_of("fn f(\n    a: [u8; { 3 }],\n) -> u8 {\n    a[0]\n}\n", 1),
-            None
-        );
-        // Comments are masked: a trailing comment, with or without a brace,
-        // neither hides nor fakes the body-opening brace.
-        assert_eq!(
-            signature_open_line_of("fn f(\n    a: u8,\n) -> u8 { // {\n    a\n}\n", 1),
-            Some(3)
-        );
-        assert_eq!(
-            signature_open_line_of(
-                "fn f(\n    a: u8, // note\n) -> u8 { // note\n    a\n}\n",
-                1
-            ),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn declares_fn_named_matches_only_the_declared_name() {
-        assert!(declares_fn_named("pub async fn price(a: u8) {", "price"));
-        assert!(declares_fn_named("fn r#price() {", "price"));
-        assert!(!declares_fn_named("pub fn prices(a: u8) {", "price"));
-        assert!(!declares_fn_named("let fnprice = price(1);", "price"));
-        assert!(!declares_fn_named("price(1)", "price"));
-    }
-
-    /// F1 (#4216 row 5 review): a lone `} else {` on either side is the
-    /// whole change, so it keeps its probe; a structural line is skipped
-    /// only when its contiguous run holds a behavioral line.
-    #[test]
-    fn probes_for_file_keeps_lone_structural_line_hunks() {
-        let lone = |line: usize| ChangedLine {
-            line,
-            new_side_line: 4,
-            text: "    } else {".to_string(),
-        };
-        for (side, changed) in [
-            (
-                "added",
-                ChangedFile {
-                    path: PathBuf::from("src/lib.rs"),
-                    added_lines: vec![lone(4)],
-                    removed_lines: vec![],
-                },
-            ),
-            (
-                "removed",
-                ChangedFile {
-                    path: PathBuf::from("src/lib.rs"),
-                    added_lines: vec![],
-                    removed_lines: vec![lone(4)],
-                },
-            ),
-        ] {
-            let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-            assert!(
-                !probes.is_empty(),
-                "{side}: lone `}} else {{` lost its probe"
-            );
-        }
-
-        // A separate run of only braces keeps its probe even when another
-        // run in the same file carries behavior.
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![
-                ChangedLine {
-                    line: 2,
-                    new_side_line: 2,
-                    text: "let total = discounted;".to_string(),
-                },
-                ChangedLine {
-                    line: 9,
-                    new_side_line: 9,
-                    text: "} else {".to_string(),
-                },
-            ],
-            removed_lines: vec![],
-        };
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 9),
-            "{probes:?}"
-        );
-    }
-
-    /// #4216 row 5 review: `} else {` inserted together with `audit();`
-    /// between existing `a();` and `b();` closes a block opened outside the
-    /// run, so it moves existing `b()` into the else branch. The run holds a
-    /// behavioral line, yet the structural line keeps its probe.
-    #[test]
-    fn probes_for_file_keeps_structural_line_closing_outside_block_in_mixed_run() {
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![
-                ChangedLine {
-                    line: 4,
-                    new_side_line: 4,
-                    text: "    } else {".to_string(),
-                },
-                ChangedLine {
-                    line: 5,
-                    new_side_line: 5,
-                    text: "        audit();".to_string(),
-                },
-            ],
-            removed_lines: vec![],
-        };
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 4),
-            "{probes:?}"
-        );
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 5),
-            "{probes:?}"
-        );
-    }
-
-    /// #9080: an atomic `Ordering` swap is not a value or effect change a
-    /// test can observe, but a changed value argument on the same call is.
-    #[test]
-    fn atomic_ordering_swap_is_static_unknown_and_value_argument_change_is_not() {
-        let call_family = |old: &str, new: &str| {
-            let changed = ChangedFile {
-                path: PathBuf::from("src/lib.rs"),
-                added_lines: vec![ChangedLine {
-                    line: 10,
-                    new_side_line: 10,
-                    text: new.to_string(),
-                }],
-                removed_lines: vec![ChangedLine {
-                    line: 10,
-                    new_side_line: 10,
-                    text: old.to_string(),
-                }],
-            };
-            probes_for_file(Path::new("workspace"), &changed, &RustIndex::default())
-                .into_iter()
-                .map(|probe| probe.family)
-                .collect::<Vec<_>>()
-        };
-        let ordering = call_family(
-            "self.inner.compare_exchange(0, v, Ordering::AcqRel, Ordering::Acquire);",
-            "self.inner.compare_exchange(0, v, Ordering::Release, Ordering::Acquire);",
-        );
-        assert!(
-            !ordering.is_empty() && ordering.iter().all(|f| *f == ProbeFamily::StaticUnknown),
-            "{ordering:?}"
-        );
-        let value = call_family(
-            "self.inner.compare_exchange(0, v, Ordering::AcqRel, Ordering::Acquire);",
-            "self.inner.compare_exchange(1, v, Ordering::AcqRel, Ordering::Acquire);",
-        );
-        assert!(
-            value.contains(&ProbeFamily::CallDeletion),
-            "a value argument change keeps its call family: {value:?}"
-        );
-        let cmp = call_family(
-            "self.sort(a, b, cmp::Ordering::Less);",
-            "self.sort(a, b, cmp::Ordering::Greater);",
-        );
-        assert!(
-            cmp.contains(&ProbeFamily::CallDeletion),
-            "cmp::Ordering is not an atomic ordering: {cmp:?}"
-        );
-    }
-
-    #[test]
-    fn probes_for_file_falls_back_to_static_unknown_without_syntax_shape() {
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![ChangedLine {
-                line: 10,
-                new_side_line: 10,
-                text: "let total = discounted;".to_string(),
-            }],
-            removed_lines: vec![],
-        };
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-
-        assert_eq!(probes.len(), 1);
-        assert_eq!(probes[0].id.0, "probe:src_lib.rs:static_unknown:1e078e9a");
-        assert_eq!(probes[0].family, ProbeFamily::StaticUnknown);
-        assert_eq!(probes[0].before, None);
-    }
-
-    #[test]
-    fn probes_for_file_keeps_removed_only_behavior_changes() {
-        let path = PathBuf::from("src/lib.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![],
-            removed_lines: vec![ChangedLine {
-                line: 4,
-                new_side_line: 4,
-                text: "events.publish(invoice);".to_string(),
-            }],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    functions: vec![FunctionFact {
-                        id: SymbolId("billing::record_invoice".to_string()),
-                        name: "record_invoice".to_string(),
-                        file: path.clone(),
-                        start_line: 1,
-                        end_line: 6,
-                        body: "fn record_invoice() { }".into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        item: Default::default(),
-                        impl_context: Default::default(),
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-
-        assert_eq!(probes.len(), 2);
-        let side_effect_position = probes
-            .iter()
-            .position(|probe| probe.family == ProbeFamily::SideEffect);
-        assert_ne!(
-            side_effect_position, None,
-            "removed side effect should stay visible as a probe"
-        );
-        let Some(side_effect_position) = side_effect_position else {
-            return;
-        };
-        let side_effect = &probes[side_effect_position];
-        assert_eq!(side_effect.id.0, "probe:src_lib.rs:side_effect:682b613e");
-        assert_eq!(
-            side_effect.before,
-            Some("events.publish(invoice);".to_string())
-        );
-        assert_eq!(side_effect.after, None);
-        assert_eq!(side_effect.expression, "events.publish(invoice);");
-        assert_eq!(
-            side_effect.owner,
-            Some(SymbolId("billing::record_invoice".to_string()))
-        );
-    }
-
-    #[test]
-    fn probes_for_file_does_not_duplicate_replacements_as_removed_only_changes() {
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "if amount >= threshold {".to_string(),
-            }],
-            removed_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "if amount > threshold {".to_string(),
-            }],
-        };
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-
-        assert_eq!(probes.len(), 1);
-        assert_eq!(
-            probes[0].before,
-            Some("if amount > threshold {".to_string())
-        );
-        assert_eq!(
-            probes[0].after,
-            Some("if amount >= threshold {".to_string())
-        );
-    }
-
-    // Regression: an added line adjacent to a removed line that shares no
-    // identifier token must still fall back to that *nearby* removed line
-    // (not `None`, and not an unrelated line from elsewhere in the file).
-    #[test]
-    fn match_arm_body_change_pairs_with_its_own_removed_arm() {
-        let line = |line: usize, text: &str| ChangedLine {
-            line,
-            new_side_line: line,
-            text: text.to_string(),
-        };
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![
-                line(3, "        Kind::Alpha => 4,"),
-                line(4, "        Kind::Beta => 5,"),
-                line(5, "        Kind::Gamma => 6,"),
-            ],
-            removed_lines: vec![
-                line(3, "        Kind::Alpha => 1,"),
-                line(3, "        Kind::Beta  =>  2,"),
-                line(3, "        Kind::Gamma => 3,"),
-            ],
-        };
-        // Every removed arm shares `Kind`; the arm with the same pattern is
-        // the original, whatever its position or spacing.
-        let starts = changed.added_run_starts();
-        assert_eq!(
-            nearby_removed_line(4, "        Kind::Beta => 5,", &changed, &starts),
-            Some("Kind::Beta  =>  2,".to_string())
-        );
-        // A changed pattern keeps the token rule.
-        assert_eq!(
-            nearby_removed_line(4, "        Kind::Delta => 5,", &changed, &starts),
-            Some("Kind::Alpha => 1,".to_string())
-        );
-    }
-
-    #[test]
-    fn probes_for_file_falls_back_to_nearby_removed_line_without_token_match() {
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "if enabled {".to_string(),
-            }],
-            removed_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "if legacy_flag {".to_string(),
-            }],
-        };
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-
-        // No shared token means the removed line isn't deduped as this added
-        // line's replacement (see `has_matching_added_line`), so it also
-        // surfaces as its own probe; both are expected here.
-        assert_eq!(probes.len(), 2);
-        let inserted = probes
-            .iter()
-            .find(|probe| probe.expression == "if enabled {");
-        assert!(
-            inserted.is_some(),
-            "expected a probe for the added line, got {probes:?}"
-        );
-        if let Some(inserted) = inserted {
-            assert_eq!(inserted.before, Some("if legacy_flag {".to_string()));
-        }
-    }
-
-    /// #6675: an operand-swap rewrite keeps one probe on the added line,
-    /// whose `before` is the removed text; the removed side adds no second
-    /// static-unknown catch-all. A rewrite that changes characters
-    /// (`|` -> `&`) still keeps the removed side's static-unknown probe.
-    #[test]
-    fn reordered_replacement_does_not_repeat_the_removed_static_unknown() {
-        let swap = |removed: &str, added: &str| ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![ChangedLine {
-                line: 36,
-                new_side_line: 36,
-                text: added.to_string(),
-            }],
-            removed_lines: vec![ChangedLine {
-                line: 36,
-                new_side_line: 36,
-                text: removed.to_string(),
-            }],
-        };
-        let removed = "(u16::from(hi) << 8) | u16::from(lo)";
-        assert_eq!(
-            classify_changed_line(removed),
-            vec![ProbeFamily::StaticUnknown],
-            "fixture: the removed line must reach the static-unknown catch-all"
-        );
-        let probes = probes_for_file(
-            Path::new("workspace"),
-            &swap(removed, "u16::from(lo) | (u16::from(hi) << 8)"),
-            &RustIndex::default(),
-        );
-        assert!(
-            probes.iter().all(|probe| probe.expression != removed),
-            "the reordered removed line must not get its own probe: {probes:?}"
-        );
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.before.as_deref() == Some(removed)),
-            "the added line's probe must keep the removed text as before: {probes:?}"
-        );
-
-        let changed_operator = probes_for_file(
-            Path::new("workspace"),
-            &swap(removed, "u16::from(lo) & (u16::from(hi) << 8)"),
-            &RustIndex::default(),
-        );
-        assert!(
-            changed_operator
-                .iter()
-                .any(|probe| probe.expression == removed
-                    && probe.family == ProbeFamily::StaticUnknown),
-            "a changed operator keeps the removed static-unknown probe: {changed_operator:?}"
-        );
-        // A raw string's inner `"` flips the plain string scan: `r#"a" b"#`
-        // and `r#"a"b"#` hold different values, yet the plain scan drops the
-        // space it misreads as outside a string, so their sorted characters
-        // agree. The raw-string guard keeps the removed probe.
-        let raw = "f(r#\"a\" b\"#) | y";
-        let raw_changed = "f(r#\"a\"b\"#) | y";
-        assert_eq!(
-            sorted_code_characters(raw),
-            sorted_code_characters(raw_changed),
-            "premise: the plain scan misreads the raw string"
-        );
-        let raw_swapped = swap(raw, raw_changed);
-        assert!(
-            raw_swapped.removed_lines.first().is_some_and(|line| {
-                !has_adjacent_reordered_added_line(
-                    line,
-                    &raw_swapped,
-                    &raw_swapped.added_run_starts(),
-                )
-            }),
-            "a raw-string line is never read as a reorder"
-        );
-        // An adjacent character-equal added line whose probe does not carry
-        // the removed text as `before` (positional pairing gives it the
-        // other removed line) does not suppress the removed probe.
-        let paired_elsewhere = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![
-                ChangedLine {
-                    line: 36,
-                    new_side_line: 36,
-                    text: "u16::from(lo) | (u16::from(hi) << 8)".to_string(),
-                },
-                ChangedLine {
-                    line: 37,
-                    new_side_line: 37,
-                    text: String::new(),
-                },
-            ],
-            removed_lines: vec![
-                ChangedLine {
-                    line: 36,
-                    new_side_line: 36,
-                    text: "let total = base + 1;".to_string(),
-                },
-                ChangedLine {
-                    line: 37,
-                    new_side_line: 36,
-                    text: removed.to_string(),
-                },
-            ],
-        };
-        assert!(
-            paired_elsewhere.removed_lines.get(1).is_some_and(|line| {
-                has_adjacent_reordered_added_line(
-                    line,
-                    &paired_elsewhere,
-                    &paired_elsewhere.added_run_starts(),
-                )
-            }),
-            "premise: the added line is an adjacent reorder of the removed one"
-        );
-        let paired_probes = probes_for_file(
-            Path::new("workspace"),
-            &paired_elsewhere,
-            &RustIndex::default(),
-        );
-        assert!(
-            paired_probes
-                .iter()
-                .filter(|probe| probe.expression != removed)
-                .all(|probe| probe.before.as_deref() != Some(removed)),
-            "premise: no added probe carries the removed text: {paired_probes:?}"
-        );
-        assert!(
-            paired_probes
-                .iter()
-                .any(|probe| probe.expression == removed
-                    && probe.family == ProbeFamily::StaticUnknown),
-            "without a carrying added probe the removed static-unknown stays: {paired_probes:?}"
-        );
-        assert!(has_unpaired_quote_literal("x == '\"' | y"));
-        assert!(has_unpaired_quote_literal("br\"a\" | y"));
-        assert!(!has_unpaired_quote_literal("bar(\"x\") | y"));
-        // Whitespace inside a string literal is content, not layout.
-        let spaced = "log(\"a b\", x) | y";
-        assert_ne!(
-            sorted_code_characters(spaced),
-            sorted_code_characters("log(\"ab\", x) | y")
-        );
-        assert_eq!(
-            sorted_code_characters(spaced),
-            sorted_code_characters("y | log(\"a b\",x)")
-        );
-    }
-
-    // Regression: in a multi-line replacement block (`-a -b -c +x +y +z`),
-    // every removed line in the run shares the SAME `new_side_line` (the
-    // diff parser only advances it on `+`/context lines), while the added
-    // lines advance one per line. A naive `abs_diff <= 1` window around a
-    // single added line therefore loses the removed context entirely for
-    // the later added lines in the run (e.g. the third). The later added
-    // lines must still recover `before` context from the same block instead
-    // of getting `None`.
-    #[test]
-    fn probes_for_file_pairs_third_added_line_of_multiline_replacement() {
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![
-                ChangedLine {
-                    line: 10,
-                    new_side_line: 10,
-                    text: "if flag_one_updated {".to_string(),
-                },
-                ChangedLine {
-                    line: 11,
-                    new_side_line: 11,
-                    text: "if flag_two_updated {".to_string(),
-                },
-                ChangedLine {
-                    line: 12,
-                    new_side_line: 12,
-                    text: "if flag_three_updated {".to_string(),
-                },
-            ],
-            removed_lines: vec![
-                ChangedLine {
-                    line: 10,
-                    new_side_line: 10,
-                    text: "if flag_one {".to_string(),
-                },
-                ChangedLine {
-                    line: 11,
-                    new_side_line: 10,
-                    text: "if flag_two {".to_string(),
-                },
-                ChangedLine {
-                    line: 12,
-                    new_side_line: 10,
-                    text: "if flag_three {".to_string(),
-                },
-            ],
-        };
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-
-        let third = probes
-            .iter()
-            .find(|probe| probe.expression == "if flag_three_updated {");
-        assert!(
-            third.is_some(),
-            "expected a probe for the third added line, got {probes:?}"
-        );
-        if let Some(third) = third {
-            assert!(
-                third.before.is_some(),
-                "the third added line in a multi-line replacement must recover \
-                 `before` context from its own block, not None"
-            );
-        }
-    }
-
-    // Regression: an added line with no removed counterpart nearby must not
-    // borrow `before` from an unrelated removed line elsewhere in the file.
-    #[test]
-    fn probes_for_file_does_not_attribute_unrelated_hunk_as_before_context() {
-        let path = PathBuf::from("src/lib.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![
-                ChangedLine {
-                    line: 3,
-                    new_side_line: 3,
-                    text: "if amount >= threshold {".to_string(),
-                },
-                ChangedLine {
-                    line: 50,
-                    new_side_line: 50,
-                    text: "events.notify(user_id);".to_string(),
-                },
-            ],
-            removed_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "if amount > threshold {".to_string(),
-            }],
-        };
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-
-        let inserted = probes
-            .iter()
-            .find(|probe| probe.expression == "events.notify(user_id);");
-        assert!(
-            inserted.is_some(),
-            "expected a probe for the pure insertion, got {probes:?}"
-        );
-        if let Some(inserted) = inserted {
-            assert_eq!(
-                inserted.before, None,
-                "a pure insertion far from any removed line must not borrow \
-                 an unrelated hunk's removed text as `before`"
-            );
-        }
-    }
-
-    #[test]
-    fn probes_for_file_ignores_non_behavior_lines() {
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![
-                ChangedLine {
-                    line: 1,
-                    new_side_line: 1,
-                    text: "use crate::pricing;".to_string(),
-                },
-                ChangedLine {
-                    line: 2,
-                    new_side_line: 2,
-                    text: "// comment".to_string(),
-                },
-            ],
-            removed_lines: vec![],
-        };
-
-        let probes = probes_for_file(Path::new("workspace"), &changed, &RustIndex::default());
-        assert!(probes.is_empty());
-    }
-
-    // RIPR-SPEC-0357: a changed `let` whose binding reaches the returned
-    // slice keeps its generic probe on the changed line; the flow rides along.
-    #[test]
-    fn changed_binding_return_flow_keeps_the_probe_on_the_changed_line() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let body = "pub fn family(sku: &str) -> &str {\n    let end = sku.find('-').unwrap_or_else(|| sku.len());\n    &sku[..end]\n}";
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 2,
-                new_side_line: 2,
-                text: "let end = sku.find('-').unwrap_or_else(|| sku.len());".to_string(),
-            }],
-            removed_lines: vec![ChangedLine {
-                line: 2,
-                new_side_line: 2,
-                text: "let end = sku.find('-').unwrap_or(sku.len());".to_string(),
-            }],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    functions: vec![FunctionFact {
-                        id: SymbolId("src/lib.rs::family".to_string()),
-                        name: "family".to_string(),
-                        file: path.clone(),
-                        start_line: 1,
-                        end_line: 4,
-                        body: body.into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        item: Default::default(),
-                        impl_context: Default::default(),
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file_with_relations(Path::new("workspace"), &changed, &index, &[]);
-
-        let [seeded] = probes.as_slice() else {
-            return Err(format!("expected one probe, got {probes:?}"));
-        };
-        if seeded.probe.family != ProbeFamily::StaticUnknown || seeded.probe.location.line != 2 {
-            return Err(format!(
-                "probe must stay on the changed line: {:?}",
-                seeded.probe
-            ));
-        }
-        if seeded.binding_relation.is_some() {
-            return Err("no predicate relation applies".to_string());
-        }
-        let flow = seeded
-            .binding_return
-            .as_ref()
-            .ok_or_else(|| "expected a return flow".to_string())?;
-        if flow.return_expression != "&sku[..end]" || flow.return_line != 3 {
-            return Err(format!("unexpected flow: {flow:?}"));
-        }
-        Ok(())
-    }
-
-    // #3294: the changed `let` initializer retargets to its same-function
-    // predicate use. The probe is predicate-shaped at the predicate line,
-    // the initializers stay causal before/after evidence, and the typed
-    // relation rides along with the probe.
-    #[test]
-    fn changed_binding_initializer_retargets_to_predicate_use() -> Result<(), String> {
-        let path = PathBuf::from("src/split.rs");
-        let body = "pub fn split_first(input: &str, delim: char) -> &str {\n    let end = input.rfind(delim).map_or(0, |idx| idx);\n    let start = delim.chars().next().map_or(0, |c| c.len_utf8());\n    if end == start {\n        &input[..end]\n    } else {\n        input\n    }\n}";
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 2,
-                new_side_line: 2,
-                text: "let end = input.rfind(delim).map_or(0, |idx| idx);".to_string(),
-            }],
-            removed_lines: vec![ChangedLine {
-                line: 2,
-                new_side_line: 2,
-                text: "let end = input.rfind(delim).map_or(0, |idx| idx + 1);".to_string(),
-            }],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path: path.clone(),
-                    functions: vec![FunctionFact {
-                        id: SymbolId("src/split.rs::split_first".to_string()),
-                        name: "split_first".to_string(),
-                        file: path.clone(),
-                        start_line: 1,
-                        end_line: 9,
-                        body: body.into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        item: Default::default(),
-                        impl_context: Default::default(),
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file_with_relations(Path::new("workspace"), &changed, &index, &[]);
-
-        let [seeded] = probes.as_slice() else {
-            return Err(format!("expected one retargeted probe, got {probes:?}"));
-        };
-        let probe = &seeded.probe;
-        let relation = &seeded.binding_relation;
-        if probe.family != ProbeFamily::Predicate {
-            return Err(format!("expected predicate family, got {probe:?}"));
-        }
-        if probe.expression != "if end == start {" || probe.location.line != 4 {
-            return Err(format!(
-                "probe must sit on the predicate use, got {probe:?}"
-            ));
-        }
-        if probe.before.as_deref() != Some("input.rfind(delim).map_or(0, |idx| idx + 1)") {
-            return Err(format!("old initializer is causal evidence: {probe:?}"));
-        }
-        if probe.after.as_deref() != Some("input.rfind(delim).map_or(0, |idx| idx)") {
-            return Err(format!("new initializer is causal evidence: {probe:?}"));
-        }
-        let relation = relation
-            .as_ref()
-            .ok_or_else(|| "retargeted probe must carry the relation".to_string())?;
-        if relation.binding != "end" || relation.predicate_line != 4 {
-            return Err(format!(
-                "relation must name the binding and use: {relation:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    // #3294 control: when the binding never reaches a predicate directly
-    // (inner-scope shadowing), the generic static-unknown path stays.
-    #[test]
-    fn shadowed_binding_initializer_keeps_static_unknown() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    {\n        let end = 2;\n        end == 3\n    }\n}";
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 2,
-                new_side_line: 2,
-                text: "let end = 1;".to_string(),
-            }],
-            removed_lines: vec![],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path,
-                    functions: vec![FunctionFact {
-                        id: SymbolId("src/lib.rs::f".to_string()),
-                        name: "f".to_string(),
-                        file: PathBuf::from("src/lib.rs"),
-                        start_line: 1,
-                        end_line: 8,
-                        body: body.into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        item: Default::default(),
-                        impl_context: Default::default(),
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file_with_relations(Path::new("workspace"), &changed, &index, &[]);
-
-        let [seeded] = probes.as_slice() else {
-            return Err(format!("expected the generic probe only, got {probes:?}"));
-        };
-        if seeded.probe.family != ProbeFamily::StaticUnknown || seeded.binding_relation.is_some() {
-            return Err(format!(
-                "shadowed binding must keep the generic path: {probes:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    // #3294 control: a predicate line the diff itself changes keeps its
-    // own direct probe; the changed binding does not retarget onto it.
-    #[test]
-    fn retarget_skips_predicate_lines_that_are_changed() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let body = "pub fn f(flag: bool) -> bool {\n    let end = 1;\n    if end == 2 {\n        true\n    } else {\n        false\n    }\n}";
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![
-                ChangedLine {
-                    line: 2,
-                    new_side_line: 2,
-                    text: "let end = 1;".to_string(),
-                },
-                ChangedLine {
-                    line: 3,
-                    new_side_line: 3,
-                    text: "if end == 2 {".to_string(),
-                },
-            ],
-            removed_lines: vec![],
-        };
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                path.clone(),
-                FileFacts {
-                    path,
-                    functions: vec![FunctionFact {
-                        id: SymbolId("src/lib.rs::f".to_string()),
-                        name: "f".to_string(),
-                        file: PathBuf::from("src/lib.rs"),
-                        start_line: 1,
-                        end_line: 8,
-                        body: body.into(),
-                        calls: crate::analysis::facts::SharedFactSlice::empty(),
-                        returns: vec![],
-                        literals: crate::analysis::facts::SharedFactSlice::empty(),
-                        source_role: FunctionSourceRole::Production,
-                        attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                        impl_attrs: Vec::new(),
-                        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-                        item: Default::default(),
-                        impl_context: Default::default(),
-                    }],
-                    ..FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        });
-
-        let probes = probes_for_file_with_relations(Path::new("workspace"), &changed, &index, &[]);
-
-        // The changed let stays generic; the changed predicate carries its
-        // own probe; neither is a retarget.
-        if probes.len() != 2 {
-            return Err(format!("expected two direct probes, got {probes:?}"));
-        }
-        if probes
-            .iter()
-            .any(|seeded| seeded.binding_relation.is_some())
-        {
-            return Err(format!(
-                "no retarget may attach to a changed predicate: {probes:?}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod tests;
 
 #[cfg(test)]
-mod source_currentness_tests {
-    use super::super::super::diff::ChangedLine;
-    use super::super::super::rust_index::RustIndex;
-    use super::*;
-    use crate::domain::{ProbeFamily, SourceCurrentness, SymbolId};
-    use std::path::{Path, PathBuf};
-
-    fn removed_only_changed(line: usize, new_side_line: usize, text: &str) -> ChangedFile {
-        ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![],
-            removed_lines: vec![ChangedLine {
-                line,
-                new_side_line,
-                text: text.to_string(),
-            }],
-        }
-    }
-
-    #[test]
-    fn removed_only_probe_resolves_base_deleted_and_keeps_new_side_coordinate() -> Result<(), String>
-    {
-        // The #3212 incident shape: a base expression whose candidate file
-        // no longer contains it. In the producer slice the probe's recorded
-        // coordinate stays the projected new-side position (#1222 RANK-1:
-        // the index, flow classifiers, and IDE navigation all read the new
-        // file); the revision semantics are carried by the disposition, and
-        // consumer re-coordination is the #3212 projection slice.
-        let changed = removed_only_changed(29, 13, "events.publish(invoice);");
-        let index = RustIndex::default();
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let Some(probe) = probes
-            .iter()
-            .find(|probe| probe.after.is_none() && probe.family == ProbeFamily::SideEffect)
-        else {
-            return Err("side-effect probe expected".to_string());
-        };
-        assert_eq!(
-            probe.location.line, 13,
-            "producer slice keeps the projected new-side coordinate"
-        );
-        assert_eq!(
-            resolve_probe_source_currentness(&changed, probe),
-            SourceCurrentness::BaseDeleted
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn moved_expression_resolves_moved_or_renamed() -> Result<(), String> {
-        let mut changed = removed_only_changed(4, 4, "events.publish(invoice);");
-        // The same expression re-appears, non-adjacent, further down the
-        // candidate file: movement evidence exists, exact identity does not.
-        changed.added_lines.push(ChangedLine {
-            line: 50,
-            new_side_line: 50,
-            text: "events.publish(invoice);".to_string(),
-        });
-        let index = RustIndex::default();
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let Some(probe) = probes
-            .iter()
-            .find(|probe| probe.after.is_none() && probe.family == ProbeFamily::SideEffect)
-        else {
-            return Err("side-effect probe expected".to_string());
-        };
-        assert_eq!(
-            resolve_probe_source_currentness(&changed, probe),
-            SourceCurrentness::MovedOrRenamed
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn added_probe_keeps_new_side_line_and_resolves_candidate_current() -> Result<(), String> {
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![ChangedLine {
-                line: 7,
-                new_side_line: 7,
-                text: "events.publish(invoice);".to_string(),
-            }],
-            removed_lines: vec![],
-        };
-        // An index without the file keeps the added-line path on the lexical
-        // classifier, which is what seeds the side-effect family here.
-        let index = RustIndex::default();
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let Some(probe) = probes
-            .iter()
-            .find(|probe| probe.family == ProbeFamily::SideEffect)
-        else {
-            return Err("side-effect probe expected".to_string());
-        };
-        assert_eq!(probe.location.line, 7);
-        assert_eq!(
-            resolve_probe_source_currentness(&changed, probe),
-            SourceCurrentness::CandidateCurrent
-        );
-        // Reused line number with a different expression must not inherit
-        // base identity: ids are content-addressed over the expression.
-        let other = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![ChangedLine {
-                line: 7,
-                new_side_line: 7,
-                text: "ledger.persist(invoice);".to_string(),
-            }],
-            removed_lines: vec![],
-        };
-        let other_probes = probes_for_file(Path::new("workspace"), &other, &index);
-        let Some(other_probe) = other_probes
-            .iter()
-            .find(|probe| probe.family == ProbeFamily::SideEffect)
-        else {
-            return Err("side-effect probe expected".to_string());
-        };
-        assert_ne!(probe.id.0, other_probe.id.0);
-        Ok(())
-    }
-
-    /// #8838: `x >= 34804` and `x >= 44638` share the eight-hex fingerprint
-    /// `10e1cf10` at one owner. Which of the two takes the `.2` suffix must
-    /// not depend on the order the diff presents them in, and exact
-    /// duplicates of one expression keep their encounter-order ordinals.
-    fn collision_probe(expression: &str) -> SeededProbe {
-        let path = PathBuf::from("src/lib.rs");
-        let owner = SymbolId("src/lib.rs::collision".to_string());
-        SeededProbe::from_probe(Probe {
-            id: diff_probe_id(&path, &ProbeFamily::Predicate, Some(&owner), expression, 1),
-            location: SourceLocation::new(path, 1, 1),
-            owner: Some(owner),
-            family: ProbeFamily::Predicate,
-            delta: super::super::family::delta_for_family(&ProbeFamily::Predicate),
-            before: None,
-            after: Some(expression.to_string()),
-            expression: expression.to_string(),
-            expected_sinks: vec![],
-            required_oracles: vec![],
-        })
-    }
-
-    fn ids_by_expression(probes: &[SeededProbe]) -> Vec<(String, String)> {
-        let mut pairs = probes
-            .iter()
-            .map(|seeded| (seeded.probe.expression.clone(), seeded.probe.id.0.clone()))
-            .collect::<Vec<_>>();
-        pairs.sort();
-        pairs
-    }
-
-    #[test]
-    fn colliding_distinct_expressions_keep_their_ids_under_reorder() -> Result<(), String> {
-        let first = "x >= 34804";
-        let second = "x >= 44638";
-        let mut ab = vec![collision_probe(first), collision_probe(second)];
-        let mut ba = vec![collision_probe(second), collision_probe(first)];
-        assert_eq!(
-            ab[0].probe.id.0, ab[1].probe.id.0,
-            "fixture must be an actual fp8 collision"
-        );
-        dedup_probe_ids(&mut ab);
-        dedup_probe_ids(&mut ba);
-        assert_ne!(ab[0].probe.id.0, ab[1].probe.id.0);
-        assert_eq!(
-            ids_by_expression(&ab),
-            ids_by_expression(&ba),
-            "expression-to-id association must not follow encounter order"
-        );
-        // The real payload digests begin `10e1cf105ca4` (first) and
-        // `10e1cf10d8ef` (second): the first keeps the bare id it has always
-        // had in the order the diff listed it, so an existing suppression
-        // for it still names it.
-        let base = "probe:src_lib.rs:predicate:10e1cf10";
-        assert_eq!(
-            ids_by_expression(&ab),
-            vec![
-                (first.to_string(), base.to_string()),
-                (second.to_string(), format!("{base}.2"))
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn exact_duplicate_expressions_keep_encounter_order_ordinals() {
-        let line = "x >= 34804";
-        let mut probes = vec![
-            collision_probe(line),
-            collision_probe(line),
-            collision_probe(line),
-        ];
-        let base = probes[0].probe.id.0.clone();
-        dedup_probe_ids(&mut probes);
-        let ids = probes
-            .iter()
-            .map(|seeded| seeded.probe.id.0.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            ids,
-            vec![base.clone(), format!("{base}.2"), format!("{base}.3")]
-        );
-    }
-
-    #[test]
-    fn resolver_stays_unresolved_without_diff_evidence() {
-        let changed = ChangedFile {
-            path: PathBuf::from("src/lib.rs"),
-            added_lines: vec![],
-            removed_lines: vec![],
-        };
-        let bare = Probe {
-            id: diff_probe_id(
-                &changed.path,
-                &ProbeFamily::SideEffect,
-                Some(&SymbolId("owner".to_string())),
-                "x()",
-                1,
-            ),
-            location: SourceLocation::new(PathBuf::from("src/lib.rs"), 1, 1),
-            owner: None,
-            family: ProbeFamily::SideEffect,
-            delta: super::super::family::delta_for_family(&ProbeFamily::SideEffect),
-            before: None,
-            after: None,
-            expression: "x()".to_string(),
-            expected_sinks: vec![],
-            required_oracles: vec![],
-        };
-        assert_eq!(
-            resolve_probe_source_currentness(&changed, &bare),
-            SourceCurrentness::UnresolvedSubject
-        );
-    }
-
-    /// A production fn and a `#[test]` fn opening on one physical line must
-    /// not turn the production candidate into test evidence; a line owned
-    /// only by the test fn still is evidence.
-    #[test]
-    fn same_line_production_and_test_fn_keeps_production_eligible() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let source = "pub fn g(x: i32) -> bool { x > 2 } #[test] fn t() { assert!(true); }\n\
-                      #[test]\n\
-                      fn only_test() { assert!(true); }\n";
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let facts = find_file_facts(&index, &path).ok_or("file facts missing")?;
-        let test_fn = facts
-            .functions
-            .iter()
-            .find(|f| f.name == "t")
-            .ok_or("fn t not indexed")?;
-        assert!(
-            test_fn.source_role.is_evidence_role(),
-            "fixture: t is a test"
-        );
-        assert!(!changed_line_is_test_evidence(&index, &path, 1, &[]));
-        assert!(changed_line_is_test_evidence(&index, &path, 3, &[]));
-        Ok(())
-    }
-
-    /// #9177: a helper `fn` declared inside a `#[test]` body is part of the
-    /// test, not a production candidate; a production fn's own nested helper
-    /// stays eligible.
-    #[test]
-    fn helper_fn_nested_in_a_test_fn_is_test_evidence() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let source = "#[test]\n\
-                      fn check_it() {\n\
-                      fn assert_send<T: Send>() {}\n\
-                      assert_send::<u8>();\n\
-                      }\n\
-                      pub fn prod(x: i32) -> i32 {\n\
-                      fn helper(y: i32) -> i32 { y + 1 }\n\
-                      helper(x)\n\
-                      }\n";
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let facts = find_file_facts(&index, &path).ok_or("file facts missing")?;
-        let nested = facts
-            .functions
-            .iter()
-            .find(|f| f.name == "assert_send")
-            .ok_or("nested helper not indexed")?;
-        assert!(
-            !nested.source_role.is_evidence_role(),
-            "fixture: the nested helper is indexed with a production role"
-        );
-        assert!(changed_line_is_test_evidence(&index, &path, 3, &[]));
-        assert!(!changed_line_is_test_evidence(&index, &path, 7, &[]));
-        Ok(())
-    }
-
-    /// A helper opened on its test's opening line owns that shared line
-    /// ambiguously, but its later body lines are still test evidence.
-    #[test]
-    fn helper_sharing_the_test_opening_line_keeps_later_lines_test_evidence() -> Result<(), String>
-    {
-        let path = PathBuf::from("src/lib.rs");
-        let source = "#[test]\n\
-                      fn check_it() { fn helper() {\n\
-                      persist();\n\
-                      } }\n";
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let facts = find_file_facts(&index, &path).ok_or("file facts missing")?;
-        let helper = facts
-            .functions
-            .iter()
-            .find(|f| f.name == "helper")
-            .ok_or("fn helper not indexed")?;
-        assert!(
-            !helper.source_role.is_evidence_role(),
-            "fixture: helper is indexed as production"
-        );
-        assert!(changed_line_is_test_evidence(&index, &path, 3, &[]));
-        Ok(())
-    }
-
-    /// A production fn that starts on a test fn's closing line is a sibling,
-    /// not a nested helper, so its probe stays production-eligible.
-    #[test]
-    fn sibling_fn_on_a_test_fns_closing_line_stays_production() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let source = "#[test]\n\
-                      fn check_it() {\n\
-                      assert!(true);\n\
-                      } fn live() { persist(); }\n";
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let facts = find_file_facts(&index, &path).ok_or("file facts missing")?;
-        let live = facts
-            .functions
-            .iter()
-            .find(|f| f.name == "live")
-            .ok_or("fn live not indexed")?;
-        assert!(
-            !live.source_role.is_evidence_role(),
-            "fixture: live is production"
-        );
-        assert!(!changed_line_is_test_evidence(&index, &path, 4, &[]));
-        Ok(())
-    }
-
-    /// A test fn nested on its enclosing production fn's opening line owns
-    /// only that shared line ambiguously; its later body lines stay evidence.
-    #[test]
-    fn nested_same_line_test_fn_body_lines_stay_test_evidence() -> Result<(), String> {
-        let path = PathBuf::from("src/lib.rs");
-        let source = "fn outer() { #[cfg(test)] fn helper() {\n\
-                      assert!(true);\n\
-                      } }\n";
-        let mut index = RustIndex::default();
-        index.insert_file_only(
-            path.clone(),
-            crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
-        );
-        let facts = find_file_facts(&index, &path).ok_or("file facts missing")?;
-        let helper = facts
-            .functions
-            .iter()
-            .find(|f| f.name == "helper")
-            .ok_or("fn helper not indexed")?;
-        assert!(
-            helper.source_role.is_evidence_role(),
-            "fixture: helper is test"
-        );
-        assert!(!changed_line_is_test_evidence(&index, &path, 1, &[]));
-        assert!(changed_line_is_test_evidence(&index, &path, 2, &[]));
-        Ok(())
-    }
-
-    /// #3718: lines inside an inline `#[cfg(test)]` module are test
-    /// evidence even when no function owns them; anything else fails
-    /// closed to production-eligible (false).
-    #[test]
-    fn cfg_test_module_scope_grants_evidence_without_function_owner() {
-        let source = "pub fn triage(input: &str) -> bool {\n\
-             \x20   !input.is_empty()\n\
-             }\n\
-             \n\
-             #[cfg(test)]\n\
-             mod tests {\n\
-             \x20   const FIXTURE_JSON: &str = r#\"{\n\
-             \x20       \"producer_id\": \"abc\",\n\
-             \x20   }\"#;\n\
-             }\n";
-        // The raw-string data line inside the cfg(test) module.
-        assert!(line_in_cfg_test_module(source, 8));
-        // The module opener and production lines are not evidence.
-        assert!(!line_in_cfg_test_module(source, 6));
-        assert!(!line_in_cfg_test_module(source, 2));
-        // A bare `mod tests` without cfg(test) grants nothing.
-        let bare = source.replace("#[cfg(test)]\n", "");
-        assert!(!line_in_cfg_test_module(&bare, 7));
-        // Out-of-line declarations contribute no scope here.
-        assert!(!line_in_cfg_test_module("mod tests;\n", 1));
-        // Degenerate inputs fail closed.
-        assert!(!line_in_cfg_test_module(source, 0));
-        assert!(!line_in_cfg_test_module(source, 99));
-    }
-
-    /// #3718: comments between `pub` and `const`-style items and nested
-    /// modules resolve through the same masked scan.
-    #[test]
-    fn cfg_test_module_scope_handles_comments_and_nesting() {
-        let source = "#[cfg(test)]\n\
-             mod outer {\n\
-             \x20   // a comment with { brace\n\
-             \x20   mod inner {\n\
-             \x20       const DEEP: u32 = 1;\n\
-             \x20   }\n\
-             }\n\
-             pub fn live() {}\n";
-        assert!(line_in_cfg_test_module(source, 5));
-        assert!(!line_in_cfg_test_module(source, 8));
-    }
-
-    /// Review (#3721): string-bearing predicates, one-line modules,
-    /// same-line nested openers, and spaced visibility all resolve.
-    #[test]
-    fn cfg_test_module_scope_covers_predicates_and_brace_edges() {
-        // `feature = "slow"` keeps its literal for the shared classifier.
-        let gated = "#[cfg(all(test, feature = \"slow\"))]\n\
-             mod tests {\n\
-             \x20   const JSON: &str = \"{}\";\n\
-             }\n\
-             pub fn live() {}\n";
-        assert!(line_in_cfg_test_module(gated, 3));
-        assert!(!line_in_cfg_test_module(gated, 5));
-        // A one-line module contributes no scope to later lines.
-        let one_liner = "#[cfg(test)] mod tests {}\n\
-             const LIMIT: usize = 2;\n";
-        assert!(!line_in_cfg_test_module(one_liner, 2));
-        // A same-line nested opener never shifts the parent entry: one
-        // `}` closes the nested block while the outer test scope stays
-        // open; only the second `}` ends it.
-        let nested_same_line = "#[cfg(test)] mod tests { mod nested {\n\
-             \x20   const DEEP: u32 = 1;\n\
-             }\n\
-             }\n\
-             const LIMIT: usize = 2;\n";
-        assert!(line_in_cfg_test_module(nested_same_line, 2));
-        assert!(!line_in_cfg_test_module(nested_same_line, 5));
-        // Spaced visibility is legal Rust.
-        let spaced = "#[cfg(test)]\n\
-             pub (crate) mod tests {\n\
-             \x20   const VALUE: u32 = 3;\n\
-             }\n";
-        assert!(line_in_cfg_test_module(spaced, 3));
-    }
-    fn macro_source_index(path: &Path, source: &str) -> RustIndex {
-        RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: std::collections::BTreeMap::from([(
-                path.to_path_buf(),
-                crate::analysis::FileFacts {
-                    path: path.to_path_buf(),
-                    source: source.into(),
-                    ..crate::analysis::FileFacts::default()
-                },
-            )]),
-            ..Default::default()
-        })
-    }
-
-    /// #8999 item 6 (log 756c279): changed matcher/transcriber lines of a
-    /// `macro_rules!` definition are token text, so they seed one honest
-    /// `static_unknown` probe per definition, never `field_construction`,
-    /// `match_arm` or `call_deletion`; an ordinary fn body beside the
-    /// definition keeps its expression probe.
-    #[test]
-    fn macro_rules_definition_lines_seed_one_static_unknown_not_expression_probes() {
-        let source = "macro_rules! info {\n    ($args:ident) => {\n        log!(Level::Info, $args)\n    };\n    ($name:ident: $ty:ty) => {\n        $name { field: $ty }\n    };\n}\nfn check(n: usize) -> bool {\n    n >= 4\n}\n";
-        let path = PathBuf::from("src/macros.rs");
-        let line = |number: usize, text: &str| ChangedLine {
-            line: number,
-            new_side_line: number,
-            text: text.to_string(),
-        };
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![
-                line(2, "($args:ident) => {"),
-                line(3, "log!(Level::Info, $args)"),
-                line(5, "($name:ident: $ty:ty) => {"),
-                line(6, "$name { field: $ty }"),
-                line(10, "n >= 4"),
-            ],
-            removed_lines: vec![line(10, "n > 4")],
-        };
-        let index = macro_source_index(&path, source);
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let in_macro = probes
-            .iter()
-            .filter(|probe| probe.location.line <= 8)
-            .collect::<Vec<_>>();
-        assert_eq!(in_macro.len(), 1, "one probe per definition: {in_macro:?}");
-        assert_eq!(in_macro[0].family, ProbeFamily::StaticUnknown);
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.location.line == 10 && probe.family == ProbeFamily::Predicate),
-            "ordinary fn body beside the macro keeps its probe: {probes:?}"
-        );
-    }
-
-    /// #13983: parameter lines of a fn declared in a macro invocation body are
-    /// declarations, never `field_construction`; the fn body keeps its probe,
-    /// the same list outside a macro behaves as before, and a real record
-    /// initializer in a macro body still probes as `field_construction`.
-    #[test]
-    fn macro_body_fn_parameters_are_not_field_construction_probes() {
-        let path = PathBuf::from("src/lib.rs");
-        let line = |number: usize, text: &str| ChangedLine {
-            line: number,
-            new_side_line: number,
-            text: text.to_string(),
-        };
-        let families = |source: &str, lines: &[(usize, &str)]| {
-            let changed = ChangedFile {
-                path: path.clone(),
-                added_lines: lines.iter().map(|(n, t)| line(*n, t)).collect(),
-                removed_lines: Vec::new(),
-            };
-            let index = macro_source_index(&path, source);
-            probes_for_file(Path::new("workspace"), &changed, &index)
-                .iter()
-                .map(|probe| (probe.location.line, probe.family.clone()))
-                .collect::<Vec<_>>()
-        };
-        let params = [
-            (3, "    pub fn mul3("),
-            (4, "        a: u32,"),
-            (5, "        b: u32,"),
-            (6, "        c: u32,"),
-            (7, "    ) -> u32 {"),
-            (8, "        a * b * c"),
-        ];
-        let in_macro = "macro_rules! feature { ($($i:item)*) => { $($i)* } }\nfeature! {\n    pub fn mul3(\n        a: u32,\n        b: u32,\n        c: u32,\n    ) -> u32 {\n        a * b * c\n    }\n}\n";
-        let found = families(in_macro, &params);
-        assert!(
-            !found
-                .iter()
-                .any(|(l, f)| (4..=6).contains(l) && *f == ProbeFamily::FieldConstruction),
-            "macro fn parameter probed as field_construction: {found:?}"
-        );
-        assert!(
-            found.iter().any(|(l, _)| *l == 8),
-            "fn body in the macro keeps a probe: {found:?}"
-        );
-
-        // Control: the same list outside a macro never reads as a field.
-        let plain =
-            "pub fn mul3(\n    a: u32,\n    b: u32,\n    c: u32,\n) -> u32 {\n    a * b * c\n}\n";
-        let found = families(
-            plain,
-            &[(2, "    a: u32,"), (3, "    b: u32,"), (4, "    c: u32,")],
-        );
-        assert!(
-            !found
-                .iter()
-                .any(|(_, f)| *f == ProbeFamily::FieldConstruction),
-            "plain fn parameter probed as field_construction: {found:?}"
-        );
-
-        // Negative control: a record initializer in a macro body still probes.
-        let record = "wrap! {\n    Task {\n        buffered: None,\n    }\n}\n";
-        let found = families(record, &[(3, "        buffered: None,")]);
-        assert!(
-            found
-                .iter()
-                .any(|(l, f)| *l == 3 && *f == ProbeFamily::FieldConstruction),
-            "macro-body construction lost its probe: {found:?}"
-        );
-
-        // A call (not a fn header) in a macro body is not a parameter list.
-        let call = "wrap! {\n    make(\n        a: 1,\n    )\n}\n";
-        let found = families(call, &[(3, "        a: 1,")]);
-        assert!(
-            found
-                .iter()
-                .any(|(l, f)| *l == 3 && *f == ProbeFamily::FieldConstruction),
-            "macro-body call argument lost its probe: {found:?}"
-        );
-    }
-
-    /// #13983 remainder: the same holds behind a generic list with `=`/`->`
-    /// bounds, in a macro-wrapped `impl`/`trait` body and in a nested item
-    /// macro; a call argument in a method body there keeps its probe.
-    #[test]
-    fn macro_body_fn_parameters_in_item_containers_are_not_field_construction_probes() {
-        let path = PathBuf::from("src/lib.rs");
-        let source = "feature! {\n    pub fn assoc<I: Iterator<Item = u8>, F: Fn() -> u8>(\n        it: I,\n    ) -> usize {\n        it.count()\n    }\n    impl Foo {\n        pub fn method(\n            n: u32,\n        ) -> u32 {\n            make(\n                n: 1,\n            )\n        }\n    }\n    pub trait Tr {\n        fn req(\n            m: u32,\n        ) -> u32;\n    }\n    feature! {\n        pub fn nested(\n            z: u32,\n        ) -> u32 {\n            z\n        }\n    }\n}\n";
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: source
-                .lines()
-                .enumerate()
-                .map(|(index, text)| ChangedLine {
-                    line: index + 1,
-                    new_side_line: index + 1,
-                    text: text.to_string(),
-                })
-                .collect(),
-            removed_lines: Vec::new(),
-        };
-        let index = macro_source_index(&path, source);
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let fields = probes
-            .iter()
-            .filter(|probe| probe.family == ProbeFamily::FieldConstruction)
-            .map(|probe| probe.location.line)
-            .collect::<Vec<_>>();
-        // Lines 3, 9, 18 and 23 are parameters; line 12 is a call argument.
-        assert_eq!(fields, vec![12], "all probes: {probes:?}");
-        assert!(
-            probes.iter().any(|probe| probe.location.line == 5),
-            "fn body in the macro keeps a probe: {probes:?}"
-        );
-    }
-
-    /// RIPR-SPEC-0369: changed lines inside `verus! { .. }` are Verus syntax.
-    /// Exec text, `ensures`, `spec fn` and `proof` lines seed one
-    /// `static_unknown` probe per region and diff side (a replaced line pairs its
-    /// old text into the added-side probe), never an expression family; an
-    /// ordinary fn beside the block keeps its normal probe.
-    #[test]
-    fn verus_region_lines_seed_one_static_unknown_not_expression_probes() {
-        let source = "use vstd::prelude::*;\nverus! {\nfn inc(x: u32) -> (r: u32)\n    requires x < 100,\n    ensures r <= 200,\n{\n    x + 2\n}\nspec fn adult(age: u32) -> bool { age >= 21 }\nproof fn lemma(x: int) {\n    assert(x / 2 <= x + 1) by (nonlinear_arith);\n}\n}\nfn check(n: usize) -> bool {\n    n >= 4\n}\n";
-        let path = PathBuf::from("src/lib.rs");
-        let line = |number: usize, text: &str| ChangedLine {
-            line: number,
-            new_side_line: number,
-            text: text.to_string(),
-        };
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![
-                line(4, "requires x < 100,"),
-                line(5, "ensures r <= 200,"),
-                line(7, "x + 2"),
-                line(9, "spec fn adult(age: u32) -> bool { age >= 21 }"),
-                line(11, "assert(x / 2 <= x + 1) by (nonlinear_arith);"),
-                line(15, "n >= 4"),
-            ],
-            removed_lines: vec![line(5, "ensures r <= 100,"), line(15, "n > 4")],
-        };
-        let index = macro_source_index(&path, source);
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let inside = probes
-            .iter()
-            .filter(|probe| probe.location.line <= 13)
-            .collect::<Vec<_>>();
-        assert!(
-            inside
-                .iter()
-                .all(|probe| probe.family == ProbeFamily::StaticUnknown),
-            "{inside:?}"
-        );
-        // A removed line replaced by an added one is paired into the added-side
-        // probe (`before` carries the old text); only a removed line with no
-        // added counterpart gets a removed-side probe (see the removed-only test).
-        assert_eq!(
-            inside.len(),
-            1,
-            "one paired probe for the region: {inside:?}"
-        );
-        assert!(
-            inside[0].before.is_some() && inside[0].after.is_some(),
-            "removed text is paired into the added-side probe: {inside:?}"
-        );
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.location.line == 15 && probe.family == ProbeFamily::Predicate),
-            "ordinary fn beside the block keeps its probe: {probes:?}"
-        );
-    }
-
-    /// RIPR-SPEC-0369: a removed-only edit inside a region seeds exactly one
-    /// removed-side `static_unknown` probe from the old-source region, even when
-    /// the new file no longer holds the deleted lines.
-    #[test]
-    fn removed_only_verus_region_lines_seed_one_removed_side_static_unknown() {
-        let source =
-            "verus! {\nfn inc(x: u32) -> (r: u32)\n    requires x < 100,\n{\n    x + 2\n}\n}\n";
-        let path = PathBuf::from("src/lib.rs");
-        let line = |number: usize, new_side: usize, text: &str| ChangedLine {
-            line: number,
-            new_side_line: new_side,
-            text: text.to_string(),
-        };
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![],
-            removed_lines: vec![line(4, 4, "ensures r <= 200,"), line(5, 4, "decreases x,")],
-        };
-        let index = macro_source_index(&path, source);
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        assert_eq!(probes.len(), 1, "{probes:?}");
-        assert_eq!(probes[0].family, ProbeFamily::StaticUnknown);
-        assert!(probes[0].after.is_none() && probes[0].before.is_some());
-    }
-
-    /// RIPR-SPEC-0369: a changed line that also holds code outside the `verus!`
-    /// extent keeps ordinary seeding end to end.
-    #[test]
-    fn a_line_mixing_verus_region_and_outside_code_keeps_ordinary_probes() {
-        let source = "fn a(n: usize) -> bool { verus! { fn b() {} } n >= 4 }\n";
-        let path = PathBuf::from("src/lib.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![ChangedLine {
-                line: 1,
-                new_side_line: 1,
-                text: "fn a(n: usize) -> bool { verus! { fn b() {} } n >= 4 }".to_string(),
-            }],
-            removed_lines: vec![],
-        };
-        let index = macro_source_index(&path, source);
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        assert!(
-            probes
-                .iter()
-                .all(|probe| probe.family != ProbeFamily::StaticUnknown)
-                && !probes.is_empty(),
-            "{probes:?}"
-        );
-    }
-
-    /// Removed-only macro definition text is also macro text.
-    #[test]
-    fn removed_macro_rules_lines_do_not_seed_expression_probes() {
-        let path = PathBuf::from("src/macros.rs");
-        // New file has the (already edited) macro; old text is reconstructed.
-        let source = "macro_rules! m {\n    () => {\n        1\n    };\n}\n";
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![],
-            removed_lines: vec![ChangedLine {
-                line: 3,
-                new_side_line: 3,
-                text: "$name { field: $ty }".to_string(),
-            }],
-        };
-        let index = macro_source_index(&path, source);
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        assert_eq!(probes.len(), 1, "{probes:?}");
-        assert_eq!(probes[0].family, ProbeFamily::StaticUnknown);
-        assert_eq!(probes[0].before.as_deref(), Some("$name { field: $ty }"));
-    }
-    /// Same-named definitions (cfg-exclusive pair) each keep their own probe.
-    #[test]
-    fn same_named_macro_definitions_each_seed_their_own_unknown() {
-        let source = "#[cfg(unix)]\nmacro_rules! m {\n    () => { 1 };\n}\n#[cfg(not(unix))]\nmacro_rules! m {\n    () => { 2 };\n}\n";
-        let path = PathBuf::from("src/macros.rs");
-        let line = |number: usize, text: &str| ChangedLine {
-            line: number,
-            new_side_line: number,
-            text: text.to_string(),
-        };
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![line(3, "() => { 1 };"), line(7, "() => { 2 };")],
-            removed_lines: vec![],
-        };
-        let index = macro_source_index(&path, source);
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let mut lines = probes
-            .iter()
-            .map(|probe| probe.location.line)
-            .collect::<Vec<_>>();
-        lines.sort_unstable();
-        assert_eq!(lines, vec![3, 7], "{probes:?}");
-        assert!(
-            probes
-                .iter()
-                .all(|probe| probe.family == ProbeFamily::StaticUnknown)
-        );
-    }
-    fn macro_line(number: usize, text: &str) -> ChangedLine {
-        ChangedLine {
-            line: number,
-            new_side_line: number,
-            text: text.to_string(),
-        }
-    }
-
-    /// Devin: an edited macro inside an inline `#[cfg(test)]` module is test
-    /// evidence, not a production probe; the production macro is the control.
-    #[test]
-    fn macro_inside_an_inline_test_module_seeds_no_probe() {
-        let source = "macro_rules! prod {\n    () => { 1 };\n}\n#[cfg(test)]\nmod tests {\n    macro_rules! helper {\n        () => { 2 };\n    }\n}\n";
-        let path = PathBuf::from("src/macros.rs");
-        let changed = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![macro_line(2, "() => { 1 };"), macro_line(7, "() => { 2 };")],
-            removed_lines: vec![],
-        };
-        let index = macro_source_index(&path, source);
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        let lines = probes
-            .iter()
-            .map(|probe| probe.location.line)
-            .collect::<Vec<_>>();
-        assert_eq!(lines, vec![2], "test-module macro stays out: {probes:?}");
-        assert_eq!(probes[0].family, ProbeFamily::StaticUnknown);
-    }
-
-    /// Devin: an attribute-only edit inside a transcriber is a macro edit on
-    /// both diff sides, despite the general `#` line exclusion.
-    #[test]
-    fn attribute_only_edit_inside_a_macro_seeds_unknown_on_both_sides() {
-        let source = "macro_rules! m {\n    () => {\n        #[derive(Clone, Debug)]\n        struct S;\n    };\n}\n";
-        let path = PathBuf::from("src/macros.rs");
-        let index = macro_source_index(&path, source);
-        let both = ChangedFile {
-            path: path.clone(),
-            // Faithful diff text keeps the source indentation, so the old
-            // file can be reconstructed and the removed side is macro-owned.
-            added_lines: vec![macro_line(3, "        #[derive(Clone, Debug)]")],
-            removed_lines: vec![macro_line(3, "        #[derive(Clone)]")],
-        };
-        let probes = probes_for_file(Path::new("workspace"), &both, &index);
-        // One probe per diff side: the added probe pairs its old line as
-        // `before`, and the removed side seeds its own.
-        assert_eq!(probes.len(), 2, "{probes:?}");
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.before.as_deref() == Some("#[derive(Clone)]")
-                    && probe.after.is_some()),
-            "{probes:?}"
-        );
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.before.is_some() && probe.after.is_none()),
-            "{probes:?}"
-        );
-        assert!(
-            probes
-                .iter()
-                .all(|probe| probe.family == ProbeFamily::StaticUnknown)
-        );
-        let removed_only = ChangedFile {
-            path: path.clone(),
-            added_lines: vec![],
-            removed_lines: vec![macro_line(3, "#[derive(Clone)]")],
-        };
-        let probes = probes_for_file(Path::new("workspace"), &removed_only, &index);
-        assert_eq!(probes.len(), 1, "{probes:?}");
-        assert_eq!(probes[0].family, ProbeFamily::StaticUnknown);
-        // Control: the same attribute outside any macro is still ignored.
-        let plain = macro_source_index(&path, "#[derive(Clone, Debug)]\nstruct S;\n");
-        let outside = ChangedFile {
-            path,
-            added_lines: vec![macro_line(1, "#[derive(Clone, Debug)]")],
-            removed_lines: vec![],
-        };
-        assert!(probes_for_file(Path::new("workspace"), &outside, &plain).is_empty());
-    }
-
-    /// Devin: a one-line macro definition sharing its line with changed code
-    /// outside its extent must not swallow that code.
-    #[test]
-    fn a_line_mixing_a_macro_definition_and_other_code_keeps_normal_seeding() {
-        let text = "fn f() { macro_rules! m { () => { 1 } } let n = 3; if n > 4 { go(); } }";
-        let path = PathBuf::from("src/macros.rs");
-        let index = macro_source_index(&path, &format!("{text}\n"));
-        let changed = ChangedFile {
-            path,
-            added_lines: vec![macro_line(1, text)],
-            removed_lines: vec![],
-        };
-        let probes = probes_for_file(Path::new("workspace"), &changed, &index);
-        assert!(
-            probes
-                .iter()
-                .any(|probe| probe.family != ProbeFamily::StaticUnknown),
-            "code outside the macro extent keeps an expression probe: {probes:?}"
-        );
-    }
-}
+mod source_currentness_tests;

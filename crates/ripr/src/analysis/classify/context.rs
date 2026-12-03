@@ -32,6 +32,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Run-scoped per-(test, owner) value facts, attached by the
     /// classifier; `None` (unit-test contexts) computes them per probe.
     pub test_value_facts: Option<&'a TestValueFacts>,
+    /// Run-scoped per-(test, owner) refusal and cfg-gate computations.
+    pub refusal_memo: super::RefusalMemo,
     /// Workspace expansion facts shared across probes against this immutable index.
     pub implicit_expansion: Option<&'a super::ImplicitExpansionMemo>,
     /// Run-scoped private assertion context, shared across all probes.
@@ -57,13 +59,62 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// RIPR-SPEC-0096: what evaluating a changed `let` returned unmodified
     /// showed; `None` when any part was unreadable.
     pub binding_return_flow: Option<super::BindingReturnFlow>,
+    /// #14852: the owner's whole-body constant tail replaced a different
+    /// whole-body constant tail on the base side; `None` when any part of
+    /// that reading failed.
+    pub constant_tail_change: Option<super::ConstantTailChange>,
+    /// #14936: the removed-only probe is a deleted early-return guard whose
+    /// constant equals the candidate owner's whole-body constant tail, so no
+    /// pin on the owner's return discriminates it. Only withholds credit.
+    pub deleted_guard_agreement: Option<super::DeletedGuardAgreement>,
+    /// #15104: a test may run some other function in place of the owner (a
+    /// `cfg` gate on it, its enclosing items, file or module chain, or a
+    /// same-path `cfg` twin), read by the shared base-owner gate decision
+    /// ([`crate::analysis::diff::owner_may_be_swapped`]). The legacy
+    /// whole-body constant-tail edge then claims no direct return, and no
+    /// sink (including the #13037 bare-name tail sink) credits propagation.
+    pub owner_may_be_swapped: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
     /// stop reason and withholds a ruled-out reach (`no_static_path`) as
     /// `static_unknown`; never promotes.
     pub compile_time_guarded: bool,
+    /// #15933: the changed line, with no owner function, is an added line
+    /// inside a `compile_error!` invocation of the new file (its message
+    /// line when split). Selects the `compile_time_invariant` stop reason
+    /// only; no stage or class changes.
+    pub in_compile_error: bool,
+    /// #14815: the owner's whole one-line tail gained or lost one prefix
+    /// `-`/`!` on a returned parameter, with the base-side owner the diff
+    /// establishes. Gives the change a return-value sink and decides its
+    /// infection; `None` keeps the ordinary reading.
+    pub unary_tail: Option<super::UnaryTailChange>,
+    /// #14816: one `if` condition replaced by a literal `true`/`false`,
+    /// with the base-side owner the diff establishes. Decides the
+    /// predicate's infection by folding both versions; `None` keeps the
+    /// ordinary reading.
+    pub literal_condition: Option<super::LiteralConditionChange>,
+    /// #15272: the base-side text of an owner whose only changed line is the
+    /// probe's, as the diff establishes it, when the related tests assert
+    /// the owner only where both versions return the same value. Lets the
+    /// infection stage withhold their credit; `None` keeps the ordinary
+    /// reading.
+    pub owner_baseline: Option<String>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
+    /// #14387: the diff's old text of the probe's line when that line is the
+    /// owner's only changed line (one replaced line, nothing else added or
+    /// removed inside the owner). `None` when the diff is not at hand or
+    /// changes the owner elsewhere.
+    pub owner_sole_change: Option<String>,
+    /// #13037: the probe's return sink comes from the bare-name tail rule
+    /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
+    /// the owner without the tail line being the owner's only change
+    /// ([`Self::owner_sole_change`]). That rule reads only the new-side
+    /// owner, so an old owner that held more (a deleted early return) may
+    /// have returned the pinned value too; no direct return completes. A new
+    /// owner (nothing removed inside it) has no old return to agree with.
+    pub bare_name_tail_unpaired: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -86,6 +137,7 @@ impl<'a> ProbeContext<'a> {
             workspace_complete,
             file_use_statements: None,
             test_value_facts: None,
+            refusal_memo: super::RefusalMemo::default(),
             owner_pin_syntax: None,
             implicit_expansion: None,
             unseen_reach_names: None,
@@ -95,9 +147,18 @@ impl<'a> ProbeContext<'a> {
             const_readers: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
+            constant_tail_change: None,
+            deleted_guard_agreement: None,
+            owner_may_be_swapped: false,
             compile_time_guarded: false,
+            in_compile_error: false,
+            unary_tail: None,
+            literal_condition: None,
+            owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
+            owner_sole_change: None,
+            bare_name_tail_unpaired: false,
         }
     }
 
@@ -247,31 +308,4 @@ impl<'a> ProbeContext<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation};
-    use std::path::PathBuf;
-
-    #[test]
-    fn probe_context_carries_probe_owner_and_related_tests() {
-        let probe = Probe {
-            id: ProbeId("probe:test".to_string()),
-            location: SourceLocation::new(PathBuf::from("src/lib.rs"), 1, 1),
-            owner: None,
-            family: ProbeFamily::StaticUnknown,
-            delta: DeltaKind::Unknown,
-            before: None,
-            after: Some("let value = total;".to_string()),
-            expression: "let value = total;".to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        };
-
-        let index = RustIndex::default();
-        let context = ProbeContext::new(&probe, None, Vec::new(), false, &index, false);
-
-        assert_eq!(context.probe.id.0, "probe:test");
-        assert!(context.owner_fn.is_none());
-        assert!(context.related_tests.is_empty());
-    }
-}
+mod tests;
