@@ -9,8 +9,12 @@
 use super::pr_evidence::{phase_observation, relay_analysis_trace, timed_phase};
 use super::write_parented_file;
 use crate::run::{capture_output_with_timeout, run_output_owned};
-use ripr::app::pr_causal_delta::{Snapshot, compare_snapshots, parse_snapshot};
-use serde_json::Value;
+// Use the product comparison without exporting an implementation-only Rust API.
+#[path = "../../../crates/ripr/src/app/pr_causal_delta/mod.rs"]
+mod comparison;
+use comparison::{Snapshot, compare_snapshots, parse_snapshot};
+use ripr::domain;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -86,7 +90,14 @@ fn observed_snapshot(
 ) -> Snapshot {
     let start = std::time::Instant::now();
     let snapshot = materialize_snapshot(repo, revision, label, binary, root, child_env);
-    eprintln!("{}", snapshot.observation(label, revision, start.elapsed()));
+    eprintln!(
+        "{}",
+        json!({"pr_evidence_phase": format!("canonical_{label}_snapshot"),
+        "elapsed_ms": start.elapsed().as_millis(), "revision": revision,
+        "available": snapshot.available, "status": snapshot.status, "items": snapshot.items.len(),
+        "unknown_items": snapshot.unknown_items, "limitations_count": snapshot.limitations.len(),
+        "limitations": snapshot.limitations.iter().take(3).map(|reason| reason.chars().take(256).collect::<String>()).collect::<Vec<_>>()})
+    );
     snapshot
 }
 

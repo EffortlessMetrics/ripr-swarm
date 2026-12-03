@@ -1,6 +1,6 @@
 //! Canonical PR comparison shared by the installed CLI and the source-repository driver.
 
-use crate::domain::{
+use super::domain::{
     AttributionBasis, CanonicalEvidenceState, ComparisonConfidence, ComparisonCoverage,
     DeltaAttribution, GapState, OracleStrength, compare_fixture_delta,
 };
@@ -11,26 +11,17 @@ const CANONICAL_DELTA_SCHEMA_VERSION: &str = "0.1";
 
 /// A parsed pilot snapshot used to compare the same evidence across two revisions.
 #[derive(Clone, Debug)]
-pub struct Snapshot {
-    available: bool,
-    status: String,
-    limitations: Vec<String>,
-    items: Vec<SnapshotItem>,
-    unknown_items: usize,
+pub(super) struct Snapshot {
+    pub(super) available: bool,
+    pub(super) status: String,
+    pub(super) limitations: Vec<String>,
+    pub(super) items: Vec<SnapshotItem>,
+    pub(super) unknown_items: usize,
 }
 
 impl Snapshot {
-    /// Report snapshot acquisition and comparison limits to the source-repository driver.
-    pub fn observation(&self, label: &str, revision: &str, elapsed: std::time::Duration) -> Value {
-        json!({"pr_evidence_phase": format!("canonical_{label}_snapshot"),
-        "elapsed_ms": elapsed.as_millis(), "revision": revision,
-        "available": self.available, "status": self.status, "items": self.items.len(),
-        "unknown_items": self.unknown_items, "limitations_count": self.limitations.len(),
-        "limitations": self.limitations.iter().take(3).map(|reason| reason.chars().take(256).collect::<String>()).collect::<Vec<_>>()})
-    }
-
     /// Preserve the cause when a snapshot could not be obtained.
-    pub fn unavailable(reason: String) -> Self {
+    pub(super) fn unavailable(reason: String) -> Self {
         Self {
             available: false,
             status: "unavailable".to_string(),
@@ -46,7 +37,7 @@ impl Snapshot {
 }
 
 #[derive(Clone, Debug)]
-struct SnapshotItem {
+pub(super) struct SnapshotItem {
     gap_id: String,
     semantic_key: String,
     state: CanonicalEvidenceState,
@@ -56,7 +47,7 @@ struct SnapshotItem {
 }
 
 /// Decode one pilot repo-exposure report using the canonical identity rules.
-pub fn parse_snapshot(text: &str, label: &str) -> Result<Snapshot, String> {
+pub(super) fn parse_snapshot(text: &str, label: &str) -> Result<Snapshot, String> {
     let value: Value = serde_json::from_str(text)
         .map_err(|err| format!("parse {label} canonical snapshot: {err}"))?;
     let status = value
@@ -238,7 +229,7 @@ fn strongest_oracle_strength(value: &Value) -> OracleStrength {
 }
 
 /// Produce the versioned causal delta for the two selected revisions.
-pub fn compare_snapshots(
+pub(super) fn compare_snapshots(
     base_revision: &str,
     head_revision: &str,
     base: &Snapshot,
@@ -409,7 +400,7 @@ pub fn compare_snapshots(
 }
 
 fn delta_value(
-    delta: crate::domain::CanonicalDelta,
+    delta: super::domain::CanonicalDelta,
     base: Option<&SnapshotItem>,
     head: Option<&SnapshotItem>,
     match_kind: &str,
