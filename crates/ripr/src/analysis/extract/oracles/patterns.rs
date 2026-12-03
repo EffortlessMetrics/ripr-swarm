@@ -77,10 +77,7 @@ fn contains_member_access(text: &str) -> bool {
 }
 
 pub(super) fn is_snapshot_assertion(line: &str) -> bool {
-    let expect_test_comparison = (line.contains("expect![[") || line.contains("expect_file!["))
-        && (line.contains(".assert_eq(")
-            || line.contains(".assert_debug_eq(")
-            || line.contains(".assert_json_eq("));
+    let expect_test_comparison = crate::analysis::syntax::ra::is_expect_test_comparison_line(line);
     let known_snapshot_macros = [
         "assert_snapshot!",
         "assert_yaml_snapshot!",
@@ -121,8 +118,24 @@ pub(super) fn is_exact_error_variant_assertion(line: &str) -> bool {
     (line.contains("assert_matches!") || line.contains("matches!") || line.contains("assert_eq!"))
         && line.contains("Err(")
         && !line.contains("Err(_")
-        && !err_constructor_feeds_value_adapter(line)
+        && !err_constructor_is_not_directly_credited(line)
 }
+
+/// Callee names that may enclose an `Err(..)` constructor on the way to the
+/// assertion. Every other enclosing call means the test wrote or adapted the
+/// error value itself (#12359, positive rule #12474).
+const ALLOWED_ERR_ENCLOSING_CALLEES: &[&str] = &[
+    "assert_eq!",
+    "assert_eq",
+    "assert_matches!",
+    "assert_matches",
+    "assert!",
+    "matches!",
+    "matches",
+    "Some",
+    "Ok",
+    "eq",
+];
 
 /// Value-supplying adapters: each returns its argument when the receiver does
 /// not already hold the success or error the caller wants. An `Err(V)` handed
@@ -145,25 +158,145 @@ const VALUE_SUPPLYING_ADAPTERS: &[&str] = &[
 /// True when an `Err(..)` constructor is an argument of a value-supplying
 /// adapter call, in method or UFCS spelling, grouped or not. Other enclosing
 /// calls (`Some(..)`, `Result::eq(..)`, the assertion macro) keep their reading.
+/// The classifier reads this denylist (#12610); only the exact-variant credit
+/// uses the positive allowlist below (#12474), so an unrelated wrapper such as
+/// a helper assertion keeps its other kinds.
 pub(super) fn err_constructor_feeds_value_adapter(line: &str) -> bool {
     let masked = strip_turbofish(&mask_comments_and_strings(line));
     masked.match_indices("Err").any(|(index, _)| {
-        let is_token =
-            |ch: Option<char>| ch.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
-        let before_ok = is_token(masked[..index].chars().next_back());
-        // `Err (..)` and a constructor separated from its `(` by a comment
-        // (blanked by the mask) are the same constructor as `Err(..)`.
-        let after = &masked[index + "Err".len()..];
-        before_ok
-            && after.trim_start().starts_with('(')
-            && enclosing_callee(&masked[..index])
-                .is_some_and(|name| VALUE_SUPPLYING_ADAPTERS.contains(&name))
+        is_err_constructor_token(&masked, index)
+            && enclosing_call_site(&masked[..index])
+                .is_some_and(|(name, _)| VALUE_SUPPLYING_ADAPTERS.contains(&name))
     })
 }
 
-/// The last path segment of the call whose argument list contains the end of
-/// `prefix`, looking through grouping parentheses, or `None` at top level.
-fn enclosing_callee(prefix: &str) -> Option<&str> {
+/// True when an `Err(..)` on the line must not count as an exact error-variant
+/// pin: disallowed enclosing calls, a test-built `Some`/`Ok` wrapper followed by
+/// a method call, or an `Err(..)` read through `.unwrap_err()` / `.expect_err`.
+///
+/// Any `Err(` on the line decides: `assert_eq!(parse("a").or(Err(X)), Err(Y))`
+/// loses the right-hand pin because of the left-hand wrapper. That is the
+/// conservative direction and matches the earlier denylist.
+fn err_constructor_is_not_directly_credited(line: &str) -> bool {
+    let masked = strip_turbofish(&mask_comments_and_strings(line));
+    masked.match_indices("Err").any(|(index, _)| {
+        if !is_err_constructor_token(&masked, index) {
+            return false;
+        }
+        if err_constructor_is_immediate_error_read(&masked, index) {
+            return true;
+        }
+        if !err_constructor_enclosing_chain_is_allowed(&masked, index) {
+            return true;
+        }
+        err_in_some_or_ok_is_followed_by_method_call(&masked, index)
+    })
+}
+
+fn is_err_constructor_token(masked: &str, index: usize) -> bool {
+    let is_token =
+        |ch: Option<char>| ch.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+    let before_ok = is_token(masked[..index].chars().next_back());
+    let after = &masked[index + "Err".len()..];
+    before_ok && after.trim_start().starts_with('(')
+}
+
+/// Whether every enclosing call from this `Err` up to the assertion macro is
+/// on the allowlist.
+fn err_constructor_enclosing_chain_is_allowed(masked: &str, err_index: usize) -> bool {
+    let mut scan_end = err_index;
+    while let Some((callee, open_paren, is_macro)) = enclosing_frame(&masked[..scan_end]) {
+        if is_macro {
+            // An `Err(..)` after the comma of `matches!` / `assert_matches!` is
+            // a pattern, not a value the test built, and the call yields a
+            // bool, so nothing outside it can supply the error (#12474).
+            if is_matches_family(callee) && has_top_level_comma(&masked[open_paren + 1..scan_end]) {
+                return true;
+            }
+            // The assertion macro is where the walk ends: calls that wrap the
+            // whole assertion (`for_each(|c| assert_eq!(..))`, `block_on(async {
+            // assert_eq!(..) })`) never touch the `Err(..)` value, so only the
+            // frames between the `Err` and this macro are judged (#12474).
+            if is_assertion_macro(callee) {
+                return true;
+            }
+        } else if !is_allowed_err_enclosing_callee(callee) {
+            return false;
+        }
+        scan_end = open_paren;
+    }
+    true
+}
+
+fn is_assertion_macro(callee: &str) -> bool {
+    matches!(callee, "assert_eq" | "assert" | "assert_matches")
+}
+
+fn is_matches_family(callee: &str) -> bool {
+    matches!(
+        callee,
+        "matches!" | "matches" | "assert_matches!" | "assert_matches"
+    )
+}
+
+fn is_allowed_err_enclosing_callee(name: &str) -> bool {
+    ALLOWED_ERR_ENCLOSING_CALLEES.contains(&name)
+}
+
+/// `Err(V).unwrap_err()` (or `.expect_err`) compares a value the test built in
+/// the receiver position, not an error returned from the owner (#12474 item 4).
+fn err_constructor_is_immediate_error_read(masked: &str, err_index: usize) -> bool {
+    let open = err_index + "Err".len();
+    let Some(close_rel) = group_end(&masked[open..], 0) else {
+        return false;
+    };
+    let rest = masked[open + close_rel + 1..].trim_start();
+    rest.starts_with(".unwrap_err(")
+        || rest.starts_with(".expect_err(")
+        || rest.starts_with("::unwrap_err(")
+        || rest.starts_with("::expect_err(")
+}
+
+/// When `Err` sits under `Some`/`Ok`, a method call on that wrapper still lets
+/// the test supply its own error (`Some(Err(V)).unwrap().unwrap_err()`, #12474).
+fn err_in_some_or_ok_is_followed_by_method_call(masked: &str, err_index: usize) -> bool {
+    let Some((callee, open_paren)) = enclosing_call_site(&masked[..err_index]) else {
+        return false;
+    };
+    if callee != "Some" && callee != "Ok" {
+        return false;
+    }
+    // Only a wrapper the test builds around the `Err(..)` itself: an `Err`
+    // nested in a larger expression (`Some(r == Err(V)).unwrap()`) is compared
+    // with the owner's value, not supplied as the error.
+    if !masked[open_paren + 1..err_index].trim().is_empty() {
+        return false;
+    }
+    let Some(close) = group_end(masked, open_paren) else {
+        return false;
+    };
+    masked[close + 1..].trim_start().starts_with('.')
+}
+
+/// Returns the callee name and `(` index for the call whose argument list
+/// contains the end of `prefix`, looking through grouping parentheses.
+fn enclosing_call_site(prefix: &str) -> Option<(&str, usize)> {
+    // Macro invocations are transparent here: only a real call can supply or
+    // adapt the error, so keep walking outward past `assert_eq!(` and friends.
+    let mut end = prefix.len();
+    while let Some((name, open, is_macro)) = enclosing_frame(&prefix[..end]) {
+        if !is_macro {
+            return Some((name, open));
+        }
+        end = open;
+    }
+    None
+}
+
+/// The innermost enclosing argument list of `prefix`: its callee or macro name,
+/// the index of its `(`, and whether it is a macro invocation. Grouping
+/// parentheses have no callee and are walked through.
+fn enclosing_frame(prefix: &str) -> Option<(&str, usize, bool)> {
     let mut depth = 0usize;
     for (offset, ch) in prefix.char_indices().rev() {
         match ch {
@@ -171,6 +304,8 @@ fn enclosing_callee(prefix: &str) -> Option<&str> {
             '(' if depth > 0 => depth -= 1,
             '(' => {
                 let head = prefix[..offset].trim_end();
+                let is_macro = head.ends_with('!');
+                let head = head.strip_suffix('!').unwrap_or(head);
                 let start = head
                     .char_indices()
                     .rev()
@@ -180,7 +315,7 @@ fn enclosing_callee(prefix: &str) -> Option<&str> {
                 // A grouping parenthesis has no callee: keep walking outward to
                 // the real call whose argument list holds it.
                 if !name.is_empty() {
-                    return Some(name);
+                    return Some((name, offset, is_macro));
                 }
             }
             _ => {}
@@ -258,13 +393,12 @@ pub(crate) fn is_inline_unwrap_err_error_assertion(line: &str) -> bool {
     // `receiver_keeps_call_error` already refuses those for the uncompared
     // case. Outer grouping is looked through.
     let is_error_read = |operand: &str| {
-        let mut operand = operand.trim();
-        while operand.starts_with('(')
-            && group_end(operand, 0) == Some(operand.len().saturating_sub(1))
-        {
-            operand = operand[1..operand.len() - 1].trim();
-        }
+        let operand = peel_grouping(operand);
         let masked = mask_comments_and_strings(operand);
+        let synthetic = format!(r#"assert_eq!({operand}, E::V);"#);
+        if synthetic.contains("Err(") && err_constructor_is_not_directly_credited(&synthetic) {
+            return false;
+        }
         // `map_err` keeps an `Ok` an `Ok` (so the uncompared-error reader
         // accepts it, method or UFCS form) but replaces the error, which is
         // what this pin reads.
@@ -278,6 +412,46 @@ pub(crate) fn is_inline_unwrap_err_error_assertion(line: &str) -> bool {
             && expression_pins_specific_error(&comparable_expression(expected))
     };
     pins_against(left, right) || pins_against(right, left)
+}
+
+/// Looks through outer grouping parentheses around an assertion operand.
+fn peel_grouping(operand: &str) -> &str {
+    let mut operand = operand.trim();
+    while operand.starts_with('(') && group_end(operand, 0) == Some(operand.len().saturating_sub(1))
+    {
+        operand = operand[1..operand.len() - 1].trim();
+    }
+    operand
+}
+
+/// True when an equality assertion compares an outcome the test wrote itself:
+/// an `Err(..)` constructor handed to a value-supplying adapter, or an error
+/// read (`.unwrap_err()` / `.expect_err(..)`, method or `Result::` UFCS
+/// spelling) taken through an adapter that replaces the owner's error. Only the
+/// compared operands are read: diagnostic arguments after them cannot replace
+/// the compared value. Such an assertion can pass whatever the owner
+/// returns, so the oracle classifier reads it as a relational check, never an
+/// exact kind, on every seam (#12359, #12610). This is the one owner for that
+/// reading; diff-scoped and repo seam evidence both take the classifier's kind.
+pub(super) fn asserted_outcome_independent_of_owner(line: &str) -> bool {
+    const ERROR_READS: &[&str] = &[
+        ".unwrap_err(",
+        "::unwrap_err(",
+        ".expect_err(",
+        "::expect_err(",
+    ];
+    let oracle_text = assertion_oracle_text(line);
+    let line = oracle_text.as_deref().unwrap_or(line);
+    if err_constructor_feeds_value_adapter(line) {
+        return true;
+    }
+    let Some(args) = equality_assertion_arguments(line) else {
+        return false;
+    };
+    args.iter().any(|operand| {
+        let masked = strip_turbofish(&mask_comments_and_strings(peel_grouping(operand)));
+        ERROR_READS.iter().any(|read| masked.contains(read)) && has_error_replacing_adapter(&masked)
+    })
 }
 
 /// Whether the error read goes through an adapter that can replace the error
@@ -666,7 +840,21 @@ fn has_method_segment(text: &str, name: &str) -> bool {
 }
 
 pub(super) fn is_whole_object_equality_assertion(line: &str) -> bool {
-    (line.contains("assert_eq!") || line.contains("assert_ne!")) && line.contains('{')
+    if !(line.contains("assert_eq!") || line.contains("assert_ne!")) || !line.contains('{') {
+        return false;
+    }
+    // Keep the existing whole-object heuristic outside raw literals. Their
+    // contents, including quoted JSON, cannot introduce a struct operand.
+    let mut start = 0;
+    for (open, close, raw) in super::super::mask::string_literal_spans(line) {
+        if raw {
+            if line[start..open].contains('{') {
+                return true;
+            }
+            start = close + 1;
+        }
+    }
+    line[start..].contains('{')
 }
 
 /// RIPR-SPEC-0231 rule 1: `assert_ne!`, `debug_assert_ne!` and any other
@@ -958,9 +1146,10 @@ fn resolve_pattern_comparison(left: &str, right: &str, not_equal: bool) -> Patte
 
 /// How many negations (`!` prefixes and `.not()` calls) wrap one complete
 /// `matches!` or `assert_matches!` operand, or `None` when the operand is not
-/// such a pattern.
+/// such a pattern. Comments, grouping parentheses and a block holding only the
+/// operand are transparent (`(matches!(..)) /* note */`, `{ matches!(..) }`).
 pub(super) fn pattern_operand_negations(operand: &str) -> Option<usize> {
-    let mut text = unwrap_parentheses(operand.trim());
+    let mut text = transparent_operand(operand);
     let mut negations = 0;
     loop {
         if is_complete_macro_invocation(text, "matches!")
@@ -969,9 +1158,38 @@ pub(super) fn pattern_operand_negations(operand: &str) -> Option<usize> {
             return Some(negations);
         }
         let rest = text.strip_prefix('!').or_else(|| strip_not_call(text))?;
-        text = unwrap_parentheses(rest.trim());
+        text = transparent_operand(rest);
         negations += 1;
     }
+}
+
+/// `operand` without the comments around it, the parentheses that group it,
+/// or a block that holds only it, repeated until none is left
+/// (`{ (matches!(..)) /* note */ }` is `matches!(..)`; #16290).
+pub(super) fn transparent_operand(operand: &str) -> &str {
+    let mut text = operand.trim();
+    loop {
+        let unwrapped = unwrap_parentheses(without_edge_comments(text));
+        let next = super::bool_operands::unwrap_block(unwrapped).unwrap_or(unwrapped);
+        if next.len() == text.len() {
+            return text;
+        }
+        text = next;
+    }
+}
+
+/// `text` without comments before its first or after its last code byte.
+fn without_edge_comments(text: &str) -> &str {
+    let masked = mask_comments_and_strings(text);
+    let bytes = masked.as_bytes();
+    let Some(start) = bytes.iter().position(|byte| !byte.is_ascii_whitespace()) else {
+        return text.trim();
+    };
+    let end = bytes
+        .iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())
+        .map_or(start, |last| last + 1);
+    text.get(start..end).unwrap_or(text).trim()
 }
 
 /// The receiver of a trailing `.not()` call (`std::ops::Not`).
@@ -1518,7 +1736,9 @@ fn result_ufcs_expect_err_start(masked: &str, name_at: usize) -> Option<usize> {
     let mut path_start = type_name_start;
     while path_start > 0 {
         let before = path_start.saturating_sub(2);
-        if before + 2 <= masked.len() && &masked[before..path_start] == "::" {
+        // #14089: compare bytes; `path_start - 2` can fall inside a
+        // three- or four-byte char directly before the type name.
+        if bytes.get(before..path_start) == Some(b"::".as_slice()) {
             let seg_end = before;
             let seg_start = bytes[..seg_end]
                 .iter()
@@ -2406,415 +2626,16 @@ fn is_path_ident(text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod spec_0106_tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    fn vars(names: &[&str]) -> BTreeSet<String> {
-        names.iter().map(|s| s.to_string()).collect()
-    }
-
-    // Control 1 (POSITIVE): unwrap_err binding + named variant → upgrade fires.
-    #[test]
-    fn is_unwrap_err_bound_error_assertion_upgrades_named_variant() {
-        let bound = vars(&["err"]);
-        assert!(
-            is_unwrap_err_bound_error_assertion("assert_eq!(err, CalcError::Negative);", &bound),
-            "exact variant assertion on bound var must be recognized"
-        );
-        assert!(
-            is_unwrap_err_bound_error_assertion(
-                "assert!(matches!(err, CalcError::Negative));",
-                &bound
-            ),
-            "matches! variant assertion on bound var must be recognized"
-        );
-    }
-
-    #[test]
-    fn is_unwrap_err_bound_error_assertion_upgrades_constructor_payload_equality()
-    -> Result<(), String> {
-        let bound = vars(&["err"]);
-        if !is_unwrap_err_bound_error_assertion(
-            r#"assert_eq!(err, CargoAllowError::new(format!("duplicate allow id `{}`", id)));"#,
-            &bound,
-        ) {
-            return Err(
-                "exact constructor-payload equality on bound error must be recognized".to_string(),
-            );
-        }
-        if is_unwrap_err_bound_error_assertion("assert_eq!(err, expected_error);", &bound) {
-            return Err(
-                "opaque expected variables must not be promoted to exact error variants"
-                    .to_string(),
-            );
-        }
-        if is_unwrap_err_bound_error_assertion(
-            r#"assert_ne!(err, CargoAllowError::new(format!("duplicate allow id `{}`", id)));"#,
-            &bound,
-        ) {
-            return Err("negative constructor-payload assertions must not be promoted".to_string());
-        }
-        if is_unwrap_err_bound_error_assertion("assert_ne!(err, CalcError::Negative);", &bound) {
-            return Err("negative enum-variant assertions must not be promoted".to_string());
-        }
-        Ok(())
-    }
-
-    // #12266: the inline `<call>.unwrap_err()` operand pins the same value as
-    // the bound variable.
-    #[test]
-    fn inline_unwrap_err_equality_with_a_named_variant_is_recognized() {
-        for line in [
-            r#"assert_eq!(Vec::from_hex("1").unwrap_err(), FromHexError::OddLength);"#,
-            "assert_eq!(FromHexError::OddLength, Vec::from_hex(\"1\").unwrap_err());",
-            "assert_eq!(\n    parse(\"x\").unwrap_err(),\n    ParseError::Empty\n);",
-            r#"assert_eq!(parse("x").expect_err("must fail"), ParseError::Empty);"#,
-            r#"assert_eq!((parse("x").unwrap_err()), ParseError::Empty);"#,
-            r#"assert_eq!(Result::expect_err(parse("x"), "must fail"), ParseError::Empty);"#,
-            r#"assert_eq!(std::result::Result::expect_err(parse("x"), "must fail"), ParseError::Empty);"#,
-        ] {
-            assert!(
-                is_inline_unwrap_err_error_assertion(line),
-                "inline error read against a named variant must be recognized: {line}"
-            );
-        }
-    }
-
-    // #12266 negative controls: nothing here names a specific error, reads the
-    // error side, or asserts equality.
-    #[test]
-    fn inline_unwrap_err_requires_an_equality_with_a_specific_error() {
-        for line in [
-            "assert_eq!(parse(\"x\").unwrap_err(), expected_error);",
-            "assert_ne!(parse(\"x\").unwrap_err(), ParseError::Empty);",
-            "assert_eq!(parse(\"x\").unwrap(), ParseError::Empty);",
-            "assert_eq!(parse(\"x\"), ParseError::Empty);",
-            "assert!(parse(\"x\").unwrap_err().is_empty());",
-            "assert_eq!(parse(\"x\").unwrap_err().kind(), ParseError::Empty);",
-            "assert_eq!(parse(\"x\").unwrap_err(), parse(\"y\").unwrap_err());",
-            "assert_eq!(parse(\"x\").map_err(|_| ParseError::Empty).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(parse(\"x\").and(Err(ParseError::Empty)).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(find(\"x\").ok_or(ParseError::Empty).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(Result::map_err(parse(\"x\"), |_| ParseError::Empty).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(Result::map_err::<_, _>(parse(\"x\"), |_| ParseError::Empty).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(Result::<u8, ParseError>::map_err(parse(\"x\"), |_| ParseError::Empty).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(parse(\"x\").map_err::<ParseError, _>(|_| ParseError::Empty).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(std::result::Result::map_err(parse(\"x\"), |_| ParseError::Empty).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(Result::and(parse(\"x\"), Err(ParseError::Empty)).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(Result::or_else(parse(\"x\"), |_| ParseError::Empty).unwrap_err(), ParseError::Empty);",
-            "assert_eq!((Result::or(parse(\"x\"), Err(ParseError::Empty))).unwrap_err(), ParseError::Empty);",
-            "assert_eq!(((Result::map_err(parse(\"x\"), |_| ParseError::Empty))).unwrap_err(), ParseError::Empty);",
-            "assert_eq!((parse(\"x\").map_err(|_| ParseError::Empty)).unwrap_err(), ParseError::Empty);",
-        ] {
-            assert!(
-                !is_inline_unwrap_err_error_assertion(line),
-                "must not be promoted to an exact error variant: {line}"
-            );
-        }
-    }
-
-    // Control 3 (GENERIC): generic assertion without variant token → no upgrade.
-    #[test]
-    fn is_unwrap_err_bound_error_assertion_rejects_placeholder_only_string_payload()
-    -> Result<(), String> {
-        let bound = vars(&["err"]);
-        let cases = [
-            (
-                "placeholder-only",
-                r#"assert_eq!(err, format!("{}", id));"#,
-                false,
-            ),
-            (
-                "escaped-placeholder-only",
-                r#"assert_eq!(err, format!("{{}} {}", id));"#,
-                false,
-            ),
-            (
-                "fixed-text",
-                r#"assert_eq!(err, format!("duplicate allow id `{}`", id));"#,
-                true,
-            ),
-            (
-                "escaped-fixed-text",
-                r#"assert_eq!(err, format!("{{duplicate}} {}", id));"#,
-                true,
-            ),
-        ];
-        for (label, assertion, expected) in cases {
-            let actual = is_unwrap_err_bound_error_assertion(assertion, &bound);
-            if actual != expected {
-                return Err(format!("{label}: expected {expected}, got {actual}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn generic_assertion_on_bound_var_not_upgraded() {
-        let bound = vars(&["err"]);
-        assert!(
-            !is_unwrap_err_bound_error_assertion(
-                "assert!(err.to_string().contains(\"error\"));",
-                &bound
-            ),
-            "generic string-contains assertion must not be treated as ExactErrorVariant"
-        );
-        assert!(
-            !is_unwrap_err_bound_error_assertion("assert!(result.is_err());", &bound),
-            "is_err assertion must not be treated as ExactErrorVariant"
-        );
-    }
-
-    // Empty bound_vars guard — must return false without accessing bound_vars.
-    #[test]
-    fn empty_bound_vars_returns_false() {
-        let empty = vars(&[]);
-        assert!(
-            !is_unwrap_err_bound_error_assertion("assert_eq!(err, CalcError::Negative);", &empty),
-            "empty bound_vars must short-circuit to false"
-        );
-    }
-
-    // Variable must be referenced as a token (not a substring).
-    #[test]
-    fn variable_must_be_token_not_substring() {
-        let bound = vars(&["err"]);
-        // "cerr" contains "err" as a substring — must not match.
-        assert!(
-            !is_unwrap_err_bound_error_assertion("assert_eq!(cerr, CalcError::Negative);", &bound),
-            "substring match of variable must not fire"
-        );
-    }
-
-    #[test]
-    fn contains_named_enum_variant_recognizes_qualified_variant() {
-        assert!(
-            contains_named_enum_variant("assert_eq!(err, CalcError::Negative);"),
-            "CalcError::Negative must be recognized"
-        );
-        assert!(
-            !contains_named_enum_variant("assert!(err.to_string().contains(\"error\"));"),
-            "no qualified variant — must return false"
-        );
-    }
-
-    #[test]
-    fn exact_equality_ignores_string_contents_and_escapes() -> Result<(), String> {
-        for (condition, expected) in [
-            ("state == TerminalState::Pass", true),
-            ("state != TerminalState::Pending", false),
-            (r#"label.contains("==")"#, false),
-            (r#"label == "a || b""#, true),
-            (r#"label.contains("escaped \"!=\" text")"#, false),
-            ("ready = true", false),
-            // #7558: only a top-level `==` outside every `||` arm pins a value.
-            ("a != b || c == d", false),
-            ("a == b || c == d", false),
-            ("xs.iter().position(|x| *x == 1) != None", false),
-            ("f(|x| x == 1)", false),
-            ("!(a == b)", false),
-            ("a != b && c == d", true),
-            ("(a == b) && ready", true),
-            ("(a == b || c) && ready", false),
-            ("total(&cart) == 42 // a || b", true),
-            ("/* pinned */ (a == b) && ready", true),
-            // #7822: comment brackets are not delimiters of the `==`.
-            ("matches!(r, /* , ( [ /* , ) ] */ } */ Ok(3)) == true", true),
-            ("matches!(r, // , ( [ ) ] }\n Ok(3)) == true", true),
-            // An unpinned pattern compared with a bool still pins nothing.
-            (
-                "matches!(r, /* , ( [ /* , ) ] */ } */ Ok(_)) == true",
-                false,
-            ),
-        ] {
-            let actual = has_top_level_exact_equality(condition);
-            if actual != expected {
-                return Err(format!(
-                    "comparison classification mismatch for {condition}: {actual}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn bool_compared_matches_polarity_ignores_comment_brackets() -> Result<(), String> {
-        // #7822: an unmatched `}` in a nested comment must not turn a
-        // positive `== true` comparison into NotPositive.
-        for (line, expected) in [
-            (
-                "ensure!(matches!(r, /* , ( [ /* , ) ] */ } */ Ok(3)) == true);",
-                Some(PatternPolarity::Positive),
-            ),
-            (
-                "ensure!(matches!(r, /* , ( [ /* , ) ] */ } */ Ok(_)) == true);",
-                Some(PatternPolarity::Positive),
-            ),
-            (
-                "ensure!(matches!(r, /* , ( [ /* , ) ] */ } */ Ok(3)) == false);",
-                Some(PatternPolarity::NotPositive),
-            ),
-            (
-                "assert!(true == matches!(r, /* , ( [ /* , ) ] */ } */ Ok(3)));",
-                Some(PatternPolarity::Positive),
-            ),
-        ] {
-            let actual = pattern_comparison_polarity(line);
-            if actual != expected {
-                return Err(format!(
-                    "polarity mismatch for {line}: {actual:?}, expected {expected:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn deciding_disjunctions_are_found_past_comments_and_groups() -> Result<(), String> {
-        for (condition, expected) in [
-            ("a || b", true),
-            ("ready && (a || b)", true),
-            ("ready && /* fallback */ (a || b)", true),
-            ("((a == b || c))", true),
-            ("ready && f(a || b)", false),
-            ("xs.iter().any(|x| x == 1 || x == 2)", false),
-            ("a == b // || c", false),
-            (r#"a == "x || y""#, false),
-        ] {
-            let actual = has_deciding_disjunction(condition);
-            if actual != expected {
-                return Err(format!(
-                    "deciding disjunction mismatch for {condition}: {actual}"
-                ));
-            }
-        }
-        Ok(())
-    }
-}
+mod spec_0106_tests;
 
 #[cfg(test)]
-mod expect_err_open_tests {
-    use super::{ExpectErrForm, ExpectErrOpen, next_expect_err_open};
-
-    #[test]
-    fn line_start_expect_err_is_not_a_result_read() {
-        assert_eq!(next_expect_err_open("expect_err();", 0), None);
-        assert_eq!(next_expect_err_open("expect_err(\"too long\");", 0), None);
-        assert_eq!(
-            next_expect_err_open(".expect_err(\"too long\");", 0),
-            Some(ExpectErrOpen {
-                start: 0,
-                open: 11,
-                form: ExpectErrForm::Method,
-            })
-        );
-    }
-}
+mod expect_err_open_tests;
 
 #[cfg(test)]
-mod oracle_text_shape_tests {
-    use super::*;
-
-    #[test]
-    fn preserves_reveal_family_fallbacks() {
-        let cases = [
-            (
-                OracleTextShape::ErrorPath,
-                "assert_eq!(kind, Error::Denied);",
-                true,
-            ),
-            (
-                OracleTextShape::ErrorPath,
-                "assert_eq!(kind, Success::Ready);",
-                false,
-            ),
-            (
-                OracleTextShape::SideEffect,
-                "assert!(event.published);",
-                true,
-            ),
-            (OracleTextShape::SideEffect, "assert!(result.ready);", false),
-            (
-                OracleTextShape::MemberAccess,
-                "assert_eq!(item.id, 3);",
-                true,
-            ),
-            (
-                OracleTextShape::MemberAccess,
-                "assert!(3.14_f64 > 0.0_f64);",
-                false,
-            ),
-            (
-                OracleTextShape::MemberAccess,
-                "assert_eq!(msg, \"error.timeout\");",
-                false,
-            ),
-            (
-                OracleTextShape::MemberAccess,
-                r#"assert_eq!(msg, "error.\"timeout");"#,
-                false,
-            ),
-            (
-                OracleTextShape::AssertionOrExpectation,
-                "expect_send_called();",
-                true,
-            ),
-            (
-                OracleTextShape::AssertionOrExpectation,
-                "record_send_call();",
-                false,
-            ),
-        ];
-
-        for (shape, text, expected) in cases {
-            assert_eq!(
-                has_oracle_text_shape(text, shape),
-                expected,
-                "text-shape classification mismatch for {shape:?} and {text}"
-            );
-        }
-    }
-}
+mod oracle_text_shape_tests;
 
 #[cfg(test)]
-mod issue_12359_tests {
-    use super::is_exact_error_variant_assertion;
+mod issue_12359_tests;
 
-    #[test]
-    fn an_err_constructor_compared_or_matched_still_pins_an_error_variant() {
-        for line in [
-            r#"assert_eq!(parse("x"), Err(ParseError::Empty));"#,
-            r#"assert_eq!(Err(ParseError::Empty), parse("x"));"#,
-            r#"assert_eq!(parse("x"), Err(ParseError::Empty), "message");"#,
-            r#"assert!(matches!(parse("x"), Err(ParseError::Empty)));"#,
-            r#"assert_eq!(Some(r), Some(Err(E::Bad)));"#,
-            r#"assert_eq!(r, (Err(E::Bad)));"#,
-            r#"assert_eq!(café(r), Err(E::Bad));"#,
-            r#"assert_eq!(Result::eq(&r, &Err(E::Bad)), true);"#,
-        ] {
-            assert!(is_exact_error_variant_assertion(line), "{line}");
-        }
-    }
-
-    #[test]
-    fn an_err_handed_to_a_value_supplying_adapter_pins_nothing() {
-        for line in [
-            r#"assert_eq!(Result::or(parse("x"), Err(ParseError::Empty)).unwrap_err(), ParseError::Empty);"#,
-            r#"assert_eq!((Result::or(parse("x"), Err(ParseError::Empty))).unwrap_err(), ParseError::Empty);"#,
-            r#"assert_eq!(parse("x").or(Err(ParseError::Empty)).unwrap_err(), ParseError::Empty);"#,
-            r#"assert_eq!(parse("x").or(Err(ParseError::Empty)), Err(ParseError::Empty));"#,
-            r#"assert_eq!(Result::or::<u8, E>(parse("x"), Err(ParseError::Empty)), Err(ParseError::Empty));"#,
-            r#"assert_eq!(find("x").ok_or(Err(ParseError::Empty)), Err(ParseError::Empty));"#,
-            r#"assert_eq!(parse("x").or((Err(ParseError::Empty))).unwrap_err(), ParseError::Empty);"#,
-            r#"assert_eq!(parse("x").or(Err (ParseError::Empty)), Err(ParseError::Empty));"#,
-            r#"assert_eq!(parse("x").or(Err/* c */(ParseError::Empty)).unwrap_err(), ParseError::Empty);"#,
-            "assert_eq!(parse(\"x\").or(Err\n(ParseError::Empty)), Err(ParseError::Empty));",
-            r#"assert_eq!(parse("x").or /* c */ (Err(ParseError::Empty)).unwrap_err(), ParseError::Empty);"#,
-            r#"assert_eq!(parse("x").or(((Err(ParseError::Empty)))).unwrap_err(), ParseError::Empty);"#,
-            r#"assert_eq!(parse("x"), Err(_));"#,
-        ] {
-            assert!(!is_exact_error_variant_assertion(line), "{line}");
-        }
-    }
-}
+#[cfg(test)]
+mod issue_7878_tests;

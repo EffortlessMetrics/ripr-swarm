@@ -772,6 +772,8 @@ fn command_run_writes_shared_reports_and_fails_closed_on_stale_sha() -> Result<(
     super::run(&[
         "--receipt".into(),
         receipt_path.to_string_lossy().into_owned(),
+        "--expected-version".into(),
+        "0.11.0".into(),
         "--out".into(),
         out.to_string_lossy().into_owned(),
     ])?;
@@ -798,4 +800,56 @@ fn command_run_writes_shared_reports_and_fails_closed_on_stale_sha() -> Result<(
     } else {
         Err(error)
     }
+}
+
+#[test]
+fn command_binds_internally_consistent_receipts_to_the_selected_package() -> Result<(), String> {
+    let dir = temp_dir("package-identity")?;
+    let path = dir.join("receipt.json");
+    let args = [
+        "--receipt".into(),
+        path.to_string_lossy().into_owned(),
+        "--expected-version".into(),
+        "0.11.0-rc.1".into(),
+        "--expected-target".into(),
+        "x86_64-unknown-linux-gnu".into(),
+        "--expected-package-name".into(),
+        "ripr-rs".into(),
+        "--expected-package-hash".into(),
+        PACKAGE_HASH.into(),
+        "--expected-payload-hash".into(),
+        PAYLOAD_HASH.into(),
+        "--out".into(),
+        dir.to_string_lossy().into_owned(),
+    ];
+    let check = |receipt: &Value| {
+        std::fs::write(&path, receipt.to_string()).map_err(|error| error.to_string())?;
+        super::run(&args)
+    };
+    let mut receipt = valid_receipt_value();
+    receipt["release_identity"]["version"] = json!("0.11.0-rc.1");
+    check(&receipt)?;
+
+    let mut wrong = receipt.clone();
+    wrong["release_identity"]["version"] = json!("0.11.0");
+    assert!(require_err(check(&wrong), "wrong version")?.contains("release_identity.version"));
+
+    let mut wrong = receipt.clone();
+    wrong["payload"]["target"] = json!("aarch64-unknown-linux-gnu");
+    wrong["required_rows"][0]["target"] = wrong["payload"]["target"].clone();
+    wrong["rows"][0]["target"] = wrong["payload"]["target"].clone();
+    assert!(require_err(check(&wrong), "wrong target")?.contains("payload.target"));
+
+    let mut wrong = receipt.clone();
+    wrong["package"]["name"] = json!("@effortlessmetrics/ripr");
+    wrong["package"]["channel"] = json!("npm");
+    wrong["required_rows"][0]["channel"] = json!("npm");
+    wrong["rows"][0]["channel"] = json!("npm");
+    assert!(require_err(check(&wrong), "wrong package")?.contains("package.name"));
+
+    let mut wrong = receipt;
+    wrong["package"]["hash"] = json!(OTHER_HASH);
+    wrong["rows"][0]["package_hash"] = json!(OTHER_HASH);
+    assert!(require_err(check(&wrong), "wrong package digest")?.contains("package.hash"));
+    std::fs::remove_dir_all(dir).map_err(|error| error.to_string())
 }

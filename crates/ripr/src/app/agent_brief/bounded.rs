@@ -1,7 +1,7 @@
 //! Bounded full-payload retention for the review-comments consumer.
 //! Ranking and omission meaning stay in the parent agent-brief authority.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct OwnedCandidate {
     ordinal: usize,
@@ -29,8 +29,21 @@ pub(crate) struct BoundedAgentBrief<'a> {
     candidates: Vec<OwnedCandidate>,
     named_omissions: Vec<(usize, AgentBriefOmission, String)>,
     omission_counts: Vec<OmissionCount>,
+    // Changed-scope gap seams withheld as static limitations (#13892);
+    // fixed-size identity and message only, bounded by the changed scope.
+    withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
     // Only fixed-size identities, never discarded evidence payloads.
     seen_ids: BTreeSet<String>,
+    // #14702 twin keys of visible seams. A key names file, line and
+    // expression, so these stay bounded by the visible inventory, not payloads.
+    visible_error_variants: BTreeSet<String>,
+    visible_return_values: BTreeMap<String, usize>,
+    folded_twins: usize,
+    retention_overflow: bool,
+    // Check-finding ids (#13895) minted by more than one observed seam. Ids
+    // are fixed-size text; evidence payloads are never kept here.
+    named_ids_once: BTreeSet<String>,
+    named_ids_shared: BTreeSet<String>,
 }
 
 impl<'a> BoundedAgentBrief<'a> {
@@ -56,7 +69,14 @@ impl<'a> BoundedAgentBrief<'a> {
             candidates: Vec::new(),
             named_omissions: Vec::new(),
             omission_counts: Vec::new(),
+            withheld_changed_gaps: Vec::new(),
             seen_ids: BTreeSet::new(),
+            visible_error_variants: BTreeSet::new(),
+            visible_return_values: BTreeMap::new(),
+            folded_twins: 0,
+            retention_overflow: false,
+            named_ids_once: BTreeSet::new(),
+            named_ids_shared: BTreeSet::new(),
         })
     }
 
@@ -67,9 +87,20 @@ impl<'a> BoundedAgentBrief<'a> {
         self.seen_ids.len()
     }
 
+    /// Check-finding ids that more than one observed seam can be named by,
+    /// over every seam this consumer saw (not only the selected ones).
+    pub(crate) fn shared_named_ids(&self) -> BTreeSet<String> {
+        self.named_ids_shared.clone()
+    }
+
     pub(crate) fn observe(&mut self, ordinal: usize, entry: ClassifiedSeam) -> Result<(), String> {
         if !self.seen_ids.insert(entry.seam.id().as_str().to_string()) {
             return Err("duplicate seam identity in streamed review evidence".into());
+        }
+        for id in crate::analysis::canonical_gap::seam_nameable_ids(&entry) {
+            if !self.named_ids_once.insert(id.clone()) {
+                self.named_ids_shared.insert(id);
+            }
         }
         let direct = why_now_for(&entry, &self.normalized);
         let why_now = if let Some(why_now) = direct {
@@ -79,8 +110,18 @@ impl<'a> BoundedAgentBrief<'a> {
                 self.matched_scope = true;
                 self.visible_candidates = 0;
                 self.candidates.clear();
+                self.visible_error_variants.clear();
+                self.visible_return_values.clear();
+                self.folded_twins = 0;
+                self.retention_overflow = false;
             }
             if let Some(omission) = AgentBriefOmission::for_entry(&entry, self.policy) {
+                self.withheld_changed_gaps
+                    .extend(AgentBriefWithheldChangedGap::for_omission(
+                        &entry,
+                        &self.normalized,
+                        omission,
+                    ));
                 self.record_omission(ordinal, &entry, omission)?;
                 return Ok(());
             }
@@ -96,6 +137,9 @@ impl<'a> BoundedAgentBrief<'a> {
                     .to_string(),
             }
         };
+        if !self.fold_twin(&entry)? {
+            return Ok(());
+        }
         self.visible_candidates = self
             .visible_candidates
             .checked_add(1)
@@ -116,8 +160,86 @@ impl<'a> BoundedAgentBrief<'a> {
             )
             .then(left.ordinal.cmp(&right.ordinal))
         });
-        self.candidates.truncate(self.limit);
+        self.retain_top();
         Ok(())
+    }
+
+    /// Keeps the candidates that can still reach the final top `limit`. A
+    /// return-value seam with a twin key may fold when its error-variant twin
+    /// arrives, so it does not count toward the cap until then; truncating it
+    /// as a definite survivor would drop the seam the complete selection shows
+    /// in its place.
+    ///
+    /// Payload retention stays bounded at twice the cap. When more unmatched
+    /// twins than that rank ahead of the cap, a seam the complete selection
+    /// could show may be dropped; `retention_overflow` records it so the
+    /// selection says so instead of claiming parity.
+    fn retain_top(&mut self) {
+        let mut definite = 0usize;
+        let mut kept = 0usize;
+        let mut overflow = false;
+        let limit = self.limit;
+        let bound = limit.saturating_mul(2);
+        self.candidates.retain(|candidate| {
+            if definite >= limit {
+                return false;
+            }
+            if kept >= bound {
+                overflow = true;
+                return false;
+            }
+            kept += 1;
+            if !matches!(
+                twin_key(&candidate.entry.seam),
+                Some((TwinRole::ReturnValue, _))
+            ) {
+                definite += 1;
+            }
+            true
+        });
+        self.retention_overflow |= overflow;
+    }
+
+    /// Applies #14702 folding to a visible seam, matching the complete
+    /// selection whichever twin arrives first. Returns false when the seam
+    /// folds into an already visible error-variant twin.
+    fn fold_twin(&mut self, entry: &ClassifiedSeam) -> Result<bool, String> {
+        match twin_key(&entry.seam) {
+            Some((TwinRole::ReturnValue, key)) => {
+                if self.visible_error_variants.contains(&key) {
+                    self.folded_twins = self
+                        .folded_twins
+                        .checked_add(1)
+                        .ok_or("streamed review fold count overflow")?;
+                    return Ok(false);
+                }
+                let count = self.visible_return_values.entry(key).or_insert(0);
+                *count = count
+                    .checked_add(1)
+                    .ok_or("streamed review fold count overflow")?;
+            }
+            Some((TwinRole::ErrorVariant, key)) => {
+                if let Some(twins) = self.visible_return_values.remove(&key) {
+                    self.visible_candidates = self
+                        .visible_candidates
+                        .checked_sub(twins)
+                        .ok_or("streamed review fold accounting incomplete")?;
+                    self.folded_twins = self
+                        .folded_twins
+                        .checked_add(twins)
+                        .ok_or("streamed review fold count overflow")?;
+                    self.candidates.retain(|candidate| {
+                        !matches!(
+                            twin_key(&candidate.entry.seam),
+                            Some((TwinRole::ReturnValue, retained)) if retained == key
+                        )
+                    });
+                }
+                self.visible_error_variants.insert(key);
+            }
+            None => {}
+        }
+        Ok(true)
     }
 
     fn record_omission(
@@ -155,11 +277,10 @@ impl<'a> BoundedAgentBrief<'a> {
             ordinal,
             kind,
             format!(
-                "seam {} at {}:{} {}",
+                "{} at {}:{}",
                 entry.seam.id().as_str(),
                 display_path(entry.seam.file()),
-                entry.seam.display_line(),
-                kind.reason()
+                entry.seam.display_line()
             ),
         ));
         self.named_omissions.sort_by_key(|item| item.0);
@@ -169,11 +290,14 @@ impl<'a> BoundedAgentBrief<'a> {
     }
 
     pub(crate) fn selection(&self) -> Result<AgentBriefSelection<'_>, String> {
-        let mut warnings = self
-            .named_omissions
-            .iter()
-            .map(|item| item.2.clone())
-            .collect::<Vec<_>>();
+        // Unfolded return-value twins may be retained past the cap; only the
+        // first `limit` are shown.
+        let shown = &self.candidates[..self.candidates.len().min(self.limit)];
+        let mut warnings = grouped_omission_warnings(
+            self.named_omissions
+                .iter()
+                .map(|item| (item.1, item.2.clone())),
+        );
         let mut more = Vec::new();
         for item in &self.omission_counts {
             let named = self
@@ -219,9 +343,20 @@ impl<'a> BoundedAgentBrief<'a> {
                 )
             });
         }
+        if let Some(warning) = folded_twin_warning(self.folded_twins) {
+            warnings.push(warning);
+            if self.retention_overflow {
+                warnings.push(
+                    "streamed selection dropped seams past its retention bound before \
+                     return_value twins folded; lower-ranked visible seams may be missing \
+                     from this brief"
+                        .to_string(),
+                );
+            }
+        }
         let omitted = self
             .visible_candidates
-            .checked_sub(self.candidates.len())
+            .checked_sub(shown.len())
             .ok_or("streamed review candidate accounting incomplete")?;
         if omitted > 0 {
             warnings.push(format!(
@@ -230,20 +365,31 @@ impl<'a> BoundedAgentBrief<'a> {
         }
         Ok(AgentBriefSelection {
             requested: self.requested,
-            returned: self.candidates.len(),
+            returned: shown.len(),
             default: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
             hard_cap: AGENT_BRIEF_HARD_MAX_SEAMS,
-            top_seams: self
-                .candidates
+            top_seams: shown
                 .iter()
                 .map(|item| AgentBriefSelectedSeam {
                     seam: &item.entry,
                     why_now: item.why_now.clone(),
+                    arm_result: None,
                 })
                 .collect(),
             warnings,
             omitted_by_cap: omitted,
             omitted_by_policy: self.omission_counts.iter().map(|item| item.count).sum(),
+            withheld_changed_gaps: {
+                let mut gaps = self.withheld_changed_gaps.clone();
+                sort_withheld_changed_gaps(&mut gaps);
+                gaps
+            },
+            omitted_static_limited: self
+                .omission_counts
+                .iter()
+                .filter(|item| item.kind.is_static_limited())
+                .map(|item| item.count)
+                .sum(),
         })
     }
 }
@@ -268,128 +414,27 @@ impl crate::analysis::ScopedEvidenceConsumer for BoundedAgentBrief<'_> {
     fn retained_payloads(&self) -> usize {
         self.candidates.len()
     }
+
+    fn second_stage_scope(&self) -> Option<crate::analysis::SecondStageScope<'_>> {
+        // Fallback seams are discarded once any scoped seam is represented, so
+        // narrowing is only sound after a first-stage seam matched.
+        if !self.matched_scope {
+            return None;
+        }
+        let scope = &self.changed_scope;
+        Some(crate::analysis::SecondStageScope {
+            keep_without_relation: Box::new(move |seam| scope.can_match_non_fallback(seam, false)),
+            relation_pool: Box::new(move |file, line| {
+                scope.related_test_can_raise_why_now(file, line)
+            }),
+            // Without edit attribution every test in a working-set file is in
+            // the pool, which per-seam lookups cannot afford on a large test
+            // file (#12940), so a non-empty pool then keeps every seam.
+            relation_lookup: scope.knows_edited_tests(),
+            counts_relation: super::related_test_counts_for_why_now,
+        })
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::classified;
-    use super::*;
-
-    #[test]
-    fn observed_seams_counts_every_classified_seam_not_only_retained_ones() -> Result<(), String> {
-        let config =
-            crate::config::tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")?;
-        let working_set =
-            AgentBriefResolvedWorkingSet::files(vec![PathBuf::from("src/changed.rs")]);
-        let mut sink =
-            BoundedAgentBrief::new(&working_set, 10, AgentBriefPolicy::from_config(&config))?;
-        assert_eq!(sink.observed_seams(), 0);
-        let omitted = classified(
-            "src/changed.rs",
-            1,
-            "changed::a",
-            "n > 0",
-            SeamGripClass::WeaklyGripped,
-        );
-        sink.observe(0, omitted)?;
-        assert_eq!(sink.observed_seams(), 1);
-        assert_eq!(sink.candidates.len(), 0);
-        Ok(())
-    }
-
-    #[test]
-    fn late_hidden_scope_match_discards_fallback_and_counter_overflow_refuses() -> Result<(), String>
-    {
-        let config = RiprConfig::default();
-        let working_set =
-            AgentBriefResolvedWorkingSet::files(vec![PathBuf::from("src/changed.rs")]);
-        let fallback = classified(
-            "src/other.rs",
-            1,
-            "other::a",
-            "n > 0",
-            SeamGripClass::WeaklyGripped,
-        );
-        let hidden = classified(
-            "src/changed.rs",
-            1,
-            "changed::a",
-            "n > 0",
-            SeamGripClass::StronglyGripped,
-        );
-        let mut sink =
-            BoundedAgentBrief::new(&working_set, 10, AgentBriefPolicy::from_config(&config))?;
-        sink.observe(1, fallback)?;
-        assert_eq!(sink.candidates.len(), 1);
-        sink.observe(0, hidden.clone())?;
-        let selection = sink.selection()?;
-        assert_eq!(selection.returned, 0);
-        assert_eq!(selection.warnings.len(), 1);
-        assert!(!selection.warnings[0].contains("fallback"));
-        sink.omission_counts[0].count = usize::MAX;
-        assert_eq!(
-            sink.record_omission(2, &hidden, sink.omission_counts[0].kind)
-                .err()
-                .as_deref(),
-            Some("streamed review omission count overflow")
-        );
-        sink.visible_candidates = usize::MAX;
-        let visible = classified(
-            "src/changed.rs",
-            3,
-            "changed::b",
-            "n > 1",
-            SeamGripClass::WeaklyGripped,
-        );
-        assert_eq!(
-            sink.observe(3, visible).err().as_deref(),
-            Some("streamed review candidate count overflow")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn bounded_counts_every_policy_omission_and_keeps_unmatched_hunk_seam() -> Result<(), String> {
-        let config =
-            crate::config::tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")?;
-        let working_set =
-            AgentBriefResolvedWorkingSet::files(vec![PathBuf::from("src/changed.rs")]);
-        let mut sink =
-            BoundedAgentBrief::new(&working_set, 10, AgentBriefPolicy::from_config(&config))?;
-        // More omissions than the named limit: named ones are subtracted
-        // when rendering "more" warnings, but the total must still count all.
-        let total = AGENT_BRIEF_MAX_NAMED_OMISSIONS + 3;
-        for index in 0..total {
-            sink.observe(
-                index,
-                classified(
-                    "src/changed.rs",
-                    10 + index,
-                    &format!("changed::off_{index}"),
-                    &format!("n > {index}"),
-                    SeamGripClass::WeaklyGripped,
-                ),
-            )?;
-        }
-        // A visible seam in the changed file that no hunk/owner matches is
-        // retained via the same-file match, never silently skipped.
-        sink.observe(
-            total,
-            classified(
-                "src/changed.rs",
-                500,
-                "changed::visible",
-                "n > 500",
-                SeamGripClass::Ungripped,
-            ),
-        )?;
-        let selection = sink.selection()?;
-        assert_eq!(selection.omitted_by_policy, total);
-        assert_eq!(selection.returned, 1);
-        assert_eq!(
-            selection.top_seams[0].why_now.reason,
-            AgentBriefWhyNowReason::SameFileSeam
-        );
-        Ok(())
-    }
-}
+mod tests;
