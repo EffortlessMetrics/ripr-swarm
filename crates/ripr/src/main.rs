@@ -41,7 +41,18 @@ fn install_panic_hook() {
         // stays 2: the output was cut short, and a command that would have
         // exited 3 (a gate block, a typed refusal) must never read as a
         // pass under `pipefail`.
-        if is_closed_stdout_panic(message) {
+        // Any other stdout write failure (a full disk behind `> report.txt`,
+        // `>/dev/full`, a revoked file) is the output destination failing,
+        // not a ripr bug: name it like the typed stdout writers do, without
+        // a backtrace. The exit stays 2: the output is incomplete.
+        let closed_stdout = is_closed_stdout_panic(message);
+        let stdout_failure = (!closed_stdout)
+            .then(|| stdout_write_failure_report(message))
+            .flatten();
+        if closed_stdout || stdout_failure.is_some() {
+            if let Some(report) = stdout_failure {
+                write_stderr_report(format_args!("{}", terminal_safe_report(report)));
+            }
             std::process::exit(2);
         }
         // A panic message can quote repository text (a path, a parsed value),
@@ -75,6 +86,22 @@ fn is_closed_stdout_panic(message: &str) -> bool {
         && CLOSED_PIPE_MARKERS
             .iter()
             .any(|marker| message.contains(marker))
+}
+
+/// The report for a `println!` panic whose stdout write failed for a reason
+/// other than a closed pipe, in the wording of the typed stdout writers
+/// (`commands_context.rs`), or `None` for any other panic.
+fn stdout_write_failure_report(message: &str) -> Option<String> {
+    let cause = message.strip_prefix("failed printing to stdout")?;
+    let cause = cause.trim_start_matches(':').trim();
+    let cause = if cause.is_empty() {
+        "unknown error"
+    } else {
+        cause
+    };
+    Some(format!(
+        "ripr: write to stdout failed: {cause}; check where ripr's output goes (a full disk, a closed or read-only file) and rerun; the output is incomplete"
+    ))
 }
 
 /// `CommandError`'s `Display` is the library's terminal escape; routing the
@@ -134,138 +161,4 @@ const fn exit_code() -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn panic_boundary_reports_and_exits_with_code_two() -> Result<(), String> {
-        if std::env::var_os("RIPR_PANIC_HOOK_CHILD").is_some() {
-            super::run_startup(|| {
-                let trigger = std::env::var("RIPR_PANIC_HOOK_CHILD").unwrap_or_default();
-                // Repository text in a panic message, formatted with Display
-                // (not Debug) so the raw characters reach the hook.
-                assert!(
-                    trigger != "hostile",
-                    "{}",
-                    "hostile\u{1b}[2Jmessage\u{202e}rtl"
-                );
-                assert_eq!(trigger, "trigger", "panic hook regression");
-                Ok(())
-            });
-            return Err("panic boundary returned instead of exiting".to_owned());
-        }
-
-        let executable = std::env::current_exe().map_err(|err| err.to_string())?;
-        for (backtrace, closed_stderr) in [("0", false), ("1", false), ("0", true), ("1", true)] {
-            let mut command = std::process::Command::new(&executable);
-            command
-                .args([
-                    "--exact",
-                    "tests::panic_boundary_reports_and_exits_with_code_two",
-                    "--nocapture",
-                ])
-                .env("RIPR_PANIC_HOOK_CHILD", "1")
-                .env("RUST_BACKTRACE", backtrace);
-            if closed_stderr {
-                let (reader, writer) = std::io::pipe().map_err(|err| err.to_string())?;
-                drop(reader);
-                command.stderr(writer);
-            }
-            let output = command
-                .output()
-                .map_err(|err| format!("failed to run panic-hook child: {err}"))?;
-            if output.status.code() != Some(2) {
-                return Err(format!(
-                    "panic-hook child exited with {:?}; stderr: {}",
-                    output.status.code(),
-                    String::from_utf8_lossy(&output.stderr)
-                ));
-            }
-            if closed_stderr {
-                continue;
-            }
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stderr.contains("ripr: internal error (this is a bug):")
-                || !stderr.contains("panic hook regression")
-            {
-                return Err(format!(
-                    "panic-hook child omitted the formatted report; stderr: {stderr}"
-                ));
-            }
-            // Readable stderr must notice if the captured-backtrace line or the
-            // uncaptured recovery note is removed; prefix+payload still pass (#7870).
-            let expected_diagnostic = if backtrace == "1" {
-                "stack backtrace:"
-            } else {
-                "note: set RUST_BACKTRACE=1"
-            };
-            if !stderr.contains(expected_diagnostic) {
-                return Err(format!(
-                    "panic-hook child omitted `{expected_diagnostic}` for RUST_BACKTRACE={backtrace}; stderr: {stderr}"
-                ));
-            }
-        }
-
-        let output = std::process::Command::new(&executable)
-            .args([
-                "--exact",
-                "tests::panic_boundary_reports_and_exits_with_code_two",
-                "--nocapture",
-            ])
-            .env("RIPR_PANIC_HOOK_CHILD", "hostile")
-            .env("RUST_BACKTRACE", "0")
-            .output()
-            .map_err(|err| format!("failed to run hostile panic-hook child: {err}"))?;
-        if output.status.code() != Some(2) {
-            return Err(format!(
-                "hostile panic-hook child exited with {:?}",
-                output.status.code()
-            ));
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains('\u{1b}') || stderr.contains('\u{202e}') {
-            return Err(format!("panic hook printed raw control text: {stderr:?}"));
-        }
-        if !stderr.contains("hostile\\u{1b}[2Jmessage\\u{202e}rtl") {
-            return Err(format!("panic hook omitted the escaped message: {stderr}"));
-        }
-
-        let hostile = super::format_panic_report("a\u{1b}[2Jb\u{202e}c", None);
-        let safe = super::terminal_safe_report(hostile);
-        if safe.contains('\u{1b}') || safe.contains('\u{202e}') || !safe.contains("a\\u{1b}[2Jb") {
-            return Err(format!("panic report kept raw control text: {safe:?}"));
-        }
-
-        let report = super::format_panic_report("panic hook regression", Some(("src/main.rs", 42)));
-        if report != "ripr: internal error (this is a bug): panic hook regression at src/main.rs:42"
-        {
-            return Err(format!("unexpected formatted report: {report}"));
-        }
-        if !super::is_closed_stdout_panic("failed printing to stdout: Broken pipe (os error 32)")
-            || !super::is_closed_stdout_panic(
-                "failed printing to stdout: The pipe is being closed. (os error 232)",
-            )
-            || !super::is_closed_stdout_panic(
-                "failed printing to stdout: The pipe has been ended. (os error 109)",
-            )
-            || super::is_closed_stdout_panic("failed printing to stdout: Permission denied")
-            || super::is_closed_stdout_panic("Broken pipe")
-        {
-            return Err("closed-stdout detection must match only EPIPE on stdout".to_owned());
-        }
-        if !super::is_closed_stdout_error("write to stdout failed: Broken pipe (os error 32)")
-            || !super::is_closed_stdout_error(
-                "write repo exposure JSON failed: Broken pipe (os error 32)",
-            )
-            || !super::is_closed_stdout_error(
-                "flush stdout failed: The pipe is being closed. (os error 232)",
-            )
-            || super::is_closed_stdout_error("write to stdout failed: Permission denied")
-            || super::is_closed_stdout_error("git stdin write failed: Broken pipe (os error 32)")
-        {
-            return Err("closed-stdout error detection must match only stdout EPIPE".to_owned());
-        }
-        if super::exit_code() != 2 {
-            return Err(format!("unexpected exit code: {}", super::exit_code()));
-        }
-        Ok(())
-    }
-}
+mod tests;
