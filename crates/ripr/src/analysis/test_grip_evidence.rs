@@ -3619,14 +3619,17 @@ fn weaken_seam_in_unselected_arm(
     let Some(owner) = owner_fn else {
         return;
     };
-    // Only a direct call of the owner carries an input the arm reading can
-    // judge. A seam activated through a helper's call to the owner, with no
-    // related test calling it directly, has no readable input either way, so
-    // its activation is left as it was.
-    if !related
-        .iter()
-        .any(|test| test.body_calls().any(|call| call.name == owner.name))
-    {
+    // Only a related test that names the owner by a direct call carries an
+    // input the arm reading can judge. A seam activated through a helper, a
+    // wrapper type's same-named method or a decoy has no readable input
+    // either way, so its activation is left as it was.
+    if !super::classify::repo_seam_owner_named_by_a_test(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        index,
+    ) {
         return;
     }
     if super::classify::repo_seam_enclosing_arms_selected(

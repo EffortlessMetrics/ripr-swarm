@@ -140,3 +140,29 @@ fn a_return_on_a_later_line_of_an_unselected_arm_reads_activation_unknown() -> R
     assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
     Ok(())
 }
+
+/// A test that reaches the owner only through a wrapper type's same-named
+/// method names no input for the arm reading, so the seam keeps the
+/// activation the wrapper route established.
+const WRAPPED: &str = "#[derive(Clone, Copy)]\npub(crate) enum JsonValue { Object(u32), Null }\n\
+impl JsonValue {\n    pub(crate) fn as_object(&self) -> Option<u32> {\n        \
+match self {\n            Self::Object(value) => Some(*value),\n            _ => None,\n        }\n    }\n}\n\
+struct Wrapper { inner: JsonValue }\n\
+impl Wrapper {\n    fn as_object(&self) -> Option<u32> { let value = JsonValue::Object(7); value.as_object() }\n}\n\
+#[cfg(test)] mod tests {\n    use super::*;\n    #[test] fn wrapper_route() {\n        \
+let wrapper = Wrapper { inner: JsonValue::Object(7) };\n        assert_eq!(wrapper.as_object(), Some(7));\n    }\n}\n";
+
+#[test]
+fn a_return_reached_only_through_a_wrapper_method_keeps_its_activation() -> Result<(), String> {
+    let (full, compact, _) = return_evidence(WRAPPED, "", "Some(*value)")?;
+    for evidence in [&full, &compact] {
+        assert!(
+            !evidence
+                .activate
+                .summary
+                .starts_with(super::super::ENCLOSING_ARM_UNREAD_REASON_PREFIX),
+            "{evidence:?}"
+        );
+    }
+    Ok(())
+}

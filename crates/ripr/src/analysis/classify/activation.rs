@@ -4764,6 +4764,32 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
         })
 }
 
+/// #15401: whether some related test's mentions of `owner` name it by the
+/// arm readings' identity rule, so its direct call carries an input those
+/// readings can judge. A decoy's same-named method, a wrapper type's method
+/// and a call through a helper name nothing here, and the seam keeps its
+/// activation as the owner call established it.
+pub(in crate::analysis) fn repo_seam_owner_named_by_a_test(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let Some(unique) = arm_reading_owner_identity(owner, index) else {
+        return false;
+    };
+    let Some(probe) = repo_seam_arm_probe(file, line, owner) else {
+        return false;
+    };
+    let context =
+        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+    related_tests.iter().any(|test| {
+        test.body_calls().any(|call| call.name == owner.name)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique)
+    })
+}
+
 /// Whether a bare call of `owner` identifies it, for the arm readings
 /// (#15359 review), and whether its name is workspace-unique. `None` when it
 /// does not: a trait method runs from calls that never name it, and a
