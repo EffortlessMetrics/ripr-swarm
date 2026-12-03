@@ -23,7 +23,7 @@ the scanner image. Do not replace swarm source with a public release binary,
 clone sibling repositories into the target, or silently change the scan target.
 
 A maintainer may instead select the canonical public repository after upstream
-feedback. In that case, use the existing [source-promotion route](../../SOURCE_PROMOTION.md)
+feedback. In that case, use the existing [source-promotion route](../../SOURCE_PROMOTION_PREFLIGHT.md)
 and requalify the actual public source and image. A swarm receipt is not proof
 of the public checkout merely because the product has the same name.
 
