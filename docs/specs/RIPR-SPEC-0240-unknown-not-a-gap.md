@@ -474,6 +474,12 @@ non-ignored related test matches one of these shapes:
   Ordinary inline snapshots and literal redactions retain their existing
   disposition when configuration is readable. This is bounded syntax admission;
   settings scopes, type aliases and dynamic selectors remain unsupported.
+  For shorthand initializers, the JSON snapshot reader checks the direct
+  owner call, the exact field in its returned literal, the snapshot macro
+  scope and the local field declaration. An omitted field or a visible
+  hand-written serializer supplies no field witness. When the serializer
+  cannot be established, the limitation names that uncertainty. A literal
+  selector naming the field retains the existing gap.
   Snapshot-byte identity and positive projection credit remain with #8121.
   The same reader governs candidate field changes in
   repository seam evidence (#13278). The adapter supplies each extracted field
