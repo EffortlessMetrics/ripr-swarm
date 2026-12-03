@@ -2,6 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::discarded_private_slice_reader_has_no_value_pin",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::first_element_of_a_preseeded_list_does_not_pin_the_appended_value",
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::public_reader_credit_requires_an_evaluated_operand",
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_reader_name_in_discarded_string_is_not_an_observation",
   "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::record_assert_message_does_not_observe_private_values",

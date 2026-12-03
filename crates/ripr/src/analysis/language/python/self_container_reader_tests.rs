@@ -237,6 +237,83 @@ fn record_reader_name_in_discarded_string_is_not_an_observation() -> Result<(), 
     Ok(())
 }
 
+#[test]
+fn discarded_private_slice_reader_has_no_value_pin() -> Result<(), String> {
+    let source = format!("{CLOCK_PY}\n    def latest(self):\n        return self._seen[-1:]\n");
+    let finding = analyze("discarded-slice", &source, &tests_then("    c.latest()\n"))?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|reason| reason.contains("discards its return"))
+    );
+    for (label, test) in [
+        ("asserted", "    assert c.latest() == [3]\n"),
+        (
+            "discarded-and-asserted",
+            "    c.latest()\n    assert c.latest() == [3]\n",
+        ),
+        ("bound", "    value = c.latest()\n    assert value == [3]\n"),
+    ] {
+        let finding = analyze(label, &source, &tests_then(test))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    let side_effect = source.replace(
+        "return self._seen[-1:]",
+        "assert self._seen[-1:] == [3]\n        return self._seen[-1:]",
+    );
+    let finding = analyze(
+        "asserting-reader",
+        &side_effect,
+        &tests_then("    c.latest()\n"),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn first_element_of_a_preseeded_list_does_not_pin_the_appended_value() -> Result<(), String> {
+    let seeded = CLOCK_PY.replace("self._seen = []", "self._seen = [17]");
+    let finding = analyze(
+        "seeded-first",
+        &seeded,
+        &tests_then("    assert c._seen[0] == 17\n"),
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|reason| reason.contains("appended value reaches index zero"))
+    );
+    for (label, source, after) in [
+        (
+            "seeded-last",
+            seeded.as_str(),
+            "    assert c._seen[-1] == 3\n",
+        ),
+        (
+            "seeded-both",
+            seeded.as_str(),
+            "    assert c._seen[0] == 17\n    assert c._seen == [17, 3]\n",
+        ),
+        ("empty-first", CLOCK_PY, "    assert c._seen[0] == 3\n"),
+    ] {
+        let finding = analyze(label, source, &tests_then(after))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 /// `count` and `total` project only the container's size. The edit appends
 /// one value either way, so a size-only assertion passes on the old and the
 /// new code and must not read `exposed` for the value change (#16569).

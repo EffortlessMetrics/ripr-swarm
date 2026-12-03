@@ -390,6 +390,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    also discards its value. Spelling a reader or container there supplies no
    observation. Formatted strings can execute expressions and retain the usual
    reader scan.
+   Two bounded private-list observations yield `static_unknown` when no
+   eligible test pins another recorded value. A standalone, argument-free
+   method call discards its result when the reader only returns a slice
+   (`self._name[-1:]` or `self._name[:]`). Static analysis cannot tie a
+   possible exception or side effect of that call to the changed value.
+   A direct `assert obj._name[0] == <integer>` after an `append` rewrite
+   also leaves discrimination unknown when the initializer assigns a list
+   containing one integer. The analysis cannot establish that an appended
+   value reaches the already occupied first position.
    The same exclusions apply when checking public or module container names
    in an oracle-eligible related test. Unrelated tests, foreign imports and
    fixture or hook checks retain their original visibility limits.
