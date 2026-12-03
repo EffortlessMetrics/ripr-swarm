@@ -1005,6 +1005,12 @@ the card names CLI routes (`ripr agent packet`, `ripr explain`, `ripr check`),
 `mcp_detail_routes` pairs each unchanged CLI string with `ripr_get_gap` and the
 `canonical_id`, which carries finding-level evidence over MCP (not the
 unbounded CLI packet). None of these fields changes readiness or any verdict.
+When the snapshot was refreshed with an explicit `base`, the `ripr explain`
+and `ripr check` routes carry it (`ripr explain --base <base> <finding>`,
+`ripr check --base <base> --json`, the base quoted like every printed
+drill-in), so they replay that analysis in a checkout with no default base;
+a default-base snapshot keeps the short routes (#16981). Routes never enter
+the card's identity.
 
 ## Typed failures
 
