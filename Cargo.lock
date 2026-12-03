@@ -2827,6 +2827,7 @@ dependencies = [
  "home",
  "num-bigint",
  "proptest",
+ "pulldown-cmark",
  "ra_ap_syntax",
  "rayon",
  "repo-policy",

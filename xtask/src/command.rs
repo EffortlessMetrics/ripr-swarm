@@ -865,7 +865,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-package-content",
         "check-positioning-language",
         "check-doc-roles",
-        "check-release-targets [--fixture <path> | --live]",
+        "check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
         "package-qualification-gate --receipt <path>",
         "size-scaling --binary <path>",
         "warm-ab --baseline <path> --candidate <path> --tree <dir> --diff <file> [--control-slowdown <ratio>]",
@@ -2957,12 +2957,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Checks documentation role policy.",
         ),
         command_entry(
-            "check-release-targets [--fixture <path> | --live]",
+            "check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
             "non_mutating_check",
             "target/ripr/reports/release-targets.{json,md}, release-milestone-fixture.{json,md}, or release-milestone-live.{json,md}",
             false,
             true,
-            "Checks release graph integrity offline by default. --fixture compares a local snapshot offline. --live reads GitHub milestones, issues, and open pull requests. All modes write local reports and leave GitHub unchanged.",
+            "Checks release graph integrity offline by default. --fixture compares a local snapshot offline. --live reads GitHub milestones, issues, and open pull requests. --retention-pr compares one checklist row with a captured PR and prints its finding. All modes write local reports and leave GitHub unchanged.",
         ),
         command_entry(
             "package-qualification-gate --receipt <path>",
