@@ -2525,7 +2525,39 @@ mod python_eval_sweep_refresh {
         ))
     }
 
-    use crate::tests::ripr_worktree_binary as built_ripr_binary;
+    /// Workspace-anchored `target/debug/ripr` for eval-sweep refresh tests (#4974).
+    fn workspace_eval_sweep_debug_ripr_binary() -> PathBuf {
+        let binary_name = format!("ripr{}", std::env::consts::EXE_SUFFIX);
+        let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default()
+                .join("target"),
+        };
+        target_dir.join("debug").join(binary_name)
+    }
+
+    fn analyzer_selection_configured() -> bool {
+        std::env::var_os("RIPR_TEST_BINARY").is_some()
+            || std::env::var_os("CARGO_LLVM_COV_TARGET_DIR").is_some_and(|dir| !dir.is_empty())
+    }
+
+    fn built_ripr_binary() -> Result<String, String> {
+        if analyzer_selection_configured() {
+            return crate::tests::ripr_worktree_binary();
+        }
+        let binary = workspace_eval_sweep_debug_ripr_binary();
+        if !binary.is_file() {
+            // Cold checkout: build once, but resolve the workspace target path
+            // above — not `ripr_fixture_binary()`'s CWD-relative path (#4974).
+            return super::super::fixtures::ripr_fixture_binary_at(binary);
+        }
+        std::path::absolute(&binary)
+            .map(|path| path.to_string_lossy().to_string())
+            .map_err(|error| format!("resolve built ripr binary failed: {error}"))
+    }
 
     /// Stages a private copy of the built binary under the test's temp
     /// root and returns its path for `--ripr-bin`. The refresh route
@@ -2565,38 +2597,21 @@ mod python_eval_sweep_refresh {
 
     #[test]
     fn built_ripr_binary_resolves_workspace_target_not_cwd_relative() -> Result<(), String> {
-        // Only the unconfigured route selects the workspace fallback (#4974).
-        if std::env::var_os("RIPR_TEST_BINARY").is_some()
-            || ["CARGO_LLVM_COV_TARGET_DIR", "CARGO_TARGET_DIR"]
-                .iter()
-                .any(|key| std::env::var_os(key).is_some_and(|dir| !dir.is_empty()))
-        {
+        if analyzer_selection_configured() || std::env::var_os("CARGO_TARGET_DIR").is_some() {
             return Ok(());
         }
-        let profile = if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        };
-        let workspace_binary = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .ok_or("xtask manifest has no workspace parent")?
-            .join("target")
-            .join(profile)
-            .join(format!("ripr{}", std::env::consts::EXE_SUFFIX));
+        let workspace_binary = workspace_eval_sweep_debug_ripr_binary();
         assert_ne!(
             workspace_binary,
             crate::ripr_debug_binary(),
             "cargo test -p xtask runs with CWD at the xtask package (#4974)"
         );
-        if !workspace_binary.is_file() {
-            let error = built_ripr_binary()
-                .err()
-                .ok_or("absent workspace analyzer resolved")?;
-            assert!(error.contains(&*workspace_binary.to_string_lossy()));
-            return Ok(());
-        }
         let resolved = built_ripr_binary()?;
+        assert!(
+            workspace_binary.is_file(),
+            "missing {}",
+            workspace_binary.display()
+        );
         let expected = std::path::absolute(&workspace_binary)
             .map_err(|error| format!("resolve workspace binary: {error}"))?
             .to_string_lossy()

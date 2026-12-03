@@ -386,9 +386,10 @@ analyzer against Cargo's executable and requires an isolated profile from a
 successful fixture analysis.
 
 Outside this workflow, the four harnesses accept an explicit binary or look
-under a nonempty `CARGO_LLVM_COV_TARGET_DIR`, then the ordinary Cargo and
-workspace targets. An invalid explicit binary or selected coverage target
-fails the test.
+under a nonempty `CARGO_LLVM_COV_TARGET_DIR`. An invalid selection fails
+the test. Without either setting, the three panel harnesses look for a
+prebuilt analyzer and eval refresh can build the workspace debug analyzer
+on a cold checkout.
 
 To view the LCOV report in a browser (if you have `genhtml` installed):
 
