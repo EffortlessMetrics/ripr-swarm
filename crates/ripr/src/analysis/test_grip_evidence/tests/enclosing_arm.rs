@@ -508,7 +508,7 @@ fn an_ignored_test_credits_no_emptiness_arm() -> Result<(), String> {
     }
     // The same test without the attribute, or under an unrelated `cfg_attr`,
     // selects the arm.
-    for attribute in ["", "#[cfg_attr(test, allow(dead_code))]\n"] {
+    for attribute in ["", "#[cfg_attr(test, doc = \"selects the equal arm\")]\n"] {
         let tests = with_selecting_test(&base, attribute, call);
         let (_, _, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
         assert_eq!(class, [SeamGripClass::StronglyGripped; 2], "{attribute}");
