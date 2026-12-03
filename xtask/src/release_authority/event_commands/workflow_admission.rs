@@ -11,11 +11,23 @@ use std::path::{Path, PathBuf};
 use super::super::github_reader::CommentObservation;
 use super::super::release_authorization_consumption::{ConsumptionRecord, State};
 use super::super::release_authorization_event::{EventReceipt, with_receipt_id};
+use super::super::release_authorization_packet::Channel;
 use super::super::workflow_observation::RunnerFacts;
 use super::{
     Authority, AuthorizerPolicy, DEFAULT_OUT, Durable, EventFacts, Flags, Git, LiveReader, Outcome,
     POLICY_PATH, Packet, RecordInputs, TagRead, decide_event, finish, observe_durable,
 };
+
+mod bootstrap;
+mod route;
+
+pub(super) fn bootstrap_workflow(args: &[String]) -> Result<(), String> {
+    bootstrap::run(args)
+}
+
+pub(super) fn render_workflow_input_locator(args: &[String]) -> Result<(), String> {
+    bootstrap::render(args)
+}
 
 const WORKFLOW_FLAGS: [&str; 7] = [
     "--repository",
@@ -29,6 +41,7 @@ const WORKFLOW_FLAGS: [&str; 7] = [
 const WORKFLOW_RECEIPT: &str = "workflow-event-receipt.json";
 const SHIP_INPUTS_RECEIPT: &str = "ship-inputs-receipt.json";
 const RETAINED_INPUTS_RECEIPT: &str = "retained-inputs-receipt.json";
+const PUBLICATION_ROUTE_RECEIPT: &str = "publication-route-receipt.json";
 
 /// A live verified event, never caller-supplied authority JSON.
 pub(in crate::release_authority) struct VerifiedWorkflowEvent {
@@ -373,9 +386,14 @@ pub(super) fn verify_retained_inputs(args: &[String]) -> Result<(), String> {
     verify_inputs(args, InputInspection::RetainedBytes)
 }
 
+pub(super) fn verify_publication_route(args: &[String]) -> Result<(), String> {
+    verify_inputs(args, InputInspection::PublicationRoute)
+}
+
 enum InputInspection {
     Metadata,
     RetainedBytes,
+    PublicationRoute,
 }
 
 fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), String> {
@@ -390,6 +408,7 @@ fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), Str
     let receipt_name = match inspection {
         InputInspection::Metadata => SHIP_INPUTS_RECEIPT,
         InputInspection::RetainedBytes => RETAINED_INPUTS_RECEIPT,
+        InputInspection::PublicationRoute => PUBLICATION_ROUTE_RECEIPT,
     };
     with_current_receipt(&out, receipt_name, || {
         use super::super::publication_inputs::{VerifiedShipInputs, read_input};
@@ -404,13 +423,42 @@ fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), Str
         inputs.revalidate(&admitted, &git)?;
         let receipt = match inspection {
             InputInspection::Metadata => inputs.receipt(),
-            InputInspection::RetainedBytes => {
+            InputInspection::RetainedBytes | InputInspection::PublicationRoute => {
                 let captured = crate::release_github_transaction::capture_retained_inputs(&inputs)?;
                 admitted.revalidate()?;
                 inputs.revalidate(&admitted, &git)?;
                 let request_id = &admitted.packet()?.transaction_request_id;
                 let evidence = captured.receipt_evidence(&inputs, request_id)?;
-                retained_receipt(&admitted, &inputs, evidence)
+                let retained = retained_receipt(&admitted, &inputs, evidence);
+                if matches!(inspection, InputInspection::PublicationRoute) {
+                    let route = route::for_packet(admitted.packet()?)?;
+                    let github_payload = if matches!(
+                        route.channel(),
+                        Channel::GithubPrerelease | Channel::GithubRelease
+                    ) {
+                        Some(
+                            crate::release_github_transaction::inspect_retained_github_payload(
+                                &inputs, &captured, &request,
+                            )?,
+                        )
+                    } else {
+                        None
+                    };
+                    with_receipt_id(serde_json::json!({
+                        "schema": "ripr.release.publication_route.receipt.v1",
+                        "route": route.diagnostic(),
+                        "concurrency_key": route::concurrency_key(admitted.packet()?)?,
+                        "github_payload_custody": github_payload,
+                        "retained_inputs": retained,
+                        "live_write_authority": false,
+                        "execution_start_written": false,
+                        "external_mutation_attempts": false,
+                        "publication_credentials_requested": false,
+                        "outcome": "eligible_for_environment",
+                    }))
+                } else {
+                    retained
+                }
             }
         };
         println!("Read-only input inspection; no execution start or publication was performed.");
