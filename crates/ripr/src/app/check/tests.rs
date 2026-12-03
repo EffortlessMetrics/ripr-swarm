@@ -886,5 +886,5 @@ fn default_executable_derives_from_producer_name() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "go-identity-preview"))]
 mod go_core;

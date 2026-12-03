@@ -33,25 +33,14 @@ fn observe(policy: &str, root: &Path, patch: &str) -> Result<Value> {
     if !selected.iter().any(|v| v.as_str() == Some("go")) {
         return Ok(json!({"dispatch": "disabled"}));
     }
-    #[cfg(feature = "lang-go")]
-    {
-        direct_run(root, patch)
-    }
-    #[cfg(not(feature = "lang-go"))]
-    {
-        let _ = (root, patch);
-        Ok(json!({"dispatch": "feature_unavailable"}))
-    }
-}
-
-#[cfg(feature = "lang-go")]
-fn direct_run(root: &Path, patch: &str) -> Result<Value> {
+    let Some(adapter) =
+        crate::analysis::language::preview_adapter(crate::domain::PreviewLanguageId::Go)
+    else {
+        return Ok(json!({"dispatch": "feature_unavailable"}));
+    };
     use super::{CheckInput, RiprConfig, options_builder};
-    use crate::analysis::{diff::parse_unified_diff, language::preview_adapter};
+    use crate::analysis::diff::parse_unified_diff;
     use crate::analysis_outcome::AnalysisLimitation;
-    use crate::domain::PreviewLanguageId;
-    let adapter =
-        preview_adapter(PreviewLanguageId::Go).ok_or("compiled Go dispatch is missing")?;
     let config = RiprConfig::default();
     let input = CheckInput {
         root: root.into(),
@@ -73,10 +62,16 @@ fn direct_run(root: &Path, patch: &str) -> Result<Value> {
     };
     Ok(json!({
         "dispatch": "invoked",
-        "diff": {"changed":diff.changed_files, "skipped":diff.skipped_files, "findings":diff.findings.len(), "limits":limits(&diff.limitations)},
-        "repo":{"discovered":repo.file_accounting.discovered, "selected":repo.file_accounting.selected,
-            "production":repo.production_files, "skipped":repo.skipped_files, "omitted":repo.file_accounting.omitted,
-            "findings":repo.findings.len(), "limits":limits(&repo.limitations)}
+        "diff": {
+            "changed": diff.changed_files, "skipped": diff.skipped_files,
+            "findings": diff.findings.len(), "limits": limits(&diff.limitations),
+        },
+        "repo": {
+            "discovered": repo.file_accounting.discovered, "selected": repo.file_accounting.selected,
+            "production": repo.production_files, "skipped": repo.skipped_files,
+            "omitted": repo.file_accounting.omitted, "findings": repo.findings.len(),
+            "limits": limits(&repo.limitations),
+        }
     }))
 }
 
@@ -135,6 +130,7 @@ fn missing_go_source_is_a_read_failure_in_diff_and_absent_from_discovery() -> Re
     fs::remove_file(tmp.path().join("value.go"))?;
     let patch = fs::read_to_string(fixture.join("diff.patch"))?;
     let key: Value = serde_json::from_slice(&fs::read(fixture.join("dispatch.json"))?)?;
-    assert_eq!(direct_run(tmp.path(), &patch)?, key["missing_source"]);
+    let policy = fs::read_to_string(fixture.join("policies/enabled.toml"))?;
+    assert_eq!(observe(&policy, tmp.path(), &patch)?, key["missing_source"]);
     Ok(())
 }
