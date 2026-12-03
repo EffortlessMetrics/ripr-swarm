@@ -261,6 +261,9 @@ fn a_selecting_call_the_test_may_never_run_credits_no_arm() -> Result<(), String
         "    fn _helper() { assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal); }",
         "    assert!(!(false && (cmp_pre(\"\", \"\") == Ordering::Equal)));",
         "    assert!(true || cmp_pre(\"\", \"\") == Ordering::Equal);",
+        "    assert!(true, \"unreachable: {:?}\", cmp_pre(\"\", \"\"));",
+        "    assert_eq!(1, 1, \"unreachable: {:?}\", cmp_pre(\"\", \"\"));",
+        "    debug_assert!(cmp_pre(\"\", \"\") == Ordering::Equal);",
         "    #[cfg(any())]\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
         "    let _skipped = std::env::args().count() > 99 &&\n        cmp_pre(\"\", \"\") == Ordering::Equal;",
     ] {
@@ -279,6 +282,32 @@ fn a_selecting_call_the_test_may_never_run_credits_no_arm() -> Result<(), String
         // The live `Greater` call before it still selects its arm.
         let (_, _, class) = return_evidence(CMP_PRE, &tests, "Ordering::Greater")?;
         assert_eq!(class, [SeamGripClass::StronglyGripped; 2], "{dead}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_selecting_call_in_an_evaluated_position_credits_its_arm() -> Result<(), String> {
+    // The live counterpart of the never-evaluated message argument: a call
+    // in an assertion's compared operand, a `let` initializer or a bare
+    // statement runs on every pass.
+    for live in [
+        "    assert!(cmp_pre(\"\", \"\") == Ordering::Equal, \"tags: {}\", 1);",
+        "    assert_eq!(Ordering::Equal, cmp_pre(\"\", \"\"));",
+        "    let order = cmp_pre(\"\", \"\");\n    assert_eq!(order, Ordering::Equal);",
+        "    cmp_pre(\"\", \"\");",
+    ] {
+        let tests = cmp_pre_tests(&format!("{CMP_PRE_BODY}\n{live}"));
+        assert!(tests.contains(live), "fixture: {tests}");
+        let (full, compact, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state,
+                StageState::Yes,
+                "{live}: {evidence:?}"
+            );
+        }
+        assert_eq!(class, [SeamGripClass::StronglyGripped; 2], "{live}");
     }
     Ok(())
 }

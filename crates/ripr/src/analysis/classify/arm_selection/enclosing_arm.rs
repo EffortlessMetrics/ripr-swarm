@@ -69,6 +69,20 @@ impl EmptinessTupleArm {
                 let line_end = test.body[line_start..]
                     .find('\n')
                     .map_or(test.body.len(), |offset| line_start + offset);
+                // Every mention on the line must sit where Rust evaluates it
+                // on each pass: an assertion's compared operands, a `let`
+                // initializer or a bare call statement, never a message
+                // argument or another macro's input.
+                let Some((from, to)) = evaluated_span(&masked[line_start..line_end]) else {
+                    return false;
+                };
+                if !mentions
+                    .iter()
+                    .filter(|offset| (line_start..line_end).contains(*offset))
+                    .all(|offset| (line_start + from..line_start + to).contains(offset))
+                {
+                    return false;
+                }
                 let line = &test.body[line_start..line_end];
                 let calls = owner_calls_in(line, &owner.name, method, local_roots);
                 let line_mentions = mentions
@@ -158,6 +172,47 @@ fn call_line_always_runs(masked: &str, line_start: usize) -> bool {
         && ["return", "break", "continue"]
             .iter()
             .all(|keyword| whole_word_offsets(before, keyword).is_empty())
+}
+
+/// The byte range of `line` (masked) that Rust evaluates whenever the
+/// statement runs: the compared operands of `assert_eq!` / `assert_ne!`, the
+/// condition of `assert!`, the initializer of a `let`, or a whole statement
+/// that calls no macro. Message arguments and any other macro's input are
+/// not in it, so a call there credits nothing. `None` for any other line.
+fn evaluated_span(line: &str) -> Option<(usize, usize)> {
+    let indent = line.len() - line.trim_start().len();
+    let text = &line[indent..];
+    for (opener, operands) in [("assert_eq!(", 2), ("assert_ne!(", 2), ("assert!(", 1)] {
+        if let Some(rest) = text.strip_prefix(opener) {
+            let start = indent + opener.len();
+            let mut depth = 0usize;
+            let mut commas = 0;
+            for (at, ch) in rest.char_indices() {
+                match ch {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' if depth == 0 => return Some((start, start + at)),
+                    ')' | ']' => depth -= 1,
+                    ',' if depth == 0 => {
+                        commas += 1;
+                        if commas == operands {
+                            return Some((start, start + at));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return None;
+        }
+    }
+    let (start, expression) = match text.strip_prefix("let ") {
+        Some(binding) => {
+            let equals = binding.find(" = ")?;
+            let start = indent + "let ".len() + equals + " = ".len();
+            (start, &line[start..])
+        }
+        None => (indent, text),
+    };
+    (!expression.contains('!')).then_some((start, line.len()))
 }
 
 /// Whether `argument` is one plain string literal, and if so whether it is
