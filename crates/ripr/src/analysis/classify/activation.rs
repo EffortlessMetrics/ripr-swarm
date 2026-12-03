@@ -4760,6 +4760,9 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
             related_tests.iter().any(|test| {
                 arm_reading_test_names_owner(&context, index, owner, test, unique)
                     && !test_file_may_rebind_assertions(index, test)
+                    // A `#[should_panic]` test passes when an earlier
+                    // statement panics, so a later call may never run.
+                    && !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                     && emptiness.some_call_selects(owner, &roots, test)
             })
         })

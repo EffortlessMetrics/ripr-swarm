@@ -339,3 +339,16 @@ fn an_assertion_spelling_the_file_may_rebind_credits_no_arm() -> Result<(), Stri
     assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
     Ok(())
 }
+
+#[test]
+fn a_should_panic_test_credits_no_arm() -> Result<(), String> {
+    // An earlier panic passes a `#[should_panic]` test before the
+    // two-empty call runs.
+    let tests = "use prices::cmp_pre;\nuse std::cmp::Ordering;\n\n#[test]\n#[should_panic]\nfn orders() {\n    assert_eq!(cmp_pre(\"alpha\", \"beta\"), Ordering::Greater);\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);\n}\n";
+    let (full, compact, class) = return_evidence(CMP_PRE, tests, "Ordering::Equal")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
