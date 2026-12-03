@@ -912,9 +912,17 @@ fn init_next_step_line(next: InitNextStep, doctor: &str, check: &str) -> String 
         InitNextStep::Ready => format!(
             "Next: run `{doctor}` to verify your setup, then `{check}` to analyze your branch against its default branch."
         ),
-        InitNextStep::NoCommits => format!(
-            "Next: run `{doctor}` to verify your setup. This repository has no commits yet, so `ripr check` has no base to compare: commit once, then edit a tracked source file and run `{check}`."
-        ),
+        InitNextStep::NoCommits => {
+            // #16959: the one first-commit route doctor, check and pilot print,
+            // bound to the same root `check` carries.
+            let root = check.strip_prefix("ripr check --root ").unwrap_or(".");
+            let route = crate::domain::unborn_first_commit_route(
+                &crate::domain::unborn_first_commit_check_command(root),
+            );
+            format!(
+                "Next: run `{doctor}` to verify your setup. This repository has no commits yet, so `ripr check` has no base to compare: {route}."
+            )
+        }
         InitNextStep::NoDefaultBase => format!(
             "Next: run `{doctor}` to verify your setup. `ripr check` cannot find a default branch to compare against here (no origin/HEAD, origin/main, origin/master, main or master): run `git remote set-head origin --auto` if `origin` has a default branch (offline: `git remote set-head origin <branch>`), or run `{check} --base <ref>`."
         ),

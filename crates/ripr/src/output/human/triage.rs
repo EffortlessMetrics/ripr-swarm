@@ -1457,6 +1457,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::SeamRouteUnavailable { .. }
                 | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
+                | RepairRouteRefusal::UnbornHead { .. }
         )
     ) && !matches!(
         navigation.repair_route_refusal(),

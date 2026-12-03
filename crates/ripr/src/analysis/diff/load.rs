@@ -1016,10 +1016,16 @@ pub(crate) fn resolve_effective_base_core_with_commit(
                 return Err(CoreError::repository_root_unusable(message));
             }
             let fetch = missing_ref_repair(root, explicit, "--base", git_timeout);
+            // An unborn HEAD has no other ref to choose, so the route stands alone.
+            let alternative = if fetch.starts_with(UNBORN_NO_COMMITS_PREFIX) {
+                "."
+            } else {
+                ", or choose another ref this repository has (`git branch --all` lists its \
+                 branches)."
+            };
             Err(CoreError::base_unresolvable(format!(
                 "the base `{explicit}` does not resolve to a commit (the analysis did not \
-                 run). {fetch}, or choose another ref this repository has (`git branch --all` \
-                 lists its branches)."
+                 run). {fetch}{alternative}"
             )))
         }
         Some(output) => {
@@ -1618,6 +1624,14 @@ fn head_parent_commit_resolves(root: &Path, git_timeout: Option<Duration>) -> bo
     .is_ok_and(|output| output.status.success())
 }
 
+/// The shared first-commit route for an unborn `HEAD`, bound to `root`.
+fn unborn_route(root: &Path) -> String {
+    use crate::agent::loop_commands::{bound_root, shell_arg};
+    crate::domain::unborn_first_commit_route(&crate::domain::unborn_first_commit_check_command(
+        &shell_arg(&bound_root(&root.to_string_lossy())),
+    ))
+}
+
 /// Repository facts that explain why no default base resolved and which
 /// `--base` would work: an unborn HEAD has nothing to diff, a shallow CI
 /// checkout never fetched its base branch, and a repository whose default
@@ -1627,9 +1641,10 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
     match probe_head_ref_state(root, git_timeout) {
         HeadRefState::Unreadable(message) => return format!(" {message}"),
         HeadRefState::Unborn => {
-            return " This repository has no commits yet; analyze the staged first \
-                commit with `--base HEAD --worktree`, or commit once to get a default base."
-                .to_string();
+            return format!(
+                " This repository has no commits yet; {}.",
+                unborn_route(root)
+            );
         }
         HeadRefState::Unknown => return String::new(),
         HeadRefState::Resolved => {}
@@ -2367,6 +2382,8 @@ fn remote_name_is_plain(name: &str) -> bool {
 /// locally present remote-tracking refs (`refs/remotes/<remote>/<ref>`) are
 /// probed for every configured remote — a local probe, no network: exactly
 /// one names the followable advice, several are all named without picking.
+const UNBORN_NO_COMMITS_PREFIX: &str = "This repository has no commits yet";
+
 fn missing_ref_repair(
     root: &Path,
     missing_ref: &str,
@@ -2396,9 +2413,17 @@ fn missing_ref_repair(
             HeadRefState::Unborn
         )
     {
-        return "This repository has no commits yet, so no revision can resolve: commit once, \
-         then re-run"
-            .to_string();
+        // `--base HEAD` is the one base `--worktree` can still analyze (the
+        // staged first commit); any other ref needs a commit first (#16959).
+        if flag == "--base" && missing_ref == "HEAD" {
+            return format!(
+                "{UNBORN_NO_COMMITS_PREFIX}, so no revision can resolve: {}",
+                unborn_route(root)
+            );
+        }
+        return format!(
+            "{UNBORN_NO_COMMITS_PREFIX}, so no revision can resolve: commit once, then re-run"
+        );
     }
     // #15484: a commit id or a version tag is never brought in by a branch
     // fetch, so it gets its own fetch before the shallow and branch arms.

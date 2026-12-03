@@ -419,26 +419,36 @@ impl DoctorFirstCommand {
                     Ok(resolved) => doctor_command_root_display(root, &resolved),
                     Err(_) => absolute_doctor_root_display(root),
                 };
+                let bound_arg = bound.clone().ok();
                 let bash = bound.and_then(|bound| {
                     let bash = crate::domain::whole_repo_pilot_command(&shell_arg(&bound));
                     require_single_line_command(&bash).map(|()| bash)
                 });
                 match bash {
                     Ok(bash) => {
+                        // #16959: the first-commit route is the one shared
+                        // with `ripr check` and `ripr pilot`.
+                        let check = crate::domain::unborn_first_commit_check_command(
+                            &shell_arg(bound_arg.as_deref().unwrap_or(".")),
+                        );
+                        let route = crate::domain::unborn_first_commit_route(&check);
                         let mut lines = vec![format!(
                             "- Recommended first command: this repository has no commits yet, \
-                             so `ripr check` has no base to diff; commit once first (then \
-                             `ripr check` analyzes your branch and uncommitted edits), \
-                             or explore the repository without Git history: `{bash}`"
+                             so `ripr check` has no base to diff; {route}; or, without Git \
+                             history, explore the repository: `{bash}`"
                         )];
                         if let crate::output::markdown::PowershellForm::Translated(powershell) =
                             crate::output::markdown::powershell_form(&bash)
                         {
+                            let ps_check = match crate::output::markdown::powershell_form(&check) {
+                                crate::output::markdown::PowershellForm::Translated(ps) => ps,
+                                _ => check.clone(),
+                            };
+                            let ps_route = crate::domain::unborn_first_commit_route(&ps_check);
                             lines.push(format!(
                                 "- Recommended first command (PowerShell): this repository has \
-                                 no commits yet, so `ripr check` has no base to diff; commit \
-                                 once first (then `ripr check` analyzes \
-                                 uncommitted edits), or explore the repository without Git history: `{powershell}`"
+                                 no commits yet, so `ripr check` has no base to diff; {ps_route}; or, without \
+                                 Git history, explore the repository: `{powershell}`"
                             ));
                         }
                         lines
@@ -2133,10 +2143,19 @@ fn evaluate_doctor_core_with_probe_for_profile(
                 match crate::analysis::probe_head_ref_state(root, Some(DOCTOR_TOOL_TIMEOUT)) {
                     crate::analysis::HeadRefState::Unborn => report.add_advisory_check(
                         "git_head",
-                        "this repository has no commits yet (unborn HEAD); `ripr check` has \
-                         no base to diff — commit once first, then analyze uncommitted edits \
-                         with `ripr check`"
-                            .to_string(),
+                        format!(
+                            "this repository has no commits yet (unborn HEAD); `ripr check` has \
+                             no base to diff — {}",
+                            crate::domain::unborn_first_commit_route(
+                                &crate::domain::unborn_first_commit_check_command(
+                                    &crate::agent::loop_commands::shell_arg(
+                                        &crate::agent::loop_commands::bound_root(
+                                            &root.to_string_lossy()
+                                        )
+                                    )
+                                )
+                            )
+                        ),
                     ),
                     crate::analysis::HeadRefState::Unreadable(message) => {
                         report.add_check("git_head", DoctorStatus::Fail, Some(message));

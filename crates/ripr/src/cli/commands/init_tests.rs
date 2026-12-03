@@ -708,11 +708,12 @@ fn next_step_line_names_commit_first_only_for_a_repository_without_commits() {
     );
     assert!(unborn.contains("run `ripr doctor --root /r`"), "{unborn}");
     assert!(unborn.contains("no commits yet"), "{unborn}");
-    let commit = unborn.find("commit once");
-    let check = unborn.find("run `ripr check --root /r`");
+    // #16959: the same shared route doctor/check/pilot print, bound to the root.
     assert!(
-        matches!((commit, check), (Some(commit), Some(check)) if commit < check),
-        "the commit must come before the runnable check: {unborn}"
+        unborn.contains(
+            "analyze the staged first commit with `ripr check --root /r --base HEAD --worktree`, or commit once first"
+        ),
+        "{unborn}"
     );
     assert!(!unborn.contains("git init"), "{unborn}");
 

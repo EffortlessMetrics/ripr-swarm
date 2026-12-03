@@ -307,9 +307,12 @@ pub(crate) fn seam_start_premise(
     let Ok(files) = super::repair_attempt::seam_start_refused_files(root, held_target, entry)
     else {
         return SeamStartPremise::Unreadable(
-            RepairRouteRefusal::SeamRouteUnavailable {
-                reason: "could not validate the prerequisites for the repair start",
-            }
+            RepairRouteRefusal::unreadable_premise(
+                root,
+                RepairRouteRefusal::SeamRouteUnavailable {
+                    reason: "could not validate the prerequisites for the repair start",
+                },
+            )
             .advisory(""),
         );
     };
@@ -389,6 +392,12 @@ pub(crate) enum RepairRouteRefusal {
     /// `limitation` names the cause and the recovery.
     AnalysisIncomplete {
         limitation: String,
+    },
+    /// The repository has no commits yet (#16959): a start needs a committed
+    /// base, so rerunning `ripr check` as-is refuses too. `route` is the shared
+    /// first-commit route doctor and check print.
+    UnbornHead {
+        route: String,
     },
     /// The finding has no canonical gap to bind a seam from.
     NoCanonicalGap,
@@ -485,6 +494,24 @@ fn one_line_spot(spot: &str) -> String {
 }
 
 impl RepairRouteRefusal {
+    /// The refusal for a premise that could not be read: the shared
+    /// first-commit route when `HEAD` is unborn (#16959; rerunning
+    /// `ripr check` would refuse the same way), else `fallback`.
+    pub(crate) fn unreadable_premise(root: &Path, fallback: Self) -> Self {
+        if !matches!(
+            crate::analysis::probe_head_ref_state(root, None),
+            crate::analysis::HeadRefState::Unborn
+        ) {
+            return fallback;
+        }
+        let root_arg = shell_arg(&bound_root(&root.to_string_lossy()));
+        Self::UnbornHead {
+            route: crate::domain::unborn_first_commit_route(
+                &crate::domain::unborn_first_commit_check_command(&root_arg),
+            ),
+        }
+    }
+
     /// The one-line advisory for the check triage screen (#8729).
     /// `full_gate_command` is the bound `ripr repair <finding-id>` command
     /// for this navigation. The seam-budget arm names its own recovery instead: the full
@@ -499,6 +526,9 @@ impl RepairRouteRefusal {
         match self {
             Self::GapRouteUnavailable { reason } | Self::SeamRouteUnavailable { reason } => format!(
                 "no repair start offered: {reason}; inspect the current workspace and rerun `ripr check`"
+            ),
+            Self::UnbornHead { route } => format!(
+                "no repair start offered: this repository has no commits yet; {route}"
             ),
             Self::AnalysisIncomplete { limitation } => format!(
                 "no repair start offered: the analysis is incomplete ({limitation}), so a repair started now could not be verified afterward; resolve that, rerun `ripr check`, or add the missing test by hand from the packet above"

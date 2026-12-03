@@ -239,7 +239,8 @@ pub use next_action::{
 pub(crate) use next_action::{
     NO_SCOPE_BASE_COMMAND, NextActionAttemptView, NextActionDoctorRecovery, NextActionInput,
     NextActionPilotDelegation, WHOLE_REPO_PILOT_COMMAND, current_command_platform,
-    select_canonical_next_action, whole_repo_pilot_command,
+    select_canonical_next_action, unborn_first_commit_check_command, unborn_first_commit_route,
+    whole_repo_pilot_command,
 };
 #[cfg(feature = "lang-python")]
 pub(crate) use python_owner_result_field::python_owner_result_field_unread_line;
