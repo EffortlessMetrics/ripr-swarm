@@ -1,8 +1,7 @@
 # SOURCE-ONLY WORKFLOW (policy/source-only-workflows.toml).
 # Origin: EffortlessMetrics/ripr `.github/workflows/source-promotion-composition.yml`
-# at 4bfb2ea14d (landed in EffortlessMetrics/ripr#1903; Nov 21 hosted canary
-# receipts retained in EffortlessMetrics/ripr#1893: runs 44912512043,
-# 44912789397, 44896760529, 44896738643).
+# at 17006048317, including the native decision-read binding from ripr#1910.
+# Earlier hosted canaries for the #1903 workflow are retained in ripr#1893.
 #
 # Produces public ripr's trusted required context `Source Promotion Composition`.
 # Default-branch-defined, read-only pull_request_target gate: the workflow

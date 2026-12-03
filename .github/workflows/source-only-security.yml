@@ -1,5 +1,5 @@
 # SOURCE-ONLY WORKFLOW (policy/source-only-workflows.toml).
-# Origin: EffortlessMetrics/ripr `.github/workflows/security.yml` at 4bfb2ea14d.
+# Origin: EffortlessMetrics/ripr `.github/workflows/security.yml` at 17006048317.
 # Produces public ripr's required contexts `cargo-deny` and
 # `dependency-review`. Every job is guarded to EffortlessMetrics/ripr; swarm's
 # own dependency scan stays in `security.yml` (schedule/dispatch).

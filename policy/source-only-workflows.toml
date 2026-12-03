@@ -30,7 +30,7 @@
 schema_version = "1.0"
 source_repository = "EffortlessMetrics/ripr"
 swarm_repository = "EffortlessMetrics/ripr-swarm"
-source_origin = "4bfb2ea14d1d01d94f138a97ba43d81009b3b2e3"
+source_origin = "17006048317251e29e663406ff09f02eb383cd81"
 guard = "(github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm))"
 source_settings = ".github/source-settings.yml"
 source_settings_origin_blob = "84fc3cddfc2f74cd34632bb02a518f9e80a68218"
@@ -62,8 +62,8 @@ pull_request = []
 push = ["branches: [main, master]"]
 
 # Trusted default-branch promotion composition gate (EffortlessMetrics/ripr#1893,
-# landed in ripr#1903 at 4bfb2ea14d; Nov 21 hosted canary receipts in ripr#1893
-# runs 44912512043, 44912789397, 44896760529, 44896738643).
+# introduced in ripr#1903, with the native decision-read binding from ripr#1910).
+# The Nov 21 canaries used the earlier #1903 workflow.
 # December 2, 2026 pull_request_target policy: requires an owner-configured
 # workflow-file-scoped Actions event policy allowlist on EffortlessMetrics/ripr
 # for `.github/workflows/source-only-promotion-composition.yml` (and
@@ -71,7 +71,7 @@ push = ["branches: [main, master]"]
 [[workflow]]
 path = ".github/workflows/source-only-promotion-composition.yml"
 source_path = ".github/workflows/source-promotion-composition.yml"
-source_blob = "c6c55de65fc7a269601455b0e78c5a194bcd5c2b"
+source_blob = "e283e599c84adefbfc66a872b3663df4ae595327"
 required_contexts = ["Source Promotion Composition"]
 phase = "dispatch_only"
 swarm_disable_observation = ""

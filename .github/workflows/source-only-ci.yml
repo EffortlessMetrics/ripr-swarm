@@ -1,5 +1,5 @@
 # SOURCE-ONLY WORKFLOW (policy/source-only-workflows.toml).
-# Origin: EffortlessMetrics/ripr `.github/workflows/ci.yml` at 4bfb2ea14d.
+# Origin: EffortlessMetrics/ripr `.github/workflows/ci.yml` at 17006048317.
 # Produces public ripr's required contexts `rust`, `msrv` and `vscode`.
 # Every job is guarded to EffortlessMetrics/ripr; it never runs in ripr-swarm.
 # Integrated against this tree, not byte-equal to the origin: `rust` aggregates
