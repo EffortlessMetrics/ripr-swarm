@@ -1,3 +1,6 @@
+# Required shards provide a scoped tool config; no wrapper is selected here (#14906).
+experimental = ["wrapper-scripts"]
+
 # Keep report storage workspace-relative, independent of scratch Cargo outputs.
 # rust-gates.yml retains only this profile's current XML and run identity.
 [store]

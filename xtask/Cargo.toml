@@ -59,6 +59,7 @@ product = [
     "dep:tar",
     "dep:zip",
     "dep:roxmltree",
+    "dep:signal-hook",
     "dep:rustix",
 ]
 # Producer-to-policy SARIF identity controls need the Perl adapter. They run in
@@ -85,6 +86,8 @@ required-features = ["automation"]
 # Safe session, wait-without-reap and PID-handle operations for the isolated
 # policy-facade test. Other capture callers keep their existing ownership.
 rustix = { version = "1.1.5", features = ["process"], optional = true }
+# Listing supervision is a short-lived Linux subprocess; test execution is unchanged.
+signal-hook = { version = "0.3", default-features = false, optional = true }
 
 [lints]
 workspace = true

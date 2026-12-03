@@ -173,6 +173,27 @@ fn only_the_root_target_and_git_are_skipped() -> Result<(), String> {
 }
 
 #[test]
+fn declared_targets_require_a_readable_manifest_and_a_scanned_file() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    std::fs::create_dir(root.join("target"))?;
+    std::fs::write(root.join("target/demo.rs"), "fn main() {}")?;
+    for (manifest, covered) in [
+        ("[workspace]", true),
+        ("[package", false),
+        ("[[example]]\nname='demo'\npath='target/demo.rs'", false),
+    ] {
+        std::fs::write(root.join("Cargo.toml"), manifest)?;
+        assert_eq!(
+            super::read_workspace_rust(root).is_some(),
+            covered,
+            "{manifest}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn word_lines_count_every_raw_occurrence() {
     let text = "pub const BANNER: &str = \"v1\";\n/// `fx::BANNER`\nfn f() -> String { format!(\"[{BANNER}]\") }\nconst BANNER_X: u8 = 1;\n";
     assert_eq!(word_lines(text, "BANNER"), vec![1, 2, 3]);
