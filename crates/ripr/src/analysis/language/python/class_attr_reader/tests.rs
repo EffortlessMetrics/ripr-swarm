@@ -140,3 +140,60 @@ fn class_attribute_value_with_an_effectful_initializer_fails_open() -> Result<()
     );
     Ok(())
 }
+
+const DELTA: &str = "class Delta:\n    def __init__(self, n):\n        self.n = n\n\n    def nonempty(self):\n        return self.n != 0\n\n    def empty(self):\n        return self.n == 0\n\n    __bool__ = empty\n";
+
+fn classify_delta(tests: &str) -> Result<Finding, String> {
+    let file = Path::new("delta.py");
+    let owners = extract_owners(file, DELTA);
+    let tests = extract_tests(Path::new("tests/test_delta.py"), tests);
+    classify_change_with_source(
+        file,
+        11,
+        "    __bool__ = empty",
+        Some("    __bool__ = nonempty"),
+        &owners,
+        &tests,
+        Some(DELTA),
+    )
+    .ok_or_else(|| "dunder binding change must produce a finding".to_string())
+}
+
+#[test]
+fn a_dunder_binding_no_related_test_dispatches_through_is_a_dynamic_dispatch_limit()
+-> Result<(), String> {
+    // The strong `Delta(1).n == 1` builds the class but never goes through
+    // `__bool__`; before the limit it read `exposed`.
+    let finding =
+        classify_delta("from delta import Delta\n\n\ndef test_n():\n    assert Delta(1).n == 1\n")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(crate::domain::StaticLimitKind::DynamicDispatch),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_dunder_binding_a_related_test_spells_keeps_its_reading() -> Result<(), String> {
+    for tests in [
+        // The truthiness builtin.
+        "from delta import Delta\n\n\ndef test_bool():\n    assert bool(Delta(1)) is True\n",
+        // The dunder by name.
+        "from delta import Delta\n\n\ndef test_bool():\n    assert Delta(1).__bool__() is True\n",
+    ] {
+        let finding = classify_delta(tests)?;
+        assert_eq!(finding.static_limit_kind, None, "{tests}: {finding:?}");
+        assert_ne!(finding.class, ExposureClass::StaticUnknown, "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_non_dunder_alias_is_not_read_as_dunder_dispatch() -> Result<(), String> {
+    // `_PER_YEAR` goes through the value reader gate, never this limit.
+    let finding = classify(CLOCK, 2, DAYS_TEST)?;
+    assert_eq!(finding.static_limit_kind, None, "{finding:?}");
+    Ok(())
+}

@@ -30,12 +30,22 @@
 //! Known limit: a test that reaches a reader only through a helper in
 //! another source file is not seen, so that test reads as not observing the
 //! value.
+//!
+//! A changed dunder binding (`__bool__ = nonempty` -> `empty`,
+//! `__truediv__ = __div__`) is read by [`python_dunder_alias_dispatch_limit`]
+//! instead: Python invokes it through syntax on an instance, which the
+//! preview adapter cannot bind to the class, so a related test that never
+//! spells the dunder or its protocol is a `dynamic_dispatch` static limit,
+//! not an observation of the edit.
 
 use super::admission::mentions_word;
 use super::class_attr_pin::ClassAttrPinGap;
 use super::related_tests::PythonRelatedCandidate;
+use super::related_tests::body_exercises_dunder_protocol;
 use super::source_facts::parse_module_result;
+use super::static_limits::PythonStaticLimit;
 use super::{PythonOwner, PythonTest};
+use crate::domain::StaticLimitKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -110,6 +120,61 @@ pub(super) fn python_class_attr_reader_gap(
         ),
         next_step: format!(
             "Add an assertion on a method that reads `{name}` ({listed}) whose result differs between `{old_value}` and `{new_value}`."
+        ),
+    })
+}
+
+/// The `dynamic_dispatch` limit for a changed class-body dunder binding
+/// (#16009). `__bool__ = nonempty` -> `__bool__ = empty` changes what
+/// `bool(obj)`, `if obj:` or `not obj` do, which a test reaches only through
+/// syntax on an instance. A related oracle test that neither names the
+/// dunder nor uses a protocol the adapter reads for it (`len(..)` for
+/// `__len__`, `x[k]` for `__getitem__`, `bool(..)` for `__bool__`) does not
+/// establish that it observes the binding, so the edit reads as a static
+/// limit instead of `exposed`. Fails open (returns `None`) when the line is
+/// not a plain same-name dunder rebinding in a class, when no related test
+/// has an oracle, or when one names the dunder or exercises its protocol.
+pub(super) fn python_dunder_alias_dispatch_limit(
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    let (name, new_value) = assigned_value(line_text)?;
+    let (old_name, old_value) = assigned_value(old_line_text?)?;
+    if name != old_name || old_value == new_value || !is_dunder(&name) {
+        return None;
+    }
+    let header = owner_source?
+        .lines()
+        .nth(owner.start_line.checked_sub(1)?)?;
+    if !header.trim_start().starts_with("class ") {
+        return None;
+    }
+    let mut oracle_tests = related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .peekable();
+    oracle_tests.peek()?;
+    let protocol = std::slice::from_ref(&name);
+    let truthiness = matches!(name.as_str(), "__bool__" | "__nonzero__");
+    if oracle_tests.any(|candidate| {
+        let body = &candidate.test.body_text;
+        mentions_word(body, &name)
+            || body_exercises_dunder_protocol(body, protocol)
+            || truthiness && body.contains("bool(")
+    }) {
+        return None;
+    }
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::DynamicDispatch,
+        evidence: format!(
+            "static_limit dynamic_dispatch: class dunder binding `{name}` changed `{old_value}` -> `{new_value}` and no related test spells `{name}` or its protocol"
+        ),
+        missing: format!(
+            "Static limit `dynamic_dispatch`: `{name}` on `{}` is a dunder Python invokes through syntax on an instance; the related tests reach the class but neither name `{name}` nor use a protocol the preview adapter reads for it, so it does not claim they observe the change `{old_value}` -> `{new_value}`.",
+            owner.name
         ),
     })
 }

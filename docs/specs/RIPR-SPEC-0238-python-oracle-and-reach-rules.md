@@ -360,6 +360,17 @@ one changed raise only (#12952); the general class-only table row stays weak.
    reader; no method reads the name; or code of the same file outside the
    class mentions the name or a reader. A test that reaches a reader only
    through a helper in another source file is not seen.
+   Class dunder binding (#16009): when the changed line rebinds a dunder in
+   a class body to another plain value (`__bool__ = nonempty` ->
+   `__bool__ = empty`, `__truediv__ = __div__`), Python invokes the binding
+   through syntax on an instance, which the preview adapter cannot bind to
+   the class. If related oracle tests exist and none names the dunder or
+   uses a protocol the adapter reads for it (the dunder protocol readings
+   used for reach, plus `bool(` for `__bool__` and `__nonzero__`), the change
+   is `static_unknown` with static limit `dynamic_dispatch`, not `exposed`.
+   Otherwise the existing verdict stands. Implicit truthiness (`if obj:`,
+   `assert obj`, `not obj`) is not read as dispatch through `__bool__`, so a
+   test that only uses it also gets the limit.
    Recorded container (#16010): when the changed line rewrites a
    `self.name.<mutator>(..)` statement (`append`, `appendleft`, `extend`,
    `extendleft`, `insert`, `add`, `update`) of an ordinary method, or a
