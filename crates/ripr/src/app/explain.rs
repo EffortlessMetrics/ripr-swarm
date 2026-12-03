@@ -416,6 +416,16 @@ pub(crate) fn no_finding_matched_fresh_run(
         }
         message
     };
+    // #16522: when HEAD is the comparison base the analyzed range is empty, so
+    // the same-scope listing above names zero ids. Reuse `ripr check`'s one
+    // owner of the empty-range last-commit retry instead of leaving that dead
+    // end; the explicit root rides on the owner's command.
+    if committed_history && !worktree && crate::output::human::last_commit_retry_applies(output) {
+        message.push_str(&format!(
+            ". HEAD is at the comparison base, so this range is empty and that listing names no ids; if the change under review is the last commit, list its finding ids with `{}`",
+            crate::output::human::last_commit_retry_command(output, Some("json"))
+        ));
+    }
     // #14077: one cause clause from facts the run holds. When it already
     // names the other finding lines of the same file, the #14384 hint
     // would repeat it; otherwise the hint adds where this scope's findings

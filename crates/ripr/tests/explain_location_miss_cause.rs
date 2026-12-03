@@ -511,3 +511,60 @@ fn digit_named_and_extensionless_files_still_get_a_cause_or_hint() -> Result<(),
     }
     Ok(())
 }
+
+const EMPTY_RANGE: &str = "this range is empty and that listing names no ids";
+
+/// #16522: with HEAD at the default comparison base the range is empty, so the
+/// same-scope listing names no ids. `explain` and `context --at` name the same
+/// last-commit retry `ripr check` prints, rooted at the explicit `--root`, and
+/// that retry then lists the changed finding ids.
+#[test]
+fn empty_default_range_miss_names_the_last_commit_retry() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["branch", "-m", "master"])?;
+    let root = repo.0.display().to_string();
+    let retry = format!("ripr check --root {root} --base HEAD~1 --format json");
+    for (label, args) in [
+        (
+            "explain",
+            vec!["explain", "--root", &root, "probe:anything"],
+        ),
+        (
+            "context",
+            vec!["context", "--root", &root, "--at", "probe:anything"],
+        ),
+    ] {
+        let run = repo.ripr(&args)?;
+        require_miss(label, "probe:anything", &run, None)?;
+        require_contains(label, &run.1, EMPTY_RANGE)?;
+        require_contains(label, &run.1, &format!("`{retry}`"))?;
+    }
+    // The named retry is runnable and lists the changed finding ids.
+    let listing = repo.ripr(&[
+        "check", "--root", &root, "--base", "HEAD~1", "--format", "json",
+    ])?;
+    require_contains("retry", &listing.1, "\"id\": \"probe:")?;
+    Ok(())
+}
+
+/// #16522 control: a nonempty range (explicit `--base HEAD~1`) keeps the
+/// same-scope listing advice and gains no empty-range clause.
+#[test]
+fn nonempty_range_miss_keeps_the_same_scope_listing_only() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["branch", "-m", "master"])?;
+    for (label, run) in [
+        ("explain", repo.explain("probe:anything")?),
+        ("context", repo.context("probe:anything")?),
+    ] {
+        require_miss(label, "probe:anything", &run, None)?;
+        if run.1.contains(EMPTY_RANGE) || run.1.contains("HEAD is at the comparison base") {
+            return Err(format!(
+                "{label}: nonempty range gained the clause: {}",
+                run.1
+            ));
+        }
+        require_contains(label, &run.1, "to list available finding ids")?;
+    }
+    Ok(())
+}
