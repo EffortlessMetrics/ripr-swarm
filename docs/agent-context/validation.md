@@ -76,24 +76,24 @@ a bare `create_dir` fails with ENOENT and names no path (`agent_stub_compiles`,
 ## Parallel local Cargo proofs
 
 Start each lane in a dedicated shell at the root of its Git worktree. Allocate
-a fresh directory for that revision before the first Cargo invocation. Cargo
-can put dependency artifacts in a different directory from the final binary.
+a fresh directory with Python 3 for that revision before the first Cargo
+invocation. Cargo can put dependency artifacts in a different directory from
+the final binary.
 Give both directories the same private owner. Lanes may share the registry
 and downloaded sources in `CARGO_HOME`.
 
 In Bash on Linux or macOS:
 
 ```bash
-mkdir -p target && proof=$(mktemp -d "$(pwd -P)/target/proof-XXXXXXXX") || exit 1
+proof=$(python tools/local-cargo-proof.py allocate) || exit 1
 export CARGO_TARGET_DIR="$proof" CARGO_BUILD_BUILD_DIR="$proof"
 ```
 
 In a dedicated PowerShell process on Windows:
 
 ```powershell
-$parent = [IO.Directory]::CreateDirectory((Join-Path $PWD.Path 'target'))
-$path = Join-Path $parent.FullName ([guid]::NewGuid().ToString('N'))
-$proof = (New-Item -ItemType Directory -Path $path -ErrorAction Stop).FullName
+$proof = python tools/local-cargo-proof.py allocate
+if ($LASTEXITCODE -ne 0) { throw 'Could not allocate Cargo proof directory' }
 $env:CARGO_TARGET_DIR = $proof
 $env:CARGO_BUILD_BUILD_DIR = $proof
 ```
@@ -105,7 +105,7 @@ prints the effective paths for the proof log, and checks their filesystem
 identities. If `target/` redirects to another worktree, use a fresh worktree.
 
 ```text
-python tools/check-local-cargo-proof.py "$proof"
+python tools/local-cargo-proof.py check "$proof"
 ```
 
 Continue only after exit 0. Record `git rev-parse HEAD`, then run the intended

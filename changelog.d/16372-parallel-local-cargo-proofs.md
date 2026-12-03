@@ -1,3 +1,3 @@
 <!-- section: Internal / CI -->
-- Added a local preflight that checks Cargo's effective final and intermediate
-  directories against the directory allocated by each parallel proof lane (#16372).
+- Parallel local Cargo proof lanes can allocate a fresh output directory and check
+  that Cargo uses it for both final outputs and build intermediates (#16372).

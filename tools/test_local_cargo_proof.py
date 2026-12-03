@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 
-CHECK = Path(__file__).with_name("check-local-cargo-proof.py").resolve()
+CHECK = Path(__file__).with_name("local-cargo-proof.py").resolve()
 
 
 class LocalCargoProof(unittest.TestCase):
@@ -31,9 +31,35 @@ class LocalCargoProof(unittest.TestCase):
     def preflight(self, target, build, owner=None, cwd=None):
         env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(build))
         return subprocess.run(
-            [sys.executable, CHECK, owner or self.owner],
+            [sys.executable, CHECK, "check", owner or self.owner],
             cwd=cwd or self.workspace, env=env, capture_output=True, text=True,
         )
+
+    def test_allocations_are_exclusive(self):
+        def allocate():
+            path = subprocess.check_output(
+                [sys.executable, CHECK, "allocate"], cwd=self.workspace, text=True,
+            ).strip()
+            return Path(path)
+        first = allocate()
+        second = allocate()
+        self.assertEqual(first.parent, self.owner.parent.resolve())
+        self.assertFalse(first.samefile(second))
+        self.assertEqual(self.preflight(first, first, owner=first).returncode, 0)
+
+    def test_allocation_refuses_a_redirected_parent_before_writing(self):
+        self.owner.rmdir()
+        self.owner.parent.rmdir()
+        try:
+            self.owner.parent.symlink_to(self.shared, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"cannot create a directory symlink: {error}")
+        result = subprocess.run(
+            [sys.executable, CHECK, "allocate"], cwd=self.workspace, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("physical worktree target", result.stderr)
+        self.assertEqual(list(self.shared.iterdir()), [])
 
     def test_private_outputs(self):
         result = self.preflight(self.owner, self.owner)
