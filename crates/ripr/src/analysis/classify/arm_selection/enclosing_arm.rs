@@ -133,11 +133,14 @@ fn call_line_always_runs(masked: &str, line_start: usize) -> bool {
     let Some(before) = masked.get(body_open + 1..line_start) else {
         return false;
     };
+    // Every bracket kind counts: a line inside an unclosed `name!(` or
+    // `name![` invocation (`stringify!(\n {};\n call()\n)`) is macro
+    // input, not a statement, even when the line before ends in `;`.
     let mut depth = 0usize;
     for ch in before.chars() {
         match ch {
-            '{' => depth += 1,
-            '}' => match depth.checked_sub(1) {
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => match depth.checked_sub(1) {
                 Some(next) => depth = next,
                 None => return false,
             },

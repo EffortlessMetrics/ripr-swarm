@@ -4781,14 +4781,17 @@ fn test_file_may_rebind_assertions(
     let Some(facts) = index.files().get(&test.file) else {
         return true;
     };
-    !crate::analysis::syntax::trusted_macro_binding_sites(
-        &facts.source,
-        &std::collections::BTreeSet::new(),
-        &["assert", "assert_eq", "assert_ne"],
-        &|_, _| false,
-        &|_| false,
-    )
-    .is_empty()
+    // A parent module's `macro_rules!` reaches an out-of-line child file by
+    // textual scope, so a binding anywhere in the index counts (#16907).
+    macro_names_rebound(index, &["assert", "assert_eq", "assert_ne"])
+        || !crate::analysis::syntax::trusted_macro_binding_sites(
+            &facts.source,
+            &std::collections::BTreeSet::new(),
+            &["assert", "assert_eq", "assert_ne"],
+            &|_, _| false,
+            &|_| false,
+        )
+        .is_empty()
 }
 
 /// #15401: whether some related test's mentions of `owner` name it by the

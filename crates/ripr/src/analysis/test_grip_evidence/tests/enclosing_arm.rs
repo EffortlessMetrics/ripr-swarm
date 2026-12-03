@@ -28,10 +28,20 @@ fn return_evidence(
     tests: &str,
     returned: &str,
 ) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
-    let files: Vec<(PathBuf, &str)> = vec![
-        (PathBuf::from("src/lib.rs"), source),
-        (PathBuf::from("tests/prices.rs"), tests),
-    ];
+    return_evidence_in(source, &[("tests/prices.rs", tests)], returned)
+}
+
+fn return_evidence_in(
+    source: &str,
+    tests: &[(&str, &str)],
+    returned: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
+    let mut files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), source)];
+    files.extend(
+        tests
+            .iter()
+            .map(|(path, text)| (PathBuf::from(path), *text)),
+    );
     let mut index = index_from_files(&files)?;
     index.package_names = ["prices".to_string()].into_iter().collect();
     let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
@@ -156,6 +166,9 @@ let wrapper = Wrapper { inner: JsonValue::Object(7) };\n        assert_eq!(wrapp
 fn a_return_reached_only_through_a_wrapper_method_keeps_its_activation() -> Result<(), String> {
     let (full, compact, _) = return_evidence(WRAPPED, "", "Some(*value)")?;
     for evidence in [&full, &compact] {
+        // The wrapper route keeps a credited activation, not a demoted or
+        // dropped one; the reason check shows the arm reading never ran.
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
         assert!(
             !evidence
                 .activate
@@ -273,6 +286,8 @@ fn a_selecting_call_the_test_may_never_run_credits_no_arm() -> Result<(), String
         "    assert!(!discard\u{203F}!(cmp_pre(\"\", \"\")).is_empty());",
         "    #[cfg(any())]\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
         "    let _skipped = std::env::args().count() > 99 &&\n        cmp_pre(\"\", \"\") == Ordering::Equal;",
+        "    let _ = stringify!(\n        {};\n        cmp_pre(\"\", \"\")\n    );",
+        "    let _ = vec![\n        0;\n        cmp_pre(\"\", \"\") as usize\n    ];",
     ] {
         let body = format!("{CMP_PRE_BODY}\n{dead}");
         let tests = cmp_pre_tests(&body);
@@ -346,6 +361,32 @@ fn an_assertion_spelling_the_file_may_rebind_credits_no_arm() -> Result<(), Stri
         assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
     }
     assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
+
+#[test]
+fn an_assertion_a_parent_module_may_rebind_credits_no_arm() -> Result<(), String> {
+    // #16907 review: a parent's `macro_rules! assert_eq` reaches the
+    // out-of-line child module by textual scope, so the child's assertion
+    // may drop the two-empty call although its own file binds nothing.
+    let parent = "macro_rules! assert_eq {\n    ($($tt:tt)*) => {};\n}\nmod child;\n";
+    let child = "use prices::cmp_pre;\nuse std::cmp::Ordering;\n\n#[test]\nfn orders() {\n    assert!(cmp_pre(\"\", \"rc.1\") == Ordering::Greater);\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);\n}\n";
+    let files = [
+        ("tests/prices.rs", parent),
+        ("tests/prices/child.rs", child),
+    ];
+    let (full, compact, class) = return_evidence_in(CMP_PRE, &files, "Ordering::Equal")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    // Control: the same child without the parent binding credits the arm.
+    let files = [
+        ("tests/prices.rs", "mod child;\n"),
+        ("tests/prices/child.rs", child),
+    ];
+    let (_, _, class) = return_evidence_in(CMP_PRE, &files, "Ordering::Equal")?;
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
     Ok(())
 }
 
