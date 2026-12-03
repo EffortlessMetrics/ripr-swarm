@@ -494,6 +494,8 @@ fn an_ignored_test_credits_no_emptiness_arm() -> Result<(), String> {
         "#[ignore]\n",
         "#[ignore = \"slow\"]\n",
         "#[cfg_attr(not(feature = \"slow\"), ignore)]\n",
+        // A comment in the head is whitespace to Rust.
+        "#[cfg_attr /* slow */ (not(feature = \"slow\"), ignore)]\n",
     ] {
         let tests = with_selecting_test(&base, attribute, call);
         let (full, compact, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
@@ -508,7 +510,14 @@ fn an_ignored_test_credits_no_emptiness_arm() -> Result<(), String> {
     }
     // The same test without the attribute, or under an unrelated `cfg_attr`,
     // selects the arm.
-    for attribute in ["", "#[cfg_attr(test, doc = \"selects the equal arm\")]\n"] {
+    for attribute in [
+        "",
+        "#[cfg_attr(test, doc = \"selects the equal arm\")]\n",
+        // `ignore` inside a string introduces nothing.
+        "#[cfg_attr(test, doc = \"do not ignore\")]\n",
+        // A known-false predicate never introduces `ignore`.
+        "#[cfg_attr(any(), ignore)]\n",
+    ] {
         let tests = with_selecting_test(&base, attribute, call);
         let (_, _, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
         assert_eq!(class, [SeamGripClass::StronglyGripped; 2], "{attribute}");

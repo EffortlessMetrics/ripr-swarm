@@ -4775,14 +4775,13 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
 
 /// #16942: whether a default `cargo test` may skip `test`: it is
 /// `#[ignore]`d, or a `cfg_attr` may introduce `ignore` under a predicate ripr
-/// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`). Arm credit fails
-/// closed, so a test that may not run selects no arm.
+/// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`); a known-false
+/// predicate (`cfg_attr(any(), ignore)`) does not. Arm credit fails closed, so
+/// a test that may not run selects no arm.
 fn test_may_be_ignored(test: &TestSummary) -> bool {
     super::gap_admission::is_ignored(test)
         || test.attrs.iter().any(|attr| {
-            let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
-            compact.starts_with("#[cfg_attr(")
-                && super::reveal::contains_as_whole_word(attr, "ignore")
+            crate::analysis::facts::cfg_predicates::attribute_may_introduce(attr, "ignore")
         })
 }
 
