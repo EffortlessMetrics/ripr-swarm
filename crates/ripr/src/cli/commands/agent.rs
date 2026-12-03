@@ -5068,7 +5068,7 @@ fn untracked_output_hints(
         crate::agent::loop_commands::WORKFLOW_AGENT_PACKET_ARTIFACT
     };
     hints.push(format!(
-        "{} {} not tracked by Git when the repair started. If {} a file you redirected ripr output into (for example `> packet.json` or `2> before.err`), it counts as an edit and fails the repair: delete it, and write `agent repair` output outside the checkout or under target/ripr/ (the first step already writes the packet to {packet}).",
+        "{} {} not tracked by Git when the repair started. If {} a file you redirected ripr output into (for example `> packet.json` or `2> before.err`), it counts as an edit and fails the repair: delete it, and redirect stdout and stderr outside the checkout for both phases (the first step already writes the packet to {packet}).",
         untracked.join(", "),
         if untracked.len() == 1 { "was" } else { "were" },
         if untracked.len() == 1 {
@@ -5871,6 +5871,9 @@ fn before_phase_summary(
     // warning instead.
     if edit_directive {
         match text("/recommended_test/name") {
+            Some(name) if crate::cli::existing_python_repair_test(item).is_some() => lines.push(format!(
+                "  strengthen the existing test `{name}` in {test_file} by adding the assertion inside its body."
+            )),
             // #5210: a production file is routed only as its inline test module,
             // where the cage admits nothing but newly inserted test functions.
             Some(name) if inline_module_target => lines.push(format!(

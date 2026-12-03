@@ -1482,6 +1482,26 @@ reason = "#14500: native-fact fixtures exercise the production observer and actu
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
 
 [[allow]]
+glob = "tools/ci/guide-help.py"
+kind = "guide_help_handoff"
+owner = "ci/guide-help"
+surface = "ci"
+classification = "tooling"
+reason = "#13906: stdlib Python freezes the existing successful native product before guide tests, with no extra Cargo producer. Per-consumer source/context/byte checks permit only closed help probes; package and portable proof retain normal Cargo."
+covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product"]
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
+glob = "tools/ci/test_guide_help.py"
+kind = "guide_help_handoff_controls"
+owner = "ci/guide-help"
+surface = "ci"
+classification = "test"
+reason = "#13906: actual isolated Git/offline Cargo controls exercise prepared help, missing capture, content-preserving-mtime edits, wrong artifacts and failed rebuilds without mutating the shared Cargo home."
+covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product"]
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
 glob = "tools/ci/dependency-seed.py"
 kind = "dependency_seed_bootstrap"
 owner = "ci/dependency-seed"
@@ -1507,3 +1527,12 @@ surface = "ci"
 classification = "test"
 reason = "The package smoke runs this stdlib verifier with the pip environment's interpreter and binds its executable to the archived target before launch (#4624)."
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-workflows"]
+
+[[allow]]
+glob = "xtask/tests/fixtures/release-milestone-live/page.json"
+kind = "release_milestone_api_fixture"
+owner = "release-engineering"
+surface = "fixtures"
+classification = "fixture"
+reason = "Captured GitHub milestone, issue and open pull request rows replay the bounded read-only observer offline (#4781)."
+covered_by = ["cargo test -p xtask milestone_parity", "cargo xtask check-file-policy"]
