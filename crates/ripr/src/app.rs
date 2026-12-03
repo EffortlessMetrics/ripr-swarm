@@ -18,6 +18,7 @@ pub(crate) mod gap_bound_repair;
 pub(crate) mod impacted_evidence;
 pub(crate) mod kani_import;
 mod navigation;
+pub mod pr_causal_delta;
 pub mod pr_evidence;
 mod progress;
 pub(crate) mod verbose_trace;

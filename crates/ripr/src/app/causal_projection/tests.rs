@@ -79,21 +79,18 @@ fn invalid_artifact_names_the_producer_and_optional_file() -> Result<(), Box<dyn
         let warning = warning.ok_or("expected a warning for an invalid artifact")?;
         assert!(warning.contains(reason), "{warning}");
         assert!(
-            warning.contains("in the ripr source repository"),
+            warning.contains("In the ripr source repository"),
             "{warning}"
         );
         assert!(warning.contains("`cargo xtask ripr-pr`"), "{warning}");
         assert!(
-            warning.contains("installed CLI has no regeneration command"),
+            warning.contains("`ripr pr-evidence --canonical-delta`"),
             "{warning}"
         );
-        assert!(
-            !warning.contains("ripr check") && !warning.contains("ripr pr-evidence"),
-            "{warning}"
-        );
+        assert!(!warning.contains("ripr check"), "{warning}");
         assert!(
             warning.contains(
-                "remove `target/ripr/pr/canonical-delta.json` to omit the causal projection"
+                "To omit the causal projection, remove `target/ripr/pr/canonical-delta.json`"
             ),
             "{warning}"
         );

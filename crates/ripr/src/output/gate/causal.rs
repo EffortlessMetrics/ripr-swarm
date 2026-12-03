@@ -1,6 +1,4 @@
-use crate::app::causal_projection::{
-    CANONICAL_DELTA_RECOVERY, DEFAULT_CANONICAL_DELTA, SOURCE_PRODUCER,
-};
+use crate::app::causal_projection::{DEFAULT_CANONICAL_DELTA, DELTA_ALTERNATIVES, DELTA_PRODUCER};
 use crate::domain::DeltaAttribution;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -28,33 +26,36 @@ impl CausalDeltaAuthority {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
                 return Err(format!(
-                    "read canonical delta failed: {error}. Check that the file is readable. {CANONICAL_DELTA_RECOVERY}"
+                    "read canonical delta failed: {error}. Check that the file is readable. {DELTA_ALTERNATIVES}"
                 ));
             }
         };
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|error| format!("parse canonical delta failed: {error}. Run {SOURCE_PRODUCER}. {CANONICAL_DELTA_RECOVERY}"))?;
+        let value: Value = serde_json::from_str(&text).map_err(|error| {
+            format!(
+                "parse canonical delta failed: {error}. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}"
+            )
+        })?;
         let schema_version = value
             .get("schema_version")
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("canonical delta missing schema_version. Run {SOURCE_PRODUCER}. {CANONICAL_DELTA_RECOVERY}"))?;
+            .ok_or_else(|| format!("canonical delta missing schema_version. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}"))?;
         if schema_version != "0.1" {
             return Err(format!(
-                "unsupported canonical delta schema_version `{schema_version}`. Run {SOURCE_PRODUCER}. {CANONICAL_DELTA_RECOVERY}"
+                "unsupported canonical delta schema_version `{schema_version}`. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}"
             ));
         }
-        let coverage = value
-            .get("coverage")
-            .ok_or_else(|| format!("canonical delta missing coverage. Run {SOURCE_PRODUCER}. {CANONICAL_DELTA_RECOVERY}"))?;
+        let coverage = value.get("coverage").ok_or_else(|| {
+            format!("canonical delta missing coverage. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}")
+        })?;
         let mut ambiguous_items = coverage
             .get("ambiguous_items")
             .and_then(Value::as_u64)
-            .ok_or_else(|| format!("canonical delta coverage missing ambiguous_items. Run {SOURCE_PRODUCER}. {CANONICAL_DELTA_RECOVERY}"))?
+            .ok_or_else(|| format!("canonical delta coverage missing ambiguous_items. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}"))?
             as usize;
         let mut unknown_items = coverage
             .get("unknown_items")
             .and_then(Value::as_u64)
-            .ok_or_else(|| format!("canonical delta coverage missing unknown_items. Run {SOURCE_PRODUCER}. {CANONICAL_DELTA_RECOVERY}"))?
+            .ok_or_else(|| format!("canonical delta coverage missing unknown_items. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}"))?
             as usize;
         let producer_claimed_complete = coverage
             .get("complete")
@@ -64,7 +65,7 @@ impl CausalDeltaAuthority {
         for delta in value
             .get("deltas")
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("canonical delta missing deltas array. Run {SOURCE_PRODUCER}. {CANONICAL_DELTA_RECOVERY}"))?
+            .ok_or_else(|| format!("canonical delta missing deltas array. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}"))?
         {
             let Some(gap_id) = delta
                 .get("canonical_gap_id")

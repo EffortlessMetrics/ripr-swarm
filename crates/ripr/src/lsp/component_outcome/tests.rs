@@ -262,8 +262,7 @@ fn status_payload_names_component_state_kind_and_recovery() -> Result<(), String
         || payload["state"].as_str() != Some("failed")
         || payload["kind"].as_str() != Some("causal_projection_unusable")
         || payload["findings_trustworthy"].as_bool() != Some(true)
-        || payload["recovery"].as_str()
-            != Some("remove the optional canonical delta file")
+        || payload["recovery"].as_str() != Some("remove the optional canonical delta file")
         || payload["snapshot_identity"].as_str() != Some("snapshot:7")
     {
         return Err(format!("unexpected status payload: {payload}"));

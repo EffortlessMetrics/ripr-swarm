@@ -4222,7 +4222,7 @@ fn gate_evaluate_rejected_canonical_delta_prints_recovery() -> Result<(), Box<dy
         let stderr = String::from_utf8(output.stderr)?;
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(
-            stderr.contains("`cargo xtask ripr-pr` in the ripr source repository"),
+            stderr.contains("`ripr pr-evidence --canonical-delta`"),
             "{stderr}"
         );
         assert!(
@@ -4238,6 +4238,73 @@ fn gate_evaluate_rejected_canonical_delta_prints_recovery() -> Result<(), Box<dy
     }
     std::fs::remove_file(delta)?;
     assert_success(&evaluate()?);
+    Ok(())
+}
+
+#[test]
+fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    init_producer_fixture_repo(root)?;
+    run_git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    let file = root.join("src/lib.rs");
+    std::fs::write(&file, std::fs::read_to_string(&file)?.replace(">=", ">"))?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    advance_fixture_head(root, "change boundary")?;
+
+    let dir = root.join("target/ripr/pr");
+    std::fs::create_dir_all(&dir)?;
+    let delta = dir.join("canonical-delta.json");
+    std::fs::write(&delta, "{broken")?;
+    let cli = |args: &[&str]| run_command(env!("CARGO_BIN_EXE_ripr"), Some(root), args);
+    let pilot = cli(&["pilot", "--out", "target/pilot"])?;
+    assert_success(&pilot);
+    let message = String::from_utf8(pilot.stderr)?;
+    let command = message
+        .split_once("Run `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .ok_or_else(|| format!("missing repair command: {message}"))?
+        .0;
+    let args: Vec<_> = command
+        .strip_prefix("ripr ")
+        .ok_or(command)?
+        .split_whitespace()
+        .collect();
+    assert_success(&cli(&["pr-evidence"])?);
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+    let refused = cli(&[
+        "pr-evidence",
+        "--canonical-delta",
+        "--head",
+        "missing-16509",
+    ])?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stderr)?.contains("missing-16509"));
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+
+    assert_success(&cli(&args)?);
+    let artifact: serde_json::Value = serde_json::from_slice(&std::fs::read(&delta)?)?;
+    assert_eq!(artifact["schema_version"], "0.1");
+    assert_eq!(
+        artifact["base"]["revision"],
+        git_stdout(root, &["rev-parse", "HEAD^"])?
+    );
+    assert_eq!(
+        artifact["head"]["revision"],
+        git_stdout(root, &["rev-parse", "HEAD"])?
+    );
+    assert_eq!(artifact["base"]["available"], true);
+    assert_eq!(artifact["head"]["available"], true);
+    assert!(
+        !artifact["deltas"]
+            .as_array()
+            .ok_or("missing deltas")?
+            .is_empty()
+    );
+    let repaired = cli(&["pilot", "--out", "target/pilot"])?;
+    assert_success(&repaired);
+    assert!(!String::from_utf8(repaired.stderr)?.contains("artifact omitted from projection"));
     Ok(())
 }
 
