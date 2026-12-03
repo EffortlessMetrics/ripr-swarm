@@ -523,7 +523,6 @@ fn empty_default_range_miss_names_the_last_commit_retry() -> Result<(), String> 
     let repo = Repo::create()?;
     repo.git(&["branch", "-m", "master"])?;
     let root = repo.0.display().to_string();
-    let retry = format!("ripr check --root {root} --committed --base HEAD~1 --format json");
     for (label, args) in [
         (
             "explain",
@@ -537,20 +536,25 @@ fn empty_default_range_miss_names_the_last_commit_retry() -> Result<(), String> 
         let run = repo.ripr(&args)?;
         require_miss(label, "probe:anything", &run, None)?;
         require_contains(label, &run.1, EMPTY_RANGE)?;
-        require_contains(label, &run.1, &format!("`{retry}`"))?;
+        let retry = emitted_retry(label, &run.1)?;
+        let [check, root_flag, emitted_root, rest @ ..] = retry.as_slice() else {
+            return Err(format!("{label}: short retry {retry:?}"));
+        };
+        // The producer renders the root with `/` separators on every host.
+        if check != "check"
+            || root_flag != "--root"
+            || emitted_root.replace('\\', "/") != root.replace('\\', "/")
+            || rest != ["--committed", "--base", "HEAD~1", "--format", "json"]
+        {
+            return Err(format!(
+                "{label}: unexpected retry {retry:?} for root {root}"
+            ));
+        }
+        // The named retry is runnable and lists the changed finding ids.
+        let retry: Vec<&str> = retry.iter().map(String::as_str).collect();
+        let listing = repo.ripr(&retry)?;
+        require_contains(label, &listing.1, "\"id\": \"probe:")?;
     }
-    // The named retry is runnable and lists the changed finding ids.
-    let listing = repo.ripr(&[
-        "check",
-        "--root",
-        &root,
-        "--committed",
-        "--base",
-        "HEAD~1",
-        "--format",
-        "json",
-    ])?;
-    require_contains("retry", &listing.1, "\"id\": \"probe:")?;
     Ok(())
 }
 
@@ -565,11 +569,67 @@ fn emitted_retry(label: &str, text: &str) -> Result<Vec<String>, String> {
     let end = rest
         .find('`')
         .ok_or_else(|| format!("{label}: unterminated retry in: {text}"))?;
-    let words: Vec<String> = rest[..end].split_whitespace().map(str::to_string).collect();
+    let words =
+        shell_words(&rest[..end]).ok_or_else(|| format!("{label}: unparsable retry in: {text}"))?;
     match words.split_first() {
         Some((program, args)) if program == "ripr" => Ok(args.to_vec()),
         _ => Err(format!("{label}: retry is not a ripr command: {text}")),
     }
+}
+
+/// Split one printed command into argv, decoding the producer's quoting: POSIX
+/// single quotes (with `'\\''` for an interior quote) and the Windows console
+/// form (double quotes, interior `""`). `None` on an unterminated quote.
+fn shell_words(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        other => word.push(other),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '"' if chars.peek() == Some(&'"') => {
+                            chars.next();
+                            word.push('"');
+                        }
+                        '"' => break,
+                        other => word.push(other),
+                    }
+                }
+            }
+            '\\' if chars.peek() == Some(&'\'') => {
+                chars.next();
+                in_word = true;
+                word.push('\'');
+            }
+            ch if ch.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Some(words)
 }
 
 /// Each distinct `"id": "probe:..."` value in a JSON listing (a finding and
