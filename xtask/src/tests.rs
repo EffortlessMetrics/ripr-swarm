@@ -7013,6 +7013,8 @@ fn rust_conversion_candidates_derive_retention_from_the_enforced_owner() -> Resu
         "tools/python/installed-provider-recovery/run.py",
         ".github/actions/pr-candidate-admission/candidate_admission.py",
         ".github/actions/pr-candidate-admission/release_cut_admission.py",
+        "tools/local-cargo-proof.py",
+        "tools/test_local_cargo_proof.py",
         "tools/activate-rust.sh",
         "tools/test-activate-rust.sh",
         "tools/ci/shard-verifier-artifact.py",

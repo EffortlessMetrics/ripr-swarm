@@ -204,6 +204,24 @@ reason = "Tier 2 excluded evals workspace member manifests (#14643)."
 covered_by = ["cargo test --manifest-path evals/Cargo.toml --locked"]
 
 [[allow]]
+glob = "tools/local-cargo-proof.py"
+kind = "local_cargo_proof"
+owner = "rust/setup"
+surface = "repo"
+classification = "tooling"
+reason = "#16372: allocate and verify local Cargo outputs before the first build; compiling an xtask guard would already use the unverified directories."
+covered_by = ["python tools/test_local_cargo_proof.py", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "tools/test_local_cargo_proof.py"
+kind = "local_cargo_proof_controls"
+owner = "rust/setup"
+surface = "repo"
+classification = "test"
+reason = "#16372: exercise the pre-build Python entry point with real offline Cargo metadata, independently of a compiled workspace binary."
+covered_by = ["python tools/test_local_cargo_proof.py", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "tools/activate-rust.sh"
 kind = "shell_activation"
 owner = "rust"

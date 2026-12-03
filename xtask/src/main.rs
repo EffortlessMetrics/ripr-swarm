@@ -23132,6 +23132,14 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 }
 
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
+    if matches!(
+        path,
+        "tools/local-cargo-proof.py" | "tools/test_local_cargo_proof.py"
+    ) {
+        return Some(
+            "The local proof allocator and its offline controls run before Cargo compiles into the directories under examination (#16372).",
+        );
+    }
     if path == "tools/ci/test_queue_group_current.py" {
         return Some(
             "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",
