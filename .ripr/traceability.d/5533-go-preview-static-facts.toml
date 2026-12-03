@@ -2,9 +2,9 @@
 id = "RIPR-SPEC-0414"
 name = "Go preview static facts contract"
 spec = "docs/specs/RIPR-SPEC-0414-go-preview-static-facts.md"
-tests = []
+tests = ["crates/ripr/tests/go_lexical_scope.rs"]
 fixtures = []
-code = []
+code = ["crates/ripr/src/analysis/language/go/scope.rs", "crates/ripr/src/analysis/language/go/scope/project.rs"]
 outputs = [
   "docs/specs/RIPR-SPEC-0414-go-preview-static-facts.md",
   "docs/spec-index.d/RIPR-SPEC-0414.md",
