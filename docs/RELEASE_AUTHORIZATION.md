@@ -12,8 +12,11 @@ read-only verifier.
 Consumption records, the event envelope, the annotated tag and the pre-event
 control (`prepare-tag`) belong to
 [ripr#1652](https://github.com/EffortlessMetrics/ripr/issues/1652) and are
-described from [Consumption records](#consumption-records) on. Verifying the
-event inside the triggered workflow is not built yet.
+described from [Consumption records](#consumption-records) on, followed by
+the verdict the triggered workflow computes for its own event (`verify-event`).
+The read-only `verify-workflow` adapter binds that decision to the actual
+runner and an independently read Actions attempt as the first source slice of
+[ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646).
 
 ## Commands
 
@@ -23,6 +26,10 @@ cargo xtask release-authority render-revocation --input <revocation-draft.json> 
 cargo xtask release-authority render-consumption --input <consumption-draft.json> [--out <dir>]
 cargo xtask release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
+cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
+cargo xtask release-authority verify-ship-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
+cargo xtask release-authority verify-retained-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 ```
 
 `render-packet` reads a draft, which is a packet without `authorization_id`,
@@ -89,9 +96,18 @@ less than its boundary; anything outside it is refused.
 | --- | --- | --- | --- | --- |
 | `reserved_probe` | `probe` | none | tag `v0.0.0-ripr-trigger-probe.<nonce>` | none; window at most 24 hours |
 | `public_rc` | `github` | `git_tag`, `github_prerelease` | tag `v<X.Y.Z-rc.N>` | ship packet, readiness, qualification, cited policy ruling |
-| `stable_core` | `github` | `git_tag`, `github_release` | tag `v<X.Y.Z>` | the above plus public-RC verification, cohort, stable decision |
+| `stable_core` | `github` | `git_tag`, `github_release` | tag `v<X.Y.Z>` | ship packet, readiness, qualification, public-RC verification, stable decision |
 | `stable_core` | `crates_io` | `crates_io` | continuation | same as stable GitHub |
 | `stable_channel_continuation` | `vs_marketplace` or `open_vsx` | that one channel | continuation | stable evidence plus predecessor receipt |
+
+For both stable profiles, the repair cohort is optional under
+[ripr#1637](https://github.com/EffortlessMetrics/ripr/issues/1637).
+Keep `evidence.cohort` explicitly `null` when no study is supplied. When a study
+is supplied, its digest is part of the authorization identity and must match
+the verifier's exact input bindings; the stable decision dispositions any
+material findings. Absence, fewer than five attempts, or zero improvements
+does not require a placeholder digest. Probe and RC profiles still forbid
+cohort evidence, and all other required evidence remains required.
 
 Consequences of the matrix:
 
@@ -475,9 +491,347 @@ other ref.
 ### Claim boundary
 
 A `ready` receipt says that these observations, at the time they were read,
-permit this one tag. It is not the event verdict: the triggered workflow must
-re-fetch the record and re-derive the envelope and tag object itself, and
-that verifier is not built yet. Until it is, a pushed tag is bound to its
-authorization only by this control. The tests run against local bare
-repositories and a stand-in for each observation; no network remote was
-pushed to.
+permit this one tag. It is not the event verdict: the triggered workflow
+re-fetches the record and re-derives the envelope and tag object itself with
+`verify-event`. The tests run against local bare repositories and a stand-in
+for each observation; no network remote was pushed to.
+
+## Event verification
+
+`verify-event` runs inside the workflow the event triggered. It trusts neither
+the event nor the pre-event control. It re-reads the record, derives the
+envelope and tag object again, and compares them with what the run observed:
+the event name and payload, the tag object read from the repository, the
+actor, the workflow file and authorizer policy in the workflow commit, and the
+consumption state. It writes `event-receipt.json`
+(`ripr-release-event-receipt/v1`) and exits zero only for `admitted` on a
+record read live from GitHub. `verify_only` exits nonzero: the receipt records
+the completed state, and a step that gates on this command's status does not
+proceed. A workflow that wants a verification-only path reads `outcome` from
+the receipt.
+
+The workflow file and the authorizer policy are read from Git commit objects,
+not from the directory the command runs in. The workflow blob is the one at
+the packet's workflow path in the tree of the `--workflow-sha` commit. The
+policy this run verified the record against must be byte for byte the policy
+in the tree of the packet's workflow commit. A commit that is not in the local
+object store reads as an absent file and is rejected.
+
+The event sender is a GitHub account id. An App's id and its bot account's id
+are different numbers, so an `app` executor entry never matches a sender, the
+same as for a consumption comment's author. An App's event is authorized by
+listing its bot account id as a `user` executor.
+
+The packet, not the event, says which event may carry it. A tag-backed packet
+is admitted only by a `push` event; a continuation packet only by
+`workflow_dispatch` or `repository_dispatch`.
+
+| Check | Passes when |
+| --- | --- |
+| `event_payload` | the event payload was read and is an object |
+| `record_authorized` | the re-fetched record is `authorized` and an envelope derives from it; an authorized packet with no envelope is a written rejection that states why |
+| `event_kind` | the event name is one the packet's event kind allows |
+| `repository` | payload repository id and full name equal the packet's |
+| `event_ref` | tag: the payload is an unforced creation of exactly the packet's tag ref |
+| `tag_object` | tag: the ref holds an annotated tag whose id, and the payload's `after`, equal the derived id |
+| `annotation` | tag: the tag message is byte for byte the derived envelope |
+| `tagger` | tag: the tag name and tagger line are the derived ones |
+| `target` | tag: the tag names the packet's commit, which has the packet's tree |
+| `continuation_request` | continuation: the request bytes equal the derived envelope and its newline |
+| `actor` | the supplied actor id is the payload sender and one of the packet's `user` executors |
+| `workflow` | `--workflow-sha` equals the packet's workflow commit, the workflow file's blob id in that commit equals the packet's, and the policy read equals the policy in that commit |
+| `consumption_state` | see below |
+| `pre_event_agreement` | when a pre-event receipt is supplied, its authorization id, envelope id, tag object and record disposition equal this run's |
+
+Consumption decides between a first run, a resume and a replay:
+
+| State | Tag-backed RC or stable | Probe | Continuation |
+| --- | --- | --- | --- |
+| `unused` | rejected (the tag is the reservation) | rejected | admitted |
+| `reserved_tag_exact` | admitted | admitted | rejected |
+| `execution_started` | admitted (resume) | rejected | admitted (resume) |
+| `completed_exact`, `consumed` | `verify_only` | rejected | `verify_only` |
+| `failed_terminal`, `cleanup_pending`, `conflict` | rejected | rejected | rejected |
+| `unavailable` | unavailable | unavailable | unavailable |
+
+The record receipt id is not part of the pre-event agreement. It covers the
+number of comments on the record issue, so an unrelated comment between the
+two readings would otherwise refuse a valid event.
+
+### What the receipt grants
+
+`channel_authority` holds one boolean per channel and
+`credential_request_eligible` one more. They are `true` only for an `admitted`
+event and only for what the packet authorizes; a `verify_only`, `rejected` or
+`unavailable` receipt carries `false` throughout. No packet string is emitted
+for a workflow expression to interpret. A Rust consumer asks
+`EventReceipt::authorizes(channel)`, which is the answer the booleans are
+rendered from.
+
+### One use
+
+An admitted tag event stays admitted on a rerun until an `execution_started`
+consumption record exists, and `verify-event` posts nothing. The release
+workflow must post `execution_started` (rendered by `render-consumption`)
+after an admitted receipt and before its first credentialed step. From then on
+a rerun is a resume for a tag-backed RC or stable packet and a rejection for a
+probe. Until that workflow exists, one use per authorization is not
+established by this command alone.
+
+### Claim boundary
+
+`verify-event` decides from the observations it is given. `--actor-id`,
+`--workflow-sha`, `--event-name` and `--event-payload` are observations only
+when the calling workflow fills them from the runner's own context and not
+from an input. This command cannot prove that it did; that wiring is part of
+the release workflow
+([ripr#1646](https://github.com/EffortlessMetrics/ripr/issues/1646)) and is
+not established by that command alone. Its tests use synthetic event
+payloads, not a real GitHub delivery.
+
+## Live workflow observations
+
+`verify-workflow` supplies the existing verifier with observations from a
+github.com Actions runner. It reads `GITHUB_EVENT_PATH` and the runner's
+repository, run, attempt, actor and workflow identities, then reads that exact
+run attempt independently through the bounded GitHub reader. The API must
+agree on repository and head repository, event, original actor, run ID,
+attempt, head commit and workflow path, with the run still in progress and
+its conclusion explicitly null. The actual triggering account of this
+attempt must also be an authorized user executor. An App ID cannot stand in
+for its bot account ID.
+
+This adapter belongs to the top-level source workflow: its workflow commit
+and run head must agree. The clean local checkout must be the packet's
+workflow commit; the separately named product source commit must resolve to
+the packet's source tree. The existing event verifier still checks the
+workflow blob, pinned authorizer policy, delivered sender and repository,
+exact annotated tag or continuation envelope, and durable authorization
+validity. For a continuation, the exact string bytes come from
+`inputs.release_authorization` on `workflow_dispatch` or
+`client_payload.release_authorization` on `repository_dispatch`. There is no
+fixture mode or command-line override for these runtime observations.
+
+The complete stable comment index is checked for the execution start using
+the consumption parser and author rules already used by the event owner.
+One valid non-probe `execution_started` record may resume only for the same
+event envelope, exact tag object (or no tag for a continuation), and run ID.
+Another run's start, duplicate starts, or an invalid owned start refuse.
+Malformed claims by unrelated commenters remain ignored. A rerun without a
+retained start refuses. The adapter reads the live authority again and
+requires the runtime, packet, event and full start-comment observation to be
+unchanged before it writes its diagnostic `workflow-event-receipt.json`.
+Revocation, expiry, a changed attempt, edited start or deletion of a known
+start therefore cannot reuse the in-process result. Existing completed
+states remain verification-only under the event owner, and a probe cannot
+resume after its start.
+
+The internal verified value has no JSON deserializer or caller-supplied
+constructor. The rendered receipt remains evidence, not a serialized
+execution capability. Before observation, the command invalidates only the
+prior `workflow-event-receipt.json` in its output directory. A refused or
+unavailable observation therefore leaves no earlier admitted result at that
+name; if invalidation fails, observation does not begin. Sibling reports and
+directories remain intact. This command posts no start or terminal record,
+requests no channel credential and publishes nothing. Durable execution
+start/readback, per-channel execution, terminal recording, separate channel
+environments and non-cancelling workflow concurrency remain later #1646
+integration slices. GitHub comments are mutable and deletable, and comment
+POST is not a mutex; read-only admission does not establish exactly-once
+publication. The public workflow integration and real reserved probe are
+also still required.
+
+## Authenticated publication inputs
+
+`verify-ship-inputs` extends the same live, read-only observation path with a
+bounded [ripr#1469](https://github.com/EffortlessMetrics/ripr/issues/1469)
+publication-input reader. It takes the exact retained ship packet, retained
+catalog and current transaction request as data. Each input is a regular file
+of at most 1 MiB, captured once; oversized, empty or unreadable input refuses.
+There is no fixture mode or caller override for the actual event, actor or
+workflow. The source checkout must remain clean, so retained inputs and
+outputs belong outside tracked source or under an ignored evidence path.
+
+The identity dependency is one-way:
+
+1. The live authorization's `evidence.ship_packet` is
+   `sha256:<64 lowercase hex>` over the exact ship bytes.
+2. Those ship bytes carry the catalog digest and explicit selected policy.
+3. The existing transaction request carries the same ship digest as bare
+   64 lowercase hex. Its own canonical `request_id()` must equal the live
+   packet's request identity. The ship file never embeds that request ID.
+
+Ship and catalog JSON use keys in byte order, standard JSON escaping and no
+insignificant whitespace or trailing newline. The reader compares the exact
+parser's serialization with the supplied bytes, so duplicate keys and
+alternate spellings cannot silently normalize. Identity and size fields are
+plain positive integers. The complete ship file is hash-bound; this reader
+interprets only its closed `publication_inputs` object. Other outer fields
+remain the full ship producer's responsibility and grant no operation here.
+
+The outer schema is `ripr.release.ship_packet.v1`. Its required projection
+schema is `ripr.release.publication_inputs.v1`, with these fields:
+
+| Field | Required identity |
+| --- | --- |
+| `repository` | Exact live repository `id` and `name` |
+| `source` | Exact live product source `commit` and `tree` |
+| `product_version` | Core `MAJOR.MINOR.PATCH`; distinct from the public RC tag ordinal |
+| `decision` | Exactly `ship`; absent, unknown or `do_not_ship` refuses |
+| `retained_catalog_sha256` | Bare SHA-256 of the exact canonical catalog bytes |
+| `github` | Explicit null, or `body_sha256`, `subject_inventory_sha256` and the existing ordered `ExpectedSubject` objects |
+| `crates_io` | Explicit null, or `package_set_sha256` and the existing dependency-ordered `PackageNode` objects |
+| `signed_provenance` | One of the two closed policy variants below |
+
+The current channel's complete request is checked by its existing owner,
+including schema, profile/mode, source, stable-decision digest, inventory,
+names, versions and the exact request ID. GitHub `product_version` equals
+the projection's core version, while the authorization version equals the
+request tag without `v`; `0.11.0-rc.1` is not silently treated as stable.
+Every crate keeps its own manifest-derived version. The package preparation
+owner derives the complete workspace roster; this reader does not infer
+first-party origin from normalized manifests or hardcode package names.
+The complete request subjects must match the live packet's subjects exactly.
+Metadata for another channel grants no channel authority and does not replace
+that channel's full request validation when it is selected later.
+
+### Retained catalog
+
+`ripr.release.retained_catalog.v1` contains one ordered `members` array of
+1 through 256 objects. Each has `name`, `role`, `channel`, positive `size`,
+bare byte `sha256` and a closed `source`. Names and source paths are bounded
+relative paths without empty, dot or parent components, backslashes or
+control characters. Duplicate or case-aliased logical names and repeated
+physical source/member identities refuse. One artifact ID cannot be rebound
+to different run, head or archive facts.
+
+| Role | Meaning |
+| --- | --- |
+| `release_body` | Exactly one GitHub release-text member, bound to `body_sha256` |
+| `public_subject` | Exact named GitHub subject with the selected size and digest |
+| `package_archive` | Exact `<name>-<version>.crate` member for the selected package node |
+| `retained_control` | Qualification/build/control bytes included in complete artifact custody, never an upload subject |
+
+Channels are `github` and `crates_io`. Missing subjects, extra public members,
+relabelled public subjects, changed size/digest and ambiguous release bodies
+refuse. Controls are explicit members, never silently filtered from an
+artifact to make its inventory appear complete.
+
+The two supported source variants are:
+
+- `git_blob`: `repository`, `repository_id`, exact `commit`, relative `path`
+  and exact `blob` ID.
+- `github_actions_artifact`: `repository`, `repository_id`, exact positive
+  `run_id` and `artifact_id`, exact `head_sha`, bare `artifact_sha256` and
+  relative archive `member`.
+
+The catalog authenticates these locators and byte identities. The transport
+owner still has to independently observe the repository/run/artifact and
+capture the complete exact bytes before an execution path can use them.
+This command does not download artifacts or prove that they exist. GitHub's
+artifact metadata does not establish its creation attempt; `run_attempt` is
+not a supported source field. Reading a later run attempt cannot supply that
+missing origin witness or transfer its qualification to an older artifact.
+The separately verified current execution attempt remains an event fact.
+
+### Selected provenance policy
+
+`{"disposition":"required"}` retains real subject provenance verification
+as an obligation of the later byte/transport join. This reader does not
+claim any subject attestation was verified.
+
+The other variant is `not_applicable_with_reason`, with a nonempty bounded
+`reason`, the exact `nonclaim` string
+`no_signed_source_provenance_attestation`, and `accepted_scope` containing
+`kind: "git_blob"`, `repository`, exact `commit`, relative `path`, bare
+content `sha256` and explanatory `section`. The reader checks that the named
+Git object is a commit, reads the file bytes through the existing bounded
+Git owner and compares the exact digest. Missing, changed, foreign or
+unavailable scope evidence refuses. The section is context, not parsed
+prose authority. The live authorization approves this explicit policy by
+approving the exact ship digest. Denying `provenance_attest` alone never
+constructs the nonclaim, and no `AttestationState::Verified` is invented.
+
+The private `VerifiedShipInputs` value has no deserializer, clone or public
+constructor. Only an actual verified workflow can construct it; the command
+revalidates the live workflow and exact policy bytes before writing
+`ship-inputs-receipt.json`. The receipt records the exact nonclaim/scope or
+the remaining Required verification, and explicitly reports artifact custody,
+creation-attempt provenance and full ship readiness as unestablished or not
+evaluated. It grants no live write authority. Before any observation, only a
+prior receipt with that exact name is invalidated; other evidence survives.
+
+This is the reachable A2 reader after A1 event observation. A3 still has to
+join durable execution start/readback and the real channel transport. Final
+fan-in, terminal consumption, legacy writer retirement and public workflow
+integration remain later #1646 slices. The full #1469 ship-generation and
+readiness outcome stays open, as do the accepted deferred attestation
+programmes; this bounded input join does not restore them.
+
+## Captured retained inputs
+
+`verify-retained-inputs` uses the same live workflow and sealed ship-input
+construction, then downloads the exact retained origins. It accepts the same
+flags and has no fixture, actor, event or workflow override. The existing
+metadata command remains available; it does not perform these downloads.
+
+The capture owner consumes the actual private `VerifiedShipInputs` value.
+It cannot be constructed from a saved receipt, a supplied catalog alone or a
+bare provenance-policy view. The command revalidates the actual workflow and
+selected policy bytes immediately before capture and again before emitting
+its receipt. Captured bytes stay in memory for this invocation; a pathname
+is never reopened to stand in for them.
+
+| Origin | Actual observations required |
+| --- | --- |
+| Git blob | Exact repository ID/name, commit, complete nonrecursive tree path, ordinary file mode and blob ID, followed by raw blob bytes with the selected size and SHA-256 |
+| Actions artifact | Exact repository ID/name, run ID/head, artifact ID and its run/repository/head binding, nonexpired metadata and archive digest, followed by the exact archive bytes and complete member inventory |
+
+Git tree traversal is bounded to 32 path components. JSON responses use the
+existing duplicate-key-refusing parser and are capped at 16 MiB. Each GET has
+a 120-second process deadline, bounded output/drain and fixed GitHub API host;
+the adapter exposes GET only. A non-successful process refuses even when its
+captured HTTP/JSON prefix is valid. It uses existing operator read access
+without requesting a channel publication credential. Missing, unreadable, changed or
+ambiguous observations refuse; there is no artifact-name search, local-byte
+fallback or substitution from another run.
+
+The complete catalog has at most 256 members and 512 MiB of declared/captured
+body bytes. Downloaded compressed artifacts also have a 512 MiB aggregate
+bound. Each ZIP is checked without filesystem extraction: regular members,
+portable relative names, complete central/local-header agreement and coverage,
+supported compression, exact CRC/length and bounded decompression. Duplicate
+or case-aliased names, file/directory collisions, links, hidden local entries,
+prefix/trailing bytes and unsupported container shapes refuse. Signed 32-bit
+streaming descriptors are supported; ZIP64 and multi-disk containers are not.
+Raw local and central ZIP64 sentinels/extra tags refuse even with an ordinary
+footer or normalized equal sizes. Every central member also names disk zero.
+The declared central region contains exactly the declared entry count, with
+no surplus headers or unlisted bytes.
+These are byte-count bounds, not a claim about total process memory or speed.
+
+One artifact is downloaded once. Its entire member set must equal the
+authenticated catalog group, including every `retained_control`. Controls
+are captured and reported, never filtered away or promoted to upload subjects.
+Every actual member's size and digest must match; changing the archive digest
+alone cannot bless changed or omitted member bytes. Logical names and
+physical origin members remain distinct and cannot be aliased to another role.
+
+The receipt is `retained-inputs-receipt.json`, schema
+`ripr.release.retained_inputs.receipt.v1`. It retains the complete authenticated
+input receipt, actual workflow-event receipt, separate executing run/attempt,
+catalog digest and each actual captured member's size/digest. It reports
+`captured_and_matched_in_this_invocation`, while artifact creation-attempt
+origin remains `not_established` and qualification remains `not_evaluated`.
+The run API's current attempt, status or conclusion cannot establish which
+attempt created these artifact bytes or transfer its qualification to them.
+The selected provenance nonclaim or remaining Required obligation stays in
+the authenticated input receipt; byte capture does not verify an attestation.
+
+Before observation, only a prior `retained-inputs-receipt.json` is invalidated.
+A failed origin read or changed workflow admission therefore leaves no old
+capture admission under that name; sibling workflow/ship receipts survive.
+The output is diagnostic evidence, not a reloadable execution capability.
+This command writes no execution start, control record, tag, release or asset.
+The actual A3 execution/attempt owner, real channel transport, terminal
+consumption and public workflow integration remain later #1644/#1646 work.

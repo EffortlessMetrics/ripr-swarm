@@ -120,6 +120,7 @@ pub(crate) enum XtaskCommand {
     ReleaseGithubTransactionPlan(Vec<String>),
     ReleaseGithubTransactionObserve(Vec<String>),
     ReleaseGithubTransactionRehearse(Vec<String>),
+    ReleaseCratesIoTransactionPrepare(Vec<String>),
     ReleaseCratesIoTransactionPlan(Vec<String>),
     ReleaseCratesIoTransactionObserve(Vec<String>),
     ReleaseCratesIoTransactionRehearse(Vec<String>),
@@ -383,6 +384,9 @@ impl XtaskCommand {
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
             "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
+            "release-crates-io-transaction-prepare" => {
+                Self::ReleaseCratesIoTransactionPrepare(rest)
+            }
             "release-crates-io-transaction-plan" => Self::ReleaseCratesIoTransactionPlan(rest),
             "release-crates-io-transaction-observe" => {
                 Self::ReleaseCratesIoTransactionObserve(rest)
@@ -647,6 +651,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-authority render-consumption --input <consumption-draft.json> [--out <dir>]",
         "release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]",
         "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
+        "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
         "module-health [--threshold <n>]",
         "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
@@ -798,6 +803,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-github-transaction-observe --request <request.json>",
         "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
+        "release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>",
         "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-crates-io-transaction-observe --request <request.json>",
         "release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]",
@@ -900,7 +906,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-package-content",
         "check-positioning-language",
         "check-doc-roles",
-        "check-release-targets [--fixture <path>]",
+        "check-release-targets [--fixture <path> | --live]",
         "package-qualification-gate --receipt <path>",
         "size-scaling --binary <path>",
         "warm-ab --baseline <path> --candidate <path> --tree <dir> --diff <file> [--control-slowdown <ratio>]",
@@ -1113,6 +1119,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             true,
             false,
             "Re-verifies one exact authorization record, derives the event envelope and the exact annotated tag object, reads the consumption state and the remote ref, and writes a pre-event receipt (ripr#1652). Without --push it only plans. With --push exact-tag it pushes one <oid>:<ref> no-force refspec and nothing else; it never moves, replaces or deletes a ref, refuses a --fixture replay and a CI or workflow run, creates no release and requests no environment or credential. Judgment required: the push is the release authorization event.",
+        ),
+        command_entry(
+            "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
+            "external_state_read",
+            "<out>/event-receipt.json (default target/ripr/reports/release-authority)",
+            false,
+            false,
+            "Inside the triggered workflow, re-reads the authorization record, re-derives the event envelope and tag object, and compares them with the observed event payload, tag object, actor, the workflow file and authorizer policy in the workflow commit, and consumption state (ripr#1652). Writes typed channel booleans that are all false unless the event is admitted, and exits zero only when it is. It reads through GET-only GitHub endpoints and local Git, pushes nothing, creates no ref, comment or release and requests no environment or credential.",
         ),
         command_entry(
             "module-health [--threshold <n>]",
@@ -2271,6 +2285,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Drives the GitHub tag/release transaction to a receipt against an in-memory remote, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1644).",
         ),
         command_entry(
+            "release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Derives the complete publishable package roster from committed source/stage manifests and captures the closed retained archives into the existing transaction request and byte-custody receipt; no registry access, credential or upload (ripr#1649).",
+        ),
+        command_entry(
             "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
             "non_mutating_check",
             "stdout",
@@ -3079,12 +3101,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Checks documentation role policy.",
         ),
         command_entry(
-            "check-release-targets [--fixture <path>]",
+            "check-release-targets [--fixture <path> | --live]",
             "non_mutating_check",
-            "target/ripr/reports/release-targets.{json,md} or release-milestone-fixture.{json,md}",
+            "target/ripr/reports/release-targets.{json,md}, release-milestone-fixture.{json,md}, or release-milestone-live.{json,md}",
             false,
             true,
-            "Checks release graph integrity offline. With --fixture, compares the checked graph with a local milestone snapshot.",
+            "Checks release graph integrity offline by default. --fixture compares a local snapshot offline. --live reads GitHub milestones, issues, and open pull requests. All modes write local reports and leave GitHub unchanged.",
         ),
         command_entry(
             "package-qualification-gate --receipt <path>",

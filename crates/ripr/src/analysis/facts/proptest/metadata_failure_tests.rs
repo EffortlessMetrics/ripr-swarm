@@ -126,12 +126,8 @@ fn repository_provider_failure_uses_the_same_source_bound_diagnosis() -> Result<
             (PathBuf::from("src/lib.rs"), production.as_bytes().to_vec()),
             (PathBuf::from(FILE), PROPERTY.as_bytes().to_vec()),
         ];
-        let mut index = crate::analysis::facts::build_analysis_index_from_loaded_files(
-            &scratch_root(),
-            &files,
-            &[],
-        )?
-        .index;
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let mut index = crate::analysis::facts::build::build_fixture_index(root.path(), &files)?;
         let witness = index
             .files()
             .get(Path::new(FILE))
@@ -238,12 +234,8 @@ fn index_with_failed_property(files: &[(&str, &str)]) -> Result<RustIndex, Strin
         .iter()
         .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()))
         .collect();
-    let mut index = crate::analysis::facts::build_analysis_index_from_loaded_files(
-        &scratch_root(),
-        &loaded,
-        &[],
-    )?
-    .index;
+    let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut index = crate::analysis::facts::build::build_fixture_index(root.path(), &loaded)?;
     let property = files
         .iter()
         .find(|(path, _)| *path == FILE)

@@ -14,13 +14,13 @@ use crate::domain::{Finding, LanguageId};
 
 /// The existing top-level reconciliation inputs, projected without policy.
 pub struct OutcomeReconciliationInput<'a> {
-    /// Top-level finding count the aggregate is checked against.
+    /// The top-level count of findings retained for the run.
     pub finding_count: u64,
-    /// Top-level outcome kind label.
+    /// The top-level outcome's stable kind label.
     pub kind: &'a str,
-    /// Whether the top-level outcome claims completeness.
+    /// Whether that outcome claims complete analysis.
     pub complete: bool,
-    /// Whether a typed unsupported-language limitation is present.
+    /// Whether the top-level limitations disclose unsupported input.
     pub has_unsupported_limitation: bool,
 }
 
@@ -37,7 +37,7 @@ const fn is_hard_blocker(status: LanguageOutcomeStatus) -> bool {
     )
 }
 
-/// Checks the aggregate, retained findings and top-level outcome agree.
+/// Refuse disagreement between child outcomes, retained findings and top-level facts.
 pub fn reconcile(
     aggregate: &LanguageAggregate,
     selected: &[LanguageId],

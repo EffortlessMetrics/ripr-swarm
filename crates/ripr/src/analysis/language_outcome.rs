@@ -2,9 +2,9 @@
 //! Decisions live in ripr-contract. These adapters only borrow the same fields
 //! the former constructors/checker read, leaving producer records intact.
 
-#[cfg(test)]
-use crate::analysis::LanguageRunStatus;
 use crate::analysis::language::{LanguageDiffResult, LanguageRepoResult, PartialDiffScope};
+#[cfg(test)]
+use crate::analysis::{LanguageRun, LanguageRunStatus};
 use crate::analysis_outcome::{AnalysisLimitationKind, AnalysisOutcome};
 use crate::domain::{Finding, LanguageId};
 use ripr_contract::analysis::language_outcome::{
@@ -12,13 +12,22 @@ use ripr_contract::analysis::language_outcome::{
 };
 
 #[cfg(test)]
+#[path = "language_outcome/diff_aggregate_tests.rs"]
+mod diff_aggregate;
+#[cfg(test)]
+use crate::analysis::language::RepoFileAccounting;
+#[cfg(test)]
 pub(crate) use ripr_contract::analysis::language_outcome::{
-    DiffCompleteness, LanguageOutcomeStatus, OutcomeMode,
+    DiffCompleteness, LanguageOutcomeStatus, LanguageResourceObservations, OutcomeMode,
 };
 pub(crate) use ripr_contract::analysis::language_outcome::{
     DiffLanguageAggregate, LanguageAggregate, LanguageAnalysisOutcomeV1, LanguageCompletenessView,
     LanguageDisclosure,
 };
+#[cfg(test)]
+use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::collections::BTreeMap;
 
 #[cfg(test)]
 pub(crate) use crate::analysis::language::{
@@ -81,6 +90,10 @@ pub(crate) fn reconcile(
 }
 
 #[cfg(test)]
-mod facade_tests;
+mod diff_tests;
 #[cfg(test)]
 mod reconcile_tests;
+#[cfg(test)]
+mod repo_tests;
+#[cfg(test)]
+mod tests;

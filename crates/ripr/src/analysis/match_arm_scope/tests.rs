@@ -58,23 +58,24 @@ fn receipt_requires_complete_matching_sources_and_live_authority() -> Result<(),
         .rust_match_arm_scope
         .clone()
         .ok_or("complete producer must publish scope")?;
-    let scope = unbound
-        .clone()
-        .bind_input(Some("subject"), &result.rust_consumed_sources)
-        .ok_or("same producer sources must seal")?;
-    let receipt = scope
-        .receipt(finding, Some("subject"))
+    let scope = bind_input(
+        unbound.clone(),
+        Some("subject"),
+        &result.rust_consumed_sources,
+    )
+    .ok_or("same producer sources must seal")?;
+    let receipt_ref = receipt(&scope, finding, Some("subject"))
         .ok_or("actual-owner positive must be admitted")?;
     let paths = [PathBuf::from("src/lib.rs"), PathBuf::from("tests/t.rs")];
     let index = super::super::facts::build_index(&fixture.0, &paths)?;
-    assert!(receipt.matches_index(&index));
-    assert!(scope.receipt(finding, None).is_none());
-    assert!(scope.receipt(finding, Some("another-subject")).is_none());
+    assert!(matches_index(receipt_ref, &index));
+    assert!(receipt(&scope, finding, None).is_none());
+    assert!(receipt(&scope, finding, Some("another-subject")).is_none());
     let mut other = finding.clone();
     other.probe.expression.push_str(" changed");
-    assert!(scope.receipt(&other, Some("subject")).is_none());
+    assert!(receipt(&scope, &other, Some("subject")).is_none());
     assert!(
-        RustMatchArmScope::from_index(
+        from_index(
             &fixture.0,
             &index,
             false,
@@ -85,14 +86,14 @@ fn receipt_requires_complete_matching_sources_and_live_authority() -> Result<(),
     );
     let mut moved = result.rust_consumed_sources.clone();
     moved.record(Path::new("src/lib.rs"), Some(b"different source"));
-    assert!(unbound.bind_input(Some("subject"), &moved).is_none());
+    assert!(bind_input(unbound, Some("subject"), &moved).is_none());
     std::fs::write(
         fixture.0.join("tests/t.rs"),
         format!("{test}// changed source\n"),
     )
     .map_err(|e| e.to_string())?;
     let changed_index = super::super::facts::build_index(&fixture.0, &paths)?;
-    assert!(!receipt.matches_index(&changed_index));
+    assert!(!matches_index(receipt_ref, &changed_index));
 
     use crate::analysis_outcome::{
         AnalysisIdentity, AnalysisOutcome, AnalysisOutcomeCounts, AnalysisOutcomeKind,

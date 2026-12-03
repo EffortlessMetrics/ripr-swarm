@@ -29,12 +29,18 @@ pub enum LanguageDisclosure {
     AdvisoryOnly,
 }
 
+/// One language's evidenced status and required public disclosure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanguageCompletenessRow {
+    /// The canonical language label, including JavaScript separately.
     pub label: String,
+    /// The exact status retained for this language.
     pub status: LanguageOutcomeStatus,
+    /// The number of findings carried by the outcome.
     pub findings: usize,
+    /// The child outcome's disclosed limitations.
     pub limitations: Vec<String>,
+    /// Where this row must appear on the existing public surfaces.
     pub disclosure: LanguageDisclosure,
 }
 
@@ -63,17 +69,16 @@ impl LanguageDisclosure {
     }
 }
 
+/// The shared projection of a sealed aggregate for all public surfaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// Read-only completeness projection owned by the aggregate, so no
-/// surface invents its own.
 pub struct LanguageCompletenessView {
-    /// The mode the aggregate ran in.
+    /// The aggregate's analysis mode.
     pub mode: OutcomeMode,
-    /// Whole-diff completeness derived from the children.
+    /// Completeness derived from the recorded children.
     pub completeness: DiffCompleteness,
     /// One row per canonical language label, in label order.
     pub rows: Vec<LanguageCompletenessRow>,
-    /// Total findings across every row.
+    /// The sum of finding counts retained in the rows.
     pub total_findings: usize,
     /// The public `language_runs` compatibility projection of every row, in
     /// label order. Owned here so a surface cannot invent its own.
@@ -114,7 +119,7 @@ impl LanguageCompletenessView {
         })
     }
 
-    /// Projects the view from the aggregate's children, in label order.
+    /// Project the aggregate's ordered facts without strengthening any child.
     pub fn from_aggregate(aggregate: &LanguageAggregate) -> Self {
         let rows: Vec<LanguageCompletenessRow> = aggregate
             .outcomes

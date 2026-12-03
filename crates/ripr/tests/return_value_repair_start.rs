@@ -29,9 +29,6 @@ impl Repo {
         repo.write("src/lib.rs", old_src)?;
         repo.write("tests/t.rs", test)?;
         repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
-        repo.git(&["config", "user.email", "t@example.com"])?;
-        repo.git(&["config", "user.name", "t"])?;
-        repo.git(&["config", "commit.gpgSign", "false"])?;
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-qm", "base"])?;
         repo.write("src/lib.rs", new_src)?;
@@ -46,6 +43,14 @@ impl Repo {
     fn git(&self, args: &[&str]) -> Result<(), String> {
         let output = Command::new("git")
             .current_dir(&self.0)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgSign=false",
+            ])
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;

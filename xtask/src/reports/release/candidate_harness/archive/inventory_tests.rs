@@ -1,10 +1,12 @@
 //! Archive inventory acceptance for committed and publish-stage packages
 //! (#15204): every ordinary entry is its committed blob or, under the stripped
-//! source root, exactly the inline-test strip of it; a dirty Cargo VCS record
-//! requires the marker naming the admitted commit.
+//! source root, exactly the inline-test strip of it; a dirty product Cargo VCS
+//! record requires the marker naming the admitted commit. Companion archives
+//! outside that root require committed ordinary bytes and no stage marker.
 use super::{
-    ArchiveRules, archive_inventory, owned_cargo_config, package_args, packages_of_manifest,
-    qualified_command,
+    ArchiveRules, archive_inventory, extract_archive, install_args, owned_cargo_config,
+    package_args, packaged_packages_in, qualified_command, qualified_command_with_environment,
+    revalidate_extracted_files,
 };
 use crate::publish_stage::{PUBLISH_STAGE_MARKER, stage_workspace, strip_inline_test_modules};
 use std::collections::BTreeMap;
@@ -89,6 +91,13 @@ fn committed_entries() -> Result<BTreeMap<String, String>, String> {
 }
 
 fn crate_bytes(entries: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+    crate_bytes_for(entries, "ripr")
+}
+
+fn crate_bytes_for(
+    entries: &BTreeMap<String, String>,
+    package_name: &str,
+) -> Result<Vec<u8>, String> {
     let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut builder = tar::Builder::new(encoder);
     for (path, body) in entries {
@@ -97,7 +106,11 @@ fn crate_bytes(entries: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
         header.set_mode(0o644);
         header.set_entry_type(tar::EntryType::Regular);
         builder
-            .append_data(&mut header, format!("ripr-0.11.0/{path}"), body.as_bytes())
+            .append_data(
+                &mut header,
+                format!("{package_name}-0.11.0/{path}"),
+                body.as_bytes(),
+            )
             .map_err(|error| format!("fixture archive entry: {error}"))?;
     }
     builder
@@ -140,6 +153,68 @@ fn a_committed_archive_without_stage_is_still_accepted() -> Result<(), String> {
         vcs(Some(serde_json::Value::Bool(false))),
     );
     inventory_of(&clean).map(|_| ())
+}
+
+#[test]
+fn a_companion_archive_accepts_workspace_dirty_only_with_committed_bytes() -> Result<(), String> {
+    let manifest = MANIFEST.replace("name = \"ripr\"", "name = \"ripr-contract\"");
+    let mut blobs = BTreeMap::new();
+    blobs.insert(
+        "crates/ripr-contract/Cargo.toml".to_string(),
+        manifest.as_bytes().to_vec(),
+    );
+    blobs.insert(
+        "crates/ripr-contract/src/lib.rs".to_string(),
+        LIB.as_bytes().to_vec(),
+    );
+    let rules = ArchiveRules {
+        package_name: "ripr-contract",
+        version: "0.11.0",
+        source_sha: SHA,
+        package_prefix: "crates/ripr-contract/",
+        blobs: &blobs,
+    };
+    let mut entries = BTreeMap::from([
+        ("Cargo.toml".to_string(), manifest.clone()),
+        ("Cargo.toml.orig".to_string(), manifest),
+        ("Cargo.lock".to_string(), "version = 4\n".to_string()),
+        ("src/lib.rs".to_string(), LIB.to_string()),
+    ]);
+    for dirty in [false, true] {
+        entries.insert(
+            ".cargo_vcs_info.json".to_string(),
+            serde_json::json!({
+                "git": { "sha1": SHA, "dirty": dirty },
+                "path_in_vcs": "crates/ripr-contract",
+            })
+            .to_string(),
+        );
+        archive_inventory(&crate_bytes_for(&entries, "ripr-contract")?, &rules)?;
+    }
+    entries.insert(PUBLISH_STAGE_MARKER.to_string(), format!("{SHA}\n"));
+    match archive_inventory(&crate_bytes_for(&entries, "ripr-contract")?, &rules) {
+        Err(error) if error.contains("foreign publish-stage evidence") => {}
+        result => {
+            return Err(format!(
+                "companion marker was accepted: {:?}",
+                result.map(|i| i.len())
+            ));
+        }
+    }
+    entries.remove(PUBLISH_STAGE_MARKER);
+    for changed in [stripped(LIB)?, format!("{LIB}pub fn injected() {{}}\n")] {
+        entries.insert("src/lib.rs".to_string(), changed);
+        match archive_inventory(&crate_bytes_for(&entries, "ripr-contract")?, &rules) {
+            Err(error) if error.contains("not the committed source blob: src/lib.rs") => {}
+            result => {
+                return Err(format!(
+                    "changed companion source was accepted: {:?}",
+                    result.map(|i| i.len())
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -256,8 +331,26 @@ fn a_staged_archive_with_strippable_source_left_unstripped_is_refused() -> Resul
 #[test]
 fn only_a_staged_package_is_allowed_dirty_and_path_dependencies_are_packaged() -> Result<(), String>
 {
-    let manifest = "[package]\nname = \"ripr\"\n\n[dependencies]\nripr-contract = { path = \"../ripr-contract\", version = \"=0.11.0\" }\nserde = \"1\"\n\n[target.'cfg(unix)'.build-dependencies]\nhelper = { package = \"ripr-helper\", path = \"../helper\" }\n\n[dev-dependencies]\nfixture = { path = \"../fixture\" }\n";
-    let packages = packages_of_manifest(manifest.as_bytes(), "ripr")?;
+    let manifest = "[package]\nname = \"ripr\"\nversion = \"0.11.0\"\n\n[dependencies]\nripr-contract = { path = \"../ripr-contract\", version = \"=0.11.0\" }\nserde = \"1\"\n\n[target.'cfg(unix)'.build-dependencies]\nhelper = { package = \"ripr-helper\", path = \"../helper\", version = \"=0.11.0\" }\n\n[dev-dependencies]\nfixture = { path = \"../fixture\" }\n";
+    let mut blobs = BTreeMap::new();
+    for (path, body) in [
+        ("crates/ripr/Cargo.toml", manifest),
+        (
+            "crates/ripr-contract/Cargo.toml",
+            "[package]\nname = \"ripr-contract\"\nversion = \"0.11.0\"\n",
+        ),
+        (
+            "crates/helper/Cargo.toml",
+            "[package]\nname = \"ripr-helper\"\nversion = \"0.11.0\"\n",
+        ),
+    ] {
+        blobs.insert(path.to_string(), body.as_bytes().to_vec());
+    }
+    let specs = packaged_packages_in(&blobs, "crates/ripr/", "ripr", "0.11.0")?;
+    let packages = specs
+        .iter()
+        .map(|package| package.name.clone())
+        .collect::<Vec<_>>();
     if packages != ["ripr", "ripr-contract", "ripr-helper"] {
         return Err(format!("unexpected packaged packages: {packages:?}"));
     }
@@ -271,6 +364,113 @@ fn only_a_staged_package_is_allowed_dirty_and_path_dependencies_are_packaged() -
         || !checkout.windows(2).any(|pair| pair == ["--jobs", "2"])
     {
         return Err(format!("unexpected arguments: {staged:?} / {checkout:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn packaged_package_specs_require_exact_committed_path_dependencies() -> Result<(), String> {
+    let workspace = "[workspace.package]\nversion = \"0.11.0\"\n";
+    let product = "[package]\nname = \"ripr\"\nversion.workspace = true\n\n[dependencies]\nripr-contract = { path = \"../ripr-contract\", version = \"=0.11.0\" }\nrenamed-helper = { package = \"ripr-helper\", path = \"../helper\", version = \"=0.11.0\" }\n\n[dev-dependencies]\nfixture = { path = \"../fixture\" }\n";
+    let contract = "[package]\nname = \"ripr-contract\"\nversion.workspace = true\n";
+    let helper = "[package]\nname = \"ripr-helper\"\nversion = \"0.11.0\"\n";
+    let mut blobs = BTreeMap::new();
+    for (path, body) in [
+        ("Cargo.toml", workspace),
+        ("crates/ripr/Cargo.toml", product),
+        ("crates/ripr-contract/Cargo.toml", contract),
+        ("crates/helper/Cargo.toml", helper),
+    ] {
+        blobs.insert(path.to_string(), body.as_bytes().to_vec());
+    }
+    let packages = packaged_packages_in(&blobs, "crates/ripr/", "ripr", "0.11.0")?;
+    let actual = packages
+        .iter()
+        .map(|package| {
+            (
+                package.name.as_str(),
+                package.prefix.as_str(),
+                package.version.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let expected = vec![
+        ("ripr", "crates/ripr/", "0.11.0"),
+        ("ripr-contract", "crates/ripr-contract/", "0.11.0"),
+        ("ripr-helper", "crates/helper/", "0.11.0"),
+    ];
+    if actual != expected {
+        return Err(format!("unexpected package specs: {actual:?}"));
+    }
+
+    let loose = product.replacen("version = \"=0.11.0\"", "version = \"0.11.0\"", 1);
+    if loose == product {
+        return Err("loose-requirement fixture setup did not change the manifest".to_string());
+    }
+    blobs.insert(
+        "crates/ripr/Cargo.toml".to_string(),
+        loose.as_bytes().to_vec(),
+    );
+    match packaged_packages_in(&blobs, "crates/ripr/", "ripr", "0.11.0") {
+        Err(error) if error.contains("requirement is not exact") => {}
+        result => return Err(format!("loose requirement was accepted: {result:?}")),
+    }
+
+    let wrong_product = product.replacen("version = \"=0.11.0\"", "version = \"=0.10.0\"", 1);
+    let wrong_contract = contract.replace("version.workspace = true", "version = \"0.10.0\"");
+    if wrong_product == product || wrong_contract == contract {
+        return Err("wrong-version fixture setup did not change the package pair".to_string());
+    }
+    blobs.insert(
+        "crates/ripr/Cargo.toml".to_string(),
+        wrong_product.as_bytes().to_vec(),
+    );
+    blobs.insert(
+        "crates/ripr-contract/Cargo.toml".to_string(),
+        wrong_contract.as_bytes().to_vec(),
+    );
+    match packaged_packages_in(&blobs, "crates/ripr/", "ripr", "0.11.0") {
+        Err(error) if error.contains("version is not the exact release version") => {}
+        result => return Err(format!("wrong release version was accepted: {result:?}")),
+    }
+    blobs.insert(
+        "crates/ripr-contract/Cargo.toml".to_string(),
+        contract.as_bytes().to_vec(),
+    );
+
+    // A direct product version does not authorize a different inherited
+    // companion version from the committed workspace manifest.
+    let direct_product = product.replace("version.workspace = true", "version = \"0.11.0\"");
+    let wrong_workspace = workspace.replace("0.11.0", "0.10.0");
+    if direct_product == product || wrong_workspace == workspace {
+        return Err("inherited-version fixture setup did not change the manifests".to_string());
+    }
+    blobs.insert("Cargo.toml".to_string(), wrong_workspace.into_bytes());
+    blobs.insert(
+        "crates/ripr/Cargo.toml".to_string(),
+        direct_product.into_bytes(),
+    );
+    match packaged_packages_in(&blobs, "crates/ripr/", "ripr", "0.11.0") {
+        Err(error) if error.contains("version is not the exact release version") => {}
+        result => {
+            return Err(format!(
+                "wrong inherited release version was accepted: {result:?}"
+            ));
+        }
+    }
+    blobs.insert("Cargo.toml".to_string(), workspace.as_bytes().to_vec());
+
+    let escaped = product.replace("../ripr-contract", "../../../outside");
+    if escaped == product {
+        return Err("escaping-path fixture setup did not change the manifest".to_string());
+    }
+    blobs.insert(
+        "crates/ripr/Cargo.toml".to_string(),
+        escaped.as_bytes().to_vec(),
+    );
+    match packaged_packages_in(&blobs, "crates/ripr/", "ripr", "0.11.0") {
+        Err(error) if error.contains("path escapes the workspace") => {}
+        result => return Err(format!("escaping dependency path was accepted: {result:?}")),
     }
     Ok(())
 }
@@ -295,19 +495,25 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
     let ripr_manifest = format!(
         "[package]\nname = \"ripr\"\nversion = \"0.11.0\"\nedition = \"2024\"\nlicense = \"MIT\"\ndescription = \"fixture\"\ninclude = [\"/src/**/*.rs\", \"/Cargo.toml\", \"/{PUBLISH_STAGE_MARKER}\"]\n\n[dependencies]\nripr-contract = {{ path = \"../ripr-contract\", version = \"=0.11.0\" }}\n"
     );
+    let install_lib = "pub fn keep() -> u8 {\n    ripr_contract::plain()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert_eq!(super::keep(), 1);\n    }\n}\n";
+    let contract_lib = "pub fn plain() -> u8 {\n    1\n}\n";
     let files = [
         (
             "Cargo.toml",
             "[workspace]\nmembers = [\"crates/ripr\", \"crates/ripr-contract\"]\nresolver = \"2\"\n".to_string(),
         ),
         ("crates/ripr/Cargo.toml", ripr_manifest),
-        ("crates/ripr/src/lib.rs", LIB.to_string()),
+        ("crates/ripr/src/lib.rs", install_lib.to_string()),
         ("crates/ripr/src/plain.rs", PLAIN.to_string()),
+        (
+            "crates/ripr/src/main.rs",
+            "fn main() {\n    println!(\"{}\", ripr::keep());\n}\n".to_string(),
+        ),
         (
             "crates/ripr-contract/Cargo.toml",
             "[package]\nname = \"ripr-contract\"\nversion = \"0.11.0\"\nedition = \"2024\"\nlicense = \"MIT\"\ndescription = \"fixture\"\n".to_string(),
         ),
-        ("crates/ripr-contract/src/lib.rs", PLAIN.to_string()),
+        ("crates/ripr-contract/src/lib.rs", contract_lib.to_string()),
     ];
     for (path, body) in &files {
         let file = workspace.join(path);
@@ -354,11 +560,19 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
     let target = root.join("target");
     // The producer's own argument and package derivation, so a missing
     // `--allow-dirty` or path dependency shows up here as a Cargo refusal.
-    let packages = packages_of_manifest(files[1].1.as_bytes(), "ripr")?;
+    let mut blobs = BTreeMap::new();
+    for (path, body) in &files {
+        blobs.insert((*path).to_string(), body.as_bytes().to_vec());
+    }
+    let specs = packaged_packages_in(&blobs, "crates/ripr/", "ripr", "0.11.0")?;
+    let packages = specs
+        .iter()
+        .map(|package| package.name.clone())
+        .collect::<Vec<_>>();
     if packages != ["ripr", "ripr-contract"] {
         return Err(format!("unexpected packaged packages: {packages:?}"));
     }
-    let config = owned_cargo_config(root, "package", None)?;
+    let config = owned_cargo_config(root, "package", &target, None, &BTreeMap::new())?;
     let args = package_args(
         &config,
         &stage.join("Cargo.toml"),
@@ -375,10 +589,6 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
         "inventory fixture package",
     )?;
     let bytes = std::fs::read(target.join("package/ripr-0.11.0.crate")).map_err(io)?;
-    let mut blobs = BTreeMap::new();
-    for (path, body) in &files {
-        blobs.insert((*path).to_string(), body.as_bytes().to_vec());
-    }
     let rules = ArchiveRules {
         package_name: "ripr",
         version: "0.11.0",
@@ -390,8 +600,211 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
     let lib = inventory
         .get("src/lib.rs")
         .ok_or("real archive lacks src/lib.rs")?;
-    if lib.bytes != stripped(LIB)?.as_bytes() || !inventory.contains_key(PUBLISH_STAGE_MARKER) {
+    if lib.bytes != stripped(install_lib)?.as_bytes()
+        || !inventory.contains_key(PUBLISH_STAGE_MARKER)
+    {
         return Err("real archive is not the stripped publish stage".to_string());
+    }
+
+    let contract_bytes =
+        std::fs::read(target.join("package/ripr-contract-0.11.0.crate")).map_err(io)?;
+    let contract_rules = ArchiveRules {
+        package_name: "ripr-contract",
+        version: "0.11.0",
+        source_sha: &sha,
+        package_prefix: "crates/ripr-contract/",
+        blobs: &blobs,
+    };
+    let contract_inventory = archive_inventory(&contract_bytes, &contract_rules)?;
+    if contract_inventory
+        .get("src/lib.rs")
+        .is_none_or(|file| file.bytes != contract_lib.as_bytes())
+    {
+        return Err("contract archive is not the committed contract source".to_string());
+    }
+
+    let package_boundary = root.join("target/package");
+    std::fs::create_dir_all(&package_boundary).map_err(io)?;
+    let dependency_base = package_boundary.join("dependencies");
+    std::fs::create_dir(&dependency_base).map_err(io)?;
+    let product_extracted = extract_archive(&package_boundary.join("extracted"), &inventory)?;
+    let contract_extracted = extract_archive(
+        &dependency_base.join("ripr-contract-0.11.0"),
+        &contract_inventory,
+    )?;
+
+    // Discriminating control: the pre-repair shape has no patch table, so the
+    // exact same offline install cannot resolve the unpublished contract. Give
+    // Cargo an empty home so a cached registry copy cannot weaken the control.
+    let cargo_home = root.join("isolated-cargo-home");
+    std::fs::create_dir(&cargo_home).map_err(io)?;
+    let cargo_home = cargo_home
+        .to_str()
+        .ok_or_else(|| "isolated Cargo home is not UTF-8".to_string())?;
+    let isolated_cargo = [("CARGO_HOME", cargo_home)];
+    let no_patch_target = root.join("no-patch-target");
+    let no_patch_config = owned_cargo_config(
+        root,
+        "no-patch-install",
+        &no_patch_target,
+        None,
+        &BTreeMap::new(),
+    )?;
+    let no_patch_args = install_args(
+        &no_patch_config,
+        &product_extracted,
+        &root.join("no-patch-root"),
+        &no_patch_target,
+        None,
+    );
+    match qualified_command_with_environment(
+        Path::new("cargo"),
+        &no_patch_args,
+        &product_extracted,
+        Duration::from_mins(2),
+        "unpatched packaged install control",
+        &isolated_cargo,
+    ) {
+        Err(error) if error.contains("no matching package named `ripr-contract` found") => {}
+        result => {
+            return Err(format!(
+                "unpatched install did not fail on the missing contract: {:?}",
+                result.map(|output| output.stdout.len())
+            ));
+        }
+    }
+
+    let mut patches = BTreeMap::new();
+    patches.insert("ripr-contract".to_string(), contract_extracted.clone());
+    let install_root = root.join("installed");
+    let install_target = root.join("install-target");
+    let install_config = owned_cargo_config(root, "install", &install_target, None, &patches)?;
+    let args = install_args(
+        &install_config,
+        &product_extracted,
+        &install_root,
+        &install_target,
+        None,
+    );
+    qualified_command_with_environment(
+        Path::new("cargo"),
+        &args,
+        &product_extracted,
+        Duration::from_mins(5),
+        "patched packaged pair install",
+        &isolated_cargo,
+    )?;
+    revalidate_extracted_files(&product_extracted, &inventory)?;
+    revalidate_extracted_files(&contract_extracted, &contract_inventory)?;
+
+    let binary = install_root
+        .join("bin")
+        .join(format!("ripr{}", std::env::consts::EXE_SUFFIX));
+    let output = qualified_command(
+        &binary,
+        &[],
+        &product_extracted,
+        Duration::from_secs(30),
+        "installed packaged pair executable",
+    )?;
+    if output.stdout != b"1\n" {
+        return Err(format!(
+            "installed pair executable produced wrong output: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        ));
+    }
+
+    // A configured intermediate directory can override --target-dir. The
+    // owned --config must override that inherited environment and retain
+    // both compiler outputs and useful execution inside this second target.
+    let inherited_target = root.join("inherited-install-target");
+    let inherited_root = root.join("inherited-installed");
+    let inherited_config =
+        owned_cargo_config(root, "inherited-install", &inherited_target, None, &patches)?;
+    let foreign_build = root.join("foreign-build-directory");
+    let foreign_build_text = foreign_build
+        .to_str()
+        .ok_or_else(|| "foreign build control path is not UTF-8".to_string())?;
+    let inherited_args = install_args(
+        &inherited_config,
+        &product_extracted,
+        &inherited_root,
+        &inherited_target,
+        None,
+    );
+    let inherited = qualified_command_with_environment(
+        Path::new("cargo"),
+        &inherited_args,
+        &product_extracted,
+        Duration::from_mins(5),
+        "packaged pair install with inherited build directory",
+        &[
+            ("CARGO_HOME", cargo_home),
+            ("CARGO_BUILD_BUILD_DIR", foreign_build_text),
+        ],
+    )?;
+    assert!(
+        !foreign_build.exists(),
+        "inherited build directory was used"
+    );
+    let inherited_target = inherited_target.canonicalize().map_err(io)?;
+    let mut compiler_artifacts = 0;
+    for line in inherited.stdout.split(|byte| *byte == b'\n') {
+        let Ok(artifact) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        if artifact["reason"] != "compiler-artifact" {
+            continue;
+        }
+        compiler_artifacts += 1;
+        let filenames = artifact["filenames"]
+            .as_array()
+            .ok_or_else(|| "compiler artifact has no filenames".to_string())?;
+        assert!(!filenames.is_empty(), "empty compiler output evidence");
+        for filename in filenames {
+            let filename = filename
+                .as_str()
+                .ok_or_else(|| "compiler filename is not a path".to_string())?;
+            assert!(
+                Path::new(filename)
+                    .canonicalize()
+                    .map_err(io)?
+                    .starts_with(&inherited_target),
+                "compiler artifact escaped the owned target: {filename}"
+            );
+        }
+    }
+    assert!(
+        compiler_artifacts >= 2,
+        "paired compiler evidence is missing"
+    );
+    let inherited_binary = inherited_root
+        .join("bin")
+        .join(format!("ripr{}", std::env::consts::EXE_SUFFIX));
+    let inherited_output = qualified_command(
+        &inherited_binary,
+        &[],
+        &product_extracted,
+        Duration::from_secs(30),
+        "installed pair with inherited build directory",
+    )?;
+    assert_eq!(inherited_output.stdout, b"1\n");
+    revalidate_extracted_files(&product_extracted, &inventory)?;
+    revalidate_extracted_files(&contract_extracted, &contract_inventory)?;
+
+    std::fs::write(
+        contract_extracted.join("src/lib.rs"),
+        b"pub fn plain() -> u8 { 2 }\n",
+    )
+    .map_err(io)?;
+    match revalidate_extracted_files(&contract_extracted, &contract_inventory) {
+        Err(error) if error.contains("attributed extraction bytes changed during installation") => {
+        }
+        result => {
+            return Err(format!(
+                "changed contract extraction escaped custody: {result:?}"
+            ));
+        }
     }
     Ok(())
 }

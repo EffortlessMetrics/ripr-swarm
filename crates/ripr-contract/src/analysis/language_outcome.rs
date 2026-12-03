@@ -30,6 +30,7 @@ pub use diff_aggregate::DiffLanguageAggregate;
 pub use diff_aggregate::LanguageAggregate;
 use diff_aggregate::repo_static_facts_limit;
 pub use reconcile::{OutcomeReconciliationInput, reconcile};
+pub use view::LanguageCompletenessRow;
 pub use view::LanguageCompletenessView;
 pub use view::LanguageDisclosure;
 /// The stage of a repo run at which a named bound first limited the working
@@ -47,9 +48,9 @@ pub enum RepoLimitingStage {
 /// it is never derived from a disclosure string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RepoCapFired {
-    /// The producer's operator-visible bound name.
+    /// The exact bound name reported by the adapter.
     pub name: &'static str,
-    /// The stage at which the bound first fired.
+    /// The first stage at which that bound limited the working set.
     pub stage: RepoLimitingStage,
     /// The numeric limit in force when the bound fired.
     pub limit: usize,
@@ -98,43 +99,43 @@ pub struct RepoFileAccounting {
 /// Producer-only harness, diagnostic and source-currentness records remain in
 /// the facade result; this view neither interprets nor discards their evidence.
 pub struct RepoOutcomeInput<'a> {
-    /// Findings the repo adapter produced.
+    /// Findings retained by the producing adapter.
     pub findings: &'a [Finding],
-    /// Production files the adapter analyzed.
+    /// Production files reported by that adapter.
     pub production_files: usize,
-    /// Files the adapter skipped, in its compatibility-count meaning.
+    /// The adapter's compatibility skipped-file count.
     pub skipped_files: usize,
-    /// The adapter's typed partial disclosure, if the run was partial.
+    /// The producer's existing partial-run disclosure, if any.
     pub partial_reason: Option<&'a str>,
-    /// Typed file accounting exactly as the producer reported it.
+    /// Measured file accounting, including unknown counts and a fired cap.
     pub file_accounting: RepoFileAccounting,
 }
 
 /// Immutable projection of precisely the diff-result fields consumed below.
 pub struct DiffOutcomeInput<'a> {
-    /// Findings the diff adapter produced.
+    /// Findings retained by the producing adapter.
     pub findings: &'a [Finding],
-    /// Files the adapter skipped.
+    /// Generated or otherwise skipped files reported for the diff.
     pub skipped_files: usize,
-    /// The pipeline's partial-run status label, if the run was partial.
+    /// The exact partial-scope run status selected by the producer.
     pub partial_run_status: Option<&'a str>,
 }
 
-/// Schema version of the `LanguageAnalysisOutcomeV1` record.
+/// Version prefix used by language-outcome semantic digests.
 pub const LANGUAGE_ANALYSIS_OUTCOME_SCHEMA_VERSION: &str = "1";
 
 /// Which analysis mode a digest binds. Repo digests keep their original
 /// spelling; diff digests additionally bind the selected diff scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutcomeMode {
-    /// A whole-repo adapter run.
+    /// A whole-repository adapter run.
     Repo,
-    /// A diff-scoped adapter run.
+    /// An adapter run over a selected diff scope.
     Diff,
 }
 
 impl OutcomeMode {
-    /// Stable wire spelling of the mode.
+    /// Stable wire label used by the outcome and its digest.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Repo => "repo",
@@ -148,11 +149,11 @@ impl OutcomeMode {
 /// stubbed, failed or capped run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LanguageOutcomeStatus {
-    /// The adapter ran to its declared boundary with findings.
+    /// The adapter reached its declared boundary and retained findings.
     Complete,
-    /// The adapter ran to its declared boundary and found nothing.
+    /// The adapter reached its declared boundary without findings.
     CompleteZero,
-    /// The adapter ran but a bound or disclosure limited the result.
+    /// The adapter retained a partial run with disclosed limitations.
     Partial,
     /// The adapter could not run (no packet, feature off, read or parse error).
     Unavailable,
@@ -171,7 +172,7 @@ pub enum LanguageOutcomeStatus {
 }
 
 impl LanguageOutcomeStatus {
-    /// Stable wire spelling of the status.
+    /// Stable wire label used by the outcome and its digest.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Complete => "complete",
@@ -235,37 +236,36 @@ impl LanguageOutcomeStatus {
 /// disclosure string is never parsed and is not evidence that a bound fired.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LanguageResourceObservations {
-    /// Compatibility skipped-file count, when the producer measured it.
+    /// Reported compatibility skipped-file count, or an unmeasured value.
     pub files_skipped: Option<usize>,
-    /// Production files analyzed, when the producer measured it.
+    /// Reported production-file count, or an unmeasured value.
     pub production_files: Option<usize>,
     /// Typed file accounting and the first fired cap, exactly as the producer
     /// reported it. Per-language; never summed across languages.
     pub files: RepoFileAccounting,
 }
 
-/// Internal record of what one adapter did for one mode, including
-/// successful languages (#6396, #6468).
+/// The producer facts and bounded completeness of one language run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanguageAnalysisOutcomeV1 {
     /// Canonical language label. A `LanguageId` wire string for adapters, or
     /// the router's label for an unsupported language (`go`, `ruby`, ...).
     /// JavaScript is its own label, never folded into TypeScript.
     pub language: String,
-    /// The mode this outcome records.
+    /// The analysis mode whose input this outcome describes.
     pub mode: OutcomeMode,
     /// Diff scope label the child ran over; `None` in repo mode.
     pub scope: Option<String>,
-    /// Closed per-language status of the run.
+    /// The completeness or refusal established by the producer.
     pub status: LanguageOutcomeStatus,
     /// Findings by finding-level language wire string, so a TypeScript-family
     /// run keeps TypeScript and JavaScript counts separate.
     pub findings_by_language: BTreeMap<String, usize>,
-    /// Facts the producer actually measured.
+    /// Only the resource facts the producer actually measured.
     pub resources: LanguageResourceObservations,
-    /// Typed limitations disclosed for the run.
+    /// Producer-owned limitation text retained for this outcome.
     pub limitations: Vec<String>,
-    /// Digest binding the outcome's semantic content.
+    /// Digest of the normalized semantic outcome, excluding resource counts.
     pub semantic_digest: String,
 }
 
@@ -280,14 +280,7 @@ impl LanguageAnalysisOutcomeV1 {
         result: impl Into<RepoOutcomeInput<'a>>,
         extra_partial_reason: Option<String>,
     ) -> Self {
-        Self::from_repo_input(language, result.into(), extra_partial_reason)
-    }
-
-    fn from_repo_input(
-        language: LanguageId,
-        result: RepoOutcomeInput<'_>,
-        extra_partial_reason: Option<String>,
-    ) -> Self {
+        let result = result.into();
         let mut limitations = Vec::new();
         limitations.extend(result.partial_reason.map(str::to_string));
         limitations.extend(extra_partial_reason);
@@ -401,16 +394,7 @@ impl LanguageAnalysisOutcomeV1 {
         touched: &std::collections::BTreeSet<String>,
         scope: &str,
     ) -> Vec<Self> {
-        Self::from_diff_input(language, result.into(), kept_limitations, touched, scope)
-    }
-
-    fn from_diff_input(
-        language: LanguageId,
-        result: DiffOutcomeInput<'_>,
-        kept_limitations: &[String],
-        touched: &std::collections::BTreeSet<String>,
-        scope: &str,
-    ) -> Vec<Self> {
+        let result = result.into();
         let family: &[&str] = match language {
             LanguageId::TypeScript | LanguageId::JavaScript => &["typescript", "javascript"],
             other => &[other.as_str()],
@@ -549,7 +533,7 @@ impl LanguageAnalysisOutcomeV1 {
         )
     }
 
-    /// Builds an outcome and computes its semantic digest.
+    /// Retain producer facts and bind the language outcome to its semantic digest.
     pub fn new(
         language: String,
         mode: OutcomeMode,
@@ -573,7 +557,7 @@ impl LanguageAnalysisOutcomeV1 {
         outcome
     }
 
-    /// Total findings across every finding-level language label.
+    /// Total findings retained across the finding-level language labels.
     pub fn finding_count(&self) -> usize {
         self.findings_by_language.values().sum()
     }
@@ -678,10 +662,4 @@ fn count_findings(findings: &[Finding]) -> BTreeMap<String, usize> {
 mod boundary_tests;
 
 #[cfg(test)]
-mod diff_tests;
-#[cfg(test)]
-mod repo_tests;
-#[cfg(test)]
-mod test_support;
-#[cfg(test)]
-mod tests;
+mod regression_tests;

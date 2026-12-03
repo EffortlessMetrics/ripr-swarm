@@ -293,6 +293,22 @@ reads `path_commit_unsafe`. Pilot never writes the index. `ripr check`
 start, both name the same reasons and inspect command, and check's advisory
 ends "rerun `ripr check`".
 
+The direct before-phase refusal for both seam and gap starts uses that same
+hazard observation (#16518). An old start command cannot bypass the safety
+decision: if any dirty premise file is unsafe or unverified, the refusal
+names the shared reason and read-only inspect command, prints no example
+path commit or runnable retry start, and leaves the index and working copy
+unchanged. Ordinary unstaged edits and staged-equals-worktree edits retain
+their commit-first recovery. This applies both before inventory/snapshot
+loading and at the later exact edit-surface check.
+
+This changes advice for an existing dirty-premise refusal, not the start's
+admission rule. An index-only edit to a production file outside the selected
+external test target, whose worktree copy matches HEAD, is outside that
+working-tree premise. When the existing seam-start checks admit it, the start
+still reaches `awaiting_edit` and preserves the staged blobs, modes and working
+copy without suggesting a path commit.
+
 A merge, cherry-pick or revert in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD`
 or `REVERT_HEAD`, read with `rev-parse --git-path`, with no rebase state)
 blocks every path commit at once (#16440). Git 2.43 refuses a path commit
@@ -395,6 +411,16 @@ stop with no `REBASE_HEAD`, unreadable heads).
   `a_new_file_path_commit_hazard_names_what_git_does`
   (`crates/ripr/src/edit_cage/mod.rs`) pin the hazard law, including `A`,
   `AM` and untracked new files.
+- `direct_before_phase_refusals_preserve_staged_work` preserves both direct
+  seam/gap refusal routes for a worktree-dirty production premise: ordinary
+  unstaged and staged-equals-worktree edits retain commit-first advice, while
+  staged-apart edits print only the safe inspect/recovery guidance.
+- `index_only_production_keeps_admitted_start_and_staged_work` pins the valid
+  seam start separately: with production restored to HEAD and distinct staged
+  work, admission reaches `awaiting_edit`, prints no path commit and preserves
+  every index blob/mode and the production worktree bytes under default,
+  dangling and live diff orderfiles. The shared hazard-law unit control still
+  identifies an explicitly proposed path commit over index-only work as unsafe.
 - `pilot_json_never_calls_an_unreadable_premise_clean` (Unix) gives a
   dirty file name that breaks lines: `premise_unknown`, a `null`
   `repair_command`, and the advisory the terminal prints.

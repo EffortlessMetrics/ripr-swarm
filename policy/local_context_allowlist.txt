@@ -13,3 +13,4 @@ crates/ripr/src/review_input/tests.rs|C:/path/to/repo|2|Generic Windows drive-pa
 crates/ripr/src/review_input/tests.rs|C:\path\to\repo|1|Generic Windows drive-path fixture for review_root_spelling_preserves_platform_identity; owner repo-policy; issue #1686.
 
 editors/vscode/test/suite/fixture_producer.test.ts|C:\path\to\directory|1|Generic Windows argv fixture with spaces and a trailing backslash verifies exact native argument preservation (#13201).
+xtask/src/source_package_contents/retained.rs|C:/path/to/file|1|Generic Windows drive-absolute archive-member path exercises retained-crate refusal through safe_path and raw tar headers (public #1649).

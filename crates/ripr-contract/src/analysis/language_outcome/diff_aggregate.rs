@@ -25,14 +25,14 @@ use std::fmt::Write as _;
 /// covers an aggregate with no child at all, which evidenced nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffCompleteness {
-    /// Every child supports a whole-diff completeness claim.
+    /// Every child supports completeness and at least one child evidenced work.
     Complete,
-    /// At least one child blocks completeness, or there is no child.
+    /// The recorded children do not establish whole-scope completeness.
     Incomplete,
 }
 
 impl DiffCompleteness {
-    /// Stable wire spelling of the completeness value.
+    /// Stable wire label for the aggregate's completeness.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Complete => "complete",
@@ -44,11 +44,10 @@ impl DiffCompleteness {
 /// The shared mixed-language aggregate shape (#6468 diff, #6470 repo).
 pub type DiffLanguageAggregate = LanguageAggregate;
 
-/// One outcome per canonical language label, with completeness derived
-/// from the children alone.
+/// Deterministic language outcomes and the completeness they jointly support.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanguageAggregate {
-    /// The mode every child ran in.
+    /// The common analysis mode required of every child.
     pub mode: OutcomeMode,
     /// Diff scope label every child must have run over; `None` in repo mode.
     pub scope: Option<String>,
@@ -65,12 +64,12 @@ pub struct LanguageAggregate {
     /// The completeness this aggregate asserts; `validate` rejects a claim the
     /// children do not support.
     pub claimed: DiffCompleteness,
-    /// Digest over the sorted child digests.
+    /// Digest of the aggregate's ordered child identities and completeness.
     pub semantic_digest: String,
 }
 
 impl LanguageAggregate {
-    /// A diff-mode aggregate over the given scope label.
+    /// Begin an incomplete diff aggregate for one exact scope label.
     pub fn new(scope: String) -> Self {
         Self::with_scope(OutcomeMode::Diff, Some(scope))
     }

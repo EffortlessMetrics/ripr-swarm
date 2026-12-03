@@ -526,12 +526,15 @@ client supports:
   repair-packet flip, the same gate the seam hover and
   `repair_start_command_for` use, so a seam past the flip is offered the
   repair start without any injected fix-instruction. When that start's own
-  dirty-premise preflight (`app::repair_attempt::seam_start_dirty_premise`,
-  the check `ripr check` uses) names uncommitted tracked source files, the start
+  refusal checks (`app::repair_attempt::seam_start_refused_files`, the check
+  `ripr check` and `ripr pilot` use) name uncommitted tracked files, the start
   is listed inert as `uncommitted_production_change` and its human reason
   carries the shared commit step
   (`git -C <root> --literal-pathspecs commit -m "<message>" -- <files>`);
-  the seam hover names the same commit before the start line (#13636). When
+  the seam hover names the same commit before the start line (#13636). Those
+  files are the dirty production premise plus the files the start's exact
+  surface check refuses over: the selected external test file, test files
+  outside the packet's surface, and oversized or unreadable files (#16645). When
   no path commit records those files as the user has them (a file staged
   apart from its worktree copy, a staged-only mode change, an untracked file,
   a merge, cherry-pick or revert in progress (#16440);
@@ -540,9 +543,13 @@ client supports:
   the read-only inspect command `ripr check` and `ripr pilot` print for the
   same files (#16518). An observation that would print a commit is never
   served from the memo below: the same file can be staged apart inside the
-  window, so each such request probes again (#16518 review). The
-  preflight runs per request (memoized for one second per root), not from
-  the snapshot, so a commit re-enables the start without a refresh; an
+  window, so each such request probes again (#16518 review). A clean
+  observation is never served from the memo either: a tracked test file can
+  change inside the window, and the cached start would then be refused
+  (#16645 review). Only an observation that offers neither a commit nor a
+  start is reused, for one second per root and seam. The checks run per
+  request, not from the snapshot, so a commit re-enables the start without a
+  refresh; an
   unreadable premise keeps the legacy enabled start. When no enabled start
   exists, the VS Code "Start Current Repair" command asks the server for code
   actions directly (because `vscode.executeCodeActionProvider` drops

@@ -695,6 +695,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
 /// travel together: both come from the owner's own source.
 #[derive(Clone, Copy, Default)]
 pub(in crate::analysis) struct OwnerInputs<'a> {
+    pub(in crate::analysis) integer_names_rebound: bool,
     pub(in crate::analysis) owner: Option<&'a FunctionSummary>,
     pub(in crate::analysis) literal_length_boundary:
         Option<&'a super::literal_length_boundary::LiteralLengthBoundary>,
@@ -963,6 +964,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     assertion_macros_rebound: bool,
 ) -> StageEvidence {
     let OwnerInputs {
+        integer_names_rebound,
         owner,
         literal_length_boundary,
         slice_counter_boundary,
@@ -1333,6 +1335,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 .zip(probe.before.as_deref())
                 .filter(|_| {
                     matches!(probe.family, ProbeFamily::ReturnValue)
+                        && !integer_names_rebound
                         && !owner_has_other_callers
                         && !assertion_macros_rebound
                 })

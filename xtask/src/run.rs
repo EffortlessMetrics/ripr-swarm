@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 mod cargo_output;
 mod command_diagnostic;
+#[cfg(target_os = "linux")]
+pub(crate) mod nextest_list;
 #[cfg(all(test, target_os = "linux"))]
 mod test_session;
 pub(crate) use cargo_output::private_cargo_output_dir;
@@ -984,8 +986,7 @@ pub(crate) fn capture_bytes_in_dir_with_timeout(
         program,
         args,
         (cwd, None),
-        envs,
-        env_remove,
+        ByteCaptureEnvironment::Inherited { envs, env_remove },
         (timeout, None),
         error_context,
     )
@@ -1007,8 +1008,10 @@ pub(crate) fn capture_bytes_in_dir_with_input_timeout(
         program,
         args,
         (cwd, Some(input)),
-        &[],
-        env_remove,
+        ByteCaptureEnvironment::Inherited {
+            envs: &[],
+            env_remove,
+        },
         (timeout, None),
         error_context,
     )
@@ -1035,8 +1038,10 @@ pub(crate) fn capture_bytes_in_dir_with_budget(
         program,
         args,
         source,
-        &[],
-        env_remove,
+        ByteCaptureEnvironment::Inherited {
+            envs: &[],
+            env_remove,
+        },
         (budget.timeout, Some(budget)),
         error_context,
     )
@@ -1057,8 +1062,7 @@ pub(crate) fn capture_bytes_in_dir_with_env_budget(
         program,
         args,
         (cwd, None),
-        envs,
-        env_remove,
+        ByteCaptureEnvironment::Inherited { envs, env_remove },
         (budget.timeout, Some(budget)),
         error_context,
     )
@@ -1079,19 +1083,48 @@ pub(crate) fn capture_bytes_in_dir_with_input_env_budget(
         program,
         args,
         source,
-        envs,
-        env_remove,
+        ByteCaptureEnvironment::Inherited { envs, env_remove },
         (budget.timeout, Some(budget)),
         error_context,
     )
+}
+
+/// Bounded byte capture with only the explicitly supplied child environment.
+/// Clearing uses `Command::env_clear`, without enumerating inherited values.
+/// The existing owned process, stdin writer and output/deadline bounds apply.
+pub(crate) fn capture_bytes_in_dir_with_input_clean_env_budget(
+    program: &Path,
+    args: &[String],
+    source: (&Path, Option<&[u8]>),
+    envs: &[(&str, &str)],
+    budget: ByteCaptureBudget,
+    error_context: &str,
+) -> Result<TimedBytesOutput, String> {
+    capture_bytes_with_input(
+        program,
+        args,
+        source,
+        ByteCaptureEnvironment::Cleared { envs },
+        (budget.timeout, Some(budget)),
+        error_context,
+    )
+}
+
+enum ByteCaptureEnvironment<'a> {
+    Inherited {
+        envs: &'a [(&'a str, &'a str)],
+        env_remove: &'a [&'a str],
+    },
+    Cleared {
+        envs: &'a [(&'a str, &'a str)],
+    },
 }
 
 fn capture_bytes_with_input(
     program: &Path,
     args: &[String],
     source: (&Path, Option<&[u8]>),
-    envs: &[(&str, &str)],
-    env_remove: &[&str],
+    environment: ByteCaptureEnvironment<'_>,
     deadline: (Duration, Option<ByteCaptureBudget>),
     error_context: &str,
 ) -> Result<TimedBytesOutput, String> {
@@ -1101,9 +1134,19 @@ fn capture_bytes_with_input(
     let mut command = Command::new(program);
     command.args(args).current_dir(cwd);
     configure_timed_child_command(&mut command);
-    for name in env_remove {
-        command.env_remove(name);
-    }
+    let envs = match environment {
+        ByteCaptureEnvironment::Inherited { envs, env_remove } => {
+            for name in env_remove {
+                command.env_remove(name);
+            }
+            envs
+        }
+        ByteCaptureEnvironment::Cleared { envs } => {
+            command.env_clear();
+            command.stdin(Stdio::null());
+            envs
+        }
+    };
     for (name, value) in envs {
         command.env(name, value);
     }

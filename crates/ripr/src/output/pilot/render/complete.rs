@@ -69,6 +69,18 @@ const PYTHON_PREVIEW_DEFERRED_FEATURES: &[&str] = &[
     "generated_tests",
 ];
 
+fn scope_is_incomplete(context: PilotSummaryContext<'_>) -> bool {
+    context
+        .current_change
+        .is_some_and(|change| !change.scope_limitations().is_empty())
+}
+
+fn actionable_total_is_lower_bound(context: PilotSummaryContext<'_>) -> bool {
+    context.seam_limit.is_some()
+        || !declined_rust_files(context).is_empty()
+        || scope_is_incomplete(context)
+}
+
 /// `pilot-summary.json` with no repair-start observation: a top seam's
 /// start keeps `next.repair_command`, and its premise reads `not_observed`.
 #[cfg(test)]
@@ -134,6 +146,12 @@ fn render_pilot_summary_json_with_start(
     out.push_str("  \"tool\": \"ripr\",\n");
     out.push_str("  \"scope\": \"repo\",\n");
     out.push_str("  \"status\": \"complete\",\n");
+    if let Some(change) = context
+        .current_change
+        .filter(|change| !change.scope_limitations().is_empty())
+    {
+        push_analysis_scope_json(&mut out, context.root, change);
+    }
     out.push_str(&format!(
         "  \"root\": \"{}\",\n",
         json_escape(&display_path(context.root))
@@ -199,7 +217,7 @@ fn render_pilot_summary_json_with_start(
     // total above covers only the kept seams and is a lower bound.
     out.push_str(&format!(
         "  \"actionable_seams_total_is_lower_bound\": {},\n",
-        context.seam_limit.is_some() || !declined_rust_files(context).is_empty()
+        actionable_total_is_lower_bound(context)
     ));
     match context.seam_limit {
         Some(limit) => out.push_str(&format!(
@@ -280,8 +298,10 @@ fn render_pilot_summary_json_with_start(
     let withheld_only = top.is_empty()
         && (withheld_static_limitations(classified) > 0 || unreadable_skips(context) > 0)
         && python_top_repair_card(context.python_first_use).is_none();
-    let loop_withheld =
-        unanalyzed_only(context).is_some() || rust_excluded(context).is_some() || withheld_only;
+    let loop_withheld = unanalyzed_only(context).is_some()
+        || rust_excluded(context).is_some()
+        || withheld_only
+        || scope_is_incomplete(context);
     if loop_withheld {
         out.push_str("    \"after_snapshot_command\": null,\n");
         out.push_str("    \"outcome_command\": null,\n");
@@ -852,6 +872,8 @@ fn render_pilot_summary_md_with_target(
              and owner counts below cover this slice only\n",
             limit.analyzed, limit.total
         ));
+    }
+    if actionable_total_is_lower_bound(context) {
         out.push_str(&format!(
             "- Actionable seams: at least {}, showing up to {}\n",
             actionable_total, context.max_seams
@@ -1176,6 +1198,11 @@ fn render_pilot_summary_md_with_target(
             return out;
         }
         (None, None) => {
+            if let Some(close) = scope_incomplete_close(context) {
+                out.push_str(&close);
+                out.push('\n');
+                return out;
+            }
             match top.first() {
                 Some(entry)
                     if targeted_test_brief_outline_for_classified_seam(entry)
@@ -1337,7 +1364,7 @@ fn render_pilot_terminal_unescaped(
     // the terminal total understates the repo.
     let actionable = actionable_total(classified);
     if actionable >= 1 {
-        let totals = if context.seam_limit.is_some() || !declined_rust_files(context).is_empty() {
+        let totals = if actionable_total_is_lower_bound(context) {
             format!("at least {actionable}")
         } else {
             format!("{actionable}")
@@ -1663,6 +1690,11 @@ fn render_pilot_terminal_unescaped(
         out.push('\n');
         return out;
     }
+    if let Some(close) = scope_incomplete_close(context) {
+        out.push_str(&close);
+        out.push('\n');
+        return out;
+    }
     if let Some(entry) = top.first().filter(|_| no_repair_target) {
         out.push_str(&format!(
             "Next, by hand: {}, then compare against this run:\n",
@@ -1674,7 +1706,8 @@ fn render_pilot_terminal_unescaped(
         );
     } else {
         // #8766: nothing was ranked, so no focused test was named and there
-        // is nothing to run "after adding" yet.
+        // is nothing to run "after adding" yet. A producer-limited scope is
+        // not clean even when no seam limit or parse decline also applies.
         match context.seam_limit {
             // A limit cut the list, so the unchecked spots may hold gaps.
             Some(limit) => out.push_str(&format!(
@@ -2127,11 +2160,112 @@ fn push_inventory_evidence_limitations(
     }
 }
 
+/// Structured form of a producer-limited change-analysis scope. This is
+/// additive and emitted only for an incomplete scope so healthy summaries
+/// stay byte-identical.
+fn push_analysis_scope_json(out: &mut String, root: &std::path::Path, change: &PilotCurrentChange) {
+    out.push_str("  \"analysis_status\": \"incomplete\",\n");
+    out.push_str("  \"analysis_scope\": {\n");
+    out.push_str(&format!(
+        "    \"selected_root\": \"{}\",\n",
+        json_escape(&display_path(root))
+    ));
+    out.push_str(&format!(
+        "    \"executed_root\": \"{}\",\n",
+        json_escape(&display_path(root))
+    ));
+    out.push_str("    \"limited_scope\": \"current_change_package_attribution\",\n");
+    out.push_str("    \"limitations\": [\n");
+    for (index, scope) in change.scope_limitations().iter().enumerate() {
+        if index > 0 {
+            out.push_str(",\n");
+        }
+        let limitation = &scope.limitation;
+        let detail = limitation
+            .bounded_detail
+            .as_deref()
+            .unwrap_or_else(|| limitation.plain_label());
+        out.push_str("      {\n");
+        out.push_str(&format!(
+            "        \"kind\": \"{}\",\n",
+            limitation.kind.as_str()
+        ));
+        out.push_str(&format!(
+            "        \"producer_stage\": \"{}\",\n",
+            limitation.producer_stage.as_str()
+        ));
+        out.push_str(&format!(
+            "        \"detail\": \"{}\",\n",
+            json_escape(detail)
+        ));
+        out.push_str(&format!(
+            "        \"recovery_kind\": \"{}\",\n",
+            limitation.recovery.kind.as_str()
+        ));
+        out.push_str(&format!(
+            "        \"recovery\": \"{}\",\n",
+            json_escape(&limitation.recovery.detail)
+        ));
+        match scope.recovery_root.as_ref() {
+            Some(root) => out.push_str(&format!(
+                "        \"recovery_root\": \"{}\",\n",
+                json_escape(&crate::agent::loop_commands::root_path_display(root))
+            )),
+            None => out.push_str("        \"recovery_root\": null,\n"),
+        }
+        match scope.recovery_command() {
+            Some(command) => out.push_str(&format!(
+                "        \"recovery_command\": \"{}\"\n",
+                json_escape(&command)
+            )),
+            None => out.push_str("        \"recovery_command\": null\n"),
+        }
+        out.push_str("      }");
+    }
+    out.push_str("\n    ]\n");
+    out.push_str("  },\n");
+}
+
 fn push_changed_file_limitations(
     out: &mut String,
     change: Option<&PilotCurrentChange>,
     markdown: bool,
 ) {
+    for scope in change.map_or(&[][..], PilotCurrentChange::scope_limitations) {
+        let limitation = &scope.limitation;
+        let prefix = if markdown {
+            "- Analysis incomplete"
+        } else {
+            "  analysis incomplete"
+        };
+        let detail = limitation
+            .bounded_detail
+            .as_deref()
+            .unwrap_or_else(|| limitation.plain_label());
+        out.push_str(&terminal_safe(format!(
+            "{prefix}: {}: {detail} {}\n",
+            limitation.kind.as_str(),
+            limitation.recovery.detail
+        )));
+        match scope.recovery_command() {
+            Some(command) => {
+                let prefix = if markdown {
+                    "- Corrected"
+                } else {
+                    "  corrected"
+                };
+                out.push_str(&terminal_safe(format!(
+                    "{prefix} root verified; rerun: `{command}`\n"
+                )));
+            }
+            None => {
+                let prefix = if markdown { "- No" } else { "  no" };
+                out.push_str(&terminal_safe(format!(
+                    "{prefix} verified ancestor-root command applies; the selected root was preserved\n"
+                )));
+            }
+        }
+    }
     // #13340: the classification's own pass-wide failure has no path and is
     // not an absent file, so it is named on its own line before the files.
     for limitation in change.map_or(&[][..], PilotCurrentChange::evidence_limitations) {
@@ -2229,6 +2363,26 @@ fn push_current_change_json(
     out.push_str("  },\n");
 }
 
+/// Closing guidance when the selected scope's own producer limitation makes
+/// a ranking incomplete. This intentionally withholds both the clean
+/// close and the snapshot-pair loop: neither answers the missing attribution.
+fn scope_incomplete_close(context: PilotSummaryContext<'_>) -> Option<String> {
+    let limitations = context.current_change?.scope_limitations();
+    if limitations.is_empty() {
+        return None;
+    }
+    let mut out = "Pilot analysis is incomplete for the selected root, so its ranking is not a complete result and no snapshot comparison applies yet.".to_string();
+    match limitations.iter().find_map(|scope| scope.recovery_command()) {
+        Some(command) => out.push_str(&format!(
+            " Run the verified root-correct command `{command}`, or inspect the producer failure above."
+        )),
+        None => out.push_str(
+            " No verified ancestor root command applies; inspect the producer failure above while preserving the selected root.",
+        ),
+    }
+    Some(out)
+}
+
 /// Closing line when every language pilot did not rank is unavailable in
 /// this binary, so no runnable command exists.
 const NO_LANGUAGE_ROUTE_COMMAND: &str =
@@ -2302,6 +2456,9 @@ fn unanalyzed_label(unanalyzed: &[(&'static str, usize)]) -> String {
 /// Routes the human output must show: present only when pilot's Rust seam
 /// scan produced no seams, so output for Rust seams stays unchanged.
 fn required_routes<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [PilotLanguageRoute]> {
+    if scope_is_incomplete(context) {
+        return None;
+    }
     context
         .language_routes
         .and_then(PilotLanguageRoutes::required)
@@ -2349,6 +2506,9 @@ fn unanalyzed_routes(context: PilotSummaryContext<'_>) -> Vec<PilotLanguageRoute
 fn supported_headline_route(
     context: PilotSummaryContext<'_>,
 ) -> Option<(&PilotLanguageRoute, &str)> {
+    // A generic check at the same root does not repair package attribution.
+    // Keep the incomplete-scope recovery ahead of the headline too.
+    required_routes(context)?;
     context
         .language_routes
         .and_then(PilotLanguageRoutes::supported_headline_route)
@@ -3166,176 +3326,4 @@ fn push_assertion_shape(out: &mut String, shape: &str, drafted: bool) {
 }
 
 #[cfg(test)]
-mod start_step_tests {
-    use super::{is_outside_root, merged_commit_files};
-
-    /// #16381: a held inline target joins the premise files once, after
-    /// them; a target the premise already names is not repeated.
-    #[test]
-    fn merged_commit_files_adds_the_inline_target_once() {
-        let premise = vec!["src/extra.rs".to_string()];
-        assert_eq!(
-            merged_commit_files(&premise, Some("src/lib.rs")),
-            ["src/extra.rs", "src/lib.rs"]
-        );
-        let premise = vec!["src/lib.rs".to_string(), "src/extra.rs".to_string()];
-        assert_eq!(
-            merged_commit_files(&premise, Some("src/lib.rs")),
-            ["src/lib.rs", "src/extra.rs"]
-        );
-        assert_eq!(merged_commit_files(&premise, None), premise);
-    }
-
-    /// Only a `../` spelling (#13962) is outside the root; a name that merely
-    /// starts with dots is inside it.
-    #[test]
-    fn is_outside_root_reads_only_parent_spellings() {
-        assert!(is_outside_root("../src/lib.rs"));
-        assert!(is_outside_root(".."));
-        assert!(!is_outside_root("..hidden/lib.rs"));
-        assert!(!is_outside_root("src/lib.rs"));
-    }
-
-    /// #16409: each observation maps to one JSON premise state, and only a
-    /// premise with no known block or an unobserved one keeps
-    /// `next.repair_command`. An
-    /// unreadable premise is `premise_unknown`, never `clean`; a held inline
-    /// target that differs from HEAD blocks the start even when the premise
-    /// names no file.
-    #[test]
-    fn repair_start_gate_reads_each_observation_without_calling_unknown_clean() {
-        use super::{
-            PilotRepairStartState as State, RepairStartGate, RepairStartObservation, StartStep,
-        };
-        use crate::app::SeamStartPremise as Premise;
-        let root = std::path::Path::new(".");
-        let gate = |target: Option<&str>, premise: Option<Premise>, step: Option<StartStep>| {
-            RepairStartGate::from_observation(
-                root,
-                &RepairStartObservation {
-                    target: target.map(|path| super::HeldInlineTarget {
-                        path: path.to_string(),
-                        commit_hazard: None,
-                    }),
-                    premise,
-                    step,
-                },
-            )
-        };
-        let dirty = |files: &[&str]| Premise::Dirty {
-            files: files.iter().map(|file| file.to_string()).collect(),
-            commit_hazards: Vec::new(),
-        };
-        let commit = "git -C . --literal-pathspecs commit -m \"<message>\" -- src/lib.rs";
-
-        let unobserved = gate(None, None, None);
-        assert_eq!(unobserved.state, State::NotObserved);
-        assert!(!unobserved.withholds_start());
-        // Not observed stays not observed even with a dirty inline target:
-        // the premise itself was never asked.
-        assert_eq!(
-            gate(Some("src/lib.rs"), None, None).state,
-            State::NotObserved
-        );
-
-        let clean = gate(None, Some(dirty(&[])), None);
-        assert_eq!(clean.state, State::NoKnownBlock);
-        assert!(!clean.withholds_start() && clean.files.is_empty() && clean.commit.is_none());
-
-        let required = gate(
-            None,
-            Some(dirty(&["src/lib.rs"])),
-            Some(StartStep::Commit(commit.to_string(), "production change")),
-        );
-        assert_eq!(required.state, State::CommitRequired);
-        assert!(required.withholds_start());
-        assert_eq!(required.files, ["src/lib.rs"]);
-        assert_eq!(required.commit.as_deref(), Some(commit));
-
-        let target_only = gate(Some("src/lib.rs"), Some(dirty(&[])), None);
-        assert_eq!(target_only.state, State::CommitRequired);
-        assert!(target_only.withholds_start());
-        assert_eq!(target_only.files, ["src/lib.rs"]);
-        let shared = super::commit_step_command(root, &target_only.files);
-        assert!(shared.is_some());
-        assert_eq!(target_only.commit, shared);
-
-        let unknown = gate(
-            None,
-            Some(Premise::Unreadable("could not".to_string())),
-            None,
-        );
-        assert_eq!(unknown.state, State::PremiseUnknown);
-        assert!(unknown.withholds_start());
-        assert_eq!(unknown.advisory.as_deref(), Some("could not"));
-
-        let withheld = gate(None, Some(Premise::Withheld("top-level".to_string())), None);
-        assert_eq!(withheld.state, State::StartWithheld);
-        assert!(withheld.withholds_start());
-
-        let line_break = gate(
-            Some("src/a\nb.rs"),
-            Some(dirty(&[])),
-            Some(StartStep::Withheld("could not".to_string())),
-        );
-        assert_eq!(line_break.state, State::StartWithheld);
-        assert!(line_break.withholds_start() && line_break.commit.is_none());
-
-        // #16409: a file a path commit would not record as it is offers
-        // neither a commit nor the start, only a read-only inspect command.
-        use crate::edit_cage::PathCommitHazard as Hazard;
-        let hazards = [
-            ("src/lib.rs".to_string(), Hazard::StagedDiffers),
-            ("src/other.rs".to_string(), Hazard::StagedDiffers),
-        ];
-        let staged = gate(
-            Some("src/lib.rs"),
-            Some(dirty(&["src/other.rs"])),
-            Some(super::unsafe_commit_step(root, &hazards)),
-        );
-        assert_eq!(staged.state, State::PathCommitUnsafe);
-        assert!(staged.withholds_start() && staged.commit.is_none());
-        assert_eq!(staged.files, ["src/lib.rs", "src/other.rs"]);
-        assert!(
-            staged.inspect.as_deref().is_some_and(|inspect| inspect
-                .ends_with(" --literal-pathspecs diff --cached -- src/lib.rs src/other.rs")),
-            "{staged:?}"
-        );
-        // An untracked file alone is inspected with `status`, and its reason
-        // says it is untracked, not that it has staged changes.
-        let step =
-            super::unsafe_commit_step(root, &[("src/new.rs".to_string(), Hazard::Untracked)]);
-        let (advisory, inspect) = match &step {
-            StartStep::UnsafeCommit {
-                advisory, inspect, ..
-            } => (advisory.as_str(), inspect.as_str()),
-            _ => ("", ""),
-        };
-        assert!(
-            inspect.ends_with(
-                " --literal-pathspecs status --short --untracked-files=all -- src/new.rs"
-            )
-        );
-        assert!(advisory.contains("`src/new.rs` is untracked"), "{advisory}");
-        assert!(!advisory.contains("staged changes"), "{advisory}");
-        // A mix inspects every unsafe file in one read-only command: the
-        // cached diff alone would leave the untracked file out.
-        let mixed = super::unsafe_commit_step(
-            root,
-            &[
-                ("src/lib.rs".to_string(), Hazard::StagedDiffers),
-                ("src/new.rs".to_string(), Hazard::Untracked),
-            ],
-        );
-        let inspect = match &mixed {
-            StartStep::UnsafeCommit { inspect, .. } => inspect.as_str(),
-            _ => "",
-        };
-        assert!(
-            inspect.ends_with(
-                " --literal-pathspecs status -v --untracked-files=all -- src/lib.rs src/new.rs"
-            ),
-            "{inspect}"
-        );
-    }
-}
+mod start_step_tests;

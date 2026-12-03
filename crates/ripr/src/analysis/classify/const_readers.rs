@@ -178,12 +178,13 @@ const SCAN_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// discovery it reads `fixtures`, `.ripr`, a nested `target` module directory
 /// and every other directory, since a test can compile any of them
 /// (`mod fixtures;`). `None` (refuse) on any entry that is neither a
-/// directory nor a regular file (`file_type` does not follow links, so a
-/// symlink is one), on an unreadable or non-UTF-8 Rust file, or past the
-/// bounds.
+/// directory, a regular file, nor a symlink that cannot carry Rust source
+/// ([`symlink_carries_no_rust`]; `file_type` does not follow links), on an
+/// unreadable or non-UTF-8 Rust file, or past the bounds.
 fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
     let mut pending = vec![PathBuf::new()];
     let mut files = Vec::new();
+    let mut manifests = Vec::new();
     let mut entries = 0usize;
     while let Some(relative) = pending.pop() {
         let at_root = relative.as_os_str().is_empty();
@@ -196,12 +197,21 @@ fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
             let kind = entry.file_type().ok()?;
             let name = entry.file_name();
             let child = relative.join(&name);
+            if name.eq_ignore_ascii_case("Cargo.toml") {
+                if !kind.is_file() || entry.metadata().ok()?.len() > SCAN_MAX_FILE_BYTES {
+                    return None;
+                }
+                manifests.push(root.join(&child));
+            }
             if kind.is_dir() {
                 if !(at_root && (name == ".git" || name == "target")) {
                     pending.push(child);
                 }
             } else if kind.is_file() {
-                if child.extension().is_some_and(|ext| ext == "rs") {
+                if child
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+                {
                     if files.len() >= SCAN_MAX_RUST_FILES
                         || entry.metadata().ok()?.len() > SCAN_MAX_FILE_BYTES
                     {
@@ -210,12 +220,47 @@ fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
                     let text = std::fs::read_to_string(root.join(&child)).ok()?;
                     files.push((child, text));
                 }
-            } else {
+            } else if !(kind.is_symlink() && symlink_carries_no_rust(root, &child)) {
                 return None;
             }
         }
     }
+    let scanned = files.iter().map(|(path, _)| root.join(path)).collect();
+    for manifest in manifests {
+        let text = std::fs::read_to_string(&manifest).ok()?;
+        if !crate::analysis::workspace::manifest_targets_scanned(
+            &text,
+            manifest.parent()?,
+            &scanned,
+        )? {
+            return None;
+        }
+    }
     Some(files)
+}
+
+/// Whether the symlink at `child` (relative to `root`) can be skipped by the
+/// scan because no Rust module can be read through it (#16646). Rust reaches
+/// a module file only as `name.rs` or `name/mod.rs`, or through `#[path]` and
+/// `include!`-family text, which [`pulls_in_unscanned_text`] already refuses.
+/// So a link is skipped only when its own name does not end in `.rs` (in any
+/// case, for a case-insensitive file system) and it does not resolve to a
+/// directory: it points at a non-directory, or it dangles (`NotFound`). A
+/// link named `*.rs`, a link to a directory, and a link whose target cannot
+/// be read for any other reason (a loop, a permission error) still refuse
+/// the scan. A non-`.rs` link is thereby treated as a non-`.rs` regular file
+/// already was. Declared target coverage is checked separately.
+fn symlink_carries_no_rust(root: &Path, child: &Path) -> bool {
+    if child
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+    {
+        return false;
+    }
+    match std::fs::metadata(root.join(child)) {
+        Ok(target) => !target.is_dir(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Whether, over the raw text (comments, strings, doc comments and macro

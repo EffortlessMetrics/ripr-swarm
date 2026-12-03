@@ -834,20 +834,18 @@ impl Packet {
         }
         const READ_AND_RECORD: [Operation; 2] = [O::ReadEventEvidence, O::RecordConsumptionReceipt];
         const QUALIFIED: [EvidenceKind; 3] = [E::ShipPacket, E::Readiness, E::Qualification];
-        const STABLE: [EvidenceKind; 6] = [
+        const STABLE: [EvidenceKind; 5] = [
             E::ShipPacket,
             E::Readiness,
             E::Qualification,
             E::PublicRcVerification,
-            E::Cohort,
             E::StableDecision,
         ];
-        const CONTINUED: [EvidenceKind; 7] = [
+        const CONTINUED: [EvidenceKind; 6] = [
             E::ShipPacket,
             E::Readiness,
             E::Qualification,
             E::PublicRcVerification,
-            E::Cohort,
             E::StableDecision,
             E::PredecessorReceipt,
         ];
@@ -1024,7 +1022,11 @@ impl Packet {
         for kind in EvidenceKind::ALL {
             let required = boundary.evidence.contains(kind);
             let present = self.evidence.get(kind).is_some_and(Option::is_some);
-            if required != present {
+            // The repair study is optional for stable decisions (ripr#1637).
+            // A supplied digest remains part of the packet and exact bindings.
+            let optional = *kind == E::Cohort
+                && matches!(self.profile, P::StableCore | P::StableChannelContinuation);
+            if required != present && !optional {
                 return Err(format!(
                     "evidence.{}: profile {profile} {} it",
                     kind.as_str(),

@@ -131,7 +131,14 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
             stage_arg.as_str(),
         ],
     )?;
-    let mut sparse = vec!["sparse-checkout", "set", "--cone"];
+    // Git 2.34 treats `--cone` on `sparse-checkout set` as a path.
+    // Select cone mode for the command so the stage includes root files.
+    let mut sparse = vec![
+        "-c",
+        "core.sparseCheckoutCone=true",
+        "sparse-checkout",
+        "set",
+    ];
     sparse.extend_from_slice(STAGED_DIRECTORIES);
     git_output(stage, &sparse)?;
     git_output(stage, &["checkout", "--quiet", "--detach", commit.as_str()])?;
