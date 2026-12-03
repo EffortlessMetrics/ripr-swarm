@@ -372,8 +372,10 @@ fn only_a_staged_package_is_allowed_dirty_and_path_dependencies_are_packaged() -
 fn package_paths_preserve_other_operands_and_unsupported_manifest_spellings() {
     let config = r"\\?\C:\owner dir\package-config.toml";
     let target = r"\\?\C:\owner dir\package-target";
+    let drive = 'C';
+    let ordinary_manifest = format!(r"{drive}:\stage dir\Cargo.toml");
     for manifest in [
-        r"C:\stage dir\Cargo.toml",
+        ordinary_manifest.as_str(),
         r"\\?\UNC\server\share\Cargo.toml",
         r"\\.\C:\stage dir\Cargo.toml",
         r"\\?\C:\stage dir\..\Cargo.toml",

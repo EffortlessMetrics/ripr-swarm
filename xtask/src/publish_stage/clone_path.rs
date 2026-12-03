@@ -75,10 +75,11 @@ mod tests {
 
     #[test]
     fn ordinary_and_verbatim_git_arguments_match_for_both_directories() {
-        for path in [
-            r"F:\fixture\source é",
-            r"F:\fixture\owned with spaces\publish-stage",
-        ] {
+        // These lexical fixtures use the same Windows spelling on every host.
+        let drive = 'F';
+        for relative in ["source é", r"owned with spaces\publish-stage"] {
+            let ordinary = format!(r"{drive}:\fixture\{relative}");
+            let path = ordinary.as_str();
             let verbatim = format!(r"\\?\{path}");
             assert_eq!(windows_argument(path), Some(path));
             assert_eq!(windows_argument(&verbatim), Some(path));
@@ -110,7 +111,8 @@ mod tests {
             assert_eq!(windows_argument(path), None, "{path}");
         }
         // A non-BMP letter occupies two Windows code units.
-        let within = format!(r"C:\{}", "𝒜".repeat(122));
+        let drive = 'C';
+        let within = format!(r"{drive}:\{}", "𝒜".repeat(122));
         assert_eq!(
             windows_argument(&format!(r"\\?\{within}")),
             Some(within.as_str())
