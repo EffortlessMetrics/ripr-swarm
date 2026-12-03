@@ -1909,6 +1909,70 @@ fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<
     Ok(())
 }
 
+/// #16955: a typo'd `--base` in a shallow single-branch clone is a spelling
+/// problem first. A close ref name leads as a did-you-mean with no widening;
+/// a name with no close match says "no ref named" before the conditional
+/// widening; the genuinely missing `origin/<branch>` keeps the widening advice.
+#[test]
+fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Result<()> {
+    let origin = unique_fixture_root("typo-base-origin")?;
+    init_git_repo(&origin, "main")?;
+    run_git_checked(&origin, &["checkout", "-b", "feat"])?;
+    fs::write(origin.join("lib.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
+    run_git_checked(&origin, &["add", "."])?;
+    run_git_checked(&origin, &["commit", "-m", "feat"])?;
+    run_git_checked(&origin, &["checkout", "main"])?;
+    let origin_url = format!("file://{}", origin.display());
+    let dir = unique_fixture_path("typo-base-shallow");
+    let dir_arg = dir.to_string_lossy().to_string();
+    run_git_checked(
+        dir.parent().unwrap_or(Path::new(".")),
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--branch",
+            "feat",
+            &origin_url,
+            &dir_arg,
+        ],
+    )?;
+    assert!(origin_tracks_a_single_branch(&dir, None));
+
+    let err = load_diff(&dir, Some("fea"), None, None).expect_err("`fea` is a typo");
+    assert!(
+        err.contains("No ref named `fea`")
+            && err.contains("did you mean `feat`?")
+            && !err.contains(WIDEN_ORIGIN_COMMAND),
+        "a close typo must lead with a did-you-mean, got: {err}"
+    );
+    let err = load_diff(&dir, Some("origin/fea"), None, None).expect_err("typo");
+    assert!(
+        err.contains("did you mean `origin/feat`?"),
+        "a close remote-qualified typo gets the did-you-mean, got: {err}"
+    );
+    let err = load_diff(&dir, Some("nope"), None, None).expect_err("`nope` matches nothing");
+    assert!(
+        err.starts_with("the base `nope` does not resolve")
+            && err.contains("No ref named `nope`")
+            && err.contains("check the spelling")
+            && err.contains("remote set-branches origin \"*\"")
+            && err.contains("git -C ")
+            && !err.contains("did you mean"),
+        "a name with no close match says so before the widening, got: {err}"
+    );
+    let err = load_diff(&dir, Some("origin/main"), None, None).expect_err("never fetched");
+    assert!(
+        err.contains(WIDEN_ORIGIN_COMMAND) && !err.contains("No ref named"),
+        "a plausible upstream ref keeps the widening advice, got: {err}"
+    );
+    for path in [&origin, &dir] {
+        ignore_remove_dir_all(path);
+    }
+    Ok(())
+}
+
 /// `git clone --depth 1` is single-branch: `--unshallow` alone deepens
 /// the tracked branch and never creates `origin/main`. The advice must
 /// name the widening step, and following it must make the default base

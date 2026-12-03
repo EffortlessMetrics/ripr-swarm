@@ -2414,6 +2414,32 @@ fn missing_ref_repair(
             !git_ref_output(root, &format!("{anchor}^{{commit}}"), git_timeout)
                 .is_some_and(|output| output.status.success())
         });
+        // #16955: a plain name that matches no local or remote ref is most
+        // likely a typo, so a close match leads and no widening is
+        // prescribed for it. A plain name with no close match gets the
+        // spelling verdict first and the widening only as the conditional
+        // repair for a branch that lives upstream; a remote-qualified name
+        // (`origin/main`) keeps the widening advice as before.
+        let plain_typo_candidate = needs_a_branch
+            && base_advice::is_plain_ref_name(missing_ref)
+            && !missing_ref.contains('/');
+        if needs_a_branch
+            && base_advice::is_plain_ref_name(missing_ref)
+            && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
+        {
+            return format!("No ref named `{missing_ref}` exists here: did you mean `{near}`?");
+        }
+        if plain_typo_candidate && origin_tracks_a_single_branch(root, git_timeout) {
+            // Bound to the selected root like the other printed probes, so
+            // the cure runs against this repository from any directory.
+            let prefix = base_advice::git_in_root_prefix(root);
+            return format!(
+                "No ref named `{missing_ref}` exists here (check the spelling). If it is a branch \
+                 on origin, this shallow clone tracks a single branch and never fetched it: widen \
+                 it with `{prefix}remote set-branches origin \"*\"`, then fetch the missing \
+                 history with `{prefix}fetch --unshallow origin`"
+            );
+        }
         if needs_a_branch && origin_tracks_a_single_branch(root, git_timeout) {
             // The widened remote is `origin`, so the fetch names it: an
             // unqualified fetch follows the current branch's remote.

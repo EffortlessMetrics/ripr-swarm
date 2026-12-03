@@ -158,5 +158,71 @@ pub(super) fn tracking_ref_spelling(
     }
 }
 
+/// `git ` for the current directory, or `git -C <root> ` when the selected
+/// root is elsewhere, so a printed command acts on the analyzed repository.
+pub(super) fn git_in_root_prefix(root: &Path) -> String {
+    if root == Path::new(".") {
+        "git ".to_string()
+    } else {
+        format!(
+            "git -C {} ",
+            crate::agent::loop_commands::shell_arg(&crate::output::path::human_path(root))
+        )
+    }
+}
+
+/// Upper bound on refs read for a did-you-mean, so a repository with a huge
+/// ref namespace cannot make a diagnostic expensive.
+const NEAR_MISS_REF_LIMIT: usize = 5000;
+
+/// The shape of a missing base a typo explains better than a shallow clone:
+/// a plain ref name (no revision syntax, no explicit `refs/` path). Commit
+/// ids and version tags are answered earlier by [`non_branch_ref_repair`].
+pub(super) fn is_plain_ref_name(missing_ref: &str) -> bool {
+    !missing_ref.is_empty()
+        && !missing_ref.starts_with('-')
+        && !missing_ref.starts_with("refs/")
+        && missing_ref
+            .chars()
+            .all(|cell| cell.is_ascii_alphanumeric() || matches!(cell, '_' | '.' | '-' | '/'))
+}
+
+/// The closest local branch, remote-tracking branch or tag name to
+/// `missing_ref`, by the shared did-you-mean distance. A local probe, no
+/// network. `None` when nothing is close or Git cannot answer. Only names
+/// that are safe to quote are candidates.
+pub(super) fn near_miss_ref(
+    root: &Path,
+    missing_ref: &str,
+    git_timeout: Option<Duration>,
+) -> Option<String> {
+    let count = format!("--count={NEAR_MISS_REF_LIMIT}");
+    let output = crate::git::run_git_output_with_deadline(
+        root,
+        &[
+            "for-each-ref",
+            &count,
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+        git_timeout,
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|full| {
+            full.strip_prefix("refs/heads/")
+                .or_else(|| full.strip_prefix("refs/tags/"))
+                .or_else(|| full.strip_prefix("refs/remotes/"))
+        })
+        .filter(|name| is_plain_ref_name(name) && !name.ends_with("/HEAD"))
+        .collect();
+    crate::config::did_you_mean(missing_ref, &names).map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests;
