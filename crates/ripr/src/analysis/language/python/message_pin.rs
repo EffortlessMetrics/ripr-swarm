@@ -19,6 +19,14 @@
 //! `str(exc.value) == ...` comparison or other assertion shape fails open and
 //! keeps the existing verdict.
 //!
+//! A literal pattern that matches NEITHER message cannot pass against the
+//! changed raise before or after the edit, so it pins a different raise of the
+//! owner (#16972: a sibling `raise` whose `assertRaisesRegex` shares the
+//! owner) and counts as not discriminating, alongside the match-both
+//! patterns. That reading needs `str()` of the raised exception to be its one
+//! message argument, so it applies only to an untouched builtin class other
+//! than `KeyError`; otherwise it fails open as before.
+//!
 //! The same reading covers the two-step form `msg = "..."` then
 //! `raise Exc(msg)` (the attrs `default_if_none` instance of #9185). The
 //! changed line is then a plain assignment, and the message is resolved
@@ -36,6 +44,7 @@ use super::exception_variant::{
     builtin_exception_parent, builtin_new_outside_local_old, expected_classes, known_not_subclass,
     old_class_outside, owner_scope_leaves_unbound, raised_type_name,
 };
+use super::module_constants::ModuleBindingFacts;
 use super::related_tests::{
     PythonRelatedCandidate, exception_body_observes_token, import_source_module_matches_owner,
     module_name_identifies_owner_for,
@@ -59,9 +68,10 @@ pub(super) struct MessagePinGap {
 
 /// Evidence that every strong error-variant assertion pins the changed
 /// `raise` with a literal pattern that accepts the old and the new message
-/// alike. `None` when the change is not a readable message-only edit, when no
-/// strong error-variant assertion exists, or when any one of them is not
-/// readable or tells the two messages apart.
+/// alike, or that accepts neither and so pins another raise (#16972). `None`
+/// when the change is not a readable message-only edit, when no strong
+/// error-variant assertion exists, or when any one of them is not readable or
+/// tells the two messages apart.
 pub(super) fn python_message_pin_gap(
     line_text: &str,
     old_line_text: Option<&str>,
@@ -76,7 +86,9 @@ pub(super) fn python_message_pin_gap(
     if old_message == new_message {
         return None;
     }
-    let mut patterns: Vec<String> = Vec::new();
+    let mut both: Vec<String> = Vec::new();
+    let mut neither: Vec<String> = Vec::new();
+    let mut message_is_str: Option<bool> = None;
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -99,30 +111,90 @@ pub(super) fn python_message_pin_gap(
                 return None;
             }
             let pattern = literal_message_pattern(&assertion.text)?;
-            if !pattern_matches(&pattern, &old_message) || !pattern_matches(&pattern, &new_message)
-            {
+            if !pattern_is_literal(&pattern) {
                 return None;
             }
-            if !patterns.contains(&pattern) {
-                patterns.push(pattern);
+            let bucket = match (
+                pattern_matches(&pattern, &old_message),
+                pattern_matches(&pattern, &new_message),
+            ) {
+                (true, true) => &mut both,
+                // #16972: a pattern that matches neither message cannot pass
+                // against this raise before or after the edit, so it pins a
+                // different raise of the owner (a sibling `raise` whose
+                // `assertRaisesRegex` happens to share the owner). It is read
+                // only when the raised class is an untouched builtin whose
+                // `str()` is its one message argument; anything else (a
+                // custom `__str__`, `KeyError`'s quoting) fails open.
+                (false, false)
+                    if *message_is_str.get_or_insert_with(|| {
+                        builtin_str_is_message(owner, owner_source, &new_exception)
+                    }) =>
+                {
+                    &mut neither
+                }
+                // One message matches and the other does not: the assertion
+                // tells them apart (or is unreadable as either).
+                _ => return None,
+            };
+            if !bucket.contains(&pattern) {
+                bucket.push(pattern);
             }
         }
     }
-    if patterns.is_empty() {
+    if both.is_empty() && neither.is_empty() {
         return None;
     }
-    let names = patterns
-        .iter()
-        .map(|pattern| format!("`{pattern}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names = |patterns: &[String]| {
+        patterns
+            .iter()
+            .map(|pattern| format!("`{pattern}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let reason = match (both.is_empty(), neither.is_empty()) {
+        (false, true) => format!(
+            "every strong related error assertion pins `{new_exception}` with a literal message pattern ({}) that matches the old message {old_message:?} and the new message {new_message:?} alike, so it pins only the exception class",
+            names(&both)
+        ),
+        (true, false) => format!(
+            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}, so it observes a different raise",
+            names(&neither)
+        ),
+        _ => format!(
+            "no strong related error assertion tells the messages apart: the literal message patterns ({}) match the old message {old_message:?} and the new message {new_message:?} alike, and ({}) match neither, so each pins only the exception class or a different raise",
+            names(&both),
+            names(&neither)
+        ),
+    };
     Some(MessagePinGap {
         action: "Add a `match=` pattern that the old message does not satisfy.",
         discriminator: format!("message {new_message:?}"),
-        reason: format!(
-            "every strong related error assertion pins `{new_exception}` with a literal message pattern ({names}) that matches the old message {old_message:?} and the new message {new_message:?} alike, so it pins only the exception class"
-        ),
+        reason,
     })
+}
+
+/// Whether `str()` of a `raise Exc("message")` is exactly `message`: `Exc` is
+/// a builtin exception class (not `KeyError`, which quotes its argument) that
+/// neither the owner module nor the owner's own scope binds, so a custom
+/// `__str__` cannot reshape the text an `assertRaisesRegex` / `match=`
+/// pattern searches.
+fn builtin_str_is_message(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    exception: &str,
+) -> bool {
+    if builtin_exception_parent(exception).is_none() || exception == "KeyError" {
+        return false;
+    }
+    let Some(source) = owner_source else {
+        return false;
+    };
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
+        return false;
+    };
+    ModuleBindingFacts::of(source, &module.body).unbound(exception)
+        && owner_scope_leaves_unbound(Some(source), owner, &[exception])
 }
 
 /// A raised-type replacement (`raise Old(..)` -> `raise New(..)`) whose strong
@@ -575,12 +647,7 @@ pub(super) fn literal_message_pattern(assertion_text: &str) -> Option<String> {
 /// literal characters and the `.` wildcard. A pattern with any other regex
 /// syntax is not evaluated and reports `false`, which keeps the gate off.
 fn pattern_matches(pattern: &str, message: &str) -> bool {
-    if pattern.chars().any(|ch| {
-        matches!(
-            ch,
-            '\\' | '^' | '$' | '*' | '+' | '?' | '{' | '}' | '[' | ']' | '|' | '(' | ')'
-        )
-    }) {
+    if !pattern_is_literal(pattern) {
         return false;
     }
     let pattern: Vec<char> = pattern.chars().collect();
@@ -593,6 +660,17 @@ fn pattern_matches(pattern: &str, message: &str) -> bool {
             .iter()
             .zip(&message[start..])
             .all(|(expected, actual)| (*expected == '.' && *actual != '\n') || expected == actual)
+    })
+}
+
+/// Whether a pattern is made only of literal characters and the `.`
+/// wildcard, the only patterns [`pattern_matches`] evaluates.
+fn pattern_is_literal(pattern: &str) -> bool {
+    !pattern.chars().any(|ch| {
+        matches!(
+            ch,
+            '\\' | '^' | '$' | '*' | '+' | '?' | '{' | '}' | '[' | ']' | '|' | '(' | ')'
+        )
     })
 }
 

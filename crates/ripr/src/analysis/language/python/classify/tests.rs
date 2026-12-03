@@ -4637,6 +4637,138 @@ fn message_only_change_stays_exposed_when_a_bound_comparison_rejects_the_old_mes
     Ok(())
 }
 
+// #16972: a literal pattern that matches neither the old nor the new message
+// of the changed raise pins a sibling raise of the same owner, so it does not
+// credit the message edit.
+const SIBLING_SOURCE: &str = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        raise ValueError(\"too large\")\n    return x\n";
+
+fn sibling_tests(exception: &str, patterns: &[(&str, i32)]) -> String {
+    let mut tests = String::from(
+        "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(check(1), 1)\n\n    def test_negative(self):\n        self.assertRaises(ValueError, lambda: check(-1))\n",
+    );
+    for (index, (pattern, input)) in patterns.iter().enumerate() {
+        tests.push_str(&format!(
+            "\n    def test_message_{index}(self):\n        self.assertRaisesRegex({exception}, \"{pattern}\", lambda: check({input}))\n"
+        ));
+    }
+    tests
+}
+
+#[test]
+fn message_only_change_under_a_sibling_raise_pattern_is_weakly_exposed() -> Result<(), String> {
+    for patterns in [
+        vec![("too large", 10)],
+        // A sibling pattern beside one that fits both messages.
+        vec![("too large", 10), ("negative value", -1)],
+    ] {
+        let tests = sibling_tests("ValueError", &patterns);
+        let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{tests}: {finding:?}"
+        );
+        let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+            .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains("`too large`"), "{reason}");
+        assert!(
+            reason.contains("match neither") || reason.contains("matches neither"),
+            "{reason}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> Result<(), String> {
+    // A sibling pattern does not hide one that matches exactly one message of
+    // the changed raise: the old text only (the test still expects it) or the
+    // new text only (the test was updated with the edit).
+    for patterns in [
+        vec![("too large", 10), ("at least zero", -1)],
+        vec![("too large", 10), ("at most zero", -1)],
+        vec![("at least zero", -1)],
+    ] {
+        let tests = sibling_tests("ValueError", &patterns);
+        let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{tests}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sibling_raise_pattern_fails_open_when_str_may_not_be_the_message() -> Result<(), String> {
+    // A custom class may define `__str__`, `KeyError` quotes its argument, and
+    // a module-level rebinding of the builtin can be either: a pattern that
+    // misses the raw messages is not read as pinning another raise.
+    let custom = SIBLING_SOURCE
+        .replace("ValueError(\"negative", "BadInput(\"negative")
+        .replace(
+            "def check",
+            "class BadInput(Exception):\n    pass\n\n\ndef check",
+        );
+    let custom_old = CHECK_OLD_LINE.replace("ValueError", "BadInput");
+    let custom_new = CHECK_NEW_LINE.replace("ValueError", "BadInput");
+    let key = SIBLING_SOURCE.replace("ValueError(\"negative", "KeyError(\"negative");
+    let key_old = CHECK_OLD_LINE.replace("ValueError", "KeyError");
+    let key_new = CHECK_NEW_LINE.replace("ValueError", "KeyError");
+    let rebound =
+        format!("ValueError = type(\"ValueError\", (Exception,), {{}})\n\n\n{SIBLING_SOURCE}");
+    for (source, line, new_line, old_line, exception) in [
+        (
+            custom.as_str(),
+            7,
+            custom_new.as_str(),
+            custom_old.as_str(),
+            "BadInput",
+        ),
+        (
+            key.as_str(),
+            3,
+            key_new.as_str(),
+            key_old.as_str(),
+            "KeyError",
+        ),
+        (
+            rebound.as_str(),
+            6,
+            CHECK_NEW_LINE,
+            CHECK_OLD_LINE,
+            "ValueError",
+        ),
+    ] {
+        let file = Path::new("src/subject.py");
+        let owners = extract_owners(file, source);
+        let tests_text = sibling_tests(exception, &[("too large", 10)]);
+        let tests = extract_tests(Path::new("tests/test_subject.py"), &tests_text);
+        let finding = classify_change_with_source(
+            file,
+            line,
+            new_line,
+            Some(old_line),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or_else(|| format!("{exception}: message change must produce a finding"))?;
+        assert!(
+            missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+                .is_none(),
+            "{exception}: {finding:?}"
+        );
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{exception}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 // #9185 two-step form: `msg = "..."` then `raise Exc(msg)` (the attrs
 // `default_if_none` shape). The changed line is a plain assignment.
 const LOCAL_OLD_LINE: &str = "        msg = \"negative value: must be at least zero\"";

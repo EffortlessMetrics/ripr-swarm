@@ -286,10 +286,18 @@ one changed raise only (#12952); the general class-only table row stays weak.
    a literal pattern made of literal characters (`.` is read as the regex
    wildcard) that matches both messages, the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
-   `message "<new message>"`. One pattern that rejects the old message, regex
-   syntax in a pattern, a non-literal pattern, a comparison of `str(exc.value)`,
-   an f-string message and an exception class change fail open and keep the
-   existing verdict.
+   `message "<new message>"`. A literal pattern that matches NEITHER message
+   cannot pass against the changed raise before or after the edit, so it pins
+   a different raise of the owner (a sibling `raise` whose
+   `assertRaisesRegex` shares the owner, #16972) and counts with the
+   non-discriminating patterns; this reading applies only when the raised
+   class is a builtin exception other than `KeyError` that neither the owner
+   module nor the owner's own scope binds, so `str()` of the exception is its
+   one message argument. One pattern that matches exactly one of the two
+   messages, regex syntax in a pattern, a non-literal pattern, a comparison of
+   `str(exc.value)`, an f-string message, an exception class change and a
+   matches-neither pattern under any other raised class fail open and keep
+   the existing verdict.
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier

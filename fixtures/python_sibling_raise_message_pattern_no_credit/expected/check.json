@@ -1,0 +1,181 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_sibling_raise_message_pattern_no_credit/input",
+  "config_path": "<cwd>/fixtures/python_sibling_raise_message_pattern_no_credit/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:3a63d7529a81cd00fec02faea24b66d33c19a9e649013c08e2513d9496f2a5e2","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_picks.py:python_preview:v1-ccf16636",
+      "canonical_gap_id": "gap:python:src/picks.py:one:exception_path:error_path:valueerror_too_few_items_expected_2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/picks.py:one:exception_path:error_path:valueerror_too_few_items_expected_2",
+        "language": "python",
+        "file": "src/picks.py",
+        "owner": "one",
+        "behavior_kind": "exception_path",
+        "probe_kind": "error_path",
+        "normalized_discriminator": "valueerror_too_few_items_expected_2"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_picks.py:python_preview:v1-ccf16636",
+        "family": "error_path",
+        "delta": "control",
+        "file": "src/picks.py",
+        "line": 9,
+        "expression": "    raise ValueError(\"too few items (expected 2)\")",
+        "owner": "python:src/picks.py::one"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"3 related Python test(s) found for owner `one`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python error path can alter raised exception/control behavior: `raise ValueError(\"too few items (expected 2)\")`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python error path propagates through the exception/control boundary."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 3 related Python test(s) found for owner `one`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError(\"too few items (expected 2)\")`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches error variant: raise ValueError(\"too few items (expected 2)\") (line 9)", "related test tests/test_picks.py:7 test_basic uses no oracle", "related test tests/test_picks.py:13 test_too_long_message uses strong exact error variant oracle: self.assertRaisesRegex(\n            ValueError, \"got 0, 1, and more\", lambda: one(iter(range(5)))\n        )", "related test tests/test_picks.py:10 test_too_short uses weak broad error oracle: self.assertRaises(ValueError, lambda: one(iter([])))", "missing discriminator message \"too few items (expected 2)\": no strong related error assertion pins this `ValueError` message: every literal message pattern (`got 0, 1, and more`) matches neither the old message \"too few items (expected 1)\" nor the new message \"too few items (expected 2)\", so it observes a different raise"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"raise ValueError(\"too few items (expected 2)\")","line":9}
+      ],
+      "evidence": ["owner: one", "owner_kind: function", "missing_discriminator: message \"too few items (expected 2)\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_picks.py", "suggested_test_name: test_basic", "suggested_test_qualified_name: OneTests.test_basic", "suggested_verify_command: python -m unittest tests.test_picks.OneTests.test_basic", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_basic)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_basic (test_basic)", "related_test_relation: syntactic_call (test_basic)", "test_oracle_shape: no_error_path_relevant_assertion (test_basic)", "test_framework: unittest (test_too_long_message)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_too_long_message (test_too_long_message)", "related_test_relation: syntactic_call (test_too_long_message)", "test_oracle: exact_error_variant strong (test_too_long_message)", "test_oracle_shape: exception_assertion (test_too_long_message)", "test_framework: unittest (test_too_short)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_too_short (test_too_short)", "related_test_relation: syntactic_call (test_too_short)", "test_oracle: broad_error weak (test_too_short)", "test_oracle_shape: exception_assertion (test_too_short)"],
+      "missing": ["A strong Python oracle reaches `one`, but no strong related error assertion pins this `ValueError` message: every literal message pattern (`got 0, 1, and more`) matches neither the old message \"too few items (expected 1)\" nor the new message \"too few items (expected 2)\", so it observes a different raise. Add a `match=` pattern that the old message does not satisfy."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "message \"too few items (expected 2)\"",
+            "reason": "no strong related error assertion pins this `ValueError` message: every literal message pattern (`got 0, 1, and more`) matches neither the old message \"too few items (expected 1)\" nor the new message \"too few items (expected 2)\", so it observes a different raise",
+            "flow_sink": {"kind":"error_variant","text":"raise ValueError(\"too few items (expected 2)\")","line":9}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "message \"too few items (expected 2)\"",
+          "reason": "no strong related error assertion pins this `ValueError` message: every literal message pattern (`got 0, 1, and more`) matches neither the old message \"too few items (expected 1)\" nor the new message \"too few items (expected 2)\", so it observes a different raise",
+          "flow_sink": {"kind":"error_variant","text":"raise ValueError(\"too few items (expected 2)\")","line":9}
+        }
+      ],
+      "related_tests_total": 3,
+      "related_tests": [
+        {
+          "name": "test_basic",
+          "file": "tests/test_picks.py",
+          "line": 7,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
+        },
+        {
+          "name": "test_too_long_message",
+          "file": "tests/test_picks.py",
+          "line": 13,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_error_variant",
+          "oracle": "self.assertRaisesRegex(\n            ValueError, \"got 0, 1, and more\", lambda: one(iter(range(5)))\n        )",
+          "miss": "missing_exact_assertion",
+          "why": "no assertion pins `message \"too few items (expected 2)\"`"
+        },
+        {
+          "name": "test_too_short",
+          "file": "tests/test_picks.py",
+          "line": 10,
+          "oracle_strength": "weak",
+          "oracle_kind": "broad_error",
+          "oracle": "self.assertRaises(ValueError, lambda: one(iter([])))",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_picks.py",
+        "suggested_test_name": "test_basic",
+        "verify_command": "python -m unittest tests.test_picks.OneTests.test_basic",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/picks.py:one:exception_path:error_path:valueerror_too_few_items_expected_2",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "one",
+        "changed_behavior": "exception_path changed at src/picks.py:9: `raise ValueError(\"too few items (expected 2)\")`",
+        "current_test_evidence": "tests/test_picks.py:7 test_basic currently has oracle_strength=unknown, oracle_kind=unknown",
+        "missing_discriminator": "message \"too few items (expected 2)\"",
+        "recommended_test_shape": "Strengthen the existing unittest exception assertion for `message \"too few items (expected 2)\"`.",
+        "suggested_assertion": "with self.assertRaises(<expected exception>): ...",
+        "suggested_location": {
+          "test_file": "tests/test_picks.py",
+          "test_name": "test_basic"
+         },
+        "verify": {
+          "command": "python -m unittest tests.test_picks.OneTests.test_basic",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_error_variant",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exception assertion for the missing check `message \"too few items (expected 2)\"`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exception assertion for the missing check `message \"too few items (expected 2)\"`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "ValueError, too, few, items, expected, too few items (expected 2)",
+      "observed_sink": "self.assertRaisesRegex(\n            ValueError, \"got 0, 1, and more\", lambda: one(iter(range(5)))\n        )",
+      "oracle_alignment": "direct",
+      "alignment_reason": "no_family_relevant_assertion",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/picks.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/picks.py","digest":"sha256:12ab5738bbe1d57e74da9d332664cb70451c0ac4601cfb9eee1b949ca68c265b"},{"path":"tests/test_picks.py","digest":"sha256:903dc03dc9e9b6386a3ff3812b2998240141c8b90b013ed107c0f0ae391d8942"}]}
+}
