@@ -382,7 +382,6 @@ fn parse_validated_action_data_round_trips_and_rejects_cross_class_action_id() -
     }
 }
 
-
 #[test]
 fn parse_rejects_unadvertised_action_kinds() -> Result<(), String> {
     let diagnostic = gap_diagnostic();
