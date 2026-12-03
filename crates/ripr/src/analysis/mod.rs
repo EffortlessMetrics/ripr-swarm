@@ -31,6 +31,7 @@ pub(crate) use input_facts::{
     with_input_facts_capture,
 };
 /// Portable, syntax-first Go package ownership from a selected snapshot.
+pub mod go_fact_receipt;
 pub mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;

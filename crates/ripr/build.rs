@@ -29,6 +29,9 @@ use build_commit_record::{
 };
 
 fn main() {
+    // The #6352 parser branch declares this feature. Check its actual compiler
+    // cfg even in compositions where Cargo does not offer that feature yet.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"lang-go\"))");
     println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR");
     let identity = manifest_dir.as_deref().map(Path::new).and_then(|dir| {

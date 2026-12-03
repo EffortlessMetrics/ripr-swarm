@@ -572,3 +572,11 @@ pub mod ripr::analysis::go_package::selection
 pub struct ripr::analysis::go_package::selection::Limits
 pub struct ripr::analysis::go_package::selection::Selection
 pub trait ripr::analysis::go_package::selection::SourcePolicy
+pub enum ripr::analysis::go_fact_receipt::ConsumedEnrichment
+pub enum ripr::analysis::go_fact_receipt::ReceiptError
+pub fn ripr::analysis::go_fact_receipt::observe_snapshot
+pub fn ripr::analysis::go_fact_receipt::observe_worktree
+pub mod ripr::analysis::go_fact_receipt
+pub struct ripr::analysis::go_fact_receipt::BuildContext
+pub struct ripr::analysis::go_fact_receipt::FactInputs
+pub struct ripr::analysis::go_fact_receipt::Receipt

@@ -131,6 +131,7 @@ fn every_analysis_feature_set_has_a_distinct_cache_identity() {
 #[test]
 fn live_cache_identity_records_the_compiled_analysis_features() {
     let identity = cache_identity();
+    assert_eq!(identity.contains("+parser:go"), cfg!(feature = "lang-go"));
     for (enabled, present, absent) in [
         (cfg!(feature = "lang-rust"), "rust=1", "rust=0"),
         (

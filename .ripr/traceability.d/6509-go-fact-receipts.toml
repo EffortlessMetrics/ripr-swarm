@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/go_fact_receipt.rs",
+  "crates/ripr/src/build_identity.rs",
+]
+tests = [
+  "crates/ripr/tests/go_fact_receipts.rs::selected_context_and_consumed_enrichment_partition_the_same_project",
+  "crates/ripr/tests/go_fact_receipts.rs::worktree_receipts_require_the_same_root_and_current_inputs",
+  "crates/ripr/src/build_identity/tests.rs::live_cache_identity_records_the_compiled_analysis_features",
+]
