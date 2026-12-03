@@ -1028,13 +1028,26 @@ fn render_finding_block(
     // reader understands *why* ripr could not resolve the path. Fail-closed
     // disclosure only — `describe()` asserts no coverage.
     if let Some(static_limit_kind) = &finding.static_limit_kind {
+        let (description, next) = [
+            crate::domain::PYTHON_CALL_ARGUMENT_LIMIT,
+            crate::domain::PYTHON_CASE_ID_LIMIT,
+        ]
+        .into_iter()
+        .find(|(cause, _)| finding.missing.iter().any(|line| line.starts_with(cause)))
+        .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
+        .unwrap_or_else(|| {
+            (
+                static_limit_kind.describe_for_family(&finding.probe.family),
+                static_limit_kind.next_step(),
+            )
+        });
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",
             static_limit_kind.as_str(),
-            static_limit_kind.describe_for_family(&finding.probe.family)
+            description
         ));
-        out.push_str(&format!("  Next: {}\n", static_limit_kind.next_step()));
+        out.push_str(&format!("  Next: {next}\n"));
     }
 
     // RIPR-SPEC-0115/0117: when a Rust reach limitation (on a no_static_path
