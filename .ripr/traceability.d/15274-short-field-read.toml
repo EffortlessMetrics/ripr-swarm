@@ -3,5 +3,5 @@
 [[extend]]
 id = "RIPR-SPEC-0001"
 tests = [
-  "crates/ripr/src/analysis/classify/activation.rs::tests::a_one_letter_field_read_holds_to_the_owner_result",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_one_letter_field_read_holds_to_the_owner_result",
 ]

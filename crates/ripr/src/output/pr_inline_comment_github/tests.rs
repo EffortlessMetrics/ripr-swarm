@@ -334,3 +334,12 @@ fn a_displaced_card_names_its_gap_line_in_the_visible_lead() {
         "{exact}"
     );
 }
+
+#[test]
+fn compact_review_preserves_the_withheld_verification_fallback() {
+    let fallback = crate::output::pr_inline_comment_publish_plan::VERIFY_IN_ARTIFACT;
+    let full = format!("### ripr gap: boundary\n\nRepair:\nAdd a check.\n\n{fallback}");
+    let body = compact_body(&json!({"body": full, "dedupe_key":"k"}));
+    assert_eq!(body.matches(fallback).count(), 2);
+    assert!(!body.contains("ripr agent verify"));
+}
