@@ -16,11 +16,13 @@ node packaging/npm/qualification/bin/journey.cjs \
   --source-commit <sha> --source-tree <tree> \
   --expected-version-line "ripr 0.11.0 (<sha>)"
 cargo xtask package-qualification-gate --receipt receipt.json \
-  --expected-commit <sha> --expected-payload-hash <sha256:...>
+  --expected-version 0.11.0 --expected-target x86_64-unknown-linux-gnu \
+  --expected-package-name @effortlessmetrics/ripr --expected-commit <sha> \
+  --expected-tree <tree> --expected-package-hash <sha256:...> --expected-payload-hash <sha256:...>
 ```
 
 The receipt binds the identities the journey itself observed. It binds the
-release rehearsal only when the gate gets the expected flags:
+release rehearsal only when the gate gets the independently verified version, target and package name,
 `--expected-commit`, `--expected-tree`, `--expected-package-hash` (the launcher
 tarball) and `--expected-payload-hash` (the qualified payload identity's
 executable). `--source-commit` and `--source-tree` are required. A `--work`
@@ -62,7 +64,9 @@ receipt.
 7. Controls: after an `--omit=optional` install, launching must fail with the
    exact package name, version and reinstall advice. A tampered native version
    must be refused, and so must a native whose metadata names another
-   target. `npm ci` from the lockfile must restore identical bytes. `npm
+   target. Truncating the installed executable must make the project version
+   script exit 1 with empty stdout and recovery advice for the selected package.
+   Offline `npm ci` from the lockfile must restore identical bytes. `npm
    uninstall` must remove the launcher, the payload and the bin shim. The
    decoy must never run.
 
