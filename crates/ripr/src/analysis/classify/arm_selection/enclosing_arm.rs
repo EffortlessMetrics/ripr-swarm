@@ -217,20 +217,26 @@ fn evaluated_span(line: &str) -> Option<(usize, usize)> {
     (!expression.contains('!')).then_some((start, line.len()))
 }
 
-/// Whether `operands` (masked) invoke no macro: no identifier followed by
-/// `!` and an opening delimiter. A nested macro may consume its input
-/// without evaluating it (`stringify!(..)`), so a call inside one is not
-/// read as run. Rust lets trivia separate the tokens (`stringify !(..)`,
-/// `stringify/* c */!(..)`); comments arrive masked to spaces, so
-/// whitespace is skipped on both sides of the bang. `!=` and a unary `!`
-/// (after `(`, an operator, or the start) are not invocations.
+/// Whether `operands` (masked) invoke no macro. A nested macro may consume
+/// its input without evaluating it (`stringify!(..)`), so a call inside one
+/// is not read as run. Rather than recognising identifiers (Rust's
+/// `XID_Continue` admits connector punctuation such as U+203F), a bang
+/// before an opening delimiter counts as unary negation only when the
+/// previous token, past trivia, is an opening delimiter, a comma, an
+/// operator, or nothing; any other spelling fails closed as a possible
+/// macro. Comments arrive masked to spaces. `!=` is never an invocation.
 fn no_nested_macro(operands: &str) -> bool {
+    const UNARY_AFTER: &[char] = &[
+        '(', '[', '{', ',', ';', '=', '!', '&', '|', '<', '>', '+', '-', '*', '/', '%', '^',
+    ];
     !operands.char_indices().any(|(at, ch)| {
         ch == '!'
+            && operands[at + 1..].trim_start().starts_with(['(', '[', '{'])
             && operands[..at]
                 .trim_end()
-                .ends_with(|before: char| before.is_alphanumeric() || before == '_')
-            && operands[at + 1..].trim_start().starts_with(['(', '[', '{'])
+                .chars()
+                .next_back()
+                .is_some_and(|before| !UNARY_AFTER.contains(&before))
     })
 }
 

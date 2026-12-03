@@ -270,6 +270,7 @@ fn a_selecting_call_the_test_may_never_run_credits_no_arm() -> Result<(), String
         "    assert!(!stringify\t! (cmp_pre(\"\", \"\")).is_empty());",
         "    assert!(!stringify/* c */!(cmp_pre(\"\", \"\")).is_empty());",
         "    assert_eq!(stringify! /* c */ [cmp_pre(\"\", \"\")].len(), 15);",
+        "    assert!(!discard\u{203F}!(cmp_pre(\"\", \"\")).is_empty());",
         "    #[cfg(any())]\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
         "    let _skipped = std::env::args().count() > 99 &&\n        cmp_pre(\"\", \"\") == Ordering::Equal;",
     ] {
