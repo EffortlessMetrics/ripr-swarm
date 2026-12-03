@@ -44,6 +44,7 @@ jobs:
     # debug info. Only backtrace frames lose their file:line here (#11566).
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
+      RIPR_GUIDE_PREPARED_HELP: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -139,6 +140,9 @@ jobs:
           fi
           free -m
 
+      - name: Bind source inputs for optional guide help
+        run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable"
+
       - name: Check native queue group before test build
         id: queue-build-current
         uses: ./.github/actions/queue-group-current
@@ -192,6 +196,13 @@ jobs:
           }
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
           build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics
+
+      # Optional same-job help artifact; package/portable proof keeps normal Cargo.
+      - name: Prepare the existing CLI for guide help
+        env:
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
+        run: python3 -I tools/ci/guide-help.py freeze --captures "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE" || echo "::notice::optional guide help handoff unavailable"
 
       # Freeze before tests can write runtime state. This is still a candidate
       # artifact: readers require the complete native G to pass and then land.
@@ -267,12 +278,31 @@ jobs:
         id: rust-test-shard
         timeout-minutes: 40
         run: |
+          set -o pipefail
           mkdir -p target/nextest/ci
+          rm -rf -- target/nextest/ci/discovery
           rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt target/nextest/ci/shard-*.status target/nextest/ci/list-*.txt
           checkout_sha="$(git rev-parse HEAD)"
+          # The four authenticated inputs include this exact literal configuration.
+          # It activates listing supervision only for these native calls.
+          tool_config="$(mktemp "$RUNNER_TEMP/ripr-nextest-list.XXXXXX")"
+          trap 'rm -f "$tool_config"' EXIT
+          cat > "$tool_config" <<'NEXTEST_LIST_CONFIG'
+          [scripts.wrapper."@tool:ripr-ci:list-deadline"]
+          command = { command-line = ["target/debug/xtask", "native-libtest", "nextest-list", "--"], relative-to = "workspace-root" }
+          target-runner = "within-wrapper"
+
+          [[profile.ci.scripts]]
+          platform = { host = 'cfg(target_os = "linux")', target = 'cfg(target_os = "linux")' }
+          filter = 'all()'
+          list-wrapper = "@tool:ripr-ci:list-deadline"
+          NEXTEST_LIST_CONFIG
+          cp -- "$tool_config" target/nextest/ci/nextest-list-tool-config.toml
+          rm -f target/nextest/ci/native-argv-*.bin
           {
             printf 'repository=%s\ncheckout_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_REPOSITORY" "$checkout_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
             printf 'profile=ci\nshard=%s/2\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\n' "${{ matrix.shard }}" "${{ matrix.shard }}"
+            printf 'command_semantics=normalized-test-selection\nnative_list_supervision=native-list-v1\n'
             cargo nextest --version
             rustc --version
             cargo --version
@@ -285,12 +315,15 @@ jobs:
           # the run executes: taken after it, shard 4 spent 4.3 to 6.1 minutes here
           # on every run (4 to 16 seconds on the other shards), with the cause
           # hidden by the discarded stderr (#12915).
-          cargo nextest list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-${{ matrix.shard }}.txt
+          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline > target/nextest/ci/native-argv-partition.bin
+          cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt
           if [ "${{ matrix.shard }}" = 1 ]; then
-            cargo nextest list --workspace --profile ci --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-all.txt
+            printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline > target/nextest/ci/native-argv-full.bin
+            cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-all.txt
           fi
+          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2 > target/nextest/ci/native-argv-run.bin
           set +e
-          cargo nextest run --workspace --profile ci --partition hash:${{ matrix.shard }}/2
+          cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2
           test_exit=$?
           set -e
           printf 'nextest_exit=%s\n' "$test_exit" >> target/nextest/ci/run-context.txt
@@ -314,6 +347,9 @@ jobs:
             target/nextest/ci/build-metrics/
             target/nextest/ci/shard-${{ matrix.shard }}.status
             target/nextest/ci/list-*.txt
+            target/nextest/ci/native-argv-*.bin
+            target/nextest/ci/nextest-list-tool-config.toml
+            target/nextest/ci/discovery/
             target/ripr/reports/discarded-matcher-cli-5713/
             target/nextest/ci/python-symlink-source-admission-cli-${{ github.run_id }}-${{ github.run_attempt }}.txt
             target/ripr/reports/repair-card-usability.json
@@ -408,6 +444,7 @@ jobs:
             --prefix "$ARTIFACT_PREFIX" --runner-temp "$RUNNER_TEMP" \
             --provenance target/nextest/ci/verifier-artifact.json \
             -- verify-test-shards \
+            --require-native-list-supervision \
             --dir shards \
             --artifact "$ARTIFACT_PREFIX" \
             --attempt "$GITHUB_RUN_ATTEMPT" \

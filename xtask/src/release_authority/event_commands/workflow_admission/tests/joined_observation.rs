@@ -14,6 +14,7 @@ use crate::release_authority::release_authorization_tag::{parse_tag_object, tag_
 use crate::release_authority::{parse_utc_seconds, sha256_hex};
 
 mod retained_capture;
+mod start_journal;
 
 struct Reader {
     repository: RepositoryObservation,
@@ -67,9 +68,14 @@ fn observations(
     };
     let bindings = bindings(&case.packet_draft)?;
     let envelope = Envelope::derive(&packet, &locator)?;
-    let tag_bytes = tag_object_bytes(&packet, &envelope)?;
-    let expected_tag_object = oid('a');
-    let tag = TagRead::Annotated(parse_tag_object(&expected_tag_object, &tag_bytes)?);
+    let (tag, tag_bytes, expected_tag_object, remote) = if packet.event_ref.is_some() {
+        let bytes = tag_object_bytes(&packet, &envelope)?;
+        let oid = oid('a');
+        let tag = TagRead::Annotated(parse_tag_object(&oid, &bytes)?);
+        (tag, Some(bytes), Some(oid.clone()), RemoteTag::Present(oid))
+    } else {
+        (TagRead::Missing, None, None, RemoteTag::NotTagBacked)
+    };
     let mut comments = vec![CommentObservation {
         id: locator.comment_id,
         issue: packet.record_issue,
@@ -84,7 +90,7 @@ fn observations(
             &packet,
             202,
             &envelope.id,
-            Some(&expected_tag_object),
+            expected_tag_object.as_deref(),
         )?);
     }
     let reader = Reader {
@@ -102,13 +108,12 @@ fn observations(
         "{}",
         receipt.reasons.join("; ")
     );
-    let remote = RemoteTag::Present(expected_tag_object.clone());
     let index = reader.issue_comments(&packet.repository_name, packet.record_issue);
     let consumption = state_of(
         index.as_deref(),
         &policy,
         &packet,
-        Some(&expected_tag_object),
+        expected_tag_object.as_deref(),
         &remote,
     );
     let mut runner = runner(&packet);
@@ -118,6 +123,15 @@ fn observations(
         "sender": {"id": ISSUER_ID}, "ref": packet.event_ref,
         "created": true, "deleted": false, "forced": false, "after": expected_tag_object,
     });
+    if expected_tag_object.is_none() {
+        runner.event_name = "workflow_dispatch".into();
+        let envelope = envelope.annotation();
+        runner.payload = json!({
+            "repository": {"id": packet.repository_id, "full_name": packet.repository_name},
+            "sender": {"id": ISSUER_ID}, "inputs": {"release_authorization": envelope},
+        });
+        runner.request = Some(envelope.into_bytes());
+    }
     let facts = EventFacts {
         event_name: runner.event_name.clone(),
         payload: Ok(runner.payload.clone()),
@@ -127,7 +141,7 @@ fn observations(
         policy_pinned: Ok(true),
         tag,
         peeled_tree: Ok(Some(packet.source_tree.clone())),
-        request: None,
+        request: runner.request.clone(),
     };
     let observed = WorkflowObservation {
         runner,
@@ -142,8 +156,8 @@ fn observations(
             receipt,
             envelope: Some(envelope),
             envelope_refusal: None,
-            tag_bytes: Some(tag_bytes),
-            expected_tag_object: Some(expected_tag_object),
+            tag_bytes,
+            expected_tag_object,
             remote,
             remote_bound: Ok(true),
             consumption,

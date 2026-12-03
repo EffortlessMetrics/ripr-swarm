@@ -1377,10 +1377,12 @@ remaining policy checks; it does not add another nine-scan pass.
 command's five acceptance cases to its actual-driver tests and production owner.
 
 The policy inventory (the maintained execution authority is `PRECOMMIT_GATE_COMMANDS`
-and `precommit_policy` in `xtask/src/main.rs`) is:
+and `precommit_policy` in `xtask/src/main.rs`) starts with the bounded
+formatting check. Run `cargo xtask precommit` from the repository root on
+native Windows to check formatting and continue through the policy gates below.
+On Unix, `cargo fmt --check` runs the formatting check alone.
 
 ```bash
-cargo fmt --check
 cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-allow-attributes
@@ -1467,6 +1469,12 @@ depends on the capture preserving the observed links and IDs. The command writes
 only when the local comparison is `in_sync`. The report is evidence about the
 supplied fixture alone. See the [fixture comparison contract](specs/RIPR-SPEC-0452-release-milestone-fixture-parity.md)
 for comparison and refusal rules.
+
+Run `cargo xtask check-release-targets --live` for a bounded read of
+EffortlessMetrics/ripr-swarm through the authenticated GitHub CLI. The live
+report includes all milestones, all issues and open pull requests. A partial
+connection or unavailable repository produces a nonzero exit. Read the result
+in `target/ripr/reports/release-milestone-live.{json,md}`.
 
 ## CI Reports
 
