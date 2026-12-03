@@ -22,6 +22,8 @@ use super::{ts_mask_literals_and_comments, ts_parameter_is_stable};
 pub(crate) struct GuardCondition {
     pub(crate) text: String,
     pub(crate) want: bool,
+    /// Statements before a braced top-level if, indexed in the owner source.
+    entry_prefix: Option<std::ops::Range<usize>>,
 }
 
 impl GuardCondition {
@@ -62,6 +64,50 @@ impl Lit {
     fn same_kind(&self, other: &Lit) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
+}
+
+/// The final throw of a function that first returns its nonzero argument.
+/// The throw runs only when the early return is *not* taken. Its caller
+/// checks that the isolated diff changed just the thrown Error message.
+pub(crate) fn isolated_throw_after_return(
+    source: &str,
+    start_line: usize,
+    line: usize,
+    changed: &str,
+    name: &str,
+    params: &[String],
+) -> Option<GuardCondition> {
+    let [param] = params else { return None };
+    // The evaluator reads `undefined` as a literal before looking up bindings.
+    if param == "undefined" || line.checked_sub(start_line) != Some(2) {
+        return None;
+    }
+    let mut lines = source.lines().map(str::trim);
+    let header = lines.next()?;
+    let header = header.strip_prefix("export ").unwrap_or(header);
+    let signature = format!("function {name}({param}: number)");
+    let tail = header.strip_prefix(&signature)?.trim();
+    if !matches!(tail, "{" | ": number {") {
+        return None;
+    }
+    let guard = lines.next()?.strip_prefix("if")?.trim_start();
+    let (condition, statement) = guard.strip_prefix('(')?.split_once(')')?;
+    let (left, right) = condition.split_once("!==")?;
+    if left.trim() != param
+        || right.trim() != "0"
+        || statement.trim() != format!("return {param};")
+        || lines.next()? != changed.trim()
+        || !changed.trim_start().starts_with("throw new Error(")
+        || lines.next()? != "}"
+        || lines.next().is_some()
+    {
+        return None;
+    }
+    Some(GuardCondition {
+        text: condition.trim().to_owned(),
+        want: false,
+        entry_prefix: None,
+    })
 }
 
 /// The `if` / `else if` / `else` conditions enclosing the changed line, from
@@ -109,6 +155,7 @@ pub(crate) fn enclosing_conditions(
     let mut chain: Option<Vec<GuardCondition>> = None;
     let mut closing_conditions: Vec<Vec<GuardCondition>> = Vec::new();
     let mut segment_start = 0usize;
+    let mut body_start = None;
     let mut parens = 0usize;
     for (at, c) in masked_chars.iter().enumerate().take(target) {
         match c {
@@ -134,9 +181,16 @@ pub(crate) fn enclosing_conditions(
                     header_original = header_original[rest..].to_string();
                 }
                 let switch = switch_discriminant(&header, &header_original);
-                let (conditions, next_chain) =
-                    block_conditions(&header, &header_original, chain.take().unwrap_or_default());
+                let (conditions, next_chain) = block_conditions(
+                    &header,
+                    &header_original,
+                    chain.take().unwrap_or_default(),
+                    body_start
+                        .filter(|_| stack.len() == 1)
+                        .map(|start| start..segment_start),
+                );
                 closing_conditions.push(next_chain);
+                body_start.get_or_insert(at + 1);
                 stack.push(Block::new(conditions, switch));
                 segment_start = at + 1;
             }
@@ -181,6 +235,7 @@ pub(crate) fn enclosing_conditions(
             &pending,
             &pending_original,
             chain.take().unwrap_or_default(),
+            None,
         );
         if !conditions.is_empty() {
             stack.push(Block::new(conditions, None));
@@ -189,9 +244,11 @@ pub(crate) fn enclosing_conditions(
     let conditions: Vec<GuardCondition> = stack
         .into_iter()
         .flat_map(|block| {
-            let case = block
-                .case_cond
-                .map(|text| GuardCondition { text, want: true });
+            let case = block.case_cond.map(|text| GuardCondition {
+                text,
+                want: true,
+                entry_prefix: None,
+            });
             block.conditions.into_iter().chain(case)
         })
         .collect();
@@ -363,6 +420,7 @@ fn block_conditions(
     masked: &str,
     original: &str,
     inherited: Vec<GuardCondition>,
+    entry_prefix: Option<std::ops::Range<usize>>,
 ) -> (Vec<GuardCondition>, Vec<GuardCondition>) {
     let none = (Vec::new(), Vec::new());
     let lead = masked.len() - masked.trim_start().len();
@@ -419,13 +477,18 @@ fn block_conditions(
     }
     let mut needs = if is_else { inherited } else { Vec::new() };
     let mut next = needs.clone();
+    // Masked literals must not hide a preceding executable expression.
+    let entry_prefix =
+        entry_prefix.filter(|_| !is_else && strip_comments(&original[..lead]).trim().is_empty());
     needs.push(GuardCondition {
         text: condition.clone(),
         want: true,
+        entry_prefix: entry_prefix.clone(),
     });
     next.push(GuardCondition {
         text: condition,
         want: false,
+        entry_prefix,
     });
     (needs, next)
 }
@@ -1078,6 +1141,21 @@ fn object_property(text: &str, key: &str) -> Option<Option<Lit>> {
     Some(found.unwrap_or(None))
 }
 
+/// A single, explicit data property. Computed keys, accessors, spreads and
+/// an identifier named `undefined` cannot supply this call's literal value.
+fn single_own_literal(argument: &str, key: &str) -> Option<Lit> {
+    if !is_plain_identifier(key) || key == "__proto__" {
+        return None;
+    }
+    let object = argument.strip_prefix('{')?.strip_suffix('}')?;
+    let (name, value) = object.split_once(':')?;
+    if name.trim() != key {
+        return None;
+    }
+    let value = value.trim_end();
+    parse_literal(value.strip_suffix(',').unwrap_or(value)).filter(|value| *value != Lit::Undef)
+}
+
 /// One owner call's argument bindings, read from literal arguments.
 pub(crate) struct CallInputs<'a> {
     pub(crate) owner_source: &'a str,
@@ -1106,6 +1184,86 @@ impl CallInputs<'_> {
         }
     }
 
+    /// The runtime shape of parameter `name` for this call, read from a
+    /// literal argument; `None` for anything computed or rebound.
+    fn shape(&self, name: &str) -> Option<Shape> {
+        // A shadowed `Array` would make `Array.isArray` something else.
+        if self.params.iter().any(|param| param == "Array")
+            || owner_may_shadow_array(self.owner_source)
+        {
+            return None;
+        }
+        if let Some(literal) = self.lookup(name) {
+            return Some(Shape::Prim(literal));
+        }
+        let index = self.params.iter().position(|param| param == name)?;
+        if !ts_parameter_is_stable(self.owner_source, name) {
+            return None;
+        }
+        argument_shape(self.arguments.get(index)?)
+    }
+
+    /// Read only a strict comparison at entry, or immediately after a single
+    /// `const local = param && param.key;` projection. In both cases the
+    /// guard runs before writes in its body, even when it rebinds the parameter.
+    fn entry_comparison(&self, prefix: &str, condition: &str) -> Option<bool> {
+        let [param] = self.params else { return None };
+        if self.defaults != [false] {
+            return None;
+        }
+        let (left, operator, right) = ["===", "!=="].into_iter().find_map(|op| {
+            let (left, right) = split_once_top_level(condition, op)?;
+            Some((left.trim(), op, parse_literal(right)?))
+        })?;
+        if right == Lit::Undef {
+            return None;
+        }
+        let argument = self.arguments.first()?.trim();
+        let left = if prefix.is_empty() {
+            if !is_typeof_expression(left) {
+                return None;
+            }
+            let operand = left["typeof".len()..].trim();
+            let value = if operand == param {
+                // A literal primitive has the same type until the first guard.
+                parse_literal(argument)?
+            } else {
+                let (receiver, key) = operand.split_once('.')?;
+                if receiver.trim() != param || !ts_parameter_is_stable(self.owner_source, param) {
+                    return None;
+                }
+                single_own_literal(argument, key.trim())?
+            };
+            if value == Lit::Undef {
+                return None;
+            }
+            Lit::Str(Shape::Prim(value).typeof_name().to_owned())
+        } else {
+            // A literal object is truthy, so `param && param.key` reads the
+            // same own data property. Refuse intervening statements and calls.
+            let declaration = prefix
+                .trim()
+                .strip_suffix(';')?
+                .trim()
+                .strip_prefix("const")?;
+            if !declaration.starts_with(char::is_whitespace) {
+                return None;
+            }
+            let (local, value) = declaration.split_once('=')?;
+            let (base, member) = value.split_once("&&")?;
+            let (receiver, key) = member.split_once('.')?;
+            if local.trim() != left
+                || !is_plain_identifier(left)
+                || base.trim() != param
+                || receiver.trim() != param
+            {
+                return None;
+            }
+            single_own_literal(argument, key.trim())?
+        };
+        compare(&left, operator, &right)
+    }
+
     /// The value a destructured options property takes for this call.
     fn lookup_option(&self, name: &str) -> Option<Lit> {
         let (options, prop) = self
@@ -1125,8 +1283,16 @@ impl CallInputs<'_> {
 
     /// `Some(false)` when `condition` is provably false for this call and
     /// `Some(true)` when provably true; `None` when unreadable.
-    fn evaluate(&self, condition: &str) -> Option<bool> {
-        self.evaluate_at(condition, 0)
+    fn evaluate(&self, condition: &GuardCondition) -> Option<bool> {
+        if let Some(prefix) = condition
+            .entry_prefix
+            .clone()
+            .and_then(|range| self.owner_source.get(range))
+            && let Some(value) = self.entry_comparison(prefix, &condition.text)
+        {
+            return Some(value);
+        }
+        self.evaluate_at(&condition.text, 0)
     }
 
     fn evaluate_at(&self, condition: &str, depth: usize) -> Option<bool> {
@@ -1158,24 +1324,48 @@ impl CallInputs<'_> {
         }
         for operator in ["===", "!==", "==", "!=", "<=", ">=", "<", ">"] {
             if let Some((left, right)) = split_once_top_level(condition, operator) {
-                let left = self.operand(left, 0)?;
-                let right = self.operand(right, 0)?;
+                // Carry the strict-only policy through operand grouping.
+                let allow_typeof = !matches!(operator, "==" | "!=");
+                let left = self.operand(left, 0, allow_typeof)?;
+                let right = self.operand(right, 0, allow_typeof)?;
                 return compare(&left, operator, &right);
             }
         }
-        self.operand(condition, 0).map(|value| value.truthy())
+        self.operand(condition, 0, true).map(|value| value.truthy())
     }
 
-    fn operand(&self, text: &str, depth: usize) -> Option<Lit> {
+    fn operand(&self, text: &str, depth: usize, allow_typeof: bool) -> Option<Lit> {
         if depth > MAX_DEPTH {
             return None;
         }
         let text = text.trim();
         if let Some(inner) = strip_outer_parens(text) {
-            return self.operand(inner, depth + 1);
+            return self.operand(inner, depth + 1, allow_typeof);
         }
         if let Some(literal) = parse_literal(text) {
             return Some(literal);
+        }
+        if let Some(name) = text
+            .strip_prefix("Array.isArray(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .map(str::trim)
+            .filter(|name| is_plain_identifier(name))
+        {
+            return match self.shape(name)? {
+                Shape::Array => Some(Lit::Bool(true)),
+                _ => Some(Lit::Bool(false)),
+            };
+        }
+        if is_typeof_expression(text) {
+            if !allow_typeof {
+                return None;
+            }
+            let name = text["typeof".len()..].trim();
+            if !is_plain_identifier(name) {
+                return None;
+            }
+            let kind = self.shape(name)?.typeof_name();
+            return Some(Lit::Str(kind.to_string()));
         }
         if !text.is_empty()
             && text.chars().all(is_identifier_char)
@@ -1200,7 +1390,7 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
     }
     conditions
         .iter()
-        .any(|condition| inputs.evaluate(&condition.text) == Some(!condition.want))
+        .any(|condition| inputs.evaluate(condition) == Some(!condition.want))
 }
 
 fn has_top_level_comparison(text: &str) -> bool {
@@ -1222,6 +1412,44 @@ fn has_top_level_comparison(text: &str) -> bool {
         }
     }
     false
+}
+
+/// How many word-bounded `name` references the masked test text holds.
+/// The call reader parses the raw text, so a call it cannot read (a comment
+/// between the name and `(`) or one it reads inside a literal makes the two
+/// counts differ, and the guard then keeps the ladder verdict (#16435 review).
+pub(crate) fn owner_reference_count(masked: &str, name: &str) -> usize {
+    if name.is_empty() {
+        return 0;
+    }
+    masked
+        .match_indices(name)
+        .filter(|(at, _)| {
+            !masked[..*at]
+                .chars()
+                .next_back()
+                .is_some_and(is_identifier_char)
+                && !masked[at + name.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_identifier_char)
+        })
+        .count()
+}
+
+/// The registration text with its leading registration root spelled `test`
+/// (#16435). Extraction already proved that root is a known runner
+/// registration, so a renamed root (`import { test as t } from 'vitest'`) is
+/// read like the `test` it binds. Only the outer callee is rewritten: a
+/// nested call through the alias is still an unknown call.
+pub(crate) fn registration_root_as_test(registration: &str) -> String {
+    let end = registration
+        .find(|c: char| !is_identifier_char(c))
+        .unwrap_or(registration.len());
+    if end == 0 {
+        return registration.to_string();
+    }
+    format!("test{}", &registration[end..])
 }
 
 /// Whether every call-shaped identifier in the (masked) test text is one of
@@ -1435,6 +1663,120 @@ fn and_of(values: impl Iterator<Item = Option<bool>>) -> Option<bool> {
     all_true.then_some(true)
 }
 
+/// What a literal argument is at runtime, beyond the primitives.
+#[derive(Clone, Debug, PartialEq)]
+enum Shape {
+    Prim(Lit),
+    Array,
+    Object,
+    Function,
+}
+
+impl Shape {
+    fn typeof_name(&self) -> &'static str {
+        match self {
+            Shape::Prim(Lit::Num(_)) => "number",
+            Shape::Prim(Lit::Str(_)) => "string",
+            Shape::Prim(Lit::Bool(_)) => "boolean",
+            Shape::Prim(Lit::Undef) => "undefined",
+            Shape::Prim(Lit::Null) | Shape::Array | Shape::Object => "object",
+            Shape::Function => "function",
+        }
+    }
+}
+
+/// Whether the owner mentions `Array` other than as a read `Array.member`
+/// or a type `Array<..>`: a local binding (`const Array`, `{ Array }`) may
+/// shadow the global, and a member write or delete (`Array.isArray = ..`,
+/// `delete Array.isArray`) may replace the predicate. A module-level
+/// import or patch is not visible here.
+fn owner_may_shadow_array(owner_source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(owner_source);
+    super::mock_payload_guard::identifier_offsets(&masked, "Array")
+        .into_iter()
+        .any(|at| {
+            let rest = masked[at + "Array".len()..].trim_start();
+            if rest.starts_with('<') {
+                return false;
+            }
+            let Some(member) = rest.strip_prefix('.') else {
+                return true;
+            };
+            let after = member
+                .trim_start()
+                .trim_start_matches(is_identifier_char)
+                .trim_start();
+            let writes =
+                after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>");
+            let compound = ["+=", "-=", "||=", "&&=", "??="]
+                .iter()
+                .any(|op| after.starts_with(op));
+            writes || compound || masked[..at].trim_end().ends_with("delete")
+        })
+}
+
+fn is_plain_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(is_identifier_char)
+        && !text.starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn is_typeof_expression(text: &str) -> bool {
+    text.trim()
+        .strip_prefix("typeof")
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
+/// Whether `text[0]` opens a bracket that closes exactly at the last char.
+fn wraps_whole(masked: &str, open: char, close: char) -> bool {
+    let mut depth = 0usize;
+    let last = masked.len().saturating_sub(1);
+    for (at, c) in masked.char_indices() {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth = match depth.checked_sub(1) {
+                Some(depth) => depth,
+                None => return false,
+            };
+            if depth == 0 {
+                return at == last;
+            }
+        } else if at == 0 {
+            return false;
+        }
+    }
+    false
+}
+
+/// An array, object or arrow-function literal argument; `None` otherwise.
+fn argument_shape(argument: &str) -> Option<Shape> {
+    let text = argument.trim();
+    if !text.is_ascii() {
+        return None;
+    }
+    let masked = ts_mask_literals_and_comments(text);
+    if masked.len() != text.len() {
+        return None;
+    }
+    if text.starts_with('[') && wraps_whole(&masked, '[', ']') {
+        return Some(Shape::Array);
+    }
+    if text.starts_with('{') && wraps_whole(&masked, '{', '}') {
+        return Some(Shape::Object);
+    }
+    // An arrow's parameter list is a lone identifier or one whole group.
+    let (head, _) = masked.split_once("=>")?;
+    let head = head.trim();
+    let head = head
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with(char::is_whitespace) || rest.starts_with('('))
+        .map_or(head, str::trim_start);
+    let params_only =
+        is_plain_identifier(head) || (head.starts_with('(') && wraps_whole(head, '(', ')'));
+    params_only.then_some(Shape::Function)
+}
+
 fn compare(left: &Lit, operator: &str, right: &Lit) -> Option<bool> {
     match operator {
         "===" | "!==" => {
@@ -1594,762 +1936,4 @@ fn split_once_top_level<'a>(text: &'a str, operator: &str) -> Option<(&'a str, &
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SOURCE: &str = "export function price(qty: number, coupon?: string) {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 3;\n  } else if (qty > 100) {\n    total = 0;\n  } else {\n    total += 1;\n  }\n  return total;\n}\n";
-
-    fn at(line: usize, text: &str) -> Option<Vec<GuardCondition>> {
-        enclosing_conditions(SOURCE, 1, line, text)
-    }
-
-    #[test]
-    fn reads_then_else_if_and_else_arms() {
-        let then = at(4, "total = total / 3;")
-            .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>());
-        assert_eq!(then, Some(vec!["coupon === 'HALF'".to_string()]));
-        let else_if =
-            at(6, "total = 0;").map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>());
-        assert_eq!(
-            else_if,
-            Some(vec![
-                "!(coupon === 'HALF')".to_string(),
-                "qty > 100".to_string()
-            ])
-        );
-        let else_arm =
-            at(8, "total += 1;").map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>());
-        assert_eq!(
-            else_arm,
-            Some(vec![
-                "!(coupon === 'HALF')".to_string(),
-                "!(qty > 100)".to_string()
-            ])
-        );
-        // Unguarded lines have no conditions.
-        assert_eq!(at(2, "let total = qty * 10;"), None);
-        assert_eq!(at(10, "return total;"), None);
-    }
-
-    fn inputs<'a>(
-        arguments: &'a [String],
-        params: &'a [String],
-        defaults: &'a [bool],
-    ) -> CallInputs<'a> {
-        CallInputs {
-            owner_source: SOURCE,
-            params,
-            defaults,
-            options: &[],
-            arguments,
-        }
-    }
-
-    #[test]
-    fn evaluates_literal_calls_against_guards() {
-        let params = vec!["qty".to_string(), "coupon".to_string()];
-        let defaults = parameter_defaults(SOURCE, &params).unwrap_or_default();
-        assert_eq!(defaults, vec![false, false]);
-        let then = at(4, "total = total / 3;").unwrap_or_default();
-        let missing = vec!["2".to_string()];
-        assert!(call_excludes_arm(
-            &inputs(&missing, &params, &defaults),
-            &then
-        ));
-        let wrong = vec!["2".to_string(), "'NONE'".to_string()];
-        assert!(call_excludes_arm(
-            &inputs(&wrong, &params, &defaults),
-            &then
-        ));
-        let entering = vec!["2".to_string(), "'HALF'".to_string()];
-        assert!(!call_excludes_arm(
-            &inputs(&entering, &params, &defaults),
-            &then
-        ));
-        let computed = vec!["2".to_string(), "pick()".to_string()];
-        assert!(!call_excludes_arm(
-            &inputs(&computed, &params, &defaults),
-            &then
-        ));
-        // The else arm is excluded by the entering call and not the other.
-        let else_arm = at(8, "total += 1;").unwrap_or_default();
-        assert!(call_excludes_arm(
-            &inputs(&entering, &params, &defaults),
-            &else_arm
-        ));
-        assert!(!call_excludes_arm(
-            &inputs(&wrong, &params, &defaults),
-            &else_arm
-        ));
-    }
-
-    #[test]
-    fn a_defaulted_parameter_is_not_assumed_undefined() {
-        let source = "function f(a: number, b = 'X') {\n  if (b === 'Y') {\n    a = 1;\n  }\n  return a;\n}\n";
-        let params = vec!["a".to_string(), "b".to_string()];
-        let defaults = parameter_defaults(source, &params).unwrap_or_default();
-        assert_eq!(defaults, vec![false, true]);
-        let arms = enclosing_conditions(source, 1, 3, "a = 1;").unwrap_or_default();
-        let call = vec!["1".to_string()];
-        let inputs = CallInputs {
-            owner_source: source,
-            params: &params,
-            defaults: &defaults,
-            options: &[],
-            arguments: &call,
-        };
-        assert!(!call_excludes_arm(&inputs, &arms));
-    }
-
-    #[test]
-    fn loose_coercion_and_unreadable_syntax_never_exclude() {
-        let params = vec!["x".to_string()];
-        let defaults = vec![false];
-        for (guard, argument) in [
-            ("x == 1", "'1'"),
-            ("x.length > 2", "'a'"),
-            ("check(x)", "1"),
-            ("x === other", "1"),
-            ("x > 'a'", "1"),
-            ("x === 1 || x.y", "2"),
-        ] {
-            let source = "function f(x) {\n  return x;\n}\n";
-            let arguments = vec![argument.to_string()];
-            let call = CallInputs {
-                owner_source: source,
-                params: &params,
-                defaults: &defaults,
-                options: &[],
-                arguments: &arguments,
-            };
-            let arms = vec![GuardCondition {
-                text: guard.to_string(),
-                want: true,
-            }];
-            assert!(!call_excludes_arm(&call, &arms), "{guard} with {argument}");
-        }
-        // Definite exclusions.
-        for (guard, argument) in [
-            ("x === 1", "2"),
-            ("x > 5", "3"),
-            ("!x", "1"),
-            ("x === 'a' && y", "'b'"),
-        ] {
-            let source = "function f(x) {\n  return x;\n}\n";
-            let arguments = vec![argument.to_string()];
-            let call = CallInputs {
-                owner_source: source,
-                params: &params,
-                defaults: &defaults,
-                options: &[],
-                arguments: &arguments,
-            };
-            let arms = vec![GuardCondition {
-                text: guard.to_string(),
-                want: true,
-            }];
-            assert!(call_excludes_arm(&call, &arms), "{guard} with {argument}");
-        }
-    }
-
-    #[test]
-    fn spread_undefined_default_precedence_and_crlf_never_exclude() {
-        let params = vec!["qty".to_string(), "coupon".to_string()];
-        let defaults = parameter_defaults(SOURCE, &params).unwrap_or_default();
-        let then = at(4, "total = total / 3;").unwrap_or_default();
-        // A spread shifts positions: `price(...a)` may carry the coupon.
-        let spread = vec!["...a".to_string()];
-        assert!(!call_excludes_arm(
-            &inputs(&spread, &params, &defaults),
-            &then
-        ));
-        // An explicit `undefined` applies a default.
-        let source = "function price(qty, coupon = 'HALF') {\n  if (coupon === 'HALF') {\n    qty = 1;\n  }\n}\n";
-        let defaulted = parameter_defaults(source, &params).unwrap_or_default();
-        assert_eq!(defaulted, vec![false, true]);
-        let arms = enclosing_conditions(source, 1, 3, "qty = 1;").unwrap_or_default();
-        let explicit = vec!["2".to_string(), "undefined".to_string()];
-        let call = CallInputs {
-            owner_source: source,
-            params: &params,
-            defaults: &defaulted,
-            options: &[],
-            arguments: &explicit,
-        };
-        assert!(!call_excludes_arm(&call, &arms));
-        // Precedence and ternaries are unreadable.
-        for guard in [
-            "!x === false",
-            "x === 1 && y ? 1 : 2",
-            "x === 1 ? true : false",
-        ] {
-            let arguments = vec!["2".to_string()];
-            let p = vec!["x".to_string()];
-            let d = vec![false];
-            let call = CallInputs {
-                owner_source: "function f(x) {\n  return x;\n}\n",
-                params: &p,
-                defaults: &d,
-                options: &[],
-                arguments: &arguments,
-            };
-            assert!(
-                !call_excludes_arm(
-                    &call,
-                    &[GuardCondition {
-                        text: guard.to_string(),
-                        want: true
-                    }]
-                ),
-                "{guard}"
-            );
-        }
-        // CRLF text and a line that opens with `}` are refused.
-        let crlf = SOURCE.replace('\n', "\r\n");
-        assert_eq!(
-            enclosing_conditions(&crlf, 1, 4, "total = total / 3;"),
-            None
-        );
-        assert_eq!(
-            enclosing_conditions(SOURCE, 1, 5, "} else if (qty > 100) {"),
-            None
-        );
-        // `Array<string>= []` is a default.
-        let generic = vec!["a".to_string()];
-        assert_eq!(
-            parameter_defaults("function f(a: Array<string>= []) {}", &generic),
-            Some(vec![true])
-        );
-    }
-
-    #[test]
-    fn braces_and_ifs_in_strings_and_comments_do_not_open_blocks() {
-        let source = "function f(x: number) {\n  const s = \"if (x === 1) {\"; // }\n  /* if (x === 2) { */\n  total = 1;\n  if (x === 3) {\n    total = 2;\n  }\n}\n";
-        assert_eq!(enclosing_conditions(source, 1, 4, "total = 1;"), None);
-        let arms = enclosing_conditions(source, 1, 6, "total = 2;").unwrap_or_default();
-        assert_eq!(arms.len(), 1);
-        assert_eq!(arms[0].text, "x === 3");
-    }
-
-    #[test]
-    fn only_framework_and_owner_calls_are_readable() {
-        let allowed = ["price", "expect"];
-        let ns = vec!["pricing".to_string()];
-        assert!(calls_only_allowed(
-            "expect(price(2)).not.toBe(20); await price(3, 'A'); pricing.price(1);",
-            &allowed,
-            &ns
-        ));
-        for refused in [
-            "expect(price(2)).toBe(20); expect(check('HALF')).toBe(1);",
-            "run(price);",
-            "expect(price(2)).toBe(20); h.check('HALF');",
-            "cart.checkout('HALF');",
-            "a.b.checkout('HALF');",
-        ] {
-            assert!(!calls_only_allowed(refused, &allowed, &ns), "{refused}");
-        }
-    }
-
-    #[test]
-    fn comparison_boundaries_precedence_nullish_and_octal() {
-        let params = vec!["a".to_string()];
-        let defaults = vec![false];
-        let src = "function f(a) {\n  return a;\n}\n";
-        let excludes = |guard: &str, argument: &str| {
-            let arguments = vec![argument.to_string()];
-            let call = CallInputs {
-                owner_source: src,
-                params: &params,
-                defaults: &defaults,
-                options: &[],
-                arguments: &arguments,
-            };
-            call_excludes_arm(
-                &call,
-                &[GuardCondition {
-                    text: guard.to_string(),
-                    want: true,
-                }],
-            )
-        };
-        assert!(!excludes("a >= 5", "5"));
-        assert!(excludes("a > 5", "5"));
-        assert!(!excludes("a <= 5", "5"));
-        assert!(excludes("a < 5", "5"));
-        // `&&` binds tighter than `||`: `a===1 || (a===2 && a===3)` holds for 1.
-        assert!(!excludes("a === 1 || a === 2 && a === 3", "1"));
-        assert!(excludes("a === 1 || a === 2 && a === 3", "2"));
-        // `??` is unreadable.
-        assert!(!excludes("a ?? 1", "undefined"));
-        assert!(!excludes("a === 10", "010"));
-    }
-
-    #[test]
-    fn indexed_and_parenthesized_receivers_are_not_readable() {
-        let allowed = ["price", "expect"];
-        let ns: Vec<String> = Vec::new();
-        for refused in [
-            "helpers[0].run('HALF');",
-            "(cart).checkout('HALF');",
-            "other(1).run('HALF');",
-        ] {
-            assert!(!calls_only_allowed(refused, &allowed, &ns), "{refused}");
-        }
-        assert!(calls_only_allowed(
-            "expect(price(2)).resolves.toBe(1);",
-            &allowed,
-            &ns
-        ));
-    }
-
-    #[test]
-    fn comments_before_if_do_not_shift_the_condition_text() {
-        let cond = |source: &str, line: usize, text: &str| {
-            enclosing_conditions(source, 1, line, text)
-                .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
-        };
-        for lead in [
-            "// 0",
-            "// note: 0",
-            "// legacy note",
-            "/* 0 */",
-            "/* a\n b */",
-        ] {
-            let source = format!(
-                "function f(x) {{\n  {lead}\n  if (x === 'HALF') {{\n    x = 2;\n  }}\n}}\n"
-            );
-            let line = source
-                .lines()
-                .position(|l| l.trim() == "x = 2;")
-                .map_or(0, |p| p + 1);
-            assert_eq!(
-                cond(&source, line, "x = 2;"),
-                Some(vec!["x === 'HALF'".to_string()]),
-                "{lead}"
-            );
-            let chain = format!(
-                "function f(x) {{\n  if (x === 1) {{\n    x = 5;\n  }} {lead}\n  else if (x === 'B') {{\n    x = 2;\n  }}\n}}\n"
-            );
-            let line = chain
-                .lines()
-                .position(|l| l.trim() == "x = 2;")
-                .map_or(0, |p| p + 1);
-            assert_eq!(
-                cond(&chain, line, "x = 2;"),
-                Some(vec!["!(x === 1)".to_string(), "x === 'B'".to_string()]),
-                "{lead}"
-            );
-        }
-    }
-
-    #[test]
-    fn mock_module_loaders_and_call_result_chains_are_unreadable() {
-        let allowed = ["price", "expect"];
-        let ns: Vec<String> = Vec::new();
-        for refused in [
-            "expect(jest.requireActual('../src/checkout').half()).toBe(15);",
-            "expect(vi.requireMock('x').half()).toBe(1);",
-            "jest.createMockFromModule('x').run();",
-            "jest.requireActual('x').run('HALF');",
-            "price(2).toFixed(2);",
-        ] {
-            assert!(!calls_only_allowed(refused, &allowed, &ns), "{refused}");
-        }
-        for readable in [
-            "jest.fn().mockReturnValue(1);",
-            "jest.spyOn(console, 'log');",
-            "vi.useFakeTimers();",
-            "expect(price(2)).toBe(20);",
-        ] {
-            assert!(calls_only_allowed(readable, &allowed, &ns), "{readable}");
-        }
-    }
-
-    #[test]
-    fn deeply_nested_conditions_give_up() {
-        let params = vec!["a".to_string()];
-        let defaults = vec![false];
-        let src = "function f(a) {\n  return a;\n}\n";
-        let nested = format!("{}a === 2{}", "(".repeat(200), ")".repeat(200));
-        let arguments = vec!["1".to_string()];
-        let call = CallInputs {
-            owner_source: src,
-            params: &params,
-            defaults: &defaults,
-            options: &[],
-            arguments: &arguments,
-        };
-        assert!(!call_excludes_arm(
-            &call,
-            &[GuardCondition {
-                text: nested,
-                want: true
-            }]
-        ));
-    }
-
-    #[test]
-    fn bracket_indexed_calls_are_unreadable() {
-        let allowed = ["price", "expect"];
-        let ns = vec!["pricing".to_string()];
-        for refused in [
-            "expect(pricing['price'](3, 'HALF')).toBe(15);",
-            "const k = 'price'; pricing[k](3, 'HALF');",
-            "pricing [ 'price' ] (3);",
-        ] {
-            assert!(!calls_only_allowed(refused, &allowed, &ns), "{refused}");
-        }
-        assert!(calls_only_allowed(
-            "expect([1, 2]).toEqual([1, 2]);",
-            &allowed,
-            &ns
-        ));
-    }
-
-    #[test]
-    fn nested_methods_and_comments_inside_conditions() {
-        // An object-method shorthand has its own `coupon` parameter.
-        let shadow = "function price(qty, coupon) {\n  const o = {\n    run(coupon) {\n      if (coupon === 'HALF') {\n        qty = 1;\n      }\n    },\n  };\n  return qty;\n}\n";
-        assert_eq!(enclosing_conditions(shadow, 1, 5, "qty = 1;"), None);
-        // `if` / `for` / `while` headers are not methods.
-        assert!(!body_declares_methods(SOURCE));
-        // Comments inside the parentheses do not reach the condition text.
-        let source = "function f(x) {\n  if (x === 1 /* one */ || // two\n      x === 2) {\n    x = 0;\n  }\n}\n";
-        let arms = enclosing_conditions(source, 1, 4, "x = 0;").unwrap_or_default();
-        assert_eq!(arms.len(), 1);
-        assert!(
-            !arms[0].text.contains("/*") && !arms[0].text.contains("//"),
-            "{}",
-            arms[0].text
-        );
-        assert!(arms[0].text.contains("x === 1") && arms[0].text.contains("x === 2"));
-    }
-
-    #[test]
-    fn annotated_methods_getters_and_async_methods_shadow_parameters() {
-        let check = |method: &str| {
-            let source = format!(
-                "function price(qty: number, coupon?: string): number {{\n  const o = {{\n    {method}\n      if (coupon === 'HALF') {{\n        qty = 1;\n      }}\n    }},\n  }};\n  return qty;\n}}\n"
-            );
-            assert!(body_declares_methods(&source), "{method}");
-            assert_eq!(
-                enclosing_conditions(&source, 1, 5, "qty = 1;"),
-                None,
-                "{method}"
-            );
-        };
-        for method in [
-            "run(coupon: string): void {",
-            "get v(): number {",
-            "async run(coupon: string): Promise<void> {",
-            "run(coupon: string): Map<string, number> {",
-            "run(coupon: string): () => void {",
-            "get v(): (() => void) {",
-            "async run(c: string): Promise<(x: number) => void> {",
-            "run(c: string): (A | B)[] {",
-            "run(c: string): [number, () => void] {",
-        ] {
-            check(method);
-        }
-        // No length cap on the annotation.
-        check(&format!("run(c: string): {}B {{", "A | ".repeat(120)));
-    }
-
-    const OPTIONS: &str = "export function run(items, { preserveOrder = true, limit = Infinity, mode: kind = 'fast' } = {}) {\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n  if (kind === 'slow') {\n    c();\n  }\n  if (limit > 3) {\n    d();\n  }\n}\n";
-
-    /// Whether a call with `arguments` provably keeps the arm that holds
-    /// `text` (on `line` of `source`) closed.
-    fn excludes(source: &str, line: usize, text: &str, arguments: &[&str]) -> bool {
-        let Some(shapes) = parameter_shapes(source) else {
-            return false;
-        };
-        let Some(arms) = enclosing_conditions(source, 1, line, text) else {
-            return false;
-        };
-        let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
-        let call = CallInputs {
-            owner_source: source,
-            params: &shapes.names,
-            defaults: &shapes.defaults,
-            options: &shapes.options,
-            arguments: &arguments,
-        };
-        call_excludes_arm(&call, &arms)
-    }
-
-    #[test]
-    fn reads_destructured_options_parameters() {
-        let shapes = parameter_shapes(OPTIONS).map(|s| (s.names, s.defaults, s.options.len()));
-        assert_eq!(
-            shapes,
-            Some((
-                vec!["items".to_string(), String::new()],
-                vec![false, true],
-                1
-            ))
-        );
-        // Annotated by name, arrow, and async forms read the same list.
-        for source in [
-            "function f(a, { x = 1 }: Opts = {}) {\n  if (x) {\n    y();\n  }\n}\n",
-            "const f = ({ x = 1 } = {}) => {\n  if (x) {\n    y();\n  }\n};\n",
-            "export default async function f({ x = 1 } = {}) {\n  if (x) {\n    y();\n  }\n}\n",
-        ] {
-            assert!(parameter_shapes(source).is_some(), "{source}");
-        }
-        // Rest, decorators, type-literal annotations, other defaults and a
-        // plain list are not options shapes.
-        for source in [
-            "function f({ x }, ...rest) {\n  if (x) {\n    y();\n  }\n}\n",
-            "@Dec() f({ x } = {}) {\n  if (x) {\n    y();\n  }\n}\n",
-            "function f({ x }: { x: number } = {}) {\n  if (x) {\n    y();\n  }\n}\n",
-            "function f({ x } = defaults) {\n  if (x) {\n    y();\n  }\n}\n",
-            "function f({ [k]: x } = {}) {\n  if (x) {\n    y();\n  }\n}\n",
-            "function f(a, b) {\n  if (a) {\n    y();\n  }\n}\n",
-        ] {
-            assert!(parameter_shapes(source).is_none(), "{source}");
-        }
-    }
-
-    #[test]
-    fn option_defaults_and_literal_objects_decide_the_guard() {
-        // `else` arm of `if (preserveOrder)`: closed whenever preserveOrder
-        // is truthy, which is the default.
-        let else_arm = |args: &[&str]| excludes(OPTIONS, 5, "b();", args);
-        assert!(else_arm(&["[]"]));
-        assert!(else_arm(&["[]", "undefined"]));
-        assert!(else_arm(&["[]", "{}"]));
-        assert!(else_arm(&["[]", "{ limit: 2 }"]));
-        assert!(else_arm(&["[]", "{ preserveOrder: true }"]));
-        assert!(else_arm(&["[]", "{ preserveOrder: undefined }"]));
-        assert!(else_arm(&["[]", "{ 'preserveOrder': 1 }"]));
-        assert!(!else_arm(&["[]", "{ preserveOrder: false }"]));
-        assert!(!else_arm(&["[]", "{ preserveOrder: 0 }"]));
-        assert!(!else_arm(&["[]", "{ preserveOrder: null }"]));
-        // Unreadable objects may set the key.
-        assert!(!else_arm(&["[]", "opts"]));
-        assert!(!else_arm(&["[]", "null"]));
-        assert!(!else_arm(&["[]", "{ preserveOrder }"]));
-        assert!(!else_arm(&["[]", "{ preserveOrder: pick() }"]));
-        assert!(!else_arm(&["[]", "{ ...base }"]));
-        assert!(!else_arm(&["[]", "{ limit: 1, ...base }"]));
-        assert!(!else_arm(&["[]", "{ ['preserve' + 'Order']: false }"]));
-        assert!(!else_arm(&[
-            "[]",
-            "{ get preserveOrder() { return false; } }"
-        ]));
-        assert!(!else_arm(&["[]", "{ preserveOrder() { return false; } }"]));
-        assert!(!else_arm(&[
-            "[]",
-            "{ preserveOrder: true, preserveOrder: false }"
-        ]));
-        assert!(!else_arm(&[
-            "[]",
-            "{ limit: 2 } + { preserveOrder: false }"
-        ]));
-        // `then` arm: closed only when the call turns the option off.
-        let then_arm = |args: &[&str]| excludes(OPTIONS, 3, "a();", args);
-        assert!(then_arm(&["[]", "{ preserveOrder: false }"]));
-        assert!(!then_arm(&["[]"]));
-        assert!(!then_arm(&["[]", "{}"]));
-        // A renamed property reads through its local name.
-        let slow = |args: &[&str]| excludes(OPTIONS, 8, "c();", args);
-        assert!(slow(&["[]"]));
-        assert!(slow(&["[]", "{ mode: 'fast' }"]));
-        assert!(!slow(&["[]", "{ mode: 'slow' }"]));
-        assert!(!slow(&["[]", "{ mode: pick() }"]));
-        // A default the reader cannot evaluate is unknown when omitted.
-        let large = |args: &[&str]| excludes(OPTIONS, 11, "d();", args);
-        assert!(large(&["[]", "{ limit: 1 }"]));
-        assert!(!large(&["[]"]));
-        assert!(!large(&["[]", "{ limit: 9 }"]));
-        // Without `= {}` an omitted options argument throws, so nothing is
-        // known about the arm.
-        let strict = "function run(items, { preserveOrder = true }) {\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        assert!(!excludes(strict, 5, "b();", &["[]"]));
-        assert!(excludes(strict, 5, "b();", &["[]", "{}"]));
-    }
-
-    #[test]
-    fn signature_and_literal_shapes_that_misplace_the_options_position_are_refused() {
-        let generic = "function run(cb: Array<(x: number) => void>, { preserveOrder = true } = {}) {\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        let shapes = parameter_shapes(generic)
-            .map(|s| s.options.iter().map(|o| o.index).collect::<Vec<_>>());
-        assert_eq!(shapes, Some(vec![1]));
-        assert!(
-            parameter_shapes("function run(a: Array<number, { x = 1 } = {}) {\n  a();\n}\n")
-                .is_none()
-        );
-        let this_param = "function run(this: void, { preserveOrder = true } = {}) {\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        assert!(parameter_shapes(this_param).is_none());
-        let this_arg = "function run(thisArg, { preserveOrder = true } = {}) {\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        assert!(parameter_shapes(this_arg).is_some());
-        let flag = "function run(items, { preserveOrder = true } = {}) {\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        assert!(excludes(
-            flag,
-            5,
-            "b();",
-            &["[]", "{ preserveOrder: true }"]
-        ));
-        assert!(!excludes(
-            flag,
-            5,
-            "a();",
-            &["[]", "{ preserveOrder: true }"]
-        ));
-        assert!(!excludes(
-            flag,
-            5,
-            "a();",
-            &["[]", "{ 'preserve\\x4Frder': false }"]
-        ));
-        assert!(!excludes(
-            flag,
-            5,
-            "a();",
-            &["[]", "{ __proto__: { preserveOrder: false } }"]
-        ));
-        assert!(excludes(
-            flag,
-            5,
-            "b();",
-            &["[]", "{ nested: { preserveOrder: false } }"]
-        ));
-        // Inherited members and later defaults that assign are not read.
-        let inherited = "function run(items, { toString = false } = {}) {\n  if (toString) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        assert!(!excludes(inherited, 5, "a();", &["[]", "{}"]));
-        let assigning = "function run(items, { flag = true, other = (flag = false) } = {}) {\n  if (flag) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        assert!(!excludes(assigning, 5, "b();", &["[]", "{}"]));
-        assert!(parameter_shapes(assigning).is_none());
-    }
-
-    #[test]
-    fn braceless_arms_read_their_head_and_nothing_else() {
-        let conditions = |source: &str, line: usize, text: &str| {
-            enclosing_conditions(source, 1, line, text)
-                .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
-        };
-        let plain = "function run(qty, coupon) {\n  let total = qty * 10;\n  if (coupon === 'HALF')\n    total = total / 3;\n  return total;\n}\n";
-        assert_eq!(
-            conditions(plain, 4, "total = total / 3;"),
-            Some(vec!["coupon === 'HALF'".to_string()])
-        );
-        // The statement after the arm is no longer under it.
-        assert_eq!(conditions(plain, 5, "return total;"), None);
-        let chain = "function run(qty, coupon) {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = 1;\n  } else if (qty > 100)\n    total = 2;\n  else\n    total = 3;\n  return total;\n}\n";
-        assert_eq!(
-            conditions(chain, 6, "total = 2;"),
-            Some(vec![
-                "!(coupon === 'HALF')".to_string(),
-                "qty > 100".to_string()
-            ])
-        );
-        // An `else` after a braceless arm has no known head to invert, so it
-        // keeps only the enclosing conditions.
-        let bare_else = "function run(qty, coupon) {\n  if (coupon === 'HALF')\n    qty = 1;\n  else\n    qty = 2;\n  return qty;\n}\n";
-        assert_eq!(conditions(bare_else, 5, "qty = 2;"), None);
-        // A loop head or nested braceless `if` reads no condition of its own.
-        let looped = "function run(items, flag) {\n  for (const item of items)\n    flag = item;\n  return flag;\n}\n";
-        assert_eq!(conditions(looped, 3, "flag = item;"), None);
-        let nested = "function run(a, b) {\n  if (a)\n    if (b)\n      a = 1;\n  return a;\n}\n";
-        assert_eq!(conditions(nested, 4, "a = 1;"), None);
-        // A second statement on the line is not the arm's body.
-        let two = "function run(qty, coupon) {\n  let total = qty * 10;\n  if (coupon === 'HALF')\n    total = total / 2; total += 2;\n  return total;\n}\n";
-        assert_eq!(conditions(two, 4, "total = total / 2; total += 2;"), None);
-        // A continued condition is not a head.
-        let continued = "function run(a, b) {\n  if (a &&\n    b)\n    a = 1;\n  return a;\n}\n";
-        assert_eq!(
-            conditions(continued, 4, "a = 1;"),
-            Some(vec!["a &&\n    b".to_string()])
-        );
-    }
-
-    #[test]
-    fn switch_clauses_read_a_lone_case_label_and_nothing_else() {
-        let conditions = |source: &str, line: usize, text: &str| {
-            enclosing_conditions(source, 1, line, text)
-                .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
-        };
-        let source = "function run(mode, qty) {\n  let total = qty;\n  switch (mode) {\n    case 'half':\n      total = total / 2;\n      break;\n    case 'double':\n      total = total * 2;\n      break;\n    case 'a':\n    case 'b':\n      total = 0;\n      break;\n    case 'c':\n      qty = 1;\n    case 'd':\n      total = 9;\n      break;\n    default:\n      total = 7;\n  }\n  return total;\n}\n";
-        assert_eq!(
-            conditions(source, 5, "total = total / 2;"),
-            Some(vec!["mode === 'half'".to_string()])
-        );
-        // The second clause follows a `break`.
-        assert_eq!(
-            conditions(source, 8, "total = total * 2;"),
-            Some(vec!["mode === 'double'".to_string()])
-        );
-        // Stacked labels are an OR, a fall-through clause is entered from the
-        // clause above, and `default` is the complement: none is read.
-        assert_eq!(conditions(source, 12, "total = 0;"), None);
-        assert_eq!(conditions(source, 17, "total = 9;"), None);
-        assert_eq!(conditions(source, 20, "total = 7;"), None);
-        // A label on the changed line opens a clause the scan has not seen.
-        assert_eq!(conditions(source, 7, "case 'double':"), None);
-        // A braced clause and a clause nested in an `if` keep both conditions.
-        let braced = "function run(mode, flag) {\n  let total = 1;\n  switch (mode) {\n    case 1: {\n      if (flag) {\n        total = 2;\n      }\n      break;\n    }\n    case 2:\n      total = 3;\n      break;\n  }\n  return total;\n}\n";
-        assert_eq!(
-            conditions(braced, 6, "total = 2;"),
-            Some(vec!["mode === 1".to_string(), "flag".to_string()])
-        );
-        // A clause after a braced clause may be entered by falling through.
-        assert_eq!(conditions(braced, 11, "total = 3;"), None);
-        // A computed discriminant or non-literal label reads nothing.
-        let computed = "function run(mode, other) {\n  let total = 1;\n  switch (mode + 1) {\n    case 'x':\n      total = 2;\n      break;\n  }\n  switch (mode) {\n    case other:\n      total = 3;\n      break;\n  }\n  return total;\n}\n";
-        assert_eq!(conditions(computed, 5, "total = 2;"), None);
-        assert_eq!(conditions(computed, 10, "total = 3;"), None);
-    }
-
-    #[test]
-    fn semicolon_free_clauses_share_a_segment_and_read_nothing() {
-        let body = |text: &str, line: usize, changed: &str| {
-            let source = format!("function run(m, t) {{\n  switch (m) {{\n{text}  }}\n}}\n");
-            enclosing_conditions(&source, 1, line, changed)
-        };
-        assert_eq!(
-            body(
-                "    case 'a':\n      foo()\n    case 'b':\n      bar()\n",
-                6,
-                "bar()"
-            ),
-            None
-        );
-        assert_eq!(
-            body(
-                "    case 'a':\n      break\n    case 'b':\n      bar()\n",
-                6,
-                "bar()"
-            ),
-            None
-        );
-        assert_eq!(
-            body(
-                "    case 'a':\n      break;\n    case 'b':\n      foo()\n    case 'c':\n      bar();\n",
-                8,
-                "bar();"
-            ),
-            None
-        );
-        assert_eq!(
-            body(
-                "    case 'a':\n      break\n    default:\n      t = 3;\n",
-                6,
-                "t = 3;"
-            ),
-            None
-        );
-        // One semicolon-free clause with a single label is still read.
-        let single = body("    case 'a':\n      bar()\n", 4, "bar()")
-            .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>());
-        assert_eq!(single, Some(vec!["m === 'a'".to_string()]));
-    }
-
-    #[test]
-    fn a_reassigned_or_shadowed_option_local_is_not_read() {
-        let reassigned = "function run(items, { preserveOrder = true } = {}) {\n  preserveOrder = !items;\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        assert!(!excludes(reassigned, 5, "b();", &["[]"]));
-        let shadowed = "function run(items, { preserveOrder = true } = {}) {\n  const preserveOrder = items.length;\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
-        assert!(!excludes(shadowed, 5, "b();", &["[]"]));
-    }
-}
+mod tests;
