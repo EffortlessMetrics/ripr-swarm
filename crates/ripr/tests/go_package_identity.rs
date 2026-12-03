@@ -156,6 +156,10 @@ fn nearest_unavailable_or_invalid_manifest_blocks_ancestor_and_moduleless_is_exp
 {
     for (manifest, expected) in [
         (None, ModuleLimitation::Unreadable),
+        (
+            Some(&b"module x\n\xff"[..]),
+            ModuleLimitation::InvalidUtf8 { valid_up_to: 9 },
+        ),
         (Some(&b"go 1.23\n"[..]), ModuleLimitation::MissingDirective),
         (
             Some(&b"module a\nmodule b\n"[..]),

@@ -27,7 +27,12 @@ pub enum ModuleLimitation {
     Unreadable,
     /// No module declaration.
     MissingDirective,
-    /// Invalid UTF-8, malformed structure, or duplicate singleton directive.
+    /// The manifest stops being valid UTF-8 at this byte offset.
+    InvalidUtf8 {
+        /// Length in bytes of the valid prefix.
+        valid_up_to: usize,
+    },
+    /// Malformed structure or duplicate singleton directive.
     Malformed,
     /// Syntax or path outside the local identity grammar.
     Unsupported,
@@ -37,7 +42,9 @@ pub enum ModuleLimitation {
 // admitted. Other directives, escape sequences and version forms stay limited.
 pub(super) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitation> {
     use ModuleLimitation::{Malformed, MissingDirective, Unsupported};
-    let text = std::str::from_utf8(bytes).map_err(|_| Malformed)?;
+    let text = std::str::from_utf8(bytes).map_err(|error| ModuleLimitation::InvalidUtf8 {
+        valid_up_to: error.valid_up_to(),
+    })?;
     let mut module = None;
     let mut go_version = None;
     let mut toolchain = None;

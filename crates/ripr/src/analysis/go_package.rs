@@ -66,7 +66,8 @@ pub struct SourceFact<'a> {
     /// The original identifier byte range if usable.
     pub name_span: Option<Range<usize>>,
     /// An admitted non-test file establishes this ordinary package name in
-    /// the same directory. Test-only and limited rows have no such authority.
+    /// the same directory. A directory containing only test files or a row
+    /// with limited ownership has no established ordinary package name.
     pub ordinary_package: Option<&'a str>,
     /// Package identity or its limitation.
     pub ownership: Ownership<'a>,
