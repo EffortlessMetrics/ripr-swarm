@@ -2424,10 +2424,7 @@ fn missing_ref_repair(
         let plain_name = needs_a_branch && base_advice::is_plain_ref_name(missing_ref);
         // A present ref that peels to no commit (a tag on a tree) is not a
         // typo: say what it is instead of claiming no ref has the name.
-        if plain_name
-            && git_ref_output(root, missing_ref, git_timeout)
-                .is_some_and(|output| output.status.success())
-        {
+        if plain_name && base_advice::names_a_ref(root, missing_ref, git_timeout) {
             return format!("`{missing_ref}` exists here but does not name a commit");
         }
         let plain_typo_candidate = plain_name && !missing_ref.contains('/');

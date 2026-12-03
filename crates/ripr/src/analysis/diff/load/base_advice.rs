@@ -187,6 +187,23 @@ pub(super) fn is_plain_ref_name(missing_ref: &str) -> bool {
             .all(|cell| cell.is_ascii_alphanumeric() || matches!(cell, '_' | '.' | '-' | '/'))
 }
 
+/// Whether `name` is a local branch, tag or remote-tracking ref here.
+/// Checked against ref paths, not `rev-parse`, so a short hex prefix of
+/// some tree or blob object does not count as an existing ref.
+pub(super) fn names_a_ref(root: &Path, name: &str, git_timeout: Option<Duration>) -> bool {
+    ["refs/heads", "refs/tags", "refs/remotes"]
+        .iter()
+        .any(|space| {
+            let full = format!("{space}/{name}");
+            crate::git::run_git_output_with_deadline(
+                root,
+                &["show-ref", "--verify", "--quiet", &full],
+                git_timeout,
+            )
+            .is_ok_and(|output| output.status.success())
+        })
+}
+
 /// The closest local branch, remote-tracking branch or tag name to
 /// `missing_ref`, by the shared did-you-mean distance. A local probe, no
 /// network. `None` when nothing is close or Git cannot answer. Only names
