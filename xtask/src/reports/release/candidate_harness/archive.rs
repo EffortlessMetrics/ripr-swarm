@@ -1107,6 +1107,12 @@ fn package_args(
     packages: &[String],
     jobs: Option<usize>,
 ) -> Vec<String> {
+    #[cfg(windows)]
+    let manifest = if staged {
+        crate::publish_stage::ordinary_staged_manifest(manifest).unwrap_or(manifest)
+    } else {
+        manifest
+    };
     let mut args = vec![
         "--config".to_string(),
         config.to_string_lossy().into_owned(),
