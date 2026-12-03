@@ -1568,7 +1568,7 @@ fn classify_change_for_owner_inner<'a>(
     // that reads the container or calls something that reads it. A pin on
     // the owner's own result reaches it without observing what it records.
     // Shapes whose readers cannot all be listed fail open.
-    let self_container_gap = static_limit
+    let self_container_read = static_limit
         .is_none()
         .then(|| {
             self_container_reader::python_self_container_reader_gap(
@@ -1585,6 +1585,11 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
         .flatten();
+    let (static_limit, self_container_gap) = match self_container_read {
+        Some(self_container_reader::ContainerObservation::Gap(gap)) => (static_limit, Some(gap)),
+        Some(self_container_reader::ContainerObservation::Limited(limit)) => (Some(limit), None),
+        None => (static_limit, None),
+    };
     // #13622: an old-type exact assertion after a raised-type replacement is
     // recorded as advisory evidence only; it never changes the class here. The
     // gap-bound repair closure reads it (RIPR-SPEC-0310).

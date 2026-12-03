@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:origin_shift:field_construction:field_construction:y_1
   Changed behavior: y: 1
   Missing check (1 of 2): y: 1
-  Related test (1 of 2 matched rows): src/lib.rs:16 shift_then_loop (no assertion pins `y: 1`)
+  Related test: src/lib.rs:16 shift_then_loop (no assertion pins `y: 1`)
   Next step: Strengthen the related assertion so it discriminates the changed behavior
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
@@ -32,7 +32,7 @@ Start here:
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
     - reach yes: Related tests appear to reach origin_shift: shift_then_loop
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 9 more detail line(s) in --format human-full
+    - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

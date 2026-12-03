@@ -858,7 +858,8 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.233`: import-path affinity for an owner inside an impl needs the test
 /// line to name its type or trait (#16523); 1.232 is claimed in flight
 /// (#16466).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
+/// `1.236`: withhold guarded closed comparisons refused by assertion admission (#15807).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.236";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1125,7 +1126,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.233";
 /// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 /// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
+/// `0.238`: withhold guarded closed comparisons refused by assertion admission (#15807).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.238";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1394,7 +1396,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
 /// `1.230` (#16400).
 /// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
 /// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.235";
+/// `0.238`: withhold guarded closed comparisons refused by assertion admission (#15807).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.238";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only

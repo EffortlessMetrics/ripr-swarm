@@ -1,2 +1,0 @@
-<!-- section: Internal / CI -->
-- Bind docs qualification to a frozen protected-main and native-event identity, retain the paths from every unlanded queue entry, and use that same inventory for precommit, coverage, Clippy and the selected Markdown and capability checks. Preserve removal, rename and edit/revert obligations without rewriting `origin/main` or dropping the full precommit table (#14488).
