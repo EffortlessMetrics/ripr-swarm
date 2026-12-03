@@ -1,4 +1,5 @@
-use super::driver::{Outcome, RECEIPT_SCHEMA, Receipt, run};
+use super::driver::{Outcome, RECEIPT_SCHEMA, Receipt, Transport, run};
+use super::inventory::RemoteInventory;
 use super::model::{
     ExpectedSubject, GitHubReleaseTransactionRequest, Mode, Provenance, REQUEST_SCHEMA,
     WithheldChannels, subject_inventory_sha256,
@@ -48,11 +49,7 @@ fn request() -> Result<GitHubReleaseTransactionRequest, String> {
     }
 }
 
-const ALL_OPERATIONS: [&str; 3] = [
-    "create_annotated_tag",
-    "github_prerelease_create",
-    "github_asset_upload",
-];
+const ALL_OPERATIONS: [&str; 2] = ["github_prerelease_create", "github_asset_upload"];
 
 fn authorization(
     request: &GitHubReleaseTransactionRequest,
@@ -94,12 +91,9 @@ fn stop_kind(receipt: &Receipt) -> Option<StopKind> {
 
 fn rehearse(fault: Fault) -> Result<(Receipt, SimulatedRemote), String> {
     let request = request()?;
-    let mut remote = SimulatedRemote::new(fault);
-    let receipt = run(
-        &request,
-        &authorization(&request, &ALL_OPERATIONS)?,
-        &mut remote,
-    );
+    let authorization = authorization(&request, &ALL_OPERATIONS)?;
+    let mut remote = SimulatedRemote::new(&authorization, fault);
+    let receipt = run(&request, &authorization, &mut remote);
     Ok((receipt, remote))
 }
 
@@ -111,7 +105,6 @@ fn a_clean_run_writes_each_object_once_in_order_and_ends_on_a_public_read() -> R
     assert_eq!(
         receipt.performed,
         vec![
-            Step::CreateTag,
             Step::CreateDraftRelease,
             upload("a.vsix"),
             upload("b.json"),
@@ -171,7 +164,7 @@ fn an_interrupted_transaction_resumes_with_only_the_missing_writes() -> Result<(
 
 #[test]
 fn every_fault_stops_the_run_before_the_release_is_public() -> Result<(), String> {
-    let created = vec![Step::CreateTag, Step::CreateDraftRelease];
+    let created = vec![Step::CreateDraftRelease];
     let with_first_upload = [created.clone(), vec![upload("a.vsix")]].concat();
     let with_both_uploads = [with_first_upload.clone(), vec![upload("b.json")]].concat();
     let cases = [
@@ -191,7 +184,7 @@ fn every_fault_stops_the_run_before_the_release_is_public() -> Result<(), String
             Fault::ReadsFailAfterWrite,
             Outcome::Stopped,
             Some(StopKind::RemoteUnavailable),
-            vec![Step::CreateTag],
+            vec![Step::CreateDraftRelease],
         ),
         // The draft exists remotely; the failed write is reported, not retried,
         // and the receipt's last read shows what it left behind.
@@ -205,7 +198,7 @@ fn every_fault_stops_the_run_before_the_release_is_public() -> Result<(), String
             Fault::WriteLost,
             Outcome::StepNotObserved,
             None,
-            vec![Step::CreateTag],
+            vec![Step::CreateDraftRelease],
         ),
     ];
     for (fault, outcome, stop, performed) in cases {
@@ -229,19 +222,71 @@ fn every_fault_stops_the_run_before_the_release_is_public() -> Result<(), String
 #[test]
 fn a_run_without_the_needed_authority_writes_nothing() -> Result<(), String> {
     let request = request()?;
-    let mut remote = SimulatedRemote::new(Fault::None);
-    let receipt = run(&request, &authorization(&request, &[])?, &mut remote);
+    let unauthorized = authorization(&request, &[])?;
+    let mut remote = SimulatedRemote::new(&unauthorized, Fault::None);
+    let receipt = run(&request, &unauthorized, &mut remote);
     assert_eq!(receipt.outcome, Outcome::Stopped);
     assert_eq!(stop_kind(&receipt), Some(StopKind::NotAuthorized));
     assert_eq!(receipt.performed, Vec::<Step>::new());
 
-    // Authority for the tag only: the tag is written, then the run stops.
-    let mut remote = SimulatedRemote::new(Fault::None);
+    // Tag authority belongs to the reservation owner, not this transaction.
     let tag_only = authorization(&request, &["create_annotated_tag"])?;
+    let mut remote = SimulatedRemote::new(&tag_only, Fault::None);
     let receipt = run(&request, &tag_only, &mut remote);
     assert_eq!(stop_kind(&receipt), Some(StopKind::NotAuthorized));
-    assert_eq!(receipt.performed, vec![Step::CreateTag]);
+    assert_eq!(receipt.performed, Vec::<Step>::new());
     assert!(!remote.is_public());
+    Ok(())
+}
+
+#[test]
+fn a_pre_dispatch_refusal_does_not_attempt_or_count_a_write() -> Result<(), String> {
+    struct Refusing {
+        remote: SimulatedRemote,
+        attempted: Vec<Step>,
+    }
+    impl Transport for Refusing {
+        fn observe(&mut self, request: &GitHubReleaseTransactionRequest) -> RemoteInventory {
+            self.remote.observe(request)
+        }
+
+        fn prepare(
+            &mut self,
+            _request: &GitHubReleaseTransactionRequest,
+            _authorization: &VerifiedAuthorization,
+            _step: &Step,
+        ) -> Result<(), String> {
+            Err("fixture: live preparation refused".to_string())
+        }
+
+        fn perform(
+            &mut self,
+            request: &GitHubReleaseTransactionRequest,
+            authorization: &VerifiedAuthorization,
+            step: &Step,
+        ) -> Result<(), String> {
+            self.attempted.push(step.clone());
+            self.remote.perform(request, authorization, step)
+        }
+    }
+    let request = request()?;
+    let authorization = authorization(&request, &ALL_OPERATIONS)?;
+    let mut refusing = Refusing {
+        remote: SimulatedRemote::new(&authorization, Fault::None),
+        attempted: Vec::new(),
+    };
+    let receipt = run(&request, &authorization, &mut refusing);
+    assert_eq!(receipt.outcome, Outcome::RefusedBeforeWrite);
+    assert_eq!(receipt.detail, "fixture: live preparation refused");
+    assert_eq!(
+        receipt.last.decision,
+        Decision::Proceed {
+            step: Step::CreateDraftRelease
+        }
+    );
+    assert!(receipt.performed.is_empty());
+    assert!(refusing.attempted.is_empty());
+    assert!(!refusing.remote.is_public());
     Ok(())
 }
 

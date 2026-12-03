@@ -200,10 +200,13 @@ objectives may proceed concurrently; selection is not a repository-wide max-one
 queue. Complete each focused objective's code, tests and documentation together.
 
 Use the actual installed request interface described in
-[merge flow](docs/MERGE_FLOW.md). The live order is **label PR qualification ->
+[merge flow](docs/MERGE_FLOW.md). The live order is **label PR Result ->
 final published-head review -> native enqueue -> required queue run -> queue-driven
-protected squash**. Apply `merge-ready` to request qualification on the PR; it does
-not enqueue or authorize merge. After inspecting the results and making the current
+protected squash**. Apply `merge-ready` to request the current PR Result; it does
+not enqueue or authorize merge. The protected-base native admission generation
+selects metadata-only H admission; older bases and history-sync retain full H
+qualification. An admission green permits a native queue request, with full
+selected product proof still required on G. After inspecting the results and making the current
 product/integration judgment, enqueue the exact reviewed head for qualification of
 the actual merge composition. GitHub performs the protected squash when the queue's
 conditions pass. Direct expected-head squash is a refused historical route
@@ -412,6 +415,10 @@ or transport tempfail rather than changing product code to satisfy it.
 
 ### Targeted command inventory
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 This is a lookup for appropriate reruns, not a sequential per-edit checklist:
 
 ```bash
@@ -426,7 +433,6 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -509,12 +515,12 @@ not merely the intended resolution order.
 
 ## Review and protected merge
 
-Live label-qualification and native-queue delivery (see
+Live label-request and native-queue delivery (see
 [merge flow](docs/MERGE_FLOW.md)):
 
 ```text
 build/improve -> focused proof and source review -> select candidate to land
--> publish current source-review/proof -> apply merge-ready for PR qualification
+-> publish current source-review/proof -> apply merge-ready for the PR Result
 -> owning lead waits and inspects complete results/current findings
 -> final published-head/integration judgment -> native enqueue
 -> required queue run -> GitHub queue-driven protected squash

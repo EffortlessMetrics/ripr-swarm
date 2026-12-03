@@ -445,6 +445,10 @@ fn static_limit_kind_wire_strings_are_stable() {
         StaticLimitKind::RustGatedDoctestUnread.as_str(),
         "rust_gated_doctest_unread"
     );
+    assert_eq!(
+        StaticLimitKind::RustUnownedLiteralReaderUnresolved.as_str(),
+        "rust_unowned_literal_reader_unresolved"
+    );
 }
 
 #[test]
@@ -488,6 +492,7 @@ fn static_limit_kind_describe_is_present_and_distinct() {
         StaticLimitKind::RustFutureNeverPolled,
         StaticLimitKind::ActivationBoundaryInputUnresolved,
         StaticLimitKind::RustGatedDoctestUnread,
+        StaticLimitKind::RustUnownedLiteralReaderUnresolved,
     ];
     // Every variant has a non-empty, distinct explanation. Conservative
     // static-language vocabulary is enforced repo-wide by

@@ -1,15 +1,13 @@
 //! Development publishes source and evidence without allocating Actions jobs.
 //!
-//! The two legacy label subscribers and every-main cut observer are bootstrap
-//! remainders under #4838. Main-push product replay is retired while full H/G
-//! authority remains. Keep other admission narrow until its replacement is
-//! verified. A job-level `if` cannot make a subscribed event workflow-free.
+//! The legacy label subscriber remains bootstrap debt under #4838. Automatic
+//! main-push workflows are retired while full H/G authority remains. Keep other
+//! admission narrow until its replacement is verified. A job-level `if` cannot
+//! make a subscribed event workflow-free.
 
 use std::collections::BTreeMap;
 
 const CALLER: &str = ".github/workflows/routed-rust.yml";
-const CONFLICT_NOTICE: &str = ".github/workflows/merge-ready-conflict-notice.yml";
-const LEGACY_CUT_WATCH: &str = ".github/workflows/hard-cut-watch.yml";
 const MAIN_HEALTH: &str = ".github/workflows/main-health-sentinel.yml";
 
 // Inspected existing deep-proof and maintenance authorities. This preparation
@@ -126,7 +124,7 @@ pub fn event_declarations(source: &str) -> Result<BTreeMap<String, Vec<String>>,
 
 /// Enforce the source migration perimeter without weakening the still-installed
 /// required H/G qualification route. Its ordinary main replay is retired; the
-/// remaining label and cut-observer edges retain their existing cutover owners.
+/// remaining label and observer-timer edges retain their existing cutover owners.
 pub fn violations(path: &str, source: &str) -> Vec<String> {
     let events = match event_declarations(source) {
         Ok(events) => events,
@@ -153,15 +151,6 @@ pub fn violations(path: &str, source: &str) -> Vec<String> {
                     path == CALLER && configuration == ["types: [checks_requested]"]
                 }
                 "pull_request" => path == CALLER && configuration == ["types: [labeled]"],
-                "pull_request_target" => {
-                    path == CONFLICT_NOTICE && configuration == ["types: [labeled]"]
-                }
-                "push" => {
-                    // This observer still allocates on every main commit.
-                    // Retain cut protection during bootstrap, then retire its
-                    // trigger after the protected G/cut join replaces it.
-                    path == LEGACY_CUT_WATCH && configuration == ["branches: [main]"]
-                }
                 _ => false,
             };
             (!allowed).then(|| {
@@ -209,23 +198,15 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_exceptions_cannot_expand_or_move_to_another_file() {
-        for (path, event, fields) in [
-            (CALLER, "pull_request", "    types: [labeled]\n"),
-            (LEGACY_CUT_WATCH, "push", "    branches: [main]\n"),
-            (
-                CONFLICT_NOTICE,
-                "pull_request_target",
-                "    types: [labeled]\n",
-            ),
-        ] {
-            let source = workflow(event, fields);
-            assert!(violations(path, &source).is_empty());
-            assert!(!violations(".github/workflows/copy.yml", &source).is_empty());
-            assert!(!violations(path, &workflow(event, "")).is_empty());
-            let expanded = format!("{fields}    paths: ['**']\n");
-            assert!(!violations(path, &workflow(event, &expanded)).is_empty());
-        }
+    fn bootstrap_label_exception_cannot_expand_or_move_to_another_file() {
+        let event = "pull_request";
+        let fields = "    types: [labeled]\n";
+        let source = workflow(event, fields);
+        assert!(violations(CALLER, &source).is_empty());
+        assert!(!violations(".github/workflows/copy.yml", &source).is_empty());
+        assert!(!violations(CALLER, &workflow(event, "")).is_empty());
+        let expanded = format!("{fields}    paths: ['**']\n");
+        assert!(!violations(CALLER, &workflow(event, &expanded)).is_empty());
         for action in [
             "opened",
             "synchronize",
@@ -240,16 +221,26 @@ mod tests {
     }
 
     #[test]
-    fn retired_main_product_replay_has_no_push_exception() {
-        let source = workflow("push", "    branches: [main, master]\n");
-        assert!(!violations(CALLER, &source).is_empty());
-        assert!(
-            violations(
-                LEGACY_CUT_WATCH,
-                &workflow("push", "    branches: [main]\n")
-            )
-            .is_empty()
-        );
+    fn ordinary_main_pushes_have_no_workflow_exception() {
+        for path in [CALLER, ".github/workflows/hard-cut-watch.yml"] {
+            for branches in ["main", "main, master"] {
+                let source = workflow("push", &format!("    branches: [{branches}]\n"));
+                assert_eq!(violations(path, &source).len(), 1);
+            }
+            assert!(violations(path, &workflow("workflow_dispatch", "")).is_empty());
+        }
+    }
+
+    #[test]
+    fn retired_conflict_notice_has_no_label_event_exception() {
+        for event in ["pull_request_target", "pull_request"] {
+            let source = workflow(event, "    types: [labeled]\n");
+            assert_eq!(
+                violations(".github/workflows/merge-ready-conflict-notice.yml", &source).len(),
+                1,
+                "retired {event} companion must not be restored behind a skipped job",
+            );
+        }
     }
 
     #[test]
