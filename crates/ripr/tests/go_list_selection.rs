@@ -155,7 +155,9 @@ fn workspace_refuses_escape_duplicate_missing_or_redirected_members() -> Result<
         select(tmp.path(), &files, Workspace::RootFile, LIMITS),
         Err(SelectionError::Workspace)
     );
-    assert!(select(tmp.path(), &files, Workspace::Off, LIMITS).is_ok());
+    let standalone = select(tmp.path(), &files, Workspace::Off, LIMITS)
+        .map_err(|error| format!("standalone root with redirected workspace sibling: {error:?}"))?;
+    assert_eq!(standalone.packages, [".", "./lib"]);
     files.insert(
         "m/go.mod".into(),
         b"module example.test/m\nreplace example.test/else => ../outside\n".to_vec(),
