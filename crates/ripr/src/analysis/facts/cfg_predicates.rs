@@ -290,6 +290,55 @@ fn true_cfg_attr_introduced_with(attr_text: &str, word: &str) -> Option<(usize, 
     Some((introduced.len(), has_test))
 }
 
+/// Whether `attr_text` is a `cfg_attr` that may introduce `word` in a test
+/// build: its predicate is not known false, and one of the attributes it
+/// introduces is `word`, bare or with arguments (`ignore = ".."`). Comments
+/// and string contents are not read as introductions. A `cfg_attr` ripr
+/// cannot parse, or a nested `cfg_attr` holding the word, may introduce it:
+/// callers that withhold credit on `true` fail closed (#16942).
+pub(crate) fn attribute_may_introduce(attr_text: &str, word: &str) -> bool {
+    let Some(positioned) = positioned_tokens(attr_text) else {
+        return attr_text.contains("cfg_attr") && attr_text.contains(word);
+    };
+    let tokens: Vec<_> = positioned.into_iter().map(|token| token.token).collect();
+    let [
+        Token::Punct('#'),
+        Token::Punct('['),
+        Token::Word(name),
+        Token::Punct('('),
+        inner @ ..,
+        Token::Punct(')'),
+        Token::Punct(']'),
+    ] = tokens.as_slice()
+    else {
+        return false;
+    };
+    if name != "cfg_attr" {
+        return false;
+    }
+    let names_word = |part: &[Token]| {
+        part.iter()
+            .any(|token| matches!(token, Token::Word(found) if found == word))
+    };
+    if !body_is_balanced(inner) {
+        return names_word(inner);
+    }
+    let Ok(parts) = availability_arguments(inner) else {
+        return names_word(inner);
+    };
+    let Some((condition, introduced)) = parts.split_first() else {
+        return false;
+    };
+    if matches!(availability_predicate(condition, 0), Ok(Some(false))) {
+        return false;
+    }
+    introduced.iter().any(|part| match part {
+        [Token::Word(found), ..] if found == word => true,
+        [Token::Word(found), ..] if found == "cfg_attr" => names_word(part),
+        _ => false,
+    })
+}
+
 /// A flat inactive `cfg_attr` with bare prelude flags and supported lint metadata.
 /// Unknown, malformed and nested introductions retain the existing boundary.
 pub(crate) fn attribute_is_known_inactive_prelude_flags(attr_text: &str) -> bool {
