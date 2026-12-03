@@ -1273,7 +1273,18 @@ fn evidence_for_seam_with_context<'a>(
         &mut activate,
         &mut missing_discriminators,
     );
-    weaken_seam_in_unselected_arm(seam, &related, owner_fn, context.index, &mut activate);
+    // The same-test boundary pairing guard reads activation as it stood
+    // before the enclosing-arm downgrade: an activation-only downgrade must
+    // not lift discrimination past that guard (#16907).
+    let boundary_activated = activate.state == StageState::Yes && missing_discriminators.is_empty();
+    weaken_seam_in_unselected_arm(
+        seam,
+        &related,
+        owner_fn,
+        context.index,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     let pin_syntax = context.pin_syntax();
     let refuse = refuses_other_function_oracle(
         seam,
@@ -1303,7 +1314,7 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         context.index,
         pin_syntax,
-        activate.state == StageState::Yes && missing_discriminators.is_empty(),
+        boundary_activated,
     );
 
     // One admission per test file for this seam: the verdict depends only on
@@ -2987,7 +2998,15 @@ pub(crate) fn compact_evidence_for_seam(
         &mut activate,
         &mut missing_discriminators,
     );
-    weaken_seam_in_unselected_arm(seam, &every_related, owner_fn, context.index, &mut activate);
+    let arm_activated = activate.state == StageState::Yes;
+    weaken_seam_in_unselected_arm(
+        seam,
+        &every_related,
+        owner_fn,
+        context.index,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     if activate.state == StageState::Yes {
         // #11870: the weak-read start is asked over every test that runs the
         // owner, not the rank-limited slice.
@@ -3036,7 +3055,8 @@ pub(crate) fn compact_evidence_for_seam(
         owner_fn,
         context.index,
         pin_syntax,
-        activate.state == StageState::Yes && missing_discriminators.is_empty(),
+        // Pre-downgrade activation, as in the full path (#16907).
+        arm_activated && missing_discriminators.is_empty(),
     );
     let statically_contradicted_related_tests = related
         .iter()
@@ -3647,6 +3667,7 @@ fn weaken_seam_in_unselected_arm(
     owner_fn: Option<&FunctionSummary>,
     index: &RustIndex,
     activate: &mut StageEvidence,
+    missing: &mut Vec<MissingDiscriminatorFact>,
 ) {
     if seam.kind() == SeamKind::MatchArm || activate.state != StageState::Yes {
         return;
@@ -3676,6 +3697,9 @@ fn weaken_seam_in_unselected_arm(
     ) {
         return;
     }
+    // A missing value read from a call that enters another arm is no repair
+    // for this seam: the test must first enter its arm.
+    missing.clear();
     *activate = StageEvidence::new(
         StageState::Unknown,
         Confidence::Low,

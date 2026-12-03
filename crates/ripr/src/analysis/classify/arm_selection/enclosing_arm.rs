@@ -166,7 +166,9 @@ fn call_line_always_runs(masked: &str, line_start: usize) -> bool {
         && !after_attribute
         && !line.contains(['|', '{', '}'])
         && !line.contains("&&")
-        && !line.trim_start().starts_with('#')
+        // An attribute anywhere on the line may disable the statement
+        // holding the call (`a(); #[cfg(any())] let _ = b();`).
+        && !line.contains('#')
         && [
             "return", "break", "continue", "loop", "while", "for", "if", "match",
         ]

@@ -287,7 +287,7 @@ fn a_selecting_call_the_test_may_never_run_credits_no_arm() -> Result<(), String
         "    #[cfg(any())]\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
         "    let _skipped = std::env::args().count() > 99 &&\n        cmp_pre(\"\", \"\") == Ordering::Equal;",
         "    let _ = stringify!(\n        {};\n        cmp_pre(\"\", \"\")\n    );",
-        "    let _ = vec![\n        0;\n        cmp_pre(\"\", \"\") as usize\n    ];",
+        "    let _ = cmp_pre(\"\", \"rc.1\"); #[cfg(any())] let _ = cmp_pre(\"\", \"\");",
     ] {
         let body = format!("{CMP_PRE_BODY}\n{dead}");
         let tests = cmp_pre_tests(&body);
@@ -399,6 +399,54 @@ fn a_should_panic_test_credits_no_arm() -> Result<(), String> {
     for evidence in [&full, &compact] {
         assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
     }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
+
+#[test]
+fn an_activation_downgrade_never_lifts_boundary_discrimination() -> Result<(), String> {
+    // #16907 review: a predicate in an arm no test enters. One test calls
+    // the owner at the boundary without asserting; another asserts at 120.
+    // The same-test pairing guard reads the pre-downgrade activation, so the
+    // downgrade cannot lift discrimination past it, and no missing value
+    // read from a call into another arm survives as a repair.
+    let source = "pub enum Size {\n    Small,\n    Medium,\n}\n\npub fn price_cents(size: Size, amount: u32) -> u32 {\n    match size {\n        Size::Small => 300,\n        Size::Medium => {\n            if amount >= 100 {\n                return 1;\n            }\n            450\n        }\n    }\n}\n";
+    let tests = "use prices::{price_cents, Size};\n\n#[test]\nfn boundary() {\n    let _ = price_cents(Size::Small, 100);\n}\n\n#[test]\nfn asserts() {\n    assert_eq!(price_cents(Size::Small, 120), 300);\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![
+        (PathBuf::from("src/lib.rs"), source),
+        (PathBuf::from("tests/prices.rs"), tests),
+    ];
+    let mut index = index_from_files(&files)?;
+    index.package_names = ["prices".to_string()].into_iter().collect();
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    let seam = seams
+        .iter()
+        .find(|seam| seam.kind() == SeamKind::PredicateBoundary)
+        .ok_or_else(|| format!("expected the `amount >= 100` seam: {seams:?}"))?;
+    let full = evidence_for_seam(seam, &index);
+    let context = CompactGripContext::new(&index);
+    let compact = compact_evidence_for_seam(seam, &context);
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+        assert_ne!(evidence.discriminate.state, StageState::Yes, "{evidence:?}");
+        assert!(evidence.missing_discriminators.is_empty(), "{evidence:?}");
+    }
+    assert_eq!(
+        [classify_seam(seam, &full), classify_seam(seam, &compact)],
+        [SeamGripClass::ActivationUnknown; 2]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_call_in_multi_line_macro_input_credits_no_arm() -> Result<(), String> {
+    // `vec![0; n]` evaluates `n`, so this call runs; the reading still
+    // withholds credit for any line inside open macro input, because it
+    // cannot tell an evaluating macro from a discarding one (#16907).
+    let live = "    let _ = vec![\n        0;\n        cmp_pre(\"\", \"\") as usize\n    ];";
+    let tests = cmp_pre_tests(&format!("{CMP_PRE_BODY}\n{live}"));
+    assert!(tests.contains(live), "fixture: {tests}");
+    let (_, _, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
     assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
     Ok(())
 }
