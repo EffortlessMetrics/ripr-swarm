@@ -1,0 +1,29 @@
+[
+  {
+    "case": "enabled",
+    "compiled": true,
+    "selected": true,
+    "run": "analyzed",
+    "changed_files": 2,
+    "production_files": 1,
+    "parsed_files": 2,
+    "partial_files": 0,
+    "go_findings": 0
+  },
+  {
+    "case": "disabled",
+    "compiled": true,
+    "selected": false,
+    "run": "disabled",
+    "parsed_files": 0,
+    "go_findings": 0
+  },
+  {
+    "case": "unavailable",
+    "compiled": false,
+    "selected": true,
+    "run": "unavailable",
+    "parsed_files": 0,
+    "go_findings": 0
+  }
+]
