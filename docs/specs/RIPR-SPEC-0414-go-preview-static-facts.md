@@ -166,7 +166,7 @@ Test admission:
 
 | Surface | Contract |
 | --- | --- |
-| `func TestXxx(t *testing.T)` in `*_test.go` | Ordinary test. `Xxx` must not start with a lowercase letter. The `testing` import is resolved through its local alias, for example `import tt "testing"` with a `*tt.T` parameter |
+| `func TestXxx(t *testing.T)` in `*_test.go` | Ordinary test. Bare `Test` is valid. A nonempty suffix must begin with a rune that is not a lowercase letter, so `Test2` is valid and `Testlower` is excluded. The `testing` import is resolved through its local alias, for example `import tt "testing"` with a `*tt.T` parameter |
 | `t.Run("name", func(t *testing.T) {...})` | Subtest identity `Parent/name`. Literal names only; spaces become `_` as `go test -run` sees them. A literal name that is empty, contains `/`, or repeats a sibling name (Go renames these `#00`, `#01`) is `go_dynamic_table_or_subtest` and gets no selector |
 | Table-driven loops | Rows are extracted only from a literal slice or map of struct literals. Each row is a distinct discriminator candidate. Computed or appended tables are `go_dynamic_table_or_subtest` |
 | `func ExampleXxx()` with `// Output:` or `// Unordered output:` | Executable example; the output comment is an exact-text oracle (unordered output compares lines as a multiset). Without either comment it is compiled but not run and earns no oracle credit |
@@ -313,28 +313,32 @@ corpus per #5555 before any cell leaves `not_proven`.
 Each example states static evidence vocabulary only; none implies a runtime
 mutation outcome.
 
-### 1. Control-flow oracle with a literal expectation (positive)
+### 1. Policy threshold and equivalent integer clamp
 
 ```go
-func Clamp(x, max int) int {
-	if x > max {
-		return max
+func Discount(total int) int {
+	if total >= 100 {
+		return 10
 	}
-	return x
+	return 0
 }
-```
 
-```go
-func TestClamp(t *testing.T) {
-	if got := Clamp(10, 5); got != 5 {
-		t.Fatalf("Clamp(10, 5) = %d, want 5", got)
+func TestEqual(t *testing.T) {
+	if got := Discount(100); got != 10 {
+		t.Fatal(got)
 	}
 }
 ```
 
-Expected: owner `Clamp`, `predicate` probe on `x > max`, `exact_value` oracle
-(the compared value flows from `Clamp`; `want` is a literal). The boundary
-`x == max` is not discriminated and stays a gap.
+The changed predicate belongs to `Discount`. Totals 99 and 101 produce the
+same result with `>` and `>=`. The exact-value assertion at 100 distinguishes
+the two implementations. See `fixtures/go_threshold_discount`.
+
+For the integer function `Clamp(x, max int)` with
+`if x > max { return max }; return x`, changing `>` to `>=` preserves the
+result for every input. When the predicates differ, both branches return the
+same integer. An equality-discrimination demand for this edit is invalid.
+See `fixtures/go_threshold_clamp`.
 
 ### 2. Failure call not tied to the changed value (negative)
 
