@@ -63,6 +63,12 @@ The configuration layer should:
   its violations fail validation; an absent default
   `.ripr/suppressions.toml` stays silent; a valid manifest is named on its
   own line with its entry count;
+- have `ripr config validate` fail when an exact-path key
+  (`analysis.production_like_targets`, `analysis.test_harnesses[].target`,
+  `languages.*.handwritten_files`) names no regular file under the root
+  (#15495), naming every offending key and value; existence uses workspace
+  discovery's no-follow check, so a path reached through a link counts as
+  missing; glob keys are not checked;
 - keep output schemas stable unless a later scoped PR explicitly adds config
   metadata.
 
@@ -935,7 +941,7 @@ not the symlink spelling.
   pins probe-cleanup failures being reported rather than ignored.
 - `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_screen_skips_the_cache_probe_when_the_root_is_missing`
   pins that a missing workspace root is never cache-probed.
-- `crates/ripr/src/analysis/seam_cache.rs::tests::production_entry_dirs_match_every_production_cache_constructor`
+- `crates/ripr/src/analysis/seam_cache/generation_transition_tests.rs::production_entry_dirs_match_every_production_cache_constructor`
   pins doctor's probe list to the production cache constructors,
   including their subdirectory flags.
 

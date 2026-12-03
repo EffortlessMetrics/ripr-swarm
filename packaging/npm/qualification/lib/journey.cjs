@@ -799,6 +799,18 @@ class Journey {
         return result.stderr.trim().split("\n")[0];
       });
 
+      this.check("control_empty_native_executable", () => {
+        fs.truncateSync(payload.executable, 0);
+        const result = this.npmRun("npm run ripr:version (empty payload)", ["run", "--silent", "--offline", "ripr:version"], this.project);
+        this.requireDecoyIdle();
+        const expected = `native package ${identities.platform.package}@${options.version} contains an empty executable: ${identities.platform.executable}`;
+        const advice = `reinstall ${LAUNCHER}@${options.version} with optional dependencies enabled`;
+        if (result.status !== 1 || result.stdout !== "" || !result.stderr.includes(expected) || !result.stderr.includes(advice)) {
+          fail(`expected status 1, empty stdout and matching empty-payload recovery; got status ${result.status}, stdout ${tail(result.stdout)}, stderr ${tail(result.stderr)}`);
+        }
+        return result.stderr.trim();
+      });
+
       this.check("reinstall_from_lockfile_offline", () => {
         fs.rmSync(path.join(this.project, "node_modules"), { recursive: true, force: true });
         this.require(this.npmRun("npm ci --offline", ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], this.project), "npm ci --offline");

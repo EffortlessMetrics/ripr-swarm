@@ -199,3 +199,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_async_operand (18)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_operand --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — inherent_receiver_async_operand (19)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_operand --reason "..."`
+
+Updated:
+- `expected/human.txt`

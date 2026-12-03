@@ -1,6 +1,30 @@
 mod json_construction;
 mod module_local_glob;
 mod retention_parity;
+/// #16400: only a plain module path before `name(` is stripped for the
+/// closed "neither version returns this" reading.
+#[test]
+fn strip_module_path_reads_only_a_plain_module_path() {
+    for (call, read) in [
+        ("mycrate::fee(4)", "fee(4)"),
+        ("::mycrate::fee(4)", "fee(4)"),
+        ("crate::fees::fee(4)", "fee(4)"),
+        ("fee(4)", "fee(4)"),
+        ("mycrate::fee(4).await", "fee(4).await"),
+    ] {
+        assert_eq!(strip_module_path(call, "fee"), read, "{call}");
+    }
+    for refused in [
+        "::fee(4)",
+        "Fees::<u8>::fee(4)",
+        "make()::fee(4)",
+        "a::b.c::fee(4)",
+        "mycrate::other(4)",
+    ] {
+        assert_eq!(strip_module_path(refused, "fee"), refused, "{refused}");
+    }
+}
+
 /// A `lib.rs`/`main.rs` that a `mod lib;` declaration reaches nests its
 /// children under `lib/`, so only an actual crate root (or `mod.rs`) may
 /// resolve a `cfg_if!` module beside itself.
@@ -6396,6 +6420,94 @@ fn any_mention_in_another_macros_arguments_stays_ambiguous() {
     );
 }
 
+/// #16388: an item macro whose tokens name `serde_json` may alias the root
+/// a bare `json!` import names, so the scan reports a `json` site and the
+/// stored candidates record `json` (the slice-boundary count then reads the
+/// file). An expression-position call naming the root does neither, and a
+/// plain `json` import reports no site.
+#[test]
+fn an_item_macro_naming_serde_json_is_a_json_binding_site() {
+    let sites = |source: &str| {
+        trusted_macro_binding_sites(source, &BTreeSet::new(), &["json"], &|_, _| false, &|_| {
+            true
+        })
+    };
+    let candidates = |source: &str| {
+        parse_clean_source_file(source)
+            .map(|parse| macro_binding_candidates(&parse.tree()).may_bind_any_trusted())
+    };
+    for source in [
+        "use serde_json::json;\nshim! { use compat as serde_json; }",
+        "cfg_if::cfg_if! { if #[cfg(unix)] { use compat as serde_json; } }",
+        "mod m { shim! { use compat as r#serde_json; } }",
+    ] {
+        assert!(!sites(source).is_empty(), "{source}");
+        assert_eq!(candidates(source), Some(true), "{source}");
+    }
+    // The import alone reports no site, though its `json` name is still a
+    // stored candidate (every trusted import is).
+    assert!(sites("use serde_json::json;").is_empty());
+    let expression = "fn f() { let _ = serde_json::json!(null); shim!(serde_json); }";
+    assert!(sites(expression).is_empty());
+    assert_eq!(candidates(expression), Some(false));
+}
+
+/// #16420: a file that declares, renames or imports a `tracing` or `log`
+/// namespace reports a site for each requested logging name, even when it
+/// never names the macro, so a verified `use tracing::info;` elsewhere stops
+/// counting. The crate's own spellings and other names report none.
+#[test]
+fn a_logging_root_rebinding_reports_each_requested_logging_name() {
+    let sites = |source: &str, names: &[&str]| -> BTreeSet<String> {
+        trusted_macro_binding_sites(source, &BTreeSet::new(), names, &|_, _| false, &|_| true)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let both: BTreeSet<String> = ["info", "warn"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    for source in [
+        "mod log {}",
+        "mod tracing {}",
+        "extern crate other as tracing;",
+        "use other::log;",
+        "use other as tracing;",
+        // #16424 review: an item macro whose expansion is not read may
+        // alias the root.
+        "cfg_if::cfg_if! { if #[cfg(unix)] { use compat as tracing; } }",
+        "mod m { shim! { use compat as log; } }",
+    ] {
+        assert_eq!(sites(source, &["info", "warn"]), both, "{source}");
+        assert!(sites(source, &["json"]).is_empty(), "{source}");
+    }
+    for source in [
+        "use tracing::info;",
+        "use log::{self, warn};",
+        "use ::tracing::{debug, info};",
+        "use log;",
+        "fn log() {}",
+        // A logging call in expression position names no root binding.
+        "fn f() { tracing::info!(\"order\"); shim!(log); }",
+    ] {
+        assert!(sites(source, &["info", "warn"]).is_empty(), "{source}");
+    }
+    // An import of the name from anywhere else, or one Cargo may route to
+    // another package, is a site for that name.
+    assert!(sites("use other::info;", &["info"]).contains("info"));
+    assert!(
+        !trusted_macro_binding_sites(
+            "use tracing::info;",
+            &BTreeSet::new(),
+            &["info"],
+            &|_, _| false,
+            &|_| false,
+        )
+        .is_empty()
+    );
+}
+
 /// #5993: `#[macro_use] mod NAME;` written directly in the branches of a
 /// verified registry `cfg_if::cfg_if!` is that item written directly; any
 /// other `macro_use`, any `no_implicit_prelude`, and an unverified or
@@ -6930,6 +7042,10 @@ fn pretty_assertions_imported_under_its_own_name_is_the_standard_assertion() -> 
         "use pretty_assertions::{assert_eq, assert_ne};",
         "use pretty_assertions::assert_eq as assert_eq;",
         "mod pretty_assertions {}\nuse ::pretty_assertions::assert_eq;",
+        // #16388: a rootless group verifies each leaf by its own root, and
+        // keeps the `::` of the tree its root comes from.
+        "use {pretty_assertions::assert_eq, std::fmt};",
+        "mod pretty_assertions {}\nuse {::pretty_assertions::{assert_eq, assert_ne}};",
     ];
     let mut outcomes = Vec::new();
     for other in imports {

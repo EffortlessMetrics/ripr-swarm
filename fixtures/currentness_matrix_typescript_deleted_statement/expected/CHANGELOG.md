@@ -336,3 +336,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — currentness_matrix_typescript_deleted_statement (28)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless currentness_matrix_typescript_deleted_statement --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — currentness_matrix_typescript_deleted_statement (29)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_typescript_deleted_statement --reason "..."`
+
+Updated:
+- `expected/check.json`

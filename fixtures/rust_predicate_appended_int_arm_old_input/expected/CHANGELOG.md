@@ -60,3 +60,36 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_appended_int_arm_old_input (6)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm_old_input --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_predicate_appended_int_arm_old_input (7)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm_old_input --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — rust_predicate_appended_int_arm_old_input (8)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm_old_input --reason "..."`
+
+Updated:
+- `expected/human.txt`

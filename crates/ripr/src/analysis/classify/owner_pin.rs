@@ -44,6 +44,7 @@
 mod call_term_fold;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
+pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
 mod expected_binding;
@@ -561,6 +562,12 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// computed once per run over the once-built module-name set.
     /// The index is immutable, so the memo never goes stale.
     unit_struct_facts: OnceLock<UnitStructFacts>,
+    /// #15277: the Deref wrapper reading's workspace verdict, computed once
+    /// per run (see `deref_receiver`).
+    deref_workspace: OnceLock<Option<deref_receiver::DerefWorkspace>>,
+    /// #15277: each inherent owner's Deref wrapper, keyed by the owner's
+    /// (file, start line, name).
+    deref_wrappers: SyncMemo<BTreeMap<(PathBuf, usize, String), Option<String>>>,
     /// RIPR-SPEC-0225 decision 9: whether the workspace is closed for
     /// iteration, a whole-index scan computed once per run.
     iteration_closed: OnceLock<bool>,
@@ -990,7 +997,7 @@ impl OwnerPinSyntax {
     /// `cfg_attr`) fails closed. The root test is per file, not the
     /// workspace-wide [`TargetRoots`] switch, so an unrelated unresolvable
     /// module elsewhere keeps other owners pinned (#7104 review).
-    fn file_cfg_gated(&self, index: &RustIndex, file: &Path) -> bool {
+    pub(super) fn file_cfg_gated(&self, index: &RustIndex, file: &Path) -> bool {
         if let Some(known) = self.path_memo.borrow().file_gated.get(file) {
             return *known;
         }
@@ -2812,6 +2819,7 @@ impl OwnerPinSyntax {
                                 .iter()
                                 .map(|(path, file)| (path.clone(), file.source.clone())),
                         )
+                        .with_declared_roots(index.declared_crate_roots.clone())
                     })
                     .imported_macros(&test.file);
                 generated_test_pins(&test.file, &facts.source, &imported, NON_RETURNING_MACROS)
@@ -5687,6 +5695,25 @@ impl OwnerReturnPin {
     /// resolves to, so a value neither version computes is refused for an
     /// associated owner as it is for a free function; a trailing `.unwrap()`
     /// is dropped as before.
+    /// #7894 review: the bare owner call a whole-value field refusal
+    /// evaluates. `awaited_call_shape` admitted `helper(owner(..))` only for a
+    /// verified polling helper, so the call inside is the owner call itself.
+    /// The call is then read through [`Self::closed_call_text`], so an
+    /// admitted module-path call is read as the bare call too (#16400).
+    fn polled_call_text<'a>(&self, call: &'a str) -> &'a str {
+        let call = call.trim();
+        let call = if self.awaited {
+            super::poll_helper::strip_helper_call(call, &self.poll_helpers).unwrap_or(call)
+        } else {
+            call
+        };
+        self.closed_call_text(call).trim_end_matches(".await")
+    }
+
+    /// #16400: an admitted module-path call (`mycrate::fee(4)`) is read as the
+    /// bare `fee(4)` too. Every caller asks only whether neither version
+    /// returns the pinned value, so this reading can withhold credit but never
+    /// grant it.
     fn closed_call_text<'a>(&self, call: &'a str) -> &'a str {
         let call = call.trim();
         match &self.call {
@@ -5694,9 +5721,34 @@ impl OwnerReturnPin {
                 .strip_prefix(type_name.as_str())
                 .and_then(|rest| rest.trim_start().strip_prefix("::"))
                 .map_or(call, str::trim_start),
-            _ => call,
+            PinCall::Bare => strip_module_path(call, &self.name),
+            PinCall::Method { .. } => call,
         }
         .trim_end_matches(".unwrap()")
+    }
+
+    /// #15277: the one wrapper type whose `Deref` reaches this inherent
+    /// owner, read from the indexed owner (see `deref_receiver`).
+    fn deref_wrapper(&self, index: &RustIndex) -> Option<String> {
+        // The memo is read first; the indexed owner is looked up only once
+        // per owner and run.
+        deref_receiver::deref_wrapper_for(
+            &self.owner_file,
+            self.owner_start_line,
+            &self.name,
+            index,
+            || {
+                let mut owners = index.functions().iter().filter(|function| {
+                    function.file == self.owner_file
+                        && function.start_line == self.owner_start_line
+                        && function.name == self.name
+                });
+                match (owners.next(), owners.next()) {
+                    (Some(owner), None) => Some(owner),
+                    _ => None,
+                }
+            },
+        )
     }
 
     /// The owner's changed value is its unconditional whole boolean tail.
@@ -5704,6 +5756,11 @@ impl OwnerReturnPin {
     /// short-circuit and adaptor paths require their own pinned-input gates.
     pub(in crate::analysis) fn is_unconditional_boolean_tail(&self) -> bool {
         self.returns_bool && matches!(self.path, ReturnPathGate::Any)
+    }
+
+    /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
+    pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
+        matches!(self.path, ReturnPathGate::WholeValueField(_))
     }
 
     /// #14387: whether a guard-return pin's rebuilt old line is the diff's own
@@ -5913,10 +5970,14 @@ impl OwnerReturnPin {
                         if path_base_name(self_ty) == Some(type_name)
                 ),
             });
+        // #16447 review: the closed reader folds integer arithmetic by the
+        // type's spelling, so a file that binds an integer type name
+        // (`type u32 = u8;`) leaves the neither-version check unread.
         let closed_owner = probe
             .before
             .as_deref()
             .filter(|_| matches!(call, PinCall::Bare))
+            .filter(|_| owner_file_keeps_integer_names(owner, index))
             .and_then(|before| {
                 super::owner_value::ClosedChange::read(&owner.body, name, changed_line, before)
             });
@@ -6173,22 +6234,22 @@ impl OwnerReturnPin {
                 .find(|candidate| candidate.name.as_deref() == Some(field))
                 .map(|candidate| candidate.ty.clone())
         });
-        let closed =
-            probe
-                .before
-                .as_deref()
-                .zip(field_ty.as_deref())
-                .and_then(|(before, field_ty)| {
-                    super::owner_value::ClosedChange::read_field(
-                        &owner.body,
-                        &owner.name,
-                        changed_line,
-                        before,
-                        field,
-                        field_ty,
-                    )
-                    .map(Box::new)
-                });
+        let closed = probe
+            .before
+            .as_deref()
+            .zip(field_ty.as_deref())
+            .filter(|_| owner_file_keeps_integer_names(owner, index))
+            .and_then(|(before, field_ty)| {
+                super::owner_value::ClosedChange::read_field(
+                    &owner.body,
+                    &owner.name,
+                    changed_line,
+                    before,
+                    field,
+                    field_ty,
+                )
+                .map(Box::new)
+            });
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses
@@ -6541,11 +6602,17 @@ impl OwnerReturnPin {
     /// return fails at baseline and is withheld, as `ripr check` withholds a
     /// literal neither version returns (#12716). Anything the closed subset
     /// cannot evaluate keeps the reading.
+    /// The owner's file must leave every integer type name unbound, as for
+    /// the diff path (#16447 review).
     pub(in crate::analysis) fn with_current_owner_literal_check(
         mut self,
         owner: &FunctionSummary,
+        index: &RustIndex,
     ) -> Self {
-        if self.closed_owner.is_none() && matches!(self.call, PinCall::Bare) {
+        if self.closed_owner.is_none()
+            && matches!(self.call, PinCall::Bare)
+            && owner_file_keeps_integer_names(owner, index)
+        {
             self.closed_owner = super::owner_value::ClosedChange::current(&owner.body, &self.name);
         }
         self
@@ -7076,19 +7143,16 @@ impl OwnerReturnPin {
                             let bound_whole = |at: usize| {
                                 let initializer =
                                     bound_owner_initializer(test, operands[at], &self.name)?;
-                                self.awaited_call_shape(poll_context, initializer, &self.name)
-                                    .map(|call| (call, false))
+                                // Each reading carries the call text its shape
+                                // resolved, with the `.unwrap()` / `.expect("..")`
+                                // or claims wrapper peeled (#7894 review).
+                                let shape = self
+                                    .awaited_call_shape(poll_context, initializer, &self.name)
+                                    .map(|call| (call, false, initializer))
                                     .or_else(|| {
-                                        unwrap_wrapper
-                                            .and(unwrap_read(initializer))
-                                            .and_then(|call| {
-                                                self.awaited_call_shape(
-                                                    poll_context,
-                                                    call,
-                                                    &self.name,
-                                                )
-                                            })
-                                            .map(|call| (call, true))
+                                        let inner = unwrap_wrapper.and(unwrap_read(initializer))?;
+                                        self.awaited_call_shape(poll_context, inner, &self.name)
+                                            .map(|call| (call, true, inner))
                                     })
                                     // claims' `assert_ok!(call)` / `assert_some!(call)`
                                     // yield the payload exactly as `.unwrap()` does,
@@ -7128,17 +7192,29 @@ impl OwnerReturnPin {
                                                 )
                                             })
                                             .flatten()
-                                            .map(|call| (call, true))
-                                    })
+                                            .map(|shape| (shape, true, call))
+                                    });
+                                // #7894 review: a whole-value field gate reads the
+                                // bound call's literal arguments, so the #12394 item 5
+                                // check below can refuse a pinned field value the owner
+                                // provably does not compute for them. It reads the call
+                                // the shape resolved, not the wrapped initializer, so
+                                // `owner(..).expect("..")` is read as `owner(..)`. Other
+                                // gates keep reading no call text here.
+                                let whole_field =
+                                    matches!(self.path, ReturnPathGate::WholeValueField(_));
+                                shape.map(|(call, unwraps, resolved)| {
+                                    (call, unwraps, whole_field.then_some(resolved))
+                                })
                             };
                             match (bound_whole(0), bound_whole(1)) {
-                                (Some((call, unwraps)), None) => {
+                                (Some((call, unwraps, text)), None) => {
                                     unwrapped = unwraps;
-                                    (call, operands[1], None)
+                                    (call, operands[1], text)
                                 }
-                                (None, Some((call, unwraps))) => {
+                                (None, Some((call, unwraps, text))) => {
                                     unwrapped = unwraps;
-                                    (call, operands[0], None)
+                                    (call, operands[0], text)
                                 }
                                 _ => return false,
                             }
@@ -7418,7 +7494,10 @@ impl OwnerReturnPin {
                 .map(str::to_string)
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
             && let Some(pinned) = gate.pinned_field_text(expected)
-            && closed.provably_unpinned(&self.name, self.closed_call_text(&call), &pinned)
+            // An awaited call evaluates like its bare call, as in the
+            // #12716 check above, and so does a verified polling helper's
+            // `helper(owner(..))` (#7894 review).
+            && closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
         {
             return false;
         }
@@ -7808,7 +7887,14 @@ impl OwnerReturnPin {
                 let Some(receiver_type) = receiver_type else {
                     return false;
                 };
-                if !receivers.contains(&receiver_type) {
+                // #15277: an inherent owner reached through the one `Deref`
+                // wrapper of its type (`Guard(Inner { .. }).limit()`).
+                let deref_wrapped = || {
+                    trait_scope.is_none()
+                        && matches!(&receiver_type, ReceiverType::Named(name)
+                            if self.deref_wrapper(index).as_deref() == Some(name.as_str()))
+                };
+                if !receivers.contains(&receiver_type) && !deref_wrapped() {
                     return false;
                 }
                 let shadowed_by_std = match &receiver_type {
@@ -8995,6 +9081,32 @@ enum CallShape<'a> {
     Associated(&'a str),
 }
 
+/// #16400: `call` without a leading module path of plain identifier
+/// segments (`mycrate::`, `::mycrate::`, `crate::fees::`) before `name(`.
+/// Any other text before the owner's name is returned unchanged, so the
+/// closed subset keeps refusing it.
+fn strip_module_path<'a>(call: &'a str, name: &str) -> &'a str {
+    let Some(at) = call.find(&format!("::{name}(")) else {
+        return call;
+    };
+    let path = &call[..at];
+    let path = path.strip_prefix("::").unwrap_or(path);
+    let plain_segment = |segment: &str| {
+        segment
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    };
+    if !path.is_empty() && path.split("::").all(plain_segment) {
+        &call[at + 2..]
+    } else {
+        call
+    }
+}
+
 /// #12716: the one bare owner call in an assertion's text, for a pin whose
 /// reading kept no call text (`assert_eq!(owner(..).unwrap(), 4)`). It must be
 /// the only spelling of the owner and, for an unwrapped pin, be followed by
@@ -9850,7 +9962,13 @@ fn closed_guard_return(
     } else {
         return None;
     };
-    if after.trim() != statement {
+    // #15274: a value arm of a one-line tail `if` (`if c { None } else
+    // { Some(0) }`) is read like the same arm on a line of its own, when the
+    // line spells the value exactly once, so the old line is unambiguous.
+    let inline_arm = !returned(expression)
+        && super::flow::inline_tail_if_has_arm(after, &statement)
+        && after.matches(statement.as_str()).count() == 1;
+    if after.trim() != statement && !inline_arm {
         return None;
     }
     let old_line = after.replacen(&statement, &old_statement, 1);
@@ -15300,6 +15418,36 @@ fn source_binds_type_name(source: &str, name: &str) -> bool {
     declared || imported
 }
 
+/// The value fold reads builtin widths from type spellings in the owner.
+/// An explicit binding matters only if the folded function uses that name.
+pub(in crate::analysis) fn owner_uses_rebound_integer_name(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let memo = &index.call_identity_memos.bound_integer_names_by_file;
+    let cached = memo.borrow().get(&owner.file).cloned();
+    let bound = if let Some(names) = cached {
+        names
+    } else {
+        let Some(facts) = index.files().get(&owner.file) else {
+            return true;
+        };
+        let bindings =
+            crate::analysis::syntax::fn_signature::TypeNameBindings::from_source(&facts.source);
+        let names: Vec<_> = INTEGER_TYPES
+            .iter()
+            .copied()
+            .filter(|name| bindings.shadows(name))
+            .collect();
+        memo.borrow_mut().insert(owner.file.clone(), names.clone());
+        names
+    };
+    !bound.is_empty() && {
+        let body = mask_comments_and_strings(&owner.body);
+        bound.iter().any(|name| contains_as_whole_word(&body, name))
+    }
+}
+
 /// #14387 (#14786 review): the closed subset checks arithmetic in the
 /// built-in range of each integer type it reads by spelling, so a guard-return
 /// credit needs the owner's file to leave every integer type name unbound
@@ -17624,6 +17772,13 @@ fn binding_type(
 }
 
 impl OwnerPinSyntax {
+    /// #15277: the Deref wrapper workspace verdict, scanned once per run.
+    fn deref_workspace(&self, index: &RustIndex) -> Option<&deref_receiver::DerefWorkspace> {
+        self.deref_workspace
+            .get_or_init(|| deref_receiver::deref_workspace(index, self))
+            .as_ref()
+    }
+
     /// #7172: [`unit_struct_value`]'s name-independent inputs, computed
     /// once per run; the index is immutable, so the memo never goes stale.
     fn unit_struct_facts(&self, index: &RustIndex) -> &UnitStructFacts {
@@ -17843,6 +17998,19 @@ pub(super) fn imported_enum_variant_value(
     if name.is_empty() || enum_name.is_empty() || PRELUDE_VALUES.contains(&name) {
         return false;
     }
+    index
+        .call_identity_memos
+        .enum_variant_value(name, enum_name, test_file, || {
+            imported_enum_variant_value_uncached(name, enum_name, test_file, index)
+        })
+}
+
+fn imported_enum_variant_value_uncached(
+    name: &str,
+    enum_name: &str,
+    test_file: &Path,
+    index: &RustIndex,
+) -> bool {
     let declaring_path = index.call_identity_memos.sole_type_declarer(enum_name, || {
         let mut matching = index.files().iter().filter(|(_, facts)| {
             facts.source.contains(enum_name)
@@ -19576,190 +19744,4 @@ struct HelperCallProbe {
 }
 
 #[cfg(test)]
-mod stored_constant_syntax_tests {
-    use super::{file_constants, stored_file_constants, workspace_constant_table};
-    use crate::analysis::rust_index::RustIndex;
-    use crate::analysis::syntax::nesting_parse_calls;
-    use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-    use std::path::{Path, PathBuf};
-
-    const SOURCES: [(&str, &str); 6] = [
-        ("src/plain.rs", "pub fn plain() -> u32 { 1 }\n"),
-        (
-            "src/items.rs",
-            concat!(
-                "pub const LIMIT: u32 = quota(2); // trailing \"note\"\n",
-                "static mut COUNT: usize = 0;\n",
-                "pub static r#NAME: &str = \"a /* not a comment */\";\n",
-                "const _: () = ();\n",
-                "pub const fn quota(n: u32) -> u32 { n }\n",
-                "fn body() -> u32 { const INNER: [u32; 2] = [1, 2]; INNER[0] }\n",
-                "extern \"C\" { static FOREIGN: u32; }\n",
-            ),
-        ),
-        (
-            "src/macros.rs",
-            concat!(
-                "thread_local! { static CELL: std::cell::Cell<u32> = std::cell::Cell::new(3); }\n",
-                "lazy_static::lazy_static! { static ref TABLE: Vec<u32> = vec![1]; }\n",
-                "macro_rules! noop { () => {} }\n",
-                "noop!();\n",
-            ),
-        ),
-        (
-            "src/unicode.rs",
-            "pub const ÉTÉ: &str = \"été\";\npub const AFTER: char = 'é';\n",
-        ),
-        (
-            "src/typed.rs",
-            "pub const MAP: [(u8, &str); 1] = [(1, \"x\")];\nimpl S { pub const ASSOC: u8 = 4; }\npub struct S;\n",
-        ),
-        (
-            "src/static_lifetime.rs",
-            "pub fn name() -> &'static str { \"n\" }\n",
-        ),
-    ];
-
-    fn parsed_index() -> Result<RustIndex, String> {
-        let mut index = RustIndex::default();
-        for (path, source) in SOURCES {
-            let facts = RaRustSyntaxAdapter.summarize_file(Path::new(path), source)?;
-            index.insert_file_only(PathBuf::from(path), facts);
-        }
-        Ok(index)
-    }
-
-    /// #13754: the constant table reads the producer's stored item ranges
-    /// instead of parsing every workspace file again, and gets the same
-    /// table.
-    #[test]
-    fn stored_constant_syntax_builds_the_same_table_without_parsing() -> Result<(), String> {
-        let index = parsed_index()?;
-        // Premise: every clean source carries stored syntax that answers
-        // exactly what a fresh parse does, and the corpus exercises items,
-        // raw names, nested items, macro bodies and multibyte text.
-        for (path, source) in SOURCES {
-            let file = index
-                .files()
-                .get(Path::new(path))
-                .ok_or_else(|| format!("{path} indexed"))?;
-            let stored = file
-                .data()
-                .constant_syntax
-                .as_deref()
-                .ok_or_else(|| format!("{path} has stored constant syntax"))?;
-            assert_eq!(
-                stored_file_constants(source, stored),
-                Some(file_constants(source)),
-                "{path}"
-            );
-        }
-        let names: Vec<String> = SOURCES
-            .iter()
-            .flat_map(|(_, source)| file_constants(source))
-            .map(|(name, _, _)| name)
-            .collect();
-        for expected in [
-            "LIMIT", "COUNT", "NAME", "INNER", "CELL", "TABLE", "ÉTÉ", "AFTER", "MAP", "ASSOC",
-        ] {
-            assert!(
-                names.iter().any(|name| name == expected),
-                "{expected} in {names:?}"
-            );
-        }
-
-        // The counter is per thread, so build each table on one pool worker,
-        // where `map_scans` stays in line on the calling thread.
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .build()
-            .map_err(|error| error.to_string())?;
-        let counted = |index: &RustIndex| {
-            pool.install(|| {
-                let before = nesting_parse_calls();
-                let table = workspace_constant_table(index);
-                (table, nesting_parse_calls() - before)
-            })
-        };
-        let (stored_table, stored_parses) = counted(&index);
-        assert_eq!(stored_parses, 0, "stored syntax leaves nothing to parse");
-
-        // Hand-built facts carry no stored syntax: the table parses and agrees.
-        let mut owned = index.clone();
-        for (path, _) in SOURCES {
-            let mut facts = owned
-                .owned_file(Path::new(path))
-                .ok_or_else(|| format!("{path} indexed"))?;
-            facts.constant_syntax = None;
-            owned.insert_file_only(PathBuf::from(path), facts);
-        }
-        let (parsed_table, parses) = counted(&owned);
-        assert_eq!(
-            parses, 5,
-            "without stored syntax each file spelling `const` or `static` parses"
-        );
-        assert_eq!(stored_table, parsed_table);
-        Ok(())
-    }
-
-    /// The fixtures above pin named shapes; this ratchet runs the same
-    /// equivalence over a real tree, ripr's own syntax sources, so a later
-    /// change to the producer's walk that drops or reorders an entry fails
-    /// here instead of silently moving an owner-pin verdict.
-    #[test]
-    fn stored_constant_syntax_matches_a_fresh_parse_on_real_sources() -> Result<(), String> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/analysis/syntax");
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .map_err(|error| error.to_string())?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
-            .collect();
-        paths.sort();
-        let mut compared = 0usize;
-        let mut with_constants = 0usize;
-        for path in &paths {
-            let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-            let Ok(facts) = RaRustSyntaxAdapter.summarize_file(path, &source) else {
-                continue;
-            };
-            let stored = facts
-                .constant_syntax
-                .as_deref()
-                .ok_or_else(|| format!("{} has stored constant syntax", path.display()))?;
-            let parsed = file_constants(&source);
-            assert_eq!(
-                stored_file_constants(&source, stored),
-                Some(parsed.clone()),
-                "{}",
-                path.display()
-            );
-            compared += 1;
-            with_constants += usize::from(!parsed.is_empty());
-        }
-        // Premise: the corpus is real and exercises the stored path.
-        assert!(
-            compared >= 15,
-            "compared {compared} of {} files",
-            paths.len()
-        );
-        assert!(
-            with_constants >= 10,
-            "{with_constants} files declare constants"
-        );
-        Ok(())
-    }
-
-    /// A stored range off a character boundary (a corrupt or foreign cache
-    /// entry) is not trusted: the caller falls back to parsing.
-    #[test]
-    fn a_stored_range_off_a_char_boundary_is_refused() {
-        use crate::analysis::syntax::constant_items::ConstantSyntax;
-        let source = "pub const ÉTÉ: u8 = 1;\n";
-        let stored = [ConstantSyntax::Item {
-            name: (11, 13),
-            body: (20, 21),
-            ty: None,
-        }];
-        assert_eq!(stored_file_constants(source, &stored), None);
-    }
-}
+mod stored_constant_syntax_tests;

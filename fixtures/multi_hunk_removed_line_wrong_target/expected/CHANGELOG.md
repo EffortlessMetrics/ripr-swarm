@@ -784,3 +784,37 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — multi_hunk_removed_line_wrong_target (47)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless multi_hunk_removed_line_wrong_target --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — multi_hunk_removed_line_wrong_target (48)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless multi_hunk_removed_line_wrong_target --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — multi_hunk_removed_line_wrong_target (49)
+
+Reason:
+RIPR-SPEC-0443 (#13037): the bare tail z of one() keeps its return sink, but the diff removes more of the existing owner than the tail line, so propagation stays unknown (bare_name_tail_unpaired); class unchanged (no_static_path)
+
+Command:
+`cargo xtask goldens bless multi_hunk_removed_line_wrong_target --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

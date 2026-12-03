@@ -25,7 +25,8 @@ Start here:
     States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
       missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
     Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
@@ -37,8 +38,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/predicate_constant_of_other_function/input --diff <cwd>/fixtures/predicate_constant_of_other_function/diff.patch --mode fast probe:src_lib.rs:predicate:10ff91b7
   ripr context --root <cwd>/fixtures/predicate_constant_of_other_function/input --diff <cwd>/fixtures/predicate_constant_of_other_function/diff.patch --mode fast --at probe:src_lib.rs:predicate:10ff91b7
-  (spot id, for repair)
-  ripr repair 2377220e7659a12e --root <cwd>/fixtures/predicate_constant_of_other_function/input
+  no repair start offered: ripr does not start an automatic repair here because it cannot tell from reading the code whether the changed value reaches a result a test can check; write the test by hand; run `ripr repair probe:src_lib.rs:predicate:10ff91b7 --root <cwd>/fixtures/predicate_constant_of_other_function/input` for the full gate's answer
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/predicate_constant_of_other_function/input --at src/lib.rs:2 --kind predicate
 

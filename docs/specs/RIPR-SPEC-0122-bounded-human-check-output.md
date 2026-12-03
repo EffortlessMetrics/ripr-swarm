@@ -40,7 +40,9 @@ Linked issues:
   beside the selected finding; items 2 and 3 name the unknown stage on each
   `Hidden:` row (`unknown: infection unclear`, `unknown: propagation unclear`,
   `unknown: static analysis limited`) and gloss each listed class once under
-  `Hidden classes:`. The shared `ExposureClass::plain_label` is unchanged.
+  `Hidden classes:`. The `weak` and `unrevealed` glosses describe a test link
+  without assuming that the test reaches a particular listed finding (#16456).
+  The shared `ExposureClass::plain_label` is unchanged.
 
 - [#10716](https://github.com/EffortlessMetrics/ripr-swarm/issues/10716) -
   non-Rust stub paths receive a typed capability refusal and a manual-test
@@ -134,6 +136,10 @@ to this change is not established`, so the Summary and the finding under it
 cannot disagree (#15295); a bucket with no such finding is unchanged. A
 finding withheld by a suppression policy or an owner opt-out has left its
 bucket and is not counted in the note either.
+A file name that holds a line break, carriage return or tab is spelled with
+`\n`, `\r` or `\t` wherever a limitation line, its recovery text or a path
+listing names it, so the name stays on that one line and its tail can never
+print as a line of its own (#16455). Structured path fields keep the raw name.
 Limitation lines on this
 surface likewise drop their parenthesized kind/stage and recovery tokens; a
 `language_adapter_unavailable` limitation renders as one `Not analyzed:` pointer
@@ -313,7 +319,8 @@ decisive stages behind a remainder count (#4324):
     States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
       missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
     Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
@@ -330,12 +337,12 @@ no test path) in the same static vocabulary (#9244 item 4); its last lines also 
 and the Counts line's `candidate line` (#9244 item 4 leftovers, #10691). They claim no runtime mutation outcome.
 The CLI prints the legend on the first standalone human run in a build tree that
 selects a digest (a `--output-dir` fanout member always carries it and does not
-count) and records that in `target/ripr/legend-seen`; later runs replace the ten lines with one
+count) and records that in `target/ripr/legend-seen`; later runs replace the eleven lines with one
 `Terms: ` pointer to `--legend`, which prints them again. Library
 callers and an unwritable output tree always get the full legend (#10481).
 No legend renders when there is no selected digest (empty, all-suppressed,
 base-side-only, or unresolved-currentness-only findings). The legend adds a fixed
-ten lines; it does not expand the per-stage detail window. Full human and
+eleven lines; it does not expand the per-stage detail window. Full human and
 machine formats retain their existing contracts. This addresses item 1 and #9244
 item 4 only; the shared class vocabulary and per-class discoverability in items 2
 and 3 are unchanged.
@@ -373,6 +380,18 @@ related tests are linked only by a shared file or name` (#15336). The wording
 is chosen only when the reach summary carries the producer's proximity-only
 marker; any other non-`yes` reach keeps `test reach to this change is not
 established`, and callee-only reach keeps its own hint.
+
+The same unsupported-reach rule (#15295) also sets the finding's human
+severity and the `State:` words (#15336). Such a finding is a possible gap,
+not a confirmed one: the digest, the full render and the `ripr explain`
+render show a configured `warning` for it as `note` (a configured `off`,
+`info` or `note` is kept), and when it is the selected top gap the
+digest's `State:` line reads `a possible test gap (test reach not confirmed)`. The `top_gap` state id and the next action are
+unchanged. The first-run Evidence legend, explicit `--legend` and the
+`--format human-full` `Terms:` line describe both reached buckets as linked
+to a test, and say both can rest on a test link ripr could not confirm, with
+the reach stage saying which. Class, counts, JSON, SARIF, GitHub annotations,
+LSP diagnostics, `missed.txt` and gate decisions are unchanged.
 
 The digest states each fact once (#14308). A stage detail whose prose equals
 the digest's `Missing check` / `Analyzer limit` value (after collapsing
@@ -1210,20 +1229,21 @@ does not say "before treating this run as actionable", which read as
 "nothing to look at" for a removal that tests reach.
 
 Under that line the run lists what was removed (#15617). A
-`Removed code (static evidence on the old lines, not a test result; each
-location is where the code stood in the current file):` heading
-is followed by one row per finding on a removed line: its location, the code
+`Removed code (static evidence on the old lines, not a test result):` heading
+is followed by one row per finding on a removed line: its file and line, the code
 that stood there in a code span, the finding kind as `(kind: predicate)` so two
 findings on one line stay distinct, and what the class says about the old line
-(`a related test appears to check this behavior`, `tests reach it but check it
-only loosely`, `tests reach it but none appears to check it`, `no test path
+(`a related test appears to check this behavior`, `linked to a test, with only
+weak evidence of a check`, `linked to a test, with no apparent check`, `no test path
 was found`, or `ripr could not tell whether a test checks it (analysis limited,
 not a verdict)`). At most three rows are listed; identical rows print once,
 and a final `N more: rerun with --format human-full` row counts the rest
-(the Hidden list is bounded too, so it is not named as holding them). A
-finding on removed code carries the position in the current file where the
-code stood, not the old line number, so several removed statements can share
-one location; the heading says so. The rows
+(the Hidden list is bounded too, so it is not named as holding them). The
+line is the old-file line, printed as `(old line N)`, when the finding carries
+`base_line` (#15335, RIPR-SPEC-0151), so each removed statement of a
+multi-line removal has its own line. A finding without `base_line` prints its
+current-file position as `(current line N)`; a row never shows a projected
+position as an old line. The rows
 restate classes the findings already carry. They select nothing for repair
 and add no verdict.
 
@@ -1489,6 +1509,8 @@ report with zero records still carries its route.
 - `crates/ripr/tests/weak_reach_hint.rs::guard_refusal_does_not_override_unestablished_reach` — guard refusal positive and unestablished-reach controls (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::unrevealed_weak_reach_why_line_does_not_contradict_summary` — real proximity-only unrevealed finding names the file/name link; reach `yes` keeps the reaching-test hint (#15336).
 - `crates/ripr/src/output/human/sections.rs::unrevealed_weak_reach_names_the_link_only_for_proximity_summaries` — marker gate: non-marker weak, `No` and callee-only reach keep their hints (#15336).
+- `crates/ripr/src/output/human.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
+- `crates/ripr/src/output/human.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
 
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`

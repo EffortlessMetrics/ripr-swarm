@@ -797,6 +797,9 @@ fn imported_json_wrapper_forwards_unless_json_is_rebound() -> Result<(), String>
         "use serde_json::{self, json};",
         "use serde_json::{self};\nuse serde_json::json;",
         "use serde_json;\nuse serde_json::json;",
+        // #16388: a rootless group verifies each leaf by its own root.
+        "use {serde_json::json, std::path::Path};",
+        "use {serde_json::{json}};",
     ] {
         let (source, diff, line) = with_prelude(prelude)?;
         for family in ["predicate", "return_value"] {
@@ -819,6 +822,11 @@ fn imported_json_wrapper_forwards_unless_json_is_rebound() -> Result<(), String>
             "macro_rules! json { ($($t:tt)*) => { return 5 }; }",
         ),
         ("foreign import", AUDITED, "use other::json;"),
+        (
+            "rootless foreign import",
+            AUDITED,
+            "use {other::json, std::path::Path};",
+        ),
         ("glob import", AUDITED, "use serde_json::*;"),
         (
             "macro_use",
@@ -840,6 +848,13 @@ fn imported_json_wrapper_forwards_unless_json_is_rebound() -> Result<(), String>
             AUDITED,
             "use serde_json::json;\nmod serde_json { macro_rules! json { ($($t:tt)*) => { return 5 }; } }",
         ),
+        // #16388: an item macro whose expansion is not read may alias the
+        // root (`cfg_if! { .. use compat as serde_json; }`).
+        (
+            "item macro alias",
+            AUDITED,
+            "use serde_json::json;\nshim! { use compat as serde_json; }",
+        ),
     ] {
         let (source, diff, line) = with_prelude(prelude)?;
         for family in ["predicate", "return_value"] {
@@ -847,6 +862,140 @@ fn imported_json_wrapper_forwards_unless_json_is_rebound() -> Result<(), String>
             assert_eq!(finding["probe"]["line"], line, "{label}\n{finding}");
             assert_ne!(finding["classification"], "exposed", "{label}\n{finding}");
         }
+    }
+    Ok(())
+}
+
+/// #16420: a bare leveled logging macro imported by a verified
+/// `use tracing::info;` or `use log::warn;` is the audited macro, so a
+/// wrapper that logs through it forwards its helper result. Any other
+/// binding of the name or of the root, an unaudited release, or a helper
+/// call in the arguments keeps it opaque.
+#[test]
+fn imported_logging_wrapper_forwards_unless_the_name_or_root_is_rebound() -> Result<(), String> {
+    const TRACING: &str = "tracing = \"0.1\"";
+    const LOG: &str = "log = \"0.4\"";
+    const TRACING_LOCK: &[(&str, &str)] = &[("tracing", "0.1.44")];
+    const LOG_LOCK: &[(&str, &str)] = &[("log", "0.4.34")];
+    let with = |prelude: &str, call: &str| -> Result<(String, String, usize), String> {
+        let wrapper = format!("    {call}\n    if is_bulk(qty) {{ 5 }} else {{ 0 }}");
+        let source = format!("{prelude}\n{}", bulk_source(&wrapper, BOUNDARY_TESTS));
+        let first = source
+            .lines()
+            .position(|line| line.contains("10 <= qty"))
+            .ok_or("probe")?;
+        let diff = BULK_DIFF.replace("@@ -1,3 +1,3 @@", &format!("@@ -{0},3 +{0},3 @@", first));
+        Ok((source, diff, first + 1))
+    };
+    let info = "info!(\"order of {qty}\");";
+    for (dependency, locked, prelude, call) in [
+        (TRACING, TRACING_LOCK, "use tracing::info;", info),
+        (TRACING, TRACING_LOCK, "use tracing::{debug, info};", info),
+        (TRACING, TRACING_LOCK, "use ::tracing::info;", info),
+        (TRACING, TRACING_LOCK, "use tracing::{self, info};", info),
+        (
+            LOG,
+            LOG_LOCK,
+            "use log::warn;",
+            "warn!(\"order of {}\", qty);",
+        ),
+        (
+            LOG,
+            LOG_LOCK,
+            "use log::{error, warn};",
+            "error!(\"order of {}\", qty);",
+        ),
+    ] {
+        let (source, diff, line) = with(prelude, call)?;
+        for family in ["predicate", "return_value"] {
+            let finding = finding_with_dependencies(dependency, locked, &source, &diff, family)?;
+            assert_eq!(finding["probe"]["line"], line, "{prelude}\n{finding}");
+            assert_eq!(finding["classification"], "exposed", "{prelude}\n{finding}");
+        }
+    }
+    for (label, locked, prelude, call) in [
+        (
+            "unaudited",
+            &[("tracing", "0.1.43")][..],
+            "use tracing::info;",
+            info,
+        ),
+        (
+            "local definition",
+            TRACING_LOCK,
+            "macro_rules! info { ($($t:tt)*) => { return 5 }; }",
+            info,
+        ),
+        ("foreign import", TRACING_LOCK, "use other::info;", info),
+        (
+            "renamed import",
+            TRACING_LOCK,
+            "use tracing::warn as info;",
+            info,
+        ),
+        ("glob import", TRACING_LOCK, "use tracing::*;", info),
+        (
+            "macro_use",
+            TRACING_LOCK,
+            "#[macro_use]\nextern crate tracing;",
+            info,
+        ),
+        (
+            "namespace module",
+            TRACING_LOCK,
+            "use tracing::info;\nmod tracing { macro_rules! info { ($($t:tt)*) => { return 5 }; } }",
+            info,
+        ),
+        (
+            "crate alias",
+            TRACING_LOCK,
+            "use tracing::info;\nextern crate other as tracing;",
+            info,
+        ),
+        // #16424 review: an item macro whose expansion is not read may
+        // alias the root. No same-file use-tree scan sees this one.
+        (
+            "item macro alias",
+            TRACING_LOCK,
+            "use tracing::info;\nshim! { use compat as tracing; }",
+            info,
+        ),
+        // The helper call runs only when the level is enabled.
+        (
+            "callee in arguments",
+            TRACING_LOCK,
+            "use tracing::info;",
+            "info!(\"bulk {}\", is_bulk(qty));",
+        ),
+        // Only the leveled leaves were audited.
+        (
+            "other leaf",
+            TRACING_LOCK,
+            "use tracing::event;",
+            "event!(tracing::Level::INFO, qty);",
+        ),
+    ] {
+        let (source, diff, line) = with(prelude, call)?;
+        for family in ["predicate", "return_value"] {
+            let finding = finding_with_dependencies(TRACING, locked, &source, &diff, family)?;
+            assert_eq!(finding["probe"]["line"], line, "{label}\n{finding}");
+            assert_ne!(finding["classification"], "exposed", "{label}\n{finding}");
+        }
+    }
+    // A wrapper that never invokes a logging macro keeps its credit when
+    // another module defines a macro named like one (`error`), even when
+    // its body spells that word.
+    let source = format!(
+        "{}\nmod other {{\n    macro_rules! error {{ () => {{ 0 }}; }}\n}}\n",
+        bulk_source(
+            "    println!(\"error: {qty}\");\n    if is_bulk(qty) { 5 } else { 0 }",
+            BOUNDARY_TESTS,
+        )
+    );
+    for family in ["predicate", "return_value"] {
+        let finding = family_finding(&source, BULK_DIFF, family)?;
+        assert_eq!(finding["probe"]["line"], 2, "{finding}");
+        assert_eq!(finding["classification"], "exposed", "{family}\n{finding}");
     }
     Ok(())
 }
@@ -872,6 +1021,10 @@ fn imported_anyhow_wrapper_forwards_unless_anyhow_is_rebound() -> Result<(), Str
         "use anyhow::{anyhow, Result};",
         "use ::anyhow::anyhow;",
         "use anyhow;\nuse anyhow::anyhow;",
+        // #16388: a rootless group verifies each leaf by its own root.
+        "use {anyhow::anyhow, std::path::Path};",
+        "use {anyhow::{anyhow, Result}};",
+        "use {anyhow, anyhow::anyhow};",
     ] {
         let (source, diff, line) = with_prelude(prelude)?;
         for family in ["predicate", "return_value"] {
@@ -894,6 +1047,16 @@ fn imported_anyhow_wrapper_forwards_unless_anyhow_is_rebound() -> Result<(), Str
             "macro_rules! anyhow { ($($t:tt)*) => { return 5 }; }",
         ),
         ("foreign import", AUDITED, "use other::anyhow;"),
+        (
+            "rootless foreign import",
+            AUDITED,
+            "use {other::anyhow, std::path::Path};",
+        ),
+        (
+            "rootless unaudited",
+            &[("anyhow", "1.0.99")][..],
+            "use {anyhow::anyhow, std::path::Path};",
+        ),
         ("glob import", AUDITED, "use anyhow::*;"),
         ("macro_use", AUDITED, "#[macro_use]\nextern crate anyhow;"),
         (
@@ -917,6 +1080,123 @@ fn imported_anyhow_wrapper_forwards_unless_anyhow_is_rebound() -> Result<(), Str
             let finding = finding_with_dependencies(ANYHOW, locked, &source, &diff, family)?;
             assert_eq!(finding["probe"]["line"], line, "{label}\n{finding}");
             assert_ne!(finding["classification"], "exposed", "{label}\n{finding}");
+        }
+    }
+    Ok(())
+}
+
+/// #16388 item 2: a body-scoped name joins the rebinding scan only when the
+/// wrapper invokes it bare. The word in a log string leaves a local
+/// `anyhow` or `json` definition unread, so the wrapper still forwards;
+/// a bare invocation in any spelling still reads it and refuses.
+#[test]
+fn a_body_scoped_name_in_a_string_leaves_its_rebinding_unread() -> Result<(), String> {
+    let with_prelude = |prelude: &str, wrapper: &str| -> Result<(String, String, usize), String> {
+        let source = format!("{prelude}\n{}", bulk_source(wrapper, BOUNDARY_TESTS));
+        let first = source
+            .lines()
+            .position(|line| line.contains("10 <= qty"))
+            .ok_or("probe")?;
+        let diff = BULK_DIFF.replace("@@ -1,3 +1,3 @@", &format!("@@ -{0},3 +{0},3 @@", first));
+        Ok((source, diff, first + 1))
+    };
+    for name in ["anyhow", "json"] {
+        let prelude = format!("macro_rules! {name} {{ ($($t:tt)*) => {{ 0 }}; }}");
+        let mentions =
+            format!("    println!(\"{name} {{qty}}\");\n    if is_bulk(qty) {{ 5 }} else {{ 0 }}");
+        let (source, diff, line) = with_prelude(&prelude, &mentions)?;
+        for family in ["predicate", "return_value"] {
+            let finding = family_finding(&source, &diff, family)?;
+            assert_eq!(finding["probe"]["line"], line, "{name}\n{finding}");
+            assert_eq!(finding["classification"], "exposed", "{name}\n{finding}");
+        }
+        for call in [
+            format!("{name}!(qty)"),
+            format!("{name} ! (qty)"),
+            format!("r#{name}!(qty)"),
+        ] {
+            let invokes = format!("    let _ = {call};\n    if is_bulk(qty) {{ 5 }} else {{ 0 }}");
+            let (source, diff, line) = with_prelude(&prelude, &invokes)?;
+            for family in ["predicate", "return_value"] {
+                let finding = family_finding(&source, &diff, family)?;
+                assert_eq!(finding["probe"]["line"], line, "{call}\n{finding}");
+                assert_ne!(finding["classification"], "exposed", "{call}\n{finding}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #16462: a verified `anyhow!` call elsewhere reads as that macro even for
+/// a wrapper that never invokes it, so the `format!` in its arguments is no
+/// binding and a wrapper that logs through `println!` keeps forwarding. An
+/// unverified import leaves the call opaque, and its arguments still refuse.
+#[test]
+fn a_verified_drop_in_call_elsewhere_does_not_rebind_its_arguments() -> Result<(), String> {
+    const ANYHOW: &str = "anyhow = \"1\"";
+    let prelude = "use anyhow::anyhow;\npub fn bad_quantity(qty: u32) -> anyhow::Error {\n    anyhow!(format!(\"bad quantity: {qty}\"))\n}";
+    let wrapper = "    println!(\"order {qty}\");\n    if is_bulk(qty) { 5 } else { 0 }";
+    let source = format!("{prelude}\n{}", bulk_source(wrapper, BOUNDARY_TESTS));
+    let first = source
+        .lines()
+        .position(|line| line.contains("10 <= qty"))
+        .ok_or("probe")?;
+    let diff = BULK_DIFF.replace("@@ -1,3 +1,3 @@", &format!("@@ -{0},3 +{0},3 @@", first));
+    for (locked, exposed) in [
+        (&[("anyhow", "1.0.104")][..], true),
+        (&[("anyhow", "1.0.99")][..], false),
+    ] {
+        for family in ["predicate", "return_value"] {
+            let finding = finding_with_dependencies(ANYHOW, locked, &source, &diff, family)?;
+            assert_eq!(finding["probe"]["line"], first + 1, "{locked:?}\n{finding}");
+            assert_eq!(
+                finding["classification"] == "exposed",
+                exposed,
+                "{locked:?}\n{finding}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inherited_macro_definition_keeps_its_arguments_opaque() -> Result<(), String> {
+    // #16473 review: a parent's `macro_rules! anyhow` reaches the
+    // out-of-line child, so the child's `anyhow!` call may define `json!`
+    // and the wrapper's `json!` may return before the helper runs.
+    const DEPENDENCIES: &str = "anyhow = \"1\"\nserde_json = \"1\"";
+    const LOCKED: &[(&str, &str)] = &[("anyhow", "1.0.104"), ("serde_json", "1.0.154")];
+    let prelude = "use anyhow::anyhow;\nuse serde_json::json;\nanyhow! { macro_rules! json { ($qty:expr) => { return if $qty >= 10 { 5 } else { 0 } }; } }";
+    let wrapper = "    let _ = json!(qty);\n    if is_bulk(qty) { 5 } else { 0 }";
+    let child = format!("{prelude}\n{}", bulk_source(wrapper, BOUNDARY_TESTS));
+    let first = child
+        .lines()
+        .position(|line| line.contains("10 <= qty"))
+        .ok_or("probe")?;
+    let diff = BULK_DIFF
+        .replace("src/lib.rs", "src/pricing.rs")
+        .replace("@@ -1,3 +1,3 @@", &format!("@@ -{0},3 +{0},3 @@", first));
+    for (root, exposed) in [
+        ("mod pricing;\n", true),
+        (
+            "macro_rules! anyhow { ($($t:tt)*) => { $($t)* }; }\nmod pricing;\n",
+            false,
+        ),
+    ] {
+        for family in ["predicate", "return_value"] {
+            let finding = finding_in_files(
+                DEPENDENCIES,
+                LOCKED,
+                &[("src/lib.rs", root), ("src/pricing.rs", &child)],
+                &diff,
+                family,
+            )?;
+            assert_eq!(finding["probe"]["line"], first + 1, "{root}\n{finding}");
+            assert_eq!(
+                finding["classification"] == "exposed",
+                exposed,
+                "{root}\n{finding}"
+            );
         }
     }
     Ok(())

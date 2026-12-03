@@ -70,6 +70,19 @@ fn parse_args(args: &[String]) -> Result<CommandOptions, String> {
                 receipt = Some(PathBuf::from(require_value(args, index, "--receipt")?));
                 index += 2;
             }
+            "--expected-version" => {
+                expected.version = Some(require_value(args, index, "--expected-version")?);
+                index += 2;
+            }
+            "--expected-target" => {
+                expected.target = Some(require_value(args, index, "--expected-target")?);
+                index += 2;
+            }
+            "--expected-package-name" => {
+                expected.package_name =
+                    Some(require_value(args, index, "--expected-package-name")?);
+                index += 2;
+            }
             "--expected-commit" => {
                 expected.commit = Some(require_value(args, index, "--expected-commit")?);
                 index += 2;
@@ -103,6 +116,15 @@ fn parse_args(args: &[String]) -> Result<CommandOptions, String> {
     let Some(receipt) = receipt else {
         return Err(usage().to_string());
     };
+    if expected.version.is_none() {
+        let root = crate::repo_root()?;
+        let version = crate::reports::release::read_crate_version(
+            &root.join("crates/ripr/Cargo.toml"),
+            &root.join("Cargo.toml"),
+        )
+        .ok_or("cannot determine the ripr version from the checkout; supply --expected-version")?;
+        expected.version = Some(version);
+    }
     Ok(CommandOptions {
         receipt,
         expected,
@@ -118,7 +140,7 @@ fn require_value(args: &[String], index: usize, flag: &str) -> Result<String, St
 }
 
 fn usage() -> &'static str {
-    "usage: cargo xtask package-qualification-gate --receipt <path> [--expected-commit <sha>] [--expected-tree <sha>] [--expected-package-hash <digest>] [--expected-payload-hash <digest>] [--out <dir>]"
+    "usage: cargo xtask package-qualification-gate --receipt <path> [--expected-version <version>] [--expected-target <target>] [--expected-package-name <name>] [--expected-commit <sha>] [--expected-tree <sha>] [--expected-package-hash <digest>] [--expected-payload-hash <digest>] [--out <dir>]"
 }
 
 fn load_full_matrix_targets() -> Result<Vec<String>, String> {

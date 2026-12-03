@@ -92,6 +92,14 @@ artifact bytes after replacing the one `content_sha256` value with the fixed
 zero digest placeholder. The producer emits the resulting digest in the final
 artifact. This rule is stable, bounded-memory, and detects later byte changes.
 
+A rewrite of the artifact's line ends to CRLF is such a byte change and is
+refused like any other. When restoring LF line ends reproduces the declared
+commitment, the `agent verify` refusal says the line ends are the only
+difference and names how to regenerate the file with ripr's bytes kept;
+`agent receipt --verify-json` does the same for a verify document that is
+canonical once its line ends are restored. A document changed in any other way
+gets the plain refusal (#16530).
+
 `ripr agent verify` accepts only repo-exposure artifacts with this envelope. It
 rejects missing or unsupported identity, root mismatch, invalid HEAD,
 malformed or duplicate commitments, content mismatch, and incomparable base or
@@ -231,8 +239,29 @@ after movement succeeds but discloses `historical_noncurrent`.
   inline-test strip of its committed blob. Such an archive is accepted only
   with all of: a dirty Cargo VCS record, the `.ripr-publish-stage` marker
   naming the admitted commit, at least one stripped entry and no strippable
-  entry left unstripped; any other difference is refused (#15204). Archive and installed executable bytes are revalidated before
-  consumption by installed doctor and the authentic chain. Controller-owned
+  entry left unstripped; any other difference is refused (#15204). Exact-version
+  path companions are packaged in the same invocation and validated against the
+  same admitted commit; because they are outside the strip root they carry no
+  marker or strip evidence. The installer retains and revalidates product and
+  companion archives, extracts them outside the checkout, resolves the companion
+  through owned Cargo patch configuration rather than a workspace sibling or
+  public registry version, and requires compiler-artifact evidence from the
+  extracted companion manifest before attributing the installed executable.
+  The companion's committed direct or inherited version must equal the selected
+  release (#16567). Archive bytes, both retained extractions and installed
+  executable bytes are revalidated before consumption by installed doctor and
+  the authentic chain. Retained extractions bind their original canonical roots
+  and exact regular-file sets and bytes; only parent directories required by
+  inventory files are allowed. Unlisted files or empty directories, symbolic
+  links, special entries and relocated roots or ancestors are refused. The
+  real pair control checks both inventory receipt digests against retained tar
+  entries and refuses an added file or relocated companion before frozen
+  execution, then restores the tree and requires useful execution. Owned Cargo
+  configuration pins the intermediate build directory to the same owned target
+  as final compiler outputs, overriding an inherited `CARGO_BUILD_BUILD_DIR`.
+  The selected pair has one unconditional normal companion; future conditional
+  or split-feature dependency graphs are outside this qualification claim and
+  may conservatively refuse the required single-artifact check. Controller-owned
   reports disclose `qualification_mode`, custody and the exclusive evidence
   root. Without the group, the command remains unqualified legacy smoke;
   partial/refused qualification never falls back. These unlocked checks are
@@ -453,3 +482,163 @@ requires native #1609/#2766/#2769 decision observations and the complete
 bindings. Historical registry admission and local corpus results cannot issue
 that handoff. Native owner trust and unlocked snapshot limitations remain
 explicit; this does not add cryptographic signatures or a new provenance system.
+
+### Retained crates transaction preparation
+
+The selected crates writer's read-only preparation (public ripr#1649) derives
+the complete publishable package roster through the existing publish owner
+from offline Cargo workspace metadata. It binds every workspace manifest,
+including non-publishable members, to the same committed source/stage bytes.
+The root identity is canonical; manifest-relative paths retain Cargo's
+consistent spelling. The ordered request uses the existing transaction
+schema, package-set digest and request-id owner. No caller-selected subset or
+normalized archive manifest may replace this source-origin projection.
+Every first-party dependency must carry the exact member directory as its
+observed path and no nonlocal source. Same-name/version Git or registry-only
+dependencies do not establish a local workspace edge.
+
+One closed retained directory supplies exactly the roster's archive names.
+The captured compressed bytes determine the archive identity, closed regular
+member inventory, registry metadata and length-framed upload body. Gzip/tar
+boundaries, duplicate/unsafe/link/colliding members and resource overflows
+refuse; original manifests, Cargo VCS commit/path, package versions and exact
+first-party edges must agree with the roster. Reopening a mutable pathname
+or silently repacking cannot replace the captured bytes.
+
+The preparation receipt discloses the Cargo dirty bit and exact identities;
+it grants no execution, package qualification or attestation authority. The
+existing selected package owner still proves committed ordinary members and
+any admitted stage strip. Current ship inputs, durable authorization,
+per-package attempt history and public registry readback remain later writer
+requirements. Actual unpublished package controls retain a healthy complete
+roster and exact wire-body positive before mutation/refusal/restoration;
+stand-in metadata and raw-archive controls establish the bounded negative
+cases, not live registry publication or hostile filesystem race safety.
+
+The existing read-only registry observer captures public HTTPS observations
+through the shared owned process. Its child environment is cleared without
+enumerating ambient values, with only the required Windows OS paths restored.
+Fixed paths/arguments prevent credential-bearing URLs, redirects, user config,
+proxy inference, globbing and retries. Null stdin, a 125-second deadline,
+32 MiB stdout and 16 KiB stderr bounds make an incomplete transfer unavailable;
+raw diagnostics cannot be promoted into evidence or disclose inherited values.
+The classifier still requires API/index agreement and exact downloaded bytes.
+Native no-network controls retain useful byte/status observations and refuse
+ambient-value inheritance, nonliteral endpoints, overflow, timeout and failed
+transfers. This process boundary does not authorize publication, prove registry
+availability, or establish native Windows execution from Unix-only controls.
+
+### Authenticated retained-origin capture
+
+The selected publication custody reader consumes the single sealed ship-input
+owner after actual workflow observation. Saved receipt JSON, a caller-shaped
+catalog and a bare policy view cannot construct a captured-input capability.
+The reachable `verify-retained-inputs` command revalidates the actual workflow
+and selected policy before capture and before receipt publication. It writes
+no execution-start or external mutation record and requests no channel
+publication credential.
+
+Each Git source binds the actual repository ID/name, exact commit, complete
+nonrecursive tree path, regular file mode and blob ID to raw size/digest-matched
+bytes. Each Actions source binds the actual repository, run/head and artifact
+identity, nonexpired metadata and archive digest before downloading once.
+The complete ZIP inventory must equal the catalog's whole artifact group,
+including explicit non-uploadable retained controls. Changed archive identity
+cannot substitute altered member bytes, missing controls or extra members.
+Physical origin aliases, contradictory bindings and ambiguous metadata refuse.
+
+Capture permits at most 256 members, 512 MiB of complete member bytes and
+512 MiB of aggregate compressed artifacts. JSON is bounded to 16 MiB, Git
+paths to 32 components and each fixed-host GET to 120 seconds with bounded
+drains. A failed process cannot promote a valid-looking HTTP/JSON prefix to
+complete origin evidence. ZIP capture performs no extraction and accepts only
+regular members,
+portable relative names, supported compression and signed 32-bit streaming
+descriptors. Raw local/central ZIP64 sentinels and extra tags refuse even when
+the footer is ordinary and the library normalizes matching sizes. Every
+central member must name disk zero. The declared central region contains
+exactly the declared entries, with no surplus records or unlisted bytes.
+Full indexed/local-header agreement and byte coverage, exact CRC/length and
+bounded reads refuse hidden or overlapping entries, links,
+aliases, collisions, unsupported containers and truncation. These bounds do
+not establish memory overhead, runtime cost or hostile filesystem race safety.
+
+The receipt binds the authenticated catalog digest, actual captured member
+size/digests and actual execution observation. A later run attempt's status
+or qualification cannot stand in for an artifact creation-attempt witness;
+that origin remains unestablished, and qualification is not evaluated here.
+The selected provenance result remains the sealed owner's result; capture
+cannot synthesize an attestation verification or waiver. A failed capture or
+changed execution attempt invalidates only its own prior receipt, preserving
+sibling evidence. The actual writer still needs live durable execution and
+per-write custody; read-only capture is independently useful but grants none.
+
+### Workflow input bootstrap
+
+The #1646 controller's read-only bootstrap obtains the four prepared input
+documents before live admission. A single closed, canonical data-locator block
+in the complete event-bound owner comment identifies the exact Actions
+repository ID/name, run/head, artifact ID and archive digest. The existing
+authorization packet and event-envelope schemas remain unchanged. The locator
+cannot select a channel, credential, environment or operation and grants no
+authorization or execution capability.
+
+The runner and actual in-progress Actions attempt, checkout, remote and delivered
+tag/continuation envelope are independently observed. The exact unedited comment
+body must match the event's digest before and after capture. An annotated-tag
+push requires unforced creation and equal local, remote and delivered tag
+identity. Runtime and source observations are repeated before outputs are
+written. Display names, latest-run selection and caller-supplied event facts
+cannot choose the data origin.
+
+The existing retained-origin owner captures one complete archive containing only
+`bindings.json`, `ship.json`, `catalog.json` and `request.json`. Each is a nonempty
+UTF-8 JSON object with no duplicate fields, bounded to 1 MiB; complete member
+bytes are bounded to 4 MiB and the archive to 8 MiB. All existing ZIP identity,
+inventory and regular-member checks apply. These are byte bounds, not a claim
+about peak memory or runtime. Original input bytes are written without execution
+and the receipt is written last. After successful argument parsing, the command
+invalidates its own prior receipt before observation while retaining sibling
+reports. Argument-parsing failures leave the previous receipt untouched.
+
+The receipt describes data capture only. Authorization and qualification remain
+unevaluated, artifact creation-attempt origin is unestablished, and execution
+start, external mutation and publication-credential requests remain false.
+The reachable live verifier and execution controller must construct their own
+current process-local capabilities from the captured documents; neither this
+receipt nor an eligibility-job output can replace that admission. Preparation
+and invocation are documented in
+[RELEASE_WORKFLOW_INPUTS.md](../RELEASE_WORKFLOW_INPUTS.md).
+
+### Fixed publication route admission
+
+The read-only `verify-publication-route` command uses the actual workflow,
+authenticated ship-input and complete retained-origin owners before emitting
+scheduling data. The closed route policy admits public RC GitHub prereleases,
+stable GitHub releases and stable crates.io transactions only. Each requires
+its exact publication channel set, durable consumption and environment
+permissions, one statically named environment and one credential identifier.
+Unsupported profiles, cross-channel names, extra credentials/environments and
+superseding packets without verified predecessor history refuse. GitHub routes
+additionally bind the exact UTF-8 release body and complete public-subject set
+to the authenticated request and the already captured bytes. Retained controls
+cannot become uploads. The [payload-custody contract](../reference/release-github-payload.md)
+retains exact names, sizes, digests, resource bounds and request identity.
+
+The authenticated route receipt also emits a data-only concurrency key over the
+exact repository, version, ref, candidate, profile and transaction identity.
+Different runs or grants for that identity share a key; RC/stable and distinct
+release identities remain separate. Selected writer jobs use that verified key
+with cancellation disabled. Source mapping is not native scheduler evidence.
+
+The route metadata names no secret value and is not a lease or write capability.
+Its receipt preserves the complete captured-input diagnostic and explicitly
+leaves write authority, execution start, external mutation and publication
+credential requests false. After successful argument parsing, the command
+invalidates only its own prior receipt before observation; parsing failures
+leave that receipt untouched. The workflow may schedule the corresponding fixed
+environment job from fresh admission output; execution must independently reconstruct current live
+capabilities and check the same route before durable start and credential use.
+No installed environment, account permission, native execution or publication
+is inferred from this source policy. Exact mappings and invocation are in
+[RELEASE_PUBLICATION_ROUTES.md](../RELEASE_PUBLICATION_ROUTES.md).

@@ -2179,6 +2179,12 @@ never above `snapshot` / medium, read from its parsed shape, so a
 single-bracket, spaced (`expect! [[..]]`, `.assert_eq (..)`) or line-split
 call grades as the canonical spelling does. A weaker reading of the compared
 value (a tautology, a broad `is_err()`) is kept.
+In a file the parser rejects, the lexical fallback grades the same comparison
+`snapshot` / medium only when its original statement text, joined through a
+method rustfmt wraps onto the next line, parses as that method on a bracketed
+`expect!`/`expect_file!` receiver outside any closure; a row wholly inside a
+block comment or string literal opened on an earlier row starts no
+comparison (#7878).
 The oracle keeps RIPR-SPEC-0231's step-6 `snapshot` kind; as for the
 bool-owner pin, only its probe-relative strength rises once the pin admits
 it. `assert_debug_eq` (which compares the `Debug` text), a qualified
@@ -4397,7 +4403,14 @@ three non-owner fixtures (`rust_nested_use_cfg`, `rust_nested_use_dependency_ali
 `weakly_exposed` (#14940). The fixtures use direct calls,
 not function values.
 
-Accepted tradeoff: a genuine owner call spelled through a path ripr cannot resolve is declined, so its input is not read and a missing-equality gap can stay open although a test exercises the boundary. That direction was chosen because crediting an unresolved qualified call lets another function's input suppress the gap and reads `Exposed` wrongly. The filter covers the direct owner calls and the helper-transferred entry rows (`chain_entry_rows`). The computed-input continuation (`computed_input_parameters`) applies the same admission (below). It does not cover the adaptor element-run reader (`sequence_runs`): dropping only some of its calls could remove the discriminating element and create an actionable gap. A re-export counts only from the owner crate target's own module file (a `main.rs`, `src/bin` or `tests` file is another crate) and only from a top-level `pub use` item whose leaf is not renamed; a `use` inside a nested module binds there and never counts.
+Accepted tradeoff: a genuine owner call spelled through a path ripr cannot resolve is declined, so its input is not read and a missing-equality gap can stay open although a test exercises the boundary. That direction was chosen because crediting an unresolved qualified call lets another function's input suppress the gap and reads `Exposed` wrongly. The filter covers the direct owner calls and the helper-transferred entry rows (`chain_entry_rows`). The computed-input continuation (`computed_input_parameters`) applies the same admission (below). It does not cover the adaptor element-run reader (`sequence_runs`): dropping only some of its calls could remove the discriminating element and create an actionable gap. For a qualified call, the re-export fallback reads only the owner crate target's own module file (a `main.rs`, `src/bin` or `tests` file is another crate) and only from a top-level `pub use` item whose leaf is not renamed; a `use` inside a nested module binds there and never counts.
+
+For a bare call imported directly from another package's library, the import
+must reach the changed function. For example, `use pricing_core::sub::discount;`
+can reach the root function through `sub`'s `pub use super::discount;`.
+If `sub` exports `other as discount`, the same assertion supplies no boundary
+input for the changed function. Conditional alternatives leave the binding
+unresolved (#16561).
 
 `computed_input_parameters` uses the same admission for direct owner calls and
 helper-entry calls, and its entry-row precondition uses `chain_entry_rows`.

@@ -3165,46 +3165,9 @@ pub(crate) fn owner_call_relation(
     // (fail-closed). The index also carries the owner file's OWN rename exports
     // (`export { ownerName as alias }`), so `import { alias } from
     // './owner-file'` resolves back to the owner name (#4104-B).
-    if test.imports_in_file.iter().any(|import| {
-        if import.namespace {
-            return false; // namespace imports don't map cleanly to a single exported name
-        }
-        let Some(imported_name) = import.imported.as_deref() else {
-            return false;
-        };
-        if imported_name == "default"
-            && (!owner.exported_as_default || owner.commonjs_default_export)
-        {
-            return false;
-        }
-        // The local alias in the test is what gets called; check the call site.
-        let local = &import.local;
-        if !contains_call_name(&test.body_text, local) {
-            return false;
-        }
-        // Shadow guard (#4102): a test-body declaration of the local name
-        // reaches the shadow, not the re-exported owner.
-        if local_identifier_declared_in_test_body(&test.body_text, local)
-            || (imported_name == "default"
-                && (local_destructured_in_test_body(&test.body_text, local)
-                    || body_declares_class_named(&test.body_text, local)))
-        {
-            return false;
-        }
-        // An enclosing `describe`/`beforeEach` binding of the local name
-        // shadows the import for every test in that scope.
-        if enclosing_scope_shadows(test, local) {
-            return false;
-        }
-        reexport_index.resolve_to_owner(
-            test,
-            &import.source,
-            imported_name,
-            owner,
-            alias_map,
-            workspace_root,
-        )
-    }) {
+    if !reexport_owner_call_locals(test, owner, reexport_index, alias_map, workspace_root)
+        .is_empty()
+    {
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     // ES namespace import of a barrel, `lib.owner(...)` (#15923).
@@ -3228,6 +3191,68 @@ pub(crate) fn owner_call_relation(
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     None
+}
+
+/// The locals of every named or default import that reaches `owner` through a
+/// bounded re-export chain (RIPR-SPEC-0095): a barrel (`export { owner } from`,
+/// `export * from`, a directory `index`), a renamed re-export (`export { owner
+/// as alias } from`), or the owner file's own rename export. Each local is
+/// called as `local(` in the body and not shadowed. These calls give the test
+/// its `ReExportChainFollowed` relation, and the predicate boundary witness
+/// reads the same locals as owner spellings (#16470): one binding rule.
+pub(crate) fn reexport_owner_call_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<&'t str> {
+    test.imports_in_file
+        .iter()
+        .filter(|import| {
+            if import.namespace {
+                return false; // namespace imports don't map cleanly to a single exported name
+            }
+            let Some(imported_name) = import.imported.as_deref() else {
+                return false;
+            };
+            if imported_name == "default"
+                && (!owner.exported_as_default || owner.commonjs_default_export)
+            {
+                return false;
+            }
+            // The local alias in the test is what gets called; check the call site.
+            let local = &import.local;
+            if !contains_call_name(&test.body_text, local) {
+                return false;
+            }
+            // Shadow guard (#4102): a test-body declaration of the local name
+            // reaches the shadow, not the re-exported owner.
+            // A body-local destructuring that names the local (`const { d }
+            // = helpers`) shadows it too, for a named import as for a default
+            // one (#16470).
+            if local_identifier_declared_in_test_body(&test.body_text, local)
+                || local_destructured_in_test_body(&test.body_text, local)
+                || (imported_name == "default" && body_declares_class_named(&test.body_text, local))
+            {
+                return false;
+            }
+            // An enclosing `describe`/`beforeEach` binding of the local name
+            // shadows the import for every test in that scope.
+            if enclosing_scope_shadows(test, local) {
+                return false;
+            }
+            reexport_index.resolve_to_owner(
+                test,
+                &import.source,
+                imported_name,
+                owner,
+                alias_map,
+                workspace_root,
+            )
+        })
+        .map(|import| import.local.as_str())
+        .collect()
 }
 
 /// Whether the test calls an exported name of the owner's module that reaches
@@ -3775,22 +3800,7 @@ pub(crate) fn receiver_owner_call_relation(
     {
         return false;
     }
-    let mut receiver_names = unrebound_constructed_receivers(&test.body_text, &constructor_names);
-    // A receiver built in the enclosing scope (`const cart = new Cart()` in a
-    // `describe`, `cart = new Cart()` in a `beforeEach`) is the object the
-    // body calls, unless the body declares or reassigns that name itself.
-    for binding in test.scope_bindings.iter() {
-        let body = binding_scan_body(test, binding);
-        if binding
-            .constructed_by
-            .as_ref()
-            .is_some_and(|constructor| constructor_names.contains(constructor))
-            && !local_identifier_declared_in_test_body(body, &binding.name)
-            && !super::tests_extract::identifier_written_in(body, &binding.name)
-        {
-            push_unique_string(&mut receiver_names, binding.name.clone());
-        }
-    }
+    let receiver_names = constructed_method_receivers(test, &constructor_names);
     // A spied, mocked or replaced accessor (`vi.spyOn(Url.prototype,
     // "origin", "get").mockReturnValue(...)`) is not the getter as written,
     // so neither reading nor calling through it can notice a mutation of the
@@ -3826,6 +3836,195 @@ pub(crate) fn receiver_owner_call_relation(
             || factory_built_getter_read(test, owner, alias_map, workspace_root);
     }
     factory_built_method_call(test, owner, alias_map, workspace_root)
+}
+
+/// Locals that hold an instance built by one of `constructor_names`: a
+/// body `const cart = new Cart()` that is never rebound, or a receiver built
+/// in the enclosing scope (`const cart = new Cart()` in a `describe`, `cart =
+/// new Cart()` in a `beforeEach`) that the body neither declares nor
+/// reassigns.
+fn constructed_method_receivers(
+    test: &TypeScriptTest,
+    constructor_names: &[String],
+) -> Vec<String> {
+    let mut receiver_names = unrebound_constructed_receivers(&test.body_text, constructor_names);
+    for binding in test.scope_bindings.iter() {
+        let body = binding_scan_body(test, binding);
+        if binding
+            .constructed_by
+            .as_ref()
+            .is_some_and(|constructor| constructor_names.contains(constructor))
+            && !local_identifier_declared_in_test_body(body, &binding.name)
+            && !super::tests_extract::identifier_written_in(body, &binding.name)
+        {
+            push_unique_string(&mut receiver_names, binding.name.clone());
+        }
+    }
+    receiver_names
+}
+
+/// Receivers through which a test calls a changed method (#16482).
+pub(crate) struct MethodCallReceivers {
+    /// Names a call `name.method(...)` goes through: a local bound to `new
+    /// C()` for an instance method, the class binding for a static method.
+    pub(crate) bound: Vec<String>,
+    /// Class bindings an inline `new C(...).method(...)` constructs.
+    pub(crate) constructors: Vec<String>,
+}
+
+/// The receivers by which `test` calls the ordinary instance or static
+/// method `owner`, read by the same identity, shadow, rebinding, mock and
+/// replacement gates that give the test its `ReceiverOwnerCall` or
+/// `ClassMethodCall` relation. `None` for any other owner, and for a test
+/// that mocks the owner's module or replaces the method: those relations
+/// credit no call, so no receiver may witness one.
+pub(crate) fn method_call_receivers(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<MethodCallReceivers> {
+    if owner.method_kind != TypeScriptMethodKind::Ordinary
+        || test_mocks_owner_module(test, owner, alias_map, workspace_root)
+        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+    {
+        return None;
+    }
+    match owner.owner_kind {
+        OwnerKind::Method => {
+            let constructors =
+                constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
+            // A name declared more than once in the body (`const cart = new
+            // Cart()`, then `{ const cart = new Other(); ... }`) may name a
+            // different object at the asserted call, so it witnesses nothing.
+            // A body declaration witnesses only when its whole initializer is
+            // one `new C(...)`: `(new Cart(), new Other())` holds an `Other`.
+            // A receiver bound outside the body keeps the relation's reading.
+            let mut bound = constructed_method_receivers(test, &constructors);
+            bound.retain(|name| match body_declaration_count(&test.body_text, name) {
+                0 => true,
+                1 => declared_by_direct_construction(&test.body_text, name, &constructors),
+                _ => false,
+            });
+            Some(MethodCallReceivers {
+                bound,
+                constructors,
+            })
+        }
+        OwnerKind::ClassMethod => Some(MethodCallReceivers {
+            bound: class_names_for_class_method_owner(test, owner, alias_map, workspace_root),
+            constructors: Vec::new(),
+        }),
+        _ => None,
+    }
+}
+
+/// `true` when the body's one declaration of `name` (`const name = ...`,
+/// also with a type annotation) has an initializer that is exactly one
+/// `new C(<args>)` for a constructor in `constructors`, followed by the end of
+/// the statement. Anything else, such as a comma expression, a conditional or
+/// a chained call, withholds the witness.
+fn declared_by_direct_construction(body: &str, name: &str, constructors: &[String]) -> bool {
+    ["const", "let", "var"].iter().any(|keyword| {
+        body.match_indices(keyword).any(|(at, _)| {
+            let rest = &body[at + keyword.len()..];
+            let Some(after_name) = rest.trim_start().strip_prefix(name) else {
+                return false;
+            };
+            if body[..at]
+                .chars()
+                .next_back()
+                .is_some_and(is_javascript_identifier_char)
+                || after_name
+                    .chars()
+                    .next()
+                    .is_some_and(is_javascript_identifier_char)
+            {
+                return false;
+            }
+            let Some((_, initializer)) = after_name.split_once('=') else {
+                return false;
+            };
+            let Some(after_new) = initializer.trim_start().strip_prefix("new") else {
+                return false;
+            };
+            let after_new_trimmed = after_new.trim_start();
+            if after_new_trimmed.len() == after_new.len() {
+                return false;
+            }
+            constructors.iter().any(|constructor| {
+                let Some(arguments) = after_new_trimmed
+                    .strip_prefix(constructor.as_str())
+                    .and_then(|rest| rest.trim_start().strip_prefix('('))
+                else {
+                    return false;
+                };
+                super::classifier::balanced_close_offset(arguments).is_some_and(|close| {
+                    let tail = arguments[close + 1..].trim_start_matches([' ', '\t']);
+                    if tail.is_empty() || tail.starts_with(';') {
+                        return true;
+                    }
+                    if !(tail.starts_with('\n') || tail.starts_with("\r\n")) {
+                        return false;
+                    }
+                    // A newline ends the statement only when the next line
+                    // cannot continue the expression (`new Cart()\n  .other`).
+                    next_line_starts_a_statement(tail.trim_start())
+                })
+            })
+        })
+    })
+}
+
+/// `true` when `rest`, the text after a line break that follows a complete
+/// initializer, starts a new statement rather than continuing the expression:
+/// the end of the body, a `;` or `}`, or a word that is not an infix keyword.
+/// A member access, call, index, operator, template or anything else on the
+/// next line reads as a continuation, which can only withhold a witness.
+fn next_line_starts_a_statement(rest: &str) -> bool {
+    let Some(first) = rest.chars().next() else {
+        return true;
+    };
+    if first == ';' || first == '}' {
+        return true;
+    }
+    if !(first.is_alphabetic() || first == '_' || first == '$') {
+        return false;
+    }
+    let word: String = rest
+        .chars()
+        .take_while(|ch| is_javascript_identifier_char(*ch))
+        .collect();
+    !matches!(word.as_str(), "instanceof" | "in" | "as" | "satisfies")
+}
+
+/// How many `const`, `let` or `var` declarations of `name` the body text
+/// spells. Comments and strings are not masked, so a spelling there only
+/// raises the count, which can only withhold a witness.
+fn body_declaration_count(body: &str, name: &str) -> usize {
+    ["const", "let", "var"]
+        .iter()
+        .map(|keyword| {
+            body.match_indices(keyword)
+                .filter(|(at, _)| {
+                    let starts_word = body[..*at]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|ch| !is_javascript_identifier_char(ch));
+                    let rest = &body[at + keyword.len()..];
+                    let declared = rest.trim_start();
+                    starts_word
+                        && declared.len() < rest.len()
+                        && declared.strip_prefix(name).is_some_and(|after| {
+                            after
+                                .chars()
+                                .next()
+                                .is_none_or(|ch| !is_javascript_identifier_char(ch))
+                        })
+                })
+                .count()
+        })
+        .sum()
 }
 
 /// Getter owner (#13592-B4) observed only as a literal key of a property
@@ -5679,7 +5878,8 @@ pub(crate) fn import_alias_owner_locals<'t>(
 /// `const { a: cost } = h`, `let [cost] = fns`) names `local` anywhere in
 /// its pattern, read from the opening bracket to its match so a pattern
 /// spread over several lines or holding a default initializer
-/// (`const { cost = fallback } = h`) is read whole. Any mention counts as a shadow: a renamed import local
+/// (`const { cost = fallback } = h`) is read whole, in every declarator of
+/// the statement. Any mention counts as a shadow: a renamed import local
 /// (`import { owner as local }`, `import local from`) has no destructuring
 /// that could re-anchor it to the owner, so this reads more widely than the
 /// owner-name check and fails closed.
@@ -5687,32 +5887,88 @@ fn local_destructured_in_test_body(body: &str, local: &str) -> bool {
     let masked = ts_mask_literals_and_comments(body);
     ["const", "let", "var"].into_iter().any(|keyword| {
         identifier_offsets(&masked, keyword).into_iter().any(|at| {
-            let after_keyword = &masked[at + keyword.len()..];
-            let pattern = after_keyword.trim_start();
-            // The binding pattern runs from its opening `{` or `[` to the
-            // matching close, across lines, so a default initializer
-            // (`{ cost = fallback }`) and a multi-line pattern stay inside it.
-            if !pattern.starts_with(['{', '[']) {
-                return false;
-            }
-            let mut depth = 0usize;
-            let mut end = pattern.len();
-            for (offset, c) in pattern.char_indices() {
-                match c {
-                    '{' | '[' | '(' => depth += 1,
-                    '}' | ']' | ')' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            end = offset + 1;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ts_references_identifier(&pattern[..end], local)
+            declarator_patterns(&masked[at + keyword.len()..])
+                .any(|pattern| ts_references_identifier(pattern, local))
         })
     })
+}
+
+/// The destructuring patterns of one declaration statement, read from the
+/// text after its `const`/`let`/`var` keyword: every declarator that opens
+/// with `{` or `[`, not only the first, so `const h = make(), { d } = h`
+/// yields `{ d }` (#16470). Each pattern runs from its opening bracket to the
+/// matching close, across lines, so a default initializer (`{ cost =
+/// fallback }`) and a multi-line pattern stay inside it. A comma inside a
+/// type annotation's `<...>` does not start a declarator. The statement ends
+/// at a top-level `;`, at a closing bracket of the enclosing block, or at a
+/// top-level line break that follows none of `,`, `=` or `:`.
+fn declarator_patterns(declaration: &str) -> impl Iterator<Item = &str> {
+    let mut patterns = Vec::new();
+    let mut depth = 0usize;
+    // A type annotation (`: Map<string, { d: number }>`) runs from a
+    // top-level `:` to the declarator's `=`; its `<...>` commas never start
+    // a declarator.
+    let mut in_type = false;
+    let mut angle_depth = 0usize;
+    let mut declarator_start = true;
+    let mut last_significant = ' ';
+    for (offset, c) in declaration.char_indices() {
+        if depth == 0 && declarator_start && !c.is_whitespace() {
+            declarator_start = false;
+            if matches!(c, '{' | '[') {
+                patterns.push(balanced_pattern(&declaration[offset..]));
+            }
+        }
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            ':' if depth == 0 && !in_type => in_type = true,
+            '<' if depth == 0 && in_type => angle_depth += 1,
+            '>' if depth == 0 && in_type => angle_depth = angle_depth.saturating_sub(1),
+            '=' if depth == 0 && angle_depth == 0 => in_type = false,
+            ',' if depth == 0 && angle_depth == 0 => {
+                declarator_start = true;
+                in_type = false;
+            }
+            ';' if depth == 0 => break,
+            '\n' if depth == 0
+                && !declarator_start
+                && angle_depth == 0
+                && !matches!(last_significant, ',' | '=' | ':') =>
+            {
+                break;
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last_significant = c;
+        }
+    }
+    patterns.into_iter()
+}
+
+/// `text` from its opening `{` or `[` to the matching close (the whole rest
+/// when unbalanced).
+fn balanced_pattern(text: &str) -> &str {
+    let mut depth = 0usize;
+    for (offset, c) in text.char_indices() {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return &text[..offset + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    text
 }
 
 /// The locals of every default import (`import local from "./owner"`) of
@@ -6976,6 +7232,9 @@ struct RunResolverCache {
     /// configs are clean, `None` when one refuses. Keyed by the directory and
     /// whether it may be a symlink (the analysis root).
     config_directories: HashMap<(PathBuf, bool), Option<bool>>,
+    /// Directory listings the alias resolver read, by absolute path
+    /// (`None`: unreadable). One read per directory per run.
+    directory_listings: HashMap<PathBuf, Option<std::sync::Arc<super::tsconfig::DirNames>>>,
     /// Tracked `*.snap` files per analysis root (`None`: unknown).
     tracked_snapshots: HashMap<PathBuf, Option<std::sync::Arc<HashSet<String>>>>,
     /// Owning nearer-config directory (#12754), keyed by
@@ -7101,6 +7360,18 @@ pub(crate) fn run_cached_config_directory(
     run_memoized(
         &(directory.to_path_buf(), allow_symlink),
         |cache| &mut cache.config_directories,
+        compute,
+    )
+}
+
+/// Per-run memo of one directory's entry names for the alias resolver.
+pub(crate) fn run_cached_directory_listing(
+    directory: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<super::tsconfig::DirNames>>,
+) -> Option<std::sync::Arc<super::tsconfig::DirNames>> {
+    run_memoized(
+        &directory.to_path_buf(),
+        |cache| &mut cache.directory_listings,
         compute,
     )
 }
@@ -8444,919 +8715,22 @@ fn similarity_key_contains(haystack: &str, needle: &str) -> bool {
 }
 
 #[cfg(test)]
-mod spread_call_boundary_tests {
-    use super::contains_call_name;
-
-    #[test]
-    fn spread_is_a_call_and_member_access_is_not() -> Result<(), String> {
-        let cases = [
-            ("[...steps(4)]", true),
-            ("Array.from(steps(4))", true),
-            ("steps(4)", true),
-            ("obj.steps(4)", false),
-            ("obj?.steps(4)", false),
-            ("notsteps(4)", false),
-            ("// steps(4)", false),
-            ("const steps = 1; steps(4)", true),
-        ];
-        for (text, expected) in cases {
-            let actual = contains_call_name(text, "steps");
-            if actual != expected {
-                return Err(format!("{text}: expected call={expected}, got {actual}"));
-            }
-        }
-        Ok(())
-    }
-}
+mod spread_call_boundary_tests;
 
 #[cfg(test)]
-mod same_line_shadow_tests {
-    use super::local_identifier_declared_in_test_body;
-
-    #[test]
-    fn same_line_declarations_shadow_like_multiline_ones() -> Result<(), String> {
-        let shadows = [
-            "() => { function f(n) { return false; } expect(f(100)).toBe(false); }",
-            "() => { let f = (n) => false; expect(f(100)).toBe(false); }",
-            "() => { const f = function(n) { return false; }; expect(f(100)).toBe(false); }",
-            "() => { const a = 1; const f = () => false; expect(f(100)).toBe(false); }",
-            "() => {\n  function f(n) {\n return false; }\n  expect(f(100)).toBe(false);\n}",
-            // A same-line block comment keeps the statement position.
-            "() => { const a = 1; /* note */ const f = () => false; expect(f(100)).toBe(false); }",
-            "() => { /* a\n b */ /* c */ const f = () => false; expect(f(100)).toBe(false); }",
-        ];
-        for body in shadows {
-            if !local_identifier_declared_in_test_body(body, "f") {
-                return Err(format!("expected a shadow of f in: {body}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn same_line_declaration_in_another_block_or_name_does_not_shadow() -> Result<(), String> {
-        let clear = [
-            // Declared in a sibling block that closed before the use.
-            "() => { { function f() { return 1; } } expect(f(100)).toBe(true); }",
-            // A different name sharing a prefix.
-            "() => { function fx(n) { return false; } expect(f(100)).toBe(true); }",
-            // A comma expression after the statement is not a declarator.
-            "() => { const a = 1; void 0, f(100); expect(f(100)).toBe(90); }",
-            // The name only appears as a member and in a string.
-            "() => { const o = { f: 1 }; expect(f(100)).toBe(true); const s = 'function f()'; }",
-        ];
-        for body in clear {
-            if local_identifier_declared_in_test_body(body, "f") {
-                return Err(format!("unexpected shadow of f in: {body}"));
-            }
-        }
-        Ok(())
-    }
-}
+mod same_line_shadow_tests;
 
 #[cfg(test)]
-mod constructed_receiver_tests {
-    use super::*;
-
-    fn names(items: &[&str]) -> Vec<String> {
-        items.iter().map(|item| (*item).to_string()).collect()
-    }
-
-    #[test]
-    fn declarations_after_statement_boundaries_bind_receivers() {
-        let ctors = names(&["Clamp"]);
-        let cases = [
-            ("const c = new Clamp(0, 10);", true),
-            (
-                "it('a', () => { const c = new Clamp(0, 10); c.limit(1); });",
-                true,
-            ),
-            ("setup(); let c = new Clamp(0, 10);", true),
-            ("const c = new Other(0, 10);", false),
-            ("// const c = new Clamp(0, 10);", false),
-            ("const c = makeClamp(); // new Clamp(0, 10)", false),
-            ("const c = makeClamp() // new Clamp(0, 10)", false),
-        ];
-        for (body, expected) in cases {
-            let bound = !receiver_names_for_constructor_calls(body, &ctors).is_empty();
-            assert_eq!(bound, expected, "{body}");
-        }
-    }
-
-    #[test]
-    fn inline_new_member_call_requires_the_named_class_and_method() {
-        let ctors = names(&["Clamp"]);
-        let cases = [
-            ("expect(new Clamp(0, 10).limit(50)).toBe(10)", true),
-            (
-                "expect(new Clamp(clampArgs(1), 10)?.limit(50)).toBe(10)",
-                true,
-            ),
-            ("expect(new Clamp(0, 10).other(50)).toBe(10)", false),
-            ("expect(new Clamp(0, 10).limits(50)).toBe(10)", false),
-            ("expect(new Other(0, 10).limit(50)).toBe(10)", false),
-            ("expect(new Clamp(0, 10)).toBeDefined()", false),
-            ("expect(new Clamp(0, 10) .limit(50))", true),
-            ("expect(new Clamp(0, 10)\n    .limit(50))", true),
-            ("expect(new Clamp(0, 10) .limits(50))", false),
-            ("expect(factory.new Clamp(0, 10).limit(50))", false),
-            ("// new Clamp(0, 10).limit(50)", false),
-            ("setup(); // new Clamp(0, 10).limit(50)", false),
-            ("go('//'); expect(new Clamp(0, 10).limit(50))", true),
-        ];
-        for (body, expected) in cases {
-            assert_eq!(
-                contains_inline_new_member_call(body, &ctors, "limit"),
-                expected,
-                "{body}"
-            );
-        }
-    }
-}
+mod constructed_receiver_tests;
 
 #[cfg(test)]
-mod module_extension_tests {
-    use super::*;
-
-    /// Every routed TS/JS suffix must strip to the same module identity, so an
-    /// import that names `../src/cart.mjs` still credits a `src/cart.mts`
-    /// owner. Pinned literally (not read back from the suffix list) so
-    /// deleting a suffix from the production list fails this test.
-    #[test]
-    fn strip_typescript_module_extension_covers_every_routed_suffix() {
-        let cases = [
-            ("src/cart.ts", "src/cart"),
-            ("src/cart.tsx", "src/cart"),
-            ("src/cart.js", "src/cart"),
-            ("src/cart.jsx", "src/cart"),
-            ("src/cart.mts", "src/cart"),
-            ("src/cart.cts", "src/cart"),
-            ("src/cart.mjs", "src/cart"),
-            ("src/cart.cjs", "src/cart"),
-        ];
-        for (input, expected) in cases {
-            assert_eq!(
-                strip_typescript_module_extension(input),
-                expected,
-                "{input} must normalize to the same module identity as every other routed suffix"
-            );
-        }
-    }
-
-    /// Near-miss and non-routed suffixes must NOT be stripped: an unrouted
-    /// suffix such as `.mtsx` is left alone rather than partially matching, and
-    /// a non-TypeScript module keeps its own identity.
-    #[test]
-    fn strip_typescript_module_extension_leaves_near_miss_and_unrouted_suffixes() {
-        for input in [
-            "src/cart.mtsx",
-            "src/cart.ctss",
-            "src/cart.mjss",
-            "src/cart.rs",
-            "src/cart.py",
-            "src/cart",
-        ] {
-            assert_eq!(
-                strip_typescript_module_extension(input),
-                input,
-                "{input} is not a routed module suffix and must keep its identity"
-            );
-        }
-    }
-
-    /// Declaration-stem stability: adding `.mts`/`.cts` must not change how a
-    /// `.d.*` declaration module is identified. `cart.d.mts` resolves exactly
-    /// like the long-standing `cart.d.ts` case ΓÇö the routed suffix is removed
-    /// and the `.d` stem is preserved rather than rewritten to `cart`.
-    #[test]
-    fn strip_typescript_module_extension_keeps_declaration_stem_behavior() {
-        for (declaration, control) in [
-            ("src/cart.d.mts", "src/cart.d.ts"),
-            ("src/cart.d.cts", "src/cart.d.ts"),
-            ("src/cart.d.mjs", "src/cart.d.js"),
-            ("src/cart.d.cjs", "src/cart.d.js"),
-        ] {
-            assert_eq!(
-                strip_typescript_module_extension(declaration),
-                strip_typescript_module_extension(control),
-                "{declaration} must identify like its {control} control"
-            );
-            assert_eq!(strip_typescript_module_extension(declaration), "src/cart.d");
-        }
-    }
-
-    /// A relative import that names a NEW suffix resolves to the owner's
-    /// module identity. This is the cross-extension seam the whole routed
-    /// surface depends on: without `.mjs`/`.cjs`/`.mts`/`.cts` here, a modern
-    /// import silently fails to match its owner and the related test is lost.
-    #[test]
-    fn normalized_relative_import_module_matches_new_suffix_specifier_to_owner()
-    -> Result<(), String> {
-        for (test_file, source, owner_file) in [
-            ("tests/cart.test.cts", "../src/cart.cjs", "src/cart.cts"),
-            ("tests/cart.test.mts", "../src/cart.mjs", "src/cart.mts"),
-            ("tests/cart.test.ts", "../src/cart.mjs", "src/cart.mts"),
-            ("tests/cart.test.cjs", "../src/cart.mts", "src/cart.cts"),
-        ] {
-            let resolved =
-                normalized_relative_import_module(Path::new(test_file), source, None, None)
-                    .ok_or_else(|| format!("{source} from {test_file} must resolve"))?;
-            // Assert the module identity LITERALLY. Deriving the expectation via
-            // `normalized_module_path` would run both sides of the comparison
-            // through the same stripper, so any *consistent* regression in
-            // `strip_typescript_module_extension` (double-suffix stripping,
-            // directory normalization, `index`-stem handling) would keep this
-            // test green. Every routed specifier here denotes `src/cart`.
-            const EXPECTED: &str = "src/cart";
-            if resolved != EXPECTED {
-                return Err(format!(
-                    "{source} from {test_file} resolved to {resolved}, not the {owner_file} owner module {EXPECTED}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// #4207: an absolute test file keeps its leading `/` on the relative
-    /// branch, so it matches an absolute owner module identity exactly as the
-    /// alias branch and `normalized_module_path` spell it. A different absolute
-    /// module still resolves to a different identity, so a negative assertion
-    /// cannot pass vacuously because the two sides can never be equal.
-    #[test]
-    fn normalized_relative_import_module_keeps_leading_slash_for_absolute_inputs()
-    -> Result<(), String> {
-        let resolved = normalized_relative_import_module(
-            Path::new("/ws/pkg/tests/cart.test.mts"),
-            "../src/cart.mjs",
-            None,
-            None,
-        )
-        .ok_or("absolute relative import must resolve")?;
-        if resolved != "/ws/pkg/src/cart" {
-            return Err(format!("expected /ws/pkg/src/cart, got {resolved}"));
-        }
-        let owner = normalized_module_path(Path::new("/ws/pkg/src/cart.mts"));
-        if resolved != owner {
-            return Err(format!("{resolved} must equal owner module {owner}"));
-        }
-        let other = normalized_relative_import_module(
-            Path::new("/ws/pkg/tests/cart.test.mts"),
-            "../src/basket.mjs",
-            None,
-            None,
-        )
-        .ok_or("absolute relative import must resolve")?;
-        if other == owner {
-            return Err("a different module must not equal the owner".to_string());
-        }
-        Ok(())
-    }
-
-    /// Cross-extension resolution must not over-credit: an import naming a
-    /// DIFFERENT module is not the owner, even when both use modern suffixes.
-    ///
-    /// The discriminating assertion here is `resolved == "src/basket"`. A bare
-    /// "is not the cart owner" inequality would stay green even if the entire
-    /// routed-suffix list were emptied, because then nothing would be stripped
-    /// and the specifier would trivially differ. Pinning the literal means this
-    /// control fails if `.mjs` stripping regresses. The over-credit decision
-    /// itself is pinned end to end by
-    /// `tests::analyze_diff_does_not_credit_related_test_from_a_different_modern_module`.
-    #[test]
-    fn normalized_relative_import_module_rejects_different_new_suffix_owner() -> Result<(), String>
-    {
-        let resolved = normalized_relative_import_module(
-            Path::new("tests/cart.test.mts"),
-            "../src/basket.mjs",
-            None,
-            None,
-        )
-        .ok_or("a relative modern-suffix specifier must still normalize")?;
-        if resolved != "src/basket" {
-            return Err(format!(
-                "../src/basket.mjs must normalize to src/basket, not {resolved}"
-            ));
-        }
-        if resolved == "src/cart" {
-            return Err(format!(
-                "a different modern module must not resolve to the cart owner module {resolved}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod module_extension_tests;
 
 #[cfg(test)]
-mod nested_config_withhold_tests {
-    //! Per-package resolution (#12754): an importer whose nearest
-    //! `tsconfig.json` / `jsconfig.json` declares its own `paths` resolves
-    //! through that config, never the workspace-root map; a `paths` config
-    //! without `baseUrl` stays withheld until #12760 lands. No expect/unwrap: every fallible step maps its error
-    //! into the `String` verdict (no-panic-family policy).
-    use super::super::tsconfig::load_alias_map;
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_dir(label: &str) -> Result<PathBuf, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| format!("system time: {err}"))?
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-ts-withhold-{label}-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create_dir_all({}): {err}", dir.display()))?;
-        Ok(dir)
-    }
-
-    fn write(root: &Path, name: &str, content: &str) -> Result<(), String> {
-        let path = root.join(name);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("create_dir_all({}): {err}", parent.display()))?;
-        }
-        std::fs::write(&path, content).map_err(|err| format!("write({}): {err}", path.display()))
-    }
-
-    fn cleanup(root: &Path) {
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// Shared disagreeing-config fixture: root `paths {"@/*": ["shared/*"]}`
-    /// plus `packages/a` with its own `paths {"@/*": [...]}` and a
-    /// same-named `owner.ts` in both trees.
-    fn disagreeing_fixture(nested_config_body: &str) -> Result<PathBuf, String> {
-        let root = temp_dir("disagree")?;
-        write(
-            &root,
-            "tsconfig.json",
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["shared/*"]}}}"#,
-        )?;
-        write(&root, "shared/owner.ts", "export function owner() {}")?;
-        write(&root, "packages/a/tsconfig.json", nested_config_body)?;
-        write(
-            &root,
-            "packages/a/src/owner.ts",
-            "export function owner() {}",
-        )?;
-        write(
-            &root,
-            "packages/a/src/consumer.test.ts",
-            "import { owner } from '@/owner';\ntest('uses owner', () => { owner(); });\n",
-        )?;
-        Ok(root)
-    }
-
-    /// A nested config WITH `baseUrl` declaring the same `@/*` key owns its
-    /// importers: `@/owner` from package a resolves through the package map to
-    /// the package's own file, never the same-named root `shared/owner`.
-    #[test]
-    fn nested_config_with_base_url_resolves_to_the_package_owner() -> Result<(), String> {
-        let root = disagreeing_fixture(
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
-        )?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        let resolved = normalized_relative_import_module(
-            Path::new("packages/a/src/consumer.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        match resolved.as_deref() {
-            Some("packages/a/src/owner") => Ok(()),
-            other => Err(format!(
-                "@/owner from package a must resolve to the package owner, got {other:?}"
-            )),
-        }
-    }
-
-    /// With no root config at all, a package-only `paths` config still
-    /// resolves its own importers (the map is carried by the package table).
-    #[test]
-    fn package_only_config_resolves_without_a_root_config() -> Result<(), String> {
-        let root = temp_dir("package-only")?;
-        write(
-            &root,
-            "packages/a/tsconfig.json",
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
-        )?;
-        write(
-            &root,
-            "packages/a/src/owner.ts",
-            "export function owner() {}",
-        )?;
-        let map = TsAliasMap::workspace_packages_only(
-            &root,
-            super::super::workspace_packages::WorkspacePackages::default(),
-        );
-        let resolved = normalized_relative_import_module(
-            Path::new("packages/a/src/consumer.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        // A sibling package without a config must not borrow package a's map.
-        let sibling = normalized_relative_import_module(
-            Path::new("packages/b/src/consumer.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        if resolved.as_deref() != Some("packages/a/src/owner") {
-            return Err(format!("package a must resolve @/owner, got {resolved:?}"));
-        }
-        if sibling.is_some() {
-            return Err(format!("package b has no config, got {sibling:?}"));
-        }
-        Ok(())
-    }
-
-    /// A package config that inherits `paths` or `baseUrl` through a relative
-    /// in-workspace `extends` resolves (an inherited `baseUrl` at its
-    /// declaring config); a base outside the workspace, an unparseable config,
-    /// and a directory where both `tsconfig.json` and `jsconfig.json` declare
-    /// `paths` stay unresolved rather than guessing.
-    #[test]
-    fn nested_config_fails_closed_when_it_cannot_be_modeled_exactly() -> Result<(), String> {
-        let check = |label: &str, files: &[(&str, &str)]| -> Result<Option<String>, String> {
-            let root = temp_dir(label)?;
-            write(
-                &root,
-                "tsconfig.json",
-                r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["shared/*"]}}}"#,
-            )?;
-            write(&root, "shared/owner.ts", "export function owner() {}")?;
-            write(
-                &root,
-                "packages/a/src/owner.ts",
-                "export function owner() {}",
-            )?;
-            for (name, body) in files {
-                write(&root, name, body)?;
-            }
-            let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-            let resolved = normalized_relative_import_module(
-                Path::new("packages/a/src/consumer.test.ts"),
-                "@/owner",
-                Some(&map),
-                Some(&root),
-            );
-            cleanup(&root);
-            Ok(resolved)
-        };
-        let inherited = check(
-            "same-dir-extends",
-            &[
-                (
-                    "packages/a/tsconfig.json",
-                    r#"{"extends":"./tsconfig.base.json"}"#,
-                ),
-                (
-                    "packages/a/tsconfig.base.json",
-                    r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
-                ),
-            ],
-        )?;
-        if inherited.as_deref() != Some("packages/a/src/owner") {
-            return Err(format!(
-                "same-directory extends must resolve, got {inherited:?}"
-            ));
-        }
-        let cross = check(
-            "cross-dir-extends",
-            &[
-                (
-                    "packages/a/tsconfig.json",
-                    r#"{"extends":"../tsconfig.base.json","compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
-                ),
-                (
-                    "packages/tsconfig.base.json",
-                    r#"{"compilerOptions":{"baseUrl":"."}}"#,
-                ),
-                ("packages/src/owner.ts", "export function owner() {}"),
-            ],
-        )?;
-        // #11204: the inherited `baseUrl` stays anchored at the base that
-        // declares it (`packages/`), as `tsc` resolves it, not at the
-        // extending package directory.
-        if cross.as_deref() != Some("packages/src/owner") {
-            return Err(format!(
-                "cross-directory extends must resolve at the base anchor, got {cross:?}"
-            ));
-        }
-        let escaping = check(
-            "escaping-extends",
-            &[(
-                "packages/a/tsconfig.json",
-                r#"{"extends":"../../../outside.json","compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
-            )],
-        )?;
-        let unparseable = check(
-            "unparseable",
-            &[(
-                "packages/a/tsconfig.json",
-                r#"{"compilerOptions":{"paths":"#,
-            )],
-        )?;
-        let both = check(
-            "both-declare",
-            &[
-                (
-                    "packages/a/tsconfig.json",
-                    r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
-                ),
-                (
-                    "packages/a/jsconfig.json",
-                    r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["lib/*"]}}}"#,
-                ),
-            ],
-        )?;
-        for (label, verdict) in [
-            ("extends base outside the workspace", escaping),
-            ("unparseable config", unparseable),
-            ("tsconfig.json + jsconfig.json both declaring", both),
-        ] {
-            if verdict.is_some() {
-                return Err(format!(
-                    "{label} must stay unresolved (no root-map credit), got {verdict:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// `"paths": null` still owns the package's importers: the root map must
-    /// not credit its same-named file (review on #13696).
-    #[test]
-    fn null_package_paths_never_borrow_the_root_map() -> Result<(), String> {
-        let root = disagreeing_fixture(r#"{"compilerOptions":{"baseUrl":".","paths":null}}"#)?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        let resolved = normalized_relative_import_module(
-            Path::new("packages/a/src/consumer.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        match resolved {
-            None => Ok(()),
-            Some(module) => Err(format!(
-                "paths:null must not resolve via root, got {module}"
-            )),
-        }
-    }
-
-    /// When the package config cannot be compiled, a workspace package name
-    /// the root map does not own still resolves through the package table.
-    #[test]
-    fn unavailable_package_config_keeps_workspace_package_names() -> Result<(), String> {
-        let root = disagreeing_fixture(r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#)?;
-        write(
-            &root,
-            "packages/util/package.json",
-            r#"{"name":"@acme/util","main":"src/index.ts"}"#,
-        )?;
-        write(
-            &root,
-            "packages/util/src/index.ts",
-            "export function util() {}",
-        )?;
-        let files = vec![PathBuf::from("packages/util/src/index.ts")];
-        let packages = super::super::workspace_packages::WorkspacePackages::discover(&root, &files);
-        let map = load_alias_map(&root)
-            .ok_or("root tsconfig must load")?
-            .with_workspace_packages(packages);
-        let importer = Path::new("packages/a/src/consumer.test.ts");
-        let package =
-            normalized_relative_import_module(importer, "@acme/util", Some(&map), Some(&root));
-        let aliased =
-            normalized_relative_import_module(importer, "@/owner", Some(&map), Some(&root));
-        cleanup(&root);
-        if package.as_deref() != Some("packages/util/src/index") {
-            return Err(format!(
-                "workspace package must still resolve, got {package:?}"
-            ));
-        }
-        if aliased.is_some() {
-            return Err(format!(
-                "root-claimed alias must stay withheld, got {aliased:?}"
-            ));
-        }
-        // A package-name key in the unusable package config shadows the
-        // workspace package: the import stays unresolved.
-        let root =
-            disagreeing_fixture(r#"{"compilerOptions":{"paths":{"@acme/*":["./local/*"]}}}"#)?;
-        write(
-            &root,
-            "packages/util/package.json",
-            r#"{"name":"@acme/util","main":"src/index.ts"}"#,
-        )?;
-        write(
-            &root,
-            "packages/util/src/index.ts",
-            "export function util() {}",
-        )?;
-        let packages = super::super::workspace_packages::WorkspacePackages::discover(&root, &files);
-        let map = load_alias_map(&root)
-            .ok_or("root tsconfig must load")?
-            .with_workspace_packages(packages);
-        let shadowed =
-            normalized_relative_import_module(importer, "@acme/util", Some(&map), Some(&root));
-        cleanup(&root);
-        if shadowed.is_some() {
-            return Err(format!(
-                "a package-config key shadowing the package name must withhold, got {shadowed:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #11204: the common monorepo layout — a package config that only
-    /// extends a shared base two directories up — resolves through the base's
-    /// own `baseUrl` anchor (the shared root), not the package directory.
-    #[test]
-    fn package_extending_a_shared_base_resolves_at_the_base_anchor() -> Result<(), String> {
-        let root = disagreeing_fixture(r#"{"extends":"../../tsconfig.base.json"}"#)?;
-        write(
-            &root,
-            "tsconfig.base.json",
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["packages/a/src/*"]}}}"#,
-        )?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        let resolved = normalized_relative_import_module(
-            Path::new("packages/a/src/consumer.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        match resolved.as_deref() {
-            Some("packages/a/src/owner") => Ok(()),
-            other => Err(format!(
-                "expected the base-anchored package owner, got {other:?}"
-            )),
-        }
-    }
-
-    /// A nested config with `paths` but NO `baseUrl` still declares (TS 4.1+,
-    /// #12760: `./`-relative templates resolve against the declaring config),
-    /// so the withhold applies there too — no reintroduced `baseUrl`
-    /// requirement.
-    #[test]
-    fn root_map_withheld_under_nested_config_without_base_url() -> Result<(), String> {
-        let root = disagreeing_fixture(r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#)?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        // Absolute importer spelling exercises the same walk as the
-        // workspace-relative one.
-        let importer = root.join("packages/a/src/consumer.test.ts");
-        let resolved =
-            normalized_relative_import_module(&importer, "@/owner", Some(&map), Some(&root));
-        cleanup(&root);
-        match resolved {
-            Some(module) if module == "packages/a/src/owner" => Err(
-                "full per-package resolution is out of scope: the safeguard withholds, never remaps"
-                    .to_string(),
-            ),
-            Some(module) => Err(format!(
-                "@/owner from package a must not resolve through the root map, got {module} (wrong owner)"
-            )),
-            None => Ok(()),
-        }
-    }
-
-    /// Root fallback is exactly today's behavior when no nearer config
-    /// declares `paths`: no nested config at all, a nested config without
-    /// `paths`, and an importer that does not live under the nested config.
-    #[test]
-    fn root_map_applies_without_nested_paths_declaration() -> Result<(), String> {
-        // Case 1: no nested config — the classic single-root shape.
-        let root = temp_dir("single-root")?;
-        write(
-            &root,
-            "tsconfig.json",
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["shared/*"]}}}"#,
-        )?;
-        write(&root, "shared/owner.ts", "export function owner() {}")?;
-        write(
-            &root,
-            "packages/a/src/consumer.test.ts",
-            "import { owner } from '@/owner';\n",
-        )?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        let resolved = normalized_relative_import_module(
-            Path::new("packages/a/src/consumer.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        if resolved.as_deref() != Some("shared/owner") {
-            return Err(format!(
-                "single-root shape must resolve through the root map, got {resolved:?}"
-            ));
-        }
-
-        // Case 2: a nested config that declares no `paths` changes nothing.
-        let root = temp_dir("nested-no-paths")?;
-        write(
-            &root,
-            "tsconfig.json",
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["shared/*"]}}}"#,
-        )?;
-        write(&root, "shared/owner.ts", "export function owner() {}")?;
-        write(
-            &root,
-            "packages/a/tsconfig.json",
-            r#"{"compilerOptions":{"baseUrl":".","strict":true}}"#,
-        )?;
-        write(
-            &root,
-            "packages/a/src/consumer.test.ts",
-            "import { owner } from '@/owner';\n",
-        )?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        let resolved = normalized_relative_import_module(
-            Path::new("packages/a/src/consumer.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        if resolved.as_deref() != Some("shared/owner") {
-            return Err(format!(
-                "a nested config without paths must keep the root fallback, got {resolved:?}"
-            ));
-        }
-
-        // Case 3: the importer lives at the root while a nested config
-        // disagrees elsewhere — the nearest declaring config is the root one.
-        let root = disagreeing_fixture(
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
-        )?;
-        write(
-            &root,
-            "tests/root.test.ts",
-            "import { owner } from '@/owner';\n",
-        )?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        let resolved = normalized_relative_import_module(
-            Path::new("tests/root.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        if resolved.as_deref() != Some("shared/owner") {
-            return Err(format!(
-                "a root-level importer must keep the root fallback, got {resolved:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// The withhold is scoped to root-claimed non-relative specifiers: a
-    /// relative import from under a disagreeing nested config still resolves
-    /// lexically.
-    #[test]
-    fn relative_imports_unaffected_under_nested_config() -> Result<(), String> {
-        let root = disagreeing_fixture(
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
-        )?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        let resolved = normalized_relative_import_module(
-            Path::new("packages/a/src/consumer.test.ts"),
-            "./owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        if resolved.as_deref() != Some("packages/a/src/owner") {
-            return Err(format!(
-                "a relative import must resolve lexically despite the nested config, got {resolved:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// The withhold never fires for an importer outside the workspace root:
-    /// no nested in-root config can own it, so the root fallback applies even
-    /// when the importer's own directory declares `paths`.
-    #[test]
-    fn outside_root_importer_keeps_root_fallback() -> Result<(), String> {
-        let root = disagreeing_fixture(
-            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
-        )?;
-        // A directory outside the workspace root with its own declaring
-        // config; the importer lives there, not under `root`.
-        let outside = temp_dir("outside-root")?;
-        write(
-            &outside,
-            "tsconfig.json",
-            r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
-        )?;
-        let map = load_alias_map(&root).ok_or("root tsconfig must load")?;
-        let resolved = normalized_relative_import_module(
-            &outside.join("src/consumer.test.ts"),
-            "@/owner",
-            Some(&map),
-            Some(&root),
-        );
-        cleanup(&root);
-        cleanup(&outside);
-        if resolved.as_deref() != Some("shared/owner") {
-            return Err(format!(
-                "an importer outside the root must keep the root fallback, got {resolved:?}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod nested_config_withhold_tests;
 
 #[cfg(test)]
-mod spy_binding_unicode_tests {
-    use super::*;
-
-    /// A non-ASCII identifier run before `.spyOn(` is measured in bytes, not
-    /// chars; a char count used to slice inside the multibyte letter.
-    #[test]
-    fn a_non_ascii_qualifier_before_the_spy_call_does_not_split_a_char() {
-        let name = |qualifier: &str| {
-            let body = format!("const spy = {qualifier}.spyOn(mod, 'owner');");
-            let start = body.find("spyOn").map_or(0, |idx| idx);
-            spy_bound_variable_name(&body, start)
-        };
-        // Must not panic, and must read the same as the ASCII spelling.
-        assert_eq!(name("évi"), name("evi"));
-    }
-}
+mod spy_binding_unicode_tests;
 
 #[cfg(test)]
-mod adjacency_view_tests {
-    use super::*;
-
-    /// The lazily derived per-module views must hold exactly the sorted,
-    /// de-duplicated multiset the resolvers used to collect by scanning all
-    /// of `star_edges` / `entries` per frame (#11676): the indexed fast path
-    /// is only sound if it cannot diverge from the raw scan it replaced.
-    #[test]
-    fn star_sources_view_matches_the_raw_scan() {
-        let index = ReExportIndex::from_parts(
-            vec![],
-            vec![
-                ("barrel".to_string(), "b".to_string()),
-                ("barrel".to_string(), "a".to_string()),
-                ("barrel".to_string(), "c".to_string()),
-                ("a".to_string(), "leaf1".to_string()),
-            ],
-            vec![],
-        );
-        let mut expected: Vec<String> = index
-            .star_edges
-            .iter()
-            .filter(|(from, _)| from == "barrel")
-            .map(|(_, to)| to.clone())
-            .collect();
-        expected.sort();
-        expected.dedup();
-        assert_eq!(index.star_sources("barrel"), expected.as_slice());
-        assert_eq!(index.star_sources("unstarred"), &[] as &[String]);
-        // Modules whose only edge is incoming have no sources.
-        assert_eq!(index.star_sources("leaf1"), &[] as &[String]);
-    }
-
-    #[test]
-    fn entry_names_view_matches_the_raw_scan() {
-        let index = ReExportIndex::from_parts(
-            vec![
-                (
-                    ("m".to_string(), "z".to_string()),
-                    ("z".to_string(), "m".to_string()),
-                ),
-                (
-                    ("m".to_string(), "a".to_string()),
-                    ("a".to_string(), "m".to_string()),
-                ),
-                (
-                    ("other".to_string(), "x".to_string()),
-                    ("x".to_string(), "other".to_string()),
-                ),
-            ],
-            vec![],
-            vec![],
-        );
-        let mut expected: Vec<String> = index
-            .entries
-            .keys()
-            .filter(|(source, _)| source == "m")
-            .map(|(_, name)| name.clone())
-            .collect();
-        expected.sort();
-        expected.dedup();
-        assert_eq!(index.entry_names("m"), expected.as_slice());
-        assert_eq!(index.entry_names("noentries"), &[] as &[String]);
-    }
-}
+mod adjacency_view_tests;

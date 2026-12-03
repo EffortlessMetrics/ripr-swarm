@@ -16,7 +16,9 @@
 //! the callers leave a differing receiver call or tuple unread, so the
 //! readings can withhold credit and cannot grant it.
 
-use super::{Value, fold_expression, fold_function_value, strip_parens};
+use super::{
+    Value, bool_payload_operand_range, fold_expression, fold_function_value_within, strip_parens,
+};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
@@ -60,8 +62,12 @@ pub(super) struct OwnerFold {
     receiver_fields: Option<Vec<String>>,
     /// The owner's own parameter count, the receiver aside.
     parameters: usize,
-    /// One free function per component of a tuple tail, read on first use.
-    components: OnceCell<Option<Vec<String>>>,
+    /// One free function per component of a tuple tail, read on first use,
+    /// with the operand width a `bool` component's fold is held to.
+    components: OnceCell<Option<Vec<TupleComponent>>>,
+    /// The width every integer the fold produces must fit when the return
+    /// type names none (a peeled `bool` payload, #16400); `None` otherwise.
+    operand_range: Option<(i128, i128)>,
 }
 
 impl OwnerFold {
@@ -84,6 +90,7 @@ impl OwnerFold {
                 receiver_fields: None,
                 parameters,
                 components: OnceCell::new(),
+                operand_range: None,
             });
         };
         // `&mut self` and `mut self` may write a field before reading it, and
@@ -146,7 +153,17 @@ impl OwnerFold {
             receiver_fields: Some(fields),
             parameters,
             components: OnceCell::new(),
+            operand_range: None,
         })
+    }
+
+    /// This fold with its intermediates held to `operand_range`; see
+    /// [`fold_function_value_within`].
+    pub(super) fn with_operand_range(self, operand_range: Option<(i128, i128)>) -> Self {
+        Self {
+            operand_range,
+            ..self
+        }
     }
 
     /// The owner's value at `arguments`, called on a receiver whose fields
@@ -168,14 +185,20 @@ impl OwnerFold {
             _ => return None,
         }
         values.extend_from_slice(arguments);
-        if let Some(value) = fold_function_value(&self.text, &values) {
+        if let Some(value) = fold_function_value_within(&self.text, &values, self.operand_range) {
             return Some(Folded::Scalar(value));
         }
         self.components
             .get_or_init(|| tuple_tail_components(&self.text))
             .as_ref()?
             .iter()
-            .map(|component| fold_function_value(component, &values))
+            .map(|component| {
+                fold_function_value_within(
+                    &component.text,
+                    &values,
+                    component.operand_range.or(self.operand_range),
+                )
+            })
             .collect::<Option<Vec<_>>>()
             .map(Folded::Tuple)
     }
@@ -212,12 +235,26 @@ fn apply_edits(text: &str, mut edits: Vec<(TextRange, String)>) -> Option<String
     Some(out)
 }
 
+/// One component of a tuple tail as its own function.
+#[derive(Debug, PartialEq, Eq)]
+struct TupleComponent {
+    text: String,
+    /// For a `bool` component, the parameters' shared declared width its
+    /// intermediates must fit (#16400); `None` for an integer component,
+    /// whose own return width guards it.
+    operand_range: Option<(i128, i128)>,
+}
+
 /// One function text per component when the function's tail is a tuple of
 /// two or more components and its declared return type is a tuple of the
 /// same arity: the tail and the return type are each replaced by the
 /// component's. Statements ahead of the tail stay, so a `return` among them
-/// fails the component's fold rather than being skipped.
-fn tuple_tail_components(text: &str) -> Option<Vec<String>> {
+/// fails the component's fold rather than being skipped. A `bool` component
+/// names no integer width, so it is held to the parameters' one shared
+/// declared width; without one the whole tuple is not read, since exact
+/// arithmetic could fold an overflowing version equal to one that does not
+/// overflow (#16400).
+fn tuple_tail_components(text: &str) -> Option<Vec<TupleComponent>> {
     let parse = parse_clean_source_file(text)?;
     let function = parse
         .tree()
@@ -239,7 +276,7 @@ fn tuple_tail_components(text: &str) -> Option<Vec<String>> {
         .iter()
         .zip(&types)
         .map(|(value, ty)| {
-            apply_edits(
+            let text = apply_edits(
                 text,
                 vec![
                     (
@@ -251,7 +288,16 @@ fn tuple_tail_components(text: &str) -> Option<Vec<String>> {
                         value.syntax().text().to_string(),
                     ),
                 ],
-            )
+            )?;
+            let operand_range = if ty.syntax().text().to_string().trim() == "bool" {
+                Some(bool_payload_operand_range(&text)?)
+            } else {
+                None
+            };
+            Some(TupleComponent {
+                text,
+                operand_range,
+            })
         })
         .collect()
 }
@@ -311,169 +357,4 @@ pub(super) fn literal_receiver_call(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Folded, OwnerFold, Value, literal_receiver_call, tuple_tail_components};
-    use std::collections::BTreeMap;
-
-    fn receiver(fields: &[(&str, i128)]) -> BTreeMap<String, i128> {
-        fields
-            .iter()
-            .map(|(name, value)| ((*name).to_string(), *value))
-            .collect()
-    }
-
-    #[test]
-    fn a_method_folds_through_the_receiver_fields_it_reads() -> Result<(), String> {
-        let fold =
-            OwnerFold::read("fn scale(&self, by: u64) -> u64 { self.base * by + self.bias }")
-                .ok_or("method reads")?;
-        assert!(fold.has_receiver());
-        assert_eq!(fold.receiver_fields(), ["base", "bias"]);
-        assert_eq!(fold.parameters(), 1);
-        assert_eq!(
-            fold.at(Some(&receiver(&[("base", 4), ("bias", 1)])), &[3]),
-            Some(Folded::Scalar(Value::Int(13)))
-        );
-        // A field the receiver does not spell, and a call with no receiver.
-        assert_eq!(fold.at(Some(&receiver(&[("base", 4)])), &[3]), None);
-        assert_eq!(fold.at(None, &[4, 1, 3]), None);
-        Ok(())
-    }
-
-    #[test]
-    fn a_raw_field_name_is_one_field_under_either_spelling() -> Result<(), String> {
-        let fold =
-            OwnerFold::read("fn double(&self) -> u64 { self.r#type * 3 }").ok_or("method reads")?;
-        assert_eq!(fold.receiver_fields(), ["type"]);
-        let (fields, _) = literal_receiver_call("Acc { r#type: 4 }.double()", "Acc", "double")
-            .ok_or("literal reads")?;
-        assert_eq!(
-            fold.at(Some(&fields), &[]),
-            Some(Folded::Scalar(Value::Int(12)))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_method_that_reads_no_field_drops_the_receiver() -> Result<(), String> {
-        for text in [
-            "fn twice(&self, x: u32) -> u32 { x * 2 }",
-            "fn twice(&self) -> u32 { 2 }",
-        ] {
-            let fold = OwnerFold::read(text).ok_or("method reads")?;
-            let arguments: &[i128] = if fold.parameters() == 1 { &[5] } else { &[] };
-            assert!(
-                fold.at(Some(&BTreeMap::new()), arguments).is_some(),
-                "{text}"
-            );
-            assert_eq!(fold.at(None, arguments), None, "{text}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_free_function_takes_no_receiver() -> Result<(), String> {
-        let fold = OwnerFold::read("fn twice(x: u32) -> u32 { x * 2 }").ok_or("function reads")?;
-        assert!(!fold.has_receiver());
-        assert_eq!(fold.at(None, &[5]), Some(Folded::Scalar(Value::Int(10))));
-        assert_eq!(fold.at(Some(&BTreeMap::new()), &[5]), None);
-        Ok(())
-    }
-
-    #[test]
-    fn a_receiver_used_as_more_than_a_field_base_is_not_read() {
-        for text in [
-            // May write the field before the read.
-            "fn bump(&mut self) -> u64 { self.base * 3 }",
-            "fn bump(mut self) -> u64 { self.base * 3 }",
-            // Reads through another type.
-            "fn boxed(self: Box<Self>) -> u64 { self.base * 3 }",
-            // The receiver itself, a tuple field, a method and macro tokens.
-            "fn whole(&self) -> u64 { helper(self) }",
-            "fn first(&self) -> u64 { self.0 * 3 }",
-            "fn via(&self) -> u64 { self.base() * 3 }",
-            "fn logged(&self) -> u64 { trace!(self.base); self.base * 3 }",
-            // A parameter spelled like a generated one would take the
-            // field's place in the fold's environment.
-            "fn scale(&self, ripr_receiver_field_base: u64) -> u64 { self.base * 3 + ripr_receiver_field_base }",
-        ] {
-            assert!(OwnerFold::read(text).is_none(), "{text}");
-        }
-    }
-
-    #[test]
-    fn a_tuple_tail_folds_one_component_at_a_time() -> Result<(), String> {
-        let text = "fn pair(a: i32) -> (i32, bool) { (a, a >= 0) }";
-        let fold = OwnerFold::read(text).ok_or("function reads")?;
-        assert_eq!(
-            fold.at(None, &[0]),
-            Some(Folded::Tuple(vec![Value::Int(0), Value::Bool(true)]))
-        );
-        assert_eq!(
-            tuple_tail_components(text),
-            Some(vec![
-                "fn pair(a: i32) -> i32 { a }".to_string(),
-                "fn pair(a: i32) -> bool { a >= 0 }".to_string(),
-            ])
-        );
-        // The component keeps its declared width: 200 + 100 is no `u8`.
-        let narrow = OwnerFold::read("fn wide(a: u8) -> (u8, u8) { (a, a + 100) }")
-            .ok_or("function reads")?;
-        assert_eq!(narrow.at(None, &[200]), None);
-        Ok(())
-    }
-
-    #[test]
-    fn a_tail_that_is_not_a_declared_tuple_has_no_components() {
-        for text in [
-            // The declared type hides the arity.
-            "fn pair(a: i32) -> Pair { (a, a >= 0) }",
-            "fn pair(a: i32) -> (i32, bool, u8) { (a, a >= 0) }",
-            // One component is a parenthesized value, not a tuple.
-            "fn one(a: i32) -> (i32) { (a) }",
-            "fn unit(a: i32) { a; }",
-        ] {
-            assert_eq!(tuple_tail_components(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn only_a_record_literal_of_the_self_type_is_a_read_receiver() {
-        assert_eq!(
-            literal_receiver_call("Acc { base: 0, step: 1 + 1 }.double(3)", "Acc", "double"),
-            Some((receiver(&[("base", 0), ("step", 2)]), vec!["3".to_string()]))
-        );
-        assert_eq!(
-            literal_receiver_call("(Acc { base: 0 }).double()", "Acc", "double"),
-            Some((receiver(&[("base", 0)]), Vec::new()))
-        );
-        // A functional update supplies fields the literal does not spell.
-        assert_eq!(
-            literal_receiver_call("Acc { base: 0, ..rest }.double()", "Acc", "double"),
-            Some((receiver(&[("base", 0)]), Vec::new()))
-        );
-        for operand in [
-            // Another type, a qualified path, another method.
-            "Twin { base: 0 }.double()",
-            "other::Acc { base: 0 }.double()",
-            "Acc { base: 0 }.triple()",
-            // A receiver whose fields the operand does not show.
-            "acc.double()",
-            "Acc::new(0).double()",
-            "Acc { base }.double()",
-            "Acc { base: zero() }.double()",
-            "Acc { base: 0, base: 1 }.double()",
-            // More than the call.
-            "Acc { base: 0 }.double() + 1",
-            "Acc { base: 0 }.double().min(1)",
-            "wrap(Acc { base: 0 }.double())",
-            "Acc { base: 0 }.double::<u8>()",
-        ] {
-            assert_eq!(
-                literal_receiver_call(operand, "Acc", "double"),
-                None,
-                "{operand}"
-            );
-        }
-    }
-}
+mod tests;

@@ -180,8 +180,13 @@ nothing else) against source:
   hints, standard derives), and there is no file module (`mod deeper;`) or
   macro invocation or definition. A `cfg_attr`, `#[path]`, attribute macro,
   non-standard derive or other test attribute (such as `#[tokio::test]`)
-  could change which tests exist, so it refuses the whole selector. The same
-  attribute rule applies to the modules along the path.
+  could change which tests exist, so it refuses the whole selector. The one
+  accepted `cfg_attr` is lint-only: its condition is one the resolver
+  evaluates, and every attribute it applies is a lint level with arguments
+  (`allow`, `expect`, `warn`, `deny` or `forbid`), such as the library root's
+  `#![cfg_attr(not(test), deny(missing_docs))]`. A lint level never changes
+  which items are built. The same attribute rule applies to the modules along
+  the path, including the library root.
   A test or module whose `cfg` is false on this host is left out, as the
   build on this host leaves it out.
   Inner attributes (`#![cfg(..)]`) of a module file or inline module are
@@ -209,10 +214,17 @@ was stopped once (13.6 GB). Local `precommit` sets `CARGO_BUILD_JOBS=1` for
 the Clippy and enumeration children it starts when all of these hold:
 
 - `CARGO_BUILD_JOBS` is not already set;
-- the smallest readable memory bound is below 24 GiB: `MemTotal`, and the
-  cgroup limit of this process's own cgroup and every ancestor named in
-  `/proc/self/cgroup` (v2 `memory.max`, v1 `memory.limit_in_bytes`), so a
-  nested child limit below an unlimited root counts;
+- the smallest readable memory bound is below 24 GiB:
+  - on Linux: `MemTotal`, and the cgroup limit of this process's own cgroup
+    and every ancestor named in `/proc/self/cgroup` (v2 `memory.max`, v1
+    `memory.limit_in_bytes`), so a nested child limit below an unlimited root
+    counts;
+  - on Windows: a bounded (5-second), `OnceLock`-cached PowerShell probe chain
+    spawned without a nested Job Object wrapper (`pwsh` `.NET`
+    `GC.GetGCMemoryInfo().TotalAvailableMemoryBytes`, falling back to Windows
+    PowerShell 5.1 `ComputerInfo.TotalPhysicalMemory` and
+    `Win32_OperatingSystem.TotalVisibleMemorySize`), so physical RAM and the
+    process's immediate Job Object limit are observed without `unsafe` FFI;
 - the host reports more than one CPU.
 
 A host whose memory or CPU count cannot be read is left alone. The run says
@@ -284,8 +296,11 @@ on stderr that the cap applies. Hosted `ci-policy` and the standalone
   selectors are, and that the resolved row cannot be read as a listing.
 - The job-cap decision is pinned as a table (explicit count, the memory
   boundary, unreadable memory or CPU count, one CPU), the memory parsers
-  on exact and malformed inputs, and the cgroup walk (v2 and v1, child limited
-  under an unlimited root, parent limited, a sibling's limit ignored).
+  on exact and malformed inputs (Linux `/proc/meminfo`, cgroup limits, and
+  Windows positive-integer byte/KiB outputs including UTF-8 BOM handling),
+  the Linux cgroup walk (v2 and v1, child limited under an unlimited root,
+  parent limited, a sibling's limit ignored), and the Windows probe fallback
+  chain and live native Windows detection.
 
 A source path that violates file policy fails the check before Cargo prepares or
 lists selectors. The report names the violating paths, discloses that enumeration
