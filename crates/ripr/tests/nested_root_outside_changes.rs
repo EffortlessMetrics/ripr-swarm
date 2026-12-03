@@ -130,7 +130,7 @@ fn clean_repository_keeps_the_original_next_action() -> Result<(), String> {
 }
 
 #[test]
-fn committed_change_outside_nested_root_is_named_under_diff_relative_config() -> Result<(), String> {
+fn outside_commit_is_named_under_diff_relative_config() -> Result<(), String> {
     // A user's `diff.relative = true` would make `git diff --name-only` from
     // the nested root print root-relative paths and drop the outside change.
     let fixture = Fixture::create()?;
