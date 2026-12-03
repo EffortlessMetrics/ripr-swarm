@@ -236,10 +236,20 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
             &tag,
             &mut problems,
         );
-        if let Some(status) = &status
-            && status.trim() != "0"
-        {
-            problems.push(format!("{tag}: nextest status is `{}`", status.trim()));
+        match status.as_deref().map(str::trim) {
+            Some("0") => {}
+            Some(raw) => {
+                problems.push(format!("{tag}: nextest status is `{raw}`"));
+                // Only render canonical shell exit codes from the shard artifact.
+                let observation = match raw.parse::<u8>() {
+                    Ok(code) if code.to_string() == raw => format!("recorded nextest exit {code}"),
+                    _ => "invalid nextest status".to_string(),
+                };
+                summary.push_str(&format!("{tag} (attempt {shard_attempt}): {observation}\n"));
+            }
+            None => summary.push_str(&format!(
+                "{tag} (attempt {shard_attempt}): nextest status unavailable\n"
+            )),
         }
 
         if let Some(context) =
@@ -343,6 +353,14 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         problems.push(format!(
             "shard JUnit reports total {total_tests} tests against {} workspace tests",
             all_lines.len()
+        ));
+    }
+
+    if !problems.is_empty() {
+        summary.push_str(&format!(
+            "Shard verification rejected at attempt {}. Problems: {}.\n",
+            options.attempt,
+            problems.len()
         ));
     }
 

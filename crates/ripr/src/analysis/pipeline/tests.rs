@@ -2363,6 +2363,7 @@ fn cargo_vendor_and_generator_header_changes_are_skipped_before_the_line_limit()
 #[test]
 fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(), String> {
     let root = temp_root("repo-ts-handwritten")?;
+    eprintln!("TypeScript repo fixture: {}", root.display());
     write(
         &root.join("dist/handwritten.ts"),
         "export function f(a: number): number {\n  if (a > 0) {\n    return 1;\n  }\n  return 0;\n}\n",
@@ -2394,11 +2395,38 @@ fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(
             config,
         )
     };
-    let with_decl = run(&declared);
-    let without_decl = run(&crate::config::LanguagesConfig::default());
+    let with_decl = run(&declared)?;
+    let without_decl = run(&crate::config::LanguagesConfig::default())?;
+    assert!(!with_decl.findings.is_empty());
+    assert!(without_decl.findings.is_empty());
+
+    write(&root.join("src/lib.ts"), "export const limit = 1;\n")?;
+    write(&root.join("jest.config.ts"), "export const config = {};\n")?;
+    declared.typescript.handwritten_files = vec!["jest.config.ts".to_string()];
+    for (config, expected) in [
+        (
+            crate::config::LanguagesConfig::default(),
+            vec!["src/lib.ts"],
+        ),
+        (declared, vec!["jest.config.ts", "src/lib.ts"]),
+    ] {
+        let result = run(&config)?;
+        let advisory = result
+            .preview_language_advisories
+            .iter()
+            .find(|row| row.language == "typescript")
+            .ok_or("missing TypeScript repo advisory")?;
+        let production = result
+            .summary
+            .changed_files_by_language
+            .iter()
+            .find(|row| row.language == "typescript")
+            .ok_or("missing TypeScript production count")?;
+        assert_eq!(production.files, expected.len());
+        assert_eq!(advisory.file_count, expected.len());
+        assert_eq!(advisory.sample_paths, expected);
+    }
     let _ = std::fs::remove_dir_all(&root);
-    assert!(!with_decl?.findings.is_empty());
-    assert!(without_decl?.findings.is_empty());
     Ok(())
 }
 

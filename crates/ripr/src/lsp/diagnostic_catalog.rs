@@ -537,7 +537,13 @@ const CATALOG: &[CatalogEntry] = &[
     entry("ripr-gap-Unknown", GAP_UNAVAILABLE),
     entry("ripr-gap-MissingArtifact", GAP_UNAVAILABLE),
     // Scope-limitation codes (workspace-scoped guard disclosures).
-    entry("ripr-scope-diff-oversized", DELIVERY_OVERFLOW),
+    entry(
+        DIFF_SCOPE_OVERSIZED_CODE,
+        CatalogMeta {
+            default_severity: CatalogDefaultSeverity::Warning,
+            ..DELIVERY_OVERFLOW
+        },
+    ),
     // Passive delivery limitations; never analyzer findings or repair routes.
     entry("ripr-diagnostic-budget-omitted", DELIVERY_OVERFLOW),
     entry("ripr-diagnostic-quarantine-withdrawn", DELIVERY_QUARANTINE),
