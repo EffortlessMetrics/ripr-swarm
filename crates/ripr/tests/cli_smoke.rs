@@ -728,21 +728,34 @@ fn inherited_coverage_is_enabled() -> bool {
 }
 
 fn snapshot_tree(root: &Path) -> Result<Vec<String>, std::io::Error> {
+    fn path_error(operation: &str, path: &Path, error: std::io::Error) -> std::io::Error {
+        std::io::Error::new(
+            error.kind(),
+            format!("{operation} {}: {error}", path.display()),
+        )
+    }
+
     fn visit(root: &Path, path: &Path, entries: &mut Vec<String>) -> Result<(), std::io::Error> {
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
+        for entry in std::fs::read_dir(path)
+            .map_err(|error| path_error("read snapshot directory", path, error))?
+        {
+            let entry =
+                entry.map_err(|error| path_error("read snapshot directory entry", path, error))?;
             let child = entry.path();
             let relative = child
                 .strip_prefix(root)
                 .map_err(std::io::Error::other)?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let metadata = entry.metadata()?;
+            let metadata = entry
+                .metadata()
+                .map_err(|error| path_error("read snapshot metadata", &child, error))?;
             if metadata.is_dir() {
                 entries.push(format!("dir:{relative}"));
                 visit(root, &child, entries)?;
             } else if metadata.is_file() {
-                let content = std::fs::read(&child)?;
+                let content = std::fs::read(&child)
+                    .map_err(|error| path_error("read snapshot file", &child, error))?;
                 entries.push(format!("file:{relative}:{}", sha256_hex_bytes(&content)));
             } else {
                 entries.push(format!("other:{relative}"));
@@ -1173,9 +1186,8 @@ fn init_git_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Error>> 
     // replace this effective local rule to exercise missing/partial ignores.
     std::fs::write(root.join(".git/info/exclude"), "/target/\n")?;
     run_git(root, &["add", "marker.txt"])?;
-    let commit = run_command(
-        "git",
-        Some(root),
+    run_git(
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -1186,7 +1198,6 @@ fn init_git_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Error>> 
             "fixture",
         ],
     )?;
-    assert!(commit.status.success(), "fixture commit failed: {commit:?}");
     Ok(())
 }
 
@@ -1196,7 +1207,15 @@ fn init_producer_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Err
     let fixture_root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/boundary_gap/input");
     for relative in ["Cargo.toml", "src/lib.rs", "tests/pricing.rs"] {
-        std::fs::copy(fixture_root.join(relative), root.join(relative))?;
+        let source = fixture_root.join(relative);
+        let destination = root.join(relative);
+        std::fs::copy(&source, &destination).map_err(|error| {
+            format!(
+                "copy producer fixture {} to {}: {error}",
+                source.display(),
+                destination.display()
+            )
+        })?;
     }
     run_git(root, &["init"])?;
     std::fs::write(root.join(".git/info/exclude"), "/target/\n")?;
@@ -1209,9 +1228,8 @@ fn init_producer_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Err
         root,
         &["add", "Cargo.toml", "src/lib.rs", "tests/pricing.rs"],
     )?;
-    let commit = run_command(
-        "git",
-        Some(root),
+    run_git(
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -1222,19 +1240,14 @@ fn init_producer_fixture_repo(root: &Path) -> Result<(), Box<dyn std::error::Err
             "fixture",
         ],
     )?;
-    assert!(
-        commit.status.success(),
-        "producer fixture commit failed: {commit:?}"
-    );
     Ok(())
 }
 
 /// Move the fixture repository to a new empty commit so a later-bound
 /// repo-exposure artifact is lineage-ordered after an earlier one (#2922).
 fn advance_fixture_head(root: &Path, message: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let commit = run_command(
-        "git",
-        Some(root),
+    run_git(
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -1246,10 +1259,6 @@ fn advance_fixture_head(root: &Path, message: &str) -> Result<(), Box<dyn std::e
             message,
         ],
     )?;
-    assert!(
-        commit.status.success(),
-        "movement commit failed: {commit:?}"
-    );
     Ok(())
 }
 
@@ -6358,10 +6367,6 @@ fn check_json_timeout_and_bad_base_have_distinct_identities() -> Result<(), Stri
     Ok(())
 }
 
-/// #6956: a `git` shim that hangs on every invocation, first on `PATH`.
-/// Fixture setup with real git must finish before installing the override.
-/// Returns the shim dir (for cleanup) and the search path for the run.
-#[cfg(unix)]
 /// A `git` shim that hangs for a minute and then leaves a marker file. The
 /// tests assert the marker is absent after `ripr` returns: the hang never ran
 /// to its end, so the git timeout (not the hang) ended the call. That holds
@@ -6380,12 +6385,15 @@ fn hanging_git_script(shim_dir: &std::path::Path) -> String {
 }
 
 #[cfg(unix)]
-fn hanging_git_path_override(label: &str) -> Result<(PathBuf, String), String> {
+// Install the selected shim first on the child PATH, after real Git setup.
+fn hanging_git_path_override(
+    label: &str,
+    script: impl FnOnce(&Path) -> String,
+) -> Result<(PathBuf, String), String> {
     let shim_dir = unique_temp_workspace(label);
     std::fs::create_dir_all(&shim_dir).map_err(|err| format!("create shim dir: {err}"))?;
     let shim = shim_dir.join("git");
-    std::fs::write(&shim, hanging_git_script(&shim_dir))
-        .map_err(|err| format!("write git shim: {err}"))?;
+    std::fs::write(&shim, script(&shim_dir)).map_err(|err| format!("write git shim: {err}"))?;
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
@@ -6402,16 +6410,23 @@ fn hanging_git_path_override(label: &str) -> Result<(PathBuf, String), String> {
     Ok((shim_dir, search_path))
 }
 
-/// #6956: with no `--base`, a stalled default-base probe is a timeout,
-/// not a missing ref: the refusal names `git_invocation_timeout` while
-/// stderr keeps the timeout diagnostic.
+/// #6956: with no `--base`, an all-Git stall produces the typed timeout
+/// refusal and preserves the diagnostic on stderr.
 #[cfg(unix)]
 #[test]
 fn check_json_omitted_base_git_timeout_names_timeout_identity() -> Result<(), String> {
     let root = init_check_refusal_repo("check-json-omitted-base-timeout", 1)?;
     let root_arg = root.display().to_string();
     let (shim_dir, search_path) =
-        hanging_git_path_override("check-json-omitted-base-timeout-shim")?;
+        hanging_git_path_override("check-json-omitted-base-timeout-shim", |_| {
+            // Keep every invocation stalled. Replacing the shell prevents
+            // a separate sleep process from retaining Git's output pipes.
+            r#"#!/bin/sh
+: > "${0%/*}/git-started" || exit 1
+exec sleep 60
+"#
+            .to_owned()
+        })?;
 
     let output = run_command_with_env(
         env!("CARGO_BIN_EXE_ripr"),
@@ -6430,10 +6445,9 @@ fn check_json_omitted_base_git_timeout_names_timeout_identity() -> Result<(), St
     .map_err(|err| format!("run check with hanging git: {err}"))?;
     let value =
         assert_check_json_refusal(&output, "git_invocation_timeout", "analysis/git-timeout")?;
-    assert!(
-        !hang_finished_marker(&shim_dir).exists(),
-        "check waited: the hang ran to its end instead of being cut by the timeout"
-    );
+    if !shim_dir.join("git-started").is_file() {
+        return Err("the Git stall fixture never started".into());
+    }
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !stderr.contains("git_invocation_timeout") {
         return Err(format!("stderr must keep the timeout prose: {stderr}"));
@@ -6441,9 +6455,9 @@ fn check_json_omitted_base_git_timeout_names_timeout_identity() -> Result<(), St
     let message = value["run_limitations"][0]["message"]
         .as_str()
         .ok_or("refusal must carry a message")?;
-    if !message.contains("git_invocation_timeout") {
+    if !message.contains("git_invocation_timeout") || !message.contains("(process terminated)") {
         return Err(format!(
-            "the envelope message must echo the timeout diagnostic: {message}"
+            "the envelope message must confirm the Git process timed out and was terminated: {message}"
         ));
     }
     ignore_remove_dir_all(&root);
@@ -6466,7 +6480,7 @@ fn check_json_bound_subject_config_timeout_names_timeout_identity() -> Result<()
     let tree = fixture_git_output(&root, &["rev-parse", "HEAD^{tree}"])?;
     let tree = tree.trim().to_string();
     let (shim_dir, search_path) =
-        hanging_git_path_override("check-json-subject-config-timeout-shim")?;
+        hanging_git_path_override("check-json-subject-config-timeout-shim", hanging_git_script)?;
 
     let output = run_command_with_env(
         env!("CARGO_BIN_EXE_ripr"),
@@ -11355,13 +11369,13 @@ fn run_repair_phase_redirected(
 /// stderr after the baseline is captured, so the cage cannot tell either
 /// file from an authored edit and the attempt stays `Violated`. The before
 /// phase must say so up front, and the refusal must name the redirect files
-/// with how to avoid them. Redirecting under target/ripr/, as the guidance
-/// says, keeps the attempt compliant, and a real out-of-surface source edit
+/// with how to avoid them. Redirecting only the before phase under
+/// target/ripr/ keeps the attempt compliant, and a real out-of-surface source edit
 /// made alongside that redirect is still refused without the redirect hint.
 #[test]
 fn agent_repair_names_output_redirected_into_the_checkout() -> Result<(), Box<dyn std::error::Error>>
 {
-    const GUIDANCE: &str = "write this command's output outside the repo";
+    const GUIDANCE: &str = "For `ripr continue`, keep stdout and stderr outside the repo.";
     const UNTRACKED_HINT: &str = "not tracked by Git when the repair started.";
     const REDIRECT_HINT: &str = "a file you redirected ripr output into";
 
@@ -11413,7 +11427,7 @@ fn agent_repair_names_output_redirected_into_the_checkout() -> Result<(), Box<dy
     );
     std::fs::remove_dir_all(root)?;
 
-    // The guided shape, alone and with a real production edit alongside.
+    // The supported before-only redirect, alone and with a production edit alongside.
     for edit_source in [false, true] {
         let root = built_repair_fixture("agent-repair-redirect-guided")?;
         std::fs::create_dir_all(root.join("target/ripr"))?;
@@ -11464,6 +11478,49 @@ fn agent_repair_names_output_redirected_into_the_checkout() -> Result<(), Box<dy
         }
         std::fs::remove_dir_all(root)?;
     }
+    Ok(())
+}
+
+/// #16319: follow the before phase's redirect example for the public
+/// continuation and check that both files land beside the repository.
+#[test]
+fn repair_continue_redirect_example_completes_the_attempt() -> Result<(), Box<dyn std::error::Error>>
+{
+    let parent = unique_temp_workspace("repair redirect example");
+    let root = parent.join("repo");
+    init_producer_fixture_repo(&root)?;
+    let _cleanup = RemoveDirsOnDrop(vec![parent.clone()]);
+
+    let binary = env!("CARGO_BIN_EXE_ripr");
+    let before = run_command(binary, Some(&root), &["repair"])?;
+    assert_success(&before);
+    let warning = String::from_utf8(before.stderr)?;
+    let stdout = "../ripr-continue.out";
+    let stderr = "../ripr-continue.err";
+    assert!(
+        warning.contains("from the repository root")
+            && warning.contains(&format!("`> {stdout} 2> {stderr}`")),
+        "expected redirects relative to the repository root: {warning}"
+    );
+    let (attempt, _) = sole_repair_attempt(&root)?;
+    add_boundary_test(&root)?;
+    let after = spawn_command(
+        binary,
+        Some(&root),
+        &["continue", "--attempt", &attempt],
+        &[],
+        Some((&root.join(stdout), &root.join(stderr))),
+        None,
+    )?;
+    let progress = std::fs::read_to_string(parent.join("ripr-continue.err"))?;
+    assert!(after.status.success(), "{progress}");
+    assert!(progress.contains("Compliant"), "{progress}");
+    let summary = std::fs::read_to_string(parent.join("ripr-continue.out"))?;
+    assert!(summary.contains("weak -> exposed"), "{summary}");
+    assert_eq!(
+        repair_receipt(&root)?["repair_attempt"]["attempt_id"],
+        attempt
+    );
     Ok(())
 }
 
@@ -11601,7 +11658,8 @@ fn after_phase_redirect_scenario(
         &in_repo_err,
     )?;
     let refusal = std::fs::read_to_string(&in_repo_err)?;
-    assert_failure(&after);
+    assert_eq!(after.status.code(), Some(2), "{refusal}");
+    assert!(!root.join("target/ripr/reports/agent-receipt.json").exists());
     assert!(
         refusal.contains("repair attempt after verdict binding is tampered or stale")
             && refusal.contains("the verdict is already recorded")
@@ -21219,6 +21277,16 @@ fn pilot_excludes_rust_when_disabled_in_language_config() -> Result<(), String> 
         md.contains("## Excluded From Pilot's Rust Seam Scan"),
         "missing md exclusion section"
     );
+    assert!(
+        md.contains("Rust scan: not run (Rust is not enabled)"),
+        "disabled Rust must not become a measured zero: {md}"
+    );
+    assert!(!md.contains("Actionable seams: 0 total"), "{md}");
+    assert!(
+        !md.contains("Actionable seams in the Rust files: 0"),
+        "{md}"
+    );
+    assert!(md.contains("no repository-wide ranking"), "{md}");
     // Packet: empty ranking, exclusion object, nulled follow-up commands.
     let summary: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(out_dir.join("pilot-summary.json"))
@@ -21390,6 +21458,10 @@ fn pilot_prints_a_module_confined_repair_for_one_inline_test_module() -> Result<
         "{stdout}"
     );
     assert!(!stdout.contains("not available for this seam"), "{stdout}");
+    assert!(
+        stdout.contains("Only step 1 supports redirecting under target/ripr/"),
+        "{stdout}"
+    );
     Ok(())
 }
 
@@ -21476,6 +21548,11 @@ fn pilot_inline_only_stdout(label: &str, extra_source: &str) -> Result<String, S
         ),
     )
     .map_err(|e| format!("write lib: {e}"))?;
+    // Pilot offers the repair sequence only from a clean Git top-level.
+    git_init_root(&root)?;
+    std::fs::write(root.join(".gitignore"), "/target/\n").map_err(|e| e.to_string())?;
+    run_git(&root, &["add", "."])?;
+    commit_repair_fixture(&root, &["-qm", "inline test fixture"]).map_err(|e| e.to_string())?;
     let out_dir = unique_temp_workspace(&format!("{label}-out"));
     let output = run_ripr(&[
         "pilot",
@@ -22506,6 +22583,27 @@ fn pilot_projects_python_repair_card_for_git_diff() -> Result<(), String> {
     assert!(
         !stdout.contains("none ranked by the default pilot policy"),
         "Python repair-card pilot should not render the no-recommendation top line"
+    );
+
+    let summary_md = std::fs::read_to_string(out_dir.join("pilot-summary.md"))
+        .map_err(|err| format!("read pilot summary markdown: {err}"))?;
+    assert!(
+        summary_md.contains("Rust scan: not run (no Rust code found)"),
+        "Python-only input must not invent a measured Rust zero: {summary_md}"
+    );
+    assert!(
+        !summary_md.contains("Actionable seams: 0 total"),
+        "{summary_md}"
+    );
+    assert!(
+        !summary_md.contains("Actionable seams in the Rust files: 0"),
+        "{summary_md}"
+    );
+    assert!(summary_md.contains("calculate_discount"), "{summary_md}");
+    assert!(
+        summary_md
+            .contains("python -m pytest tests/test_pricing.py::test_calculate_discount_smoke"),
+        "the real Python repair route must still lead: {summary_md}"
     );
 
     let summary_json = std::fs::read_to_string(out_dir.join("pilot-summary.json"))
@@ -24521,7 +24619,7 @@ fn pilot_default_packet_lands_under_the_root_not_the_working_directory() -> Resu
 }
 
 #[test]
-fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), String> {
+fn pilot_discloses_unscanned_languages_when_rust_seams_exist() -> Result<(), String> {
     let root = pilot_language_fixture_repo(
         "pilot-lang-rs",
         &[
@@ -24570,13 +24668,38 @@ fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), 
     run_git(&root, &["commit", "-m", "add typescript"])?;
     let (mixed_stdout, mixed_md, mixed_summary, _) = run_pilot_language_fixture(&root, &out_dir)?;
 
-    assert_eq!(
+    assert_ne!(
         mixed_stdout, rust_stdout,
-        "mixed repo changed the Rust terminal output"
+        "mixed repo must disclose its narrower terminal scope"
     );
-    assert_eq!(
+    assert!(
+        mixed_stdout.contains("in the Rust files; pilot did not scan 1 TypeScript file"),
+        "terminal headline must limit the ranking scope: {mixed_stdout}"
+    );
+    assert!(
+        !mixed_stdout.contains("to fix in the whole repo"),
+        "terminal must not claim whole-repo coverage: {mixed_stdout}"
+    );
+    assert!(
+        mixed_stdout.contains("Not scanned by pilot (it scans Rust):\n  typescript: 1 file"),
+        "terminal must name the unscanned TypeScript input: {mixed_stdout}"
+    );
+    assert_ne!(
         mixed_md, rust_md,
-        "mixed repo changed the Rust markdown output"
+        "mixed repo must disclose its narrower Markdown scope"
+    );
+    assert!(
+        mixed_md.contains("- Actionable seams in the Rust files:"),
+        "Markdown count must limit the ranking scope: {mixed_md}"
+    );
+    assert!(
+        mixed_md.contains("## Languages Outside The Rust Seam Scan")
+            && mixed_md.contains("- `typescript`: 1 file"),
+        "Markdown must name the unscanned TypeScript input: {mixed_md}"
+    );
+    assert!(
+        !rust_stdout.contains("pilot did not scan") && !rust_md.contains("Languages Outside"),
+        "Rust-only control changed: terminal={rust_stdout}\nmarkdown={rust_md}"
     );
     assert_eq!(mixed_summary["language_routes"]["state"], "supplementary");
     let routes = mixed_summary["language_routes"]["routes"]
@@ -24588,6 +24711,27 @@ fn pilot_keeps_rust_output_byte_identical_when_rust_seams_exist() -> Result<(), 
     assert_eq!(
         mixed_summary["top_actionable_seams"], rust_summary["top_actionable_seams"],
         "mixed repo must keep the Rust ranking"
+    );
+
+    let root_arg = root.display().to_string();
+    let out_arg = out_dir.display().to_string();
+    let json_output = run_ripr(&[
+        "pilot", "--root", &root_arg, "--out", &out_arg, "--format", "json",
+    ]);
+    assert_success(&json_output);
+    let json_stdout = String::from_utf8_lossy(&json_output.stdout).into_owned();
+    let saved_json = std::fs::read_to_string(out_dir.join("pilot-summary.json"))
+        .map_err(|err| format!("read mixed pilot summary json: {err}"))?;
+    assert_eq!(
+        json_stdout, saved_json,
+        "JSON stdout must be the canonical saved summary"
+    );
+    let json_summary: serde_json::Value = serde_json::from_str(&json_stdout)
+        .map_err(|err| format!("parse pilot JSON stdout: {err}"))?;
+    assert_eq!(json_summary["language_routes"]["state"], "supplementary");
+    assert_eq!(
+        json_summary["language_routes"]["routes"][0]["file_count"],
+        1
     );
 
     ignore_remove_dir_all(&root);
@@ -28043,6 +28187,80 @@ fn receipt_check_orphan_exits_nonzero() -> Result<(), Box<dyn std::error::Error>
     );
 
     ignore_remove_dir_all(&out_dir);
+    Ok(())
+}
+
+#[test]
+fn receipt_check_requires_a_nonblank_verify_command() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Map, Value, json};
+
+    let scratch = tempfile::tempdir()?;
+    let receipt_path = scratch.path().join("receipt.json");
+    let path = receipt_path.to_str().ok_or("receipt path is not UTF-8")?;
+    let ledger = workspace_root()
+        .join("fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json");
+    let check = [
+        "receipt",
+        "check",
+        "--path",
+        path,
+        "--json",
+        "--ledger",
+        ledger.to_str().ok_or("ledger path is not UTF-8")?,
+    ];
+    let write = run_ripr(&[
+        "receipt",
+        "write",
+        "--gap",
+        "gap:rust:pricing:discount:threshold-boundary",
+        "--verify-command",
+        "  cargo test  ",
+        "--status",
+        "not_run",
+        "--out",
+        path,
+        "--json",
+    ]);
+    assert_success(&write);
+    let valid: Map<String, Value> = serde_json::from_slice(&write.stdout)?;
+    assert_eq!(valid["verify_command"], "  cargo test  ");
+    let accepted = run_ripr(&check);
+    assert_success(&accepted);
+    let verdict: Value = serde_json::from_slice(&accepted.stdout)?;
+    assert_eq!(verdict["ok"], true);
+    assert_eq!(verdict["cross_reference"]["kind"], "receipt_ok");
+
+    for command in [
+        Some(Value::Null),
+        Some(json!("")),
+        Some(json!(" \t\n")),
+        Some(json!(7)),
+        None,
+    ] {
+        let mut receipt = valid.clone();
+        match &command {
+            Some(value) => {
+                receipt.insert("verify_command".into(), value.clone());
+            }
+            None => {
+                receipt.remove("verify_command");
+            }
+        }
+        std::fs::write(&receipt_path, serde_json::to_vec(&receipt)?)?;
+        let rejected = run_ripr(&check);
+        assert_eq!(
+            rejected.status.code(),
+            Some(2),
+            "verify_command = {command:?}"
+        );
+        let refusal: Value = serde_json::from_slice(&rejected.stdout)?;
+        assert_eq!(refusal["error"]["code"], "input_unusable");
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("verify_command"))
+        );
+    }
     Ok(())
 }
 

@@ -44,7 +44,7 @@ fn effective_controls(test: &PythonTest) -> impl Iterator<Item = &PythonActivati
         .filter(|control| match (control.name.as_str(), control.site) {
             ("unittest.expectedFailure", _)
             | (
-                "unittest.skip" | "unittest.skipIf" | "unittest.skipUnless",
+                "unittest.skip" | CASE_SKIP | "unittest.skipIf" | "unittest.skipUnless",
                 DeclarationSite::Class,
             ) => test.framework == PythonFramework::Unittest,
             _ => true,
@@ -89,7 +89,7 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
         .find(|control| match (control.name.as_str(), control.site) {
             ("pytest.skip", _) => true,
             (_, DeclarationSite::Module) => false,
-            ("unittest.skip" | LATER_BINDING, _) => true,
+            ("unittest.skip" | CASE_SKIP | LATER_BINDING, _) => true,
             // A class `__test__ = False` is not counted: the abstract-suite
             // idiom re-enables it in a subclass (`__test__ = True`), in this
             // file or another, which collects the inherited tests.
@@ -117,7 +117,7 @@ pub(super) fn mark_unresolved_class_base(test: &mut PythonTest) {
     if never_runs(test).is_some()
         && !matches!(
             never_runs(test),
-            Some("unittest.skip" | "pytest.skip" | LATER_BINDING)
+            Some("unittest.skip" | CASE_SKIP | "pytest.skip" | LATER_BINDING)
         )
     {
         test.activation_controls.push(PythonActivationControl {
@@ -127,6 +127,7 @@ pub(super) fn mark_unresolved_class_base(test: &mut PythonTest) {
     }
 }
 
+const CASE_SKIP: &str = "unittest.case.skip";
 const SHADOWED_SKIP: &str = "skip decorator whose name the file rebinds";
 
 /// Downgrade a definite skip whose decorator root name (`skip`, `pytest`,
@@ -134,9 +135,25 @@ const SHADOWED_SKIP: &str = "skip decorator whose name the file rebinds";
 /// any depth of module or class blocks (`def skip(...)`, `skip = ...`, under
 /// an `if`): import tracking alone would resolve it to the runner's skip.
 pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTest]) {
+    #[derive(Default)]
+    struct Bindings<'a> {
+        names: std::collections::BTreeSet<&'a str>,
+        possible_case_skip_write: bool,
+    }
+    // A different root can alias unittest or unittest.case. Unpacking writes
+    // each target leaf, including an attribute nested in a tuple or list.
+    fn may_write_case_skip(target: &Expr) -> bool {
+        match target {
+            Expr::Attribute(attr) => matches!(attr.attr.as_str(), "skip" | "case"),
+            Expr::Tuple(tuple) => tuple.elts.iter().any(may_write_case_skip),
+            Expr::List(list) => list.elts.iter().any(may_write_case_skip),
+            Expr::Starred(starred) => may_write_case_skip(&starred.value),
+            _ => false,
+        }
+    }
     fn collect<'a>(
         body: &'a [Stmt],
-        out: &mut std::collections::BTreeSet<&'a str>,
+        out: &mut Bindings<'a>,
         skip_roots: &mut std::collections::BTreeSet<&'a str>,
     ) {
         let mut names = Vec::new();
@@ -150,10 +167,11 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
                 _ => Vec::new(),
             };
             for target in attribute_targets {
+                out.possible_case_skip_write |= may_write_case_skip(target);
                 if matches!(target, Expr::Attribute(_) | Expr::Subscript(_))
                     && let Some(root) = target_root(target)
                 {
-                    out.insert(root);
+                    out.names.insert(root);
                 }
             }
             if let Stmt::Expr(expr) = stmt
@@ -171,7 +189,7 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
             if !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
                 names.clear();
                 names_rebound_by(stmt, &mut names);
-                out.extend(names.iter().copied());
+                out.names.extend(names.iter().copied());
             }
             match stmt {
                 Stmt::ClassDef(class) => collect(&class.body, out, skip_roots),
@@ -197,8 +215,16 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
                         collect(&handler.body, out, skip_roots);
                     }
                 }
-                Stmt::With(node) => collect(&node.body, out, skip_roots),
+                Stmt::With(node) => {
+                    out.possible_case_skip_write |= node
+                        .items
+                        .iter()
+                        .filter_map(|item| item.optional_vars.as_deref())
+                        .any(may_write_case_skip);
+                    collect(&node.body, out, skip_roots);
+                }
                 Stmt::For(node) => {
+                    out.possible_case_skip_write |= may_write_case_skip(&node.target);
                     collect(&node.body, out, skip_roots);
                     collect(&node.orelse, out, skip_roots);
                 }
@@ -229,15 +255,15 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
             _ => None,
         }
     }
-    let mut bound = std::collections::BTreeSet::new();
+    let mut bound = Bindings::default();
     let mut skip_roots = std::collections::BTreeSet::new();
     collect(statements, &mut bound, &mut skip_roots);
-    if bound.is_empty() {
+    if bound.names.is_empty() {
         return;
     }
     // A module-level call through a rebound root (`pytest = ...`) may not be
     // the runner's `pytest.skip`, so the import may complete.
-    let module_skip_shadowed = skip_roots.iter().any(|root| bound.contains(root));
+    let module_skip_shadowed = skip_roots.iter().any(|root| bound.names.contains(root));
     for test in tests.iter_mut() {
         if module_skip_shadowed {
             for control in &mut test.activation_controls {
@@ -249,13 +275,18 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
     }
     for test in tests {
         let shadowed = test.decorators.iter().any(|decorator| {
-            bound.contains(decorator.split(['.', '(']).next().unwrap_or(decorator))
+            bound
+                .names
+                .contains(decorator.split(['.', '(']).next().unwrap_or(decorator))
         });
-        if !shadowed {
+        if !shadowed && !bound.possible_case_skip_write {
             continue;
         }
         for control in &mut test.activation_controls {
-            if matches!(control.name.as_str(), "unittest.skip" | "pytest.mark.skip") {
+            if (control.name == CASE_SKIP && (shadowed || bound.possible_case_skip_write))
+                || (shadowed
+                    && matches!(control.name.as_str(), "unittest.skip" | "pytest.mark.skip"))
+            {
                 control.name = SHADOWED_SKIP.to_string();
             }
         }
@@ -439,6 +470,9 @@ fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> 
     let Some(import) = imports.iter().rev().find(|import| import.alias == root) else {
         // Unresolved canonical spellings retain conservative unestablished
         // activation; an explicit different import must never be bypassed.
+        if decorator == CASE_SKIP {
+            return Some("unresolved unittest.case.skip".to_string());
+        }
         return is_control_name(decorator).then(|| decorator.to_string());
     };
     let mut resolved = if import.source_module.is_empty() {
@@ -450,7 +484,7 @@ fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> 
         resolved.push('.');
         resolved.push_str(tail);
     }
-    is_control_name(&resolved).then_some(resolved)
+    (is_control_name(&resolved) || resolved == CASE_SKIP).then_some(resolved)
 }
 
 fn is_control_name(name: &str) -> bool {
@@ -1082,60 +1116,4 @@ fn join_tail(base: &str, tail: &str) -> String {
 }
 
 #[cfg(test)]
-mod later_bindings_tests {
-    use super::super::source_utils::SourceText;
-    use super::LaterBindings;
-    use rustpython_parser::ast::{Mod, Stmt};
-    use rustpython_parser::{Mode, parse};
-
-    fn body(source: &str) -> Result<Vec<Stmt>, String> {
-        match parse(source, Mode::Module, "m.py").map_err(|error| error.to_string())? {
-            Mod::Module(module) => Ok(module.body),
-            _ => Err("expected a module".to_string()),
-        }
-    }
-
-    /// Which of the first definitions a later statement rebinds. The lookup
-    /// asserts every answer against the scan over all later statements.
-    fn rebound(source: &str, name: &str) -> Result<bool, String> {
-        let statements = body(source)?;
-        let text = SourceText::new(source);
-        let index = statements
-            .iter()
-            .position(|stmt| matches!(stmt, Stmt::FunctionDef(def) if def.name.as_str() == name))
-            .ok_or_else(|| format!("no def {name}"))?;
-        Ok(LaterBindings::of(&statements).rebound_later(&statements, index, name, &text))
-    }
-
-    #[test]
-    fn a_later_binding_of_the_name_rebinds_it() -> Result<(), String> {
-        for later in [
-            "def test_a(): pass",
-            "test_a = None",
-            "import test_a",
-            "import x as test_a",
-            "from m import test_a",
-            "del test_a",
-            "for test_a in range(2): pass",
-            "(test_b, test_a) = (1, 2)",
-        ] {
-            let source = format!("def test_a(): pass\ndef test_other(): pass\n{later}\n");
-            assert!(rebound(&source, "test_a")?, "{later}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_binding_that_reads_the_earlier_definition_or_only_precedes_it_does_not()
-    -> Result<(), String> {
-        for source in [
-            "def test_a(): pass\ntest_a = mark(test_a)\n",
-            "test_a = None\ndef test_a(): pass\n",
-            "def test_a(): pass\ndef test_b(): pass\n",
-            "def test_a(): pass\nx = 'test_a'\n",
-        ] {
-            assert!(!rebound(source, "test_a")?, "{source}");
-        }
-        Ok(())
-    }
-}
+mod later_bindings_tests;

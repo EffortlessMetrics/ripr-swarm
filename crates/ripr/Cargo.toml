@@ -212,7 +212,8 @@ process-wrap = { version = "10.0.1", default-features = false, features = [
 win32job = "2.0.3"
 
 [features]
-default = ["lang-rust", "lang-typescript", "lang-python"]
+# #13705: enable the contract default marker only with the facade defaults.
+default = ["lang-rust", "lang-typescript", "lang-python", "ripr-contract/default"]
 lang-rust = ["dep:ra_ap_syntax", "dep:unicode-properties", "ripr-contract/lang-rust"]
 lang-typescript = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "ripr-contract/lang-typescript"]
 lang-python = ["dep:rustpython-parser", "ripr-contract/lang-python"]

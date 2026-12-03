@@ -27,7 +27,8 @@ TESTS = "Ripr Rust Small tests on GitHub Hosted"
 SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
 VERIFY = f"{TESTS} / Rust test shards verify"
 DOCS = "Ripr Docs Gate"
-CORE = {"Route Ripr Rust Small", "Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
+CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
+LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
     "Check out trusted admission bundle for the review recheck",
@@ -190,7 +191,15 @@ def judge(run, jobs, result):
         require(len(matches) == 1 and matches[0].get("status") == "completed"
                 and matches[0].get("conclusion") == "success", "missing_or_failed_result_control")
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in CORE), "missing_admission_or_selection")
-    require(all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in UNSELECTED), "unsupported_execution_route")
+    # #14200 removes inventory and private-host legs from new qualifications.
+    # A complete historical hosted-fallback layout remains observable; missing
+    # or mixed historical jobs cannot impersonate the current hosted layout.
+    legacy = set(jobs) & (UNSELECTED | {LEGACY_ROUTE})
+    require(not legacy or legacy == UNSELECTED | {LEGACY_ROUTE}, "partial_historical_execution_route")
+    if legacy:
+        require(jobs[LEGACY_ROUTE].get("conclusion") == "success"
+                and all(jobs[name].get("conclusion") == "skipped" for name in UNSELECTED),
+                "unsupported_execution_route")
     # Recognize the native producer layout, not changed-file applicability.
     # Result has already enforced which route and optional extension were due.
     if jobs.get(DOCS, {}).get("conclusion") == "success":
@@ -207,7 +216,7 @@ def judge(run, jobs, result):
     extension_name = next(iter(extension))
     require(jobs[extension_name]["conclusion"] == ("skipped" if extension_name == "vscode extension e2e" else "success"),
             "incomplete_extension_producer")
-    require(set(jobs) == CORE | UNSELECTED | required | skipped | extension | {RESULT}, "unsupported_or_extra_job_layout")
+    require(set(jobs) == CORE | legacy | required | skipped | extension | {RESULT}, "unsupported_or_extra_job_layout")
     return "green", "exact_landed_native_qualification_observed"
 
 
