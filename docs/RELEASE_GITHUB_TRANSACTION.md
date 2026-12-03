@@ -3,9 +3,13 @@
 Owner: [ripr#1644](https://github.com/EffortlessMetrics/ripr/issues/1644).
 Status: decision core, read-only observer, driver and offline rehearsal. Nothing here writes to GitHub.
 
-The transaction publishes one tag, one release and one exact set of assets for
-one release candidate. It never replaces, moves or deletes a public object, and
-it resumes only when everything already present is exact.
+The transaction publishes one release and one exact set of assets for one
+release candidate. The exact annotated tag must already be reserved by
+[ripr#1652](https://github.com/EffortlessMetrics/ripr/issues/1652), under the
+[single-tag-owner amendment](https://github.com/EffortlessMetrics/ripr/issues/1644#issuecomment-5467559960).
+This transaction never creates, replaces, moves or deletes a tag. It never
+replaces or deletes another public object, and it resumes only when everything
+already present is exact.
 
 ## What exists
 
@@ -19,6 +23,9 @@ it resumes only when everything already present is exact.
 | `observe.rs` | The read-only GitHub observer that produces an inventory |
 | `driver.rs` | The loop that drives steps through a transport to a receipt |
 | `simulate.rs` | An in-memory remote for rehearsal |
+| `origin.rs` | Actual retained origins and complete member-byte custody, requiring sealed ship inputs |
+| `origin_archive.rs` | Closed bounded ZIP capture without filesystem extraction |
+| `origin_http.rs` | Fixed-host, bounded GET adapter through the existing process owner |
 
 `cargo xtask release-github-transaction-observe --request <request.json>`
 reads GitHub and prints the inventory. `cargo xtask
@@ -33,6 +40,17 @@ stop.
 <uploads>]` drives the whole transaction against an in-memory remote and
 prints the receipt. It touches nothing outside the process.
 
+`cargo xtask release-authority verify-retained-inputs` is the reachable
+read-only custody entry. It observes the actual workflow, constructs the
+single authenticated ship/catalog projection and captures every exact Git or
+Actions-artifact member, including non-uploadable controls. See
+[captured retained inputs](RELEASE_AUTHORIZATION.md#captured-retained-inputs)
+for flags, bounds and the diagnostic receipt. The capture requires the sealed
+input value; a supplied transaction authorization file cannot invoke it as
+live authority. Captured bytes do not establish artifact creation-attempt
+origin, qualification or signed provenance. A later writer must consume this
+custody together with actual execution admission and fresh revalidation.
+
 Not built yet: the transport that performs a step on GitHub, and the
 retirement of `release-upload-assets`, which still creates a release on any
 failed view and uploads with `--clobber`. Do not use that command for a
@@ -45,6 +63,15 @@ is allowed to write.
 
 The observer runs `gh api --hostname github.com --method GET` and, for
 provenance, `gh attestation verify`. Neither writes to GitHub. It refuses a request with violations before any read.
+
+Repository and asset GETs use the existing owned binary-process capture with a
+120-second deadline, 16 MiB JSON or 512 MiB asset output bound, and 64 KiB stderr
+bound. Native process failure cannot promote a valid 2xx HTTP prefix into a
+completed response. A normal `gh` exit 1 with an observed HTTP error status
+retains that status for the existing visibility/404 classification; timeout,
+missing process status, malformed HTTP and other process failures are unavailable.
+Diagnostics omit raw stderr and credential values. This adapter exposes GET only.
+
 
 | Read | Reported as |
 | --- | --- |
@@ -145,10 +172,13 @@ transport lands, the authorization must be built from a live verifier record
 
 | Step | Operation required |
 | --- | --- |
-| Create the tag | `create_annotated_tag` |
 | Create the draft release, and finalize it | `github_prerelease_create` (`public_rc`) or `github_release_create` (`stable`) |
 | Upload a subject | `github_asset_upload` |
 | Verify an already-complete public release | none |
+
+`create_annotated_tag` is not an operation this transaction performs. An absent
+reservation refuses even when an offline authorization file lists that name;
+the transaction does not infer permission to create a replacement event.
 
 ## Decision
 
@@ -160,15 +190,13 @@ against. An inventory for any other target or provenance policy stops with
 tag cannot read as "absent" for this one, and a verdict under one signer
 cannot finalize a release that requires another.
 
-```text
-tag absent, no release          -> create the tag
-tag exact, no release           -> create the draft release
-draft exact, a subject absent   -> upload the first absent subject
-draft exact, all subjects exact,
-  every provenance verified     -> finalize
-public exact, all exact,
-  every provenance verified     -> complete (nothing written)
-```
+| Exact observed state | Next step |
+| --- | --- |
+| Tag absent | Refuse: the reservation owner must supply the exact tag |
+| Tag exact, no release | Create the draft release |
+| Tag and draft exact, a subject absent | Upload the first absent subject |
+| Tag, draft and all subjects exact, every provenance verified | Finalize |
+| Tag, public release and all subjects exact, every provenance verified | Complete; nothing written |
 
 Everything else stops:
 
@@ -176,7 +204,7 @@ Everything else stops:
 | --- | --- |
 | The inventory observed another repository, tag or provenance policy than the request names | `inventory_mismatch` |
 | Tag, releases or an asset's bytes could not be read | `remote_unavailable` |
-| Tag is lightweight, at another commit, or another tag object than the authorized one | `remote_conflict` |
+| Tag is absent, lightweight, at another commit, or another tag object than the authorized one | `remote_conflict` |
 | Authorization profile, kind, request, commit, ref, tag object or subject set differs | `authorization_mismatch` |
 | Release on another tag, or title, body or prerelease flag differs | `remote_conflict` |
 | Two releases for the tag, or a release whose tag is absent | `remote_conflict` |
@@ -192,9 +220,13 @@ nothing is uploaded to a finalized release.
 
 ## Driving and the receipt
 
-`driver.rs` runs the loop: read, decide, perform one step, read again.
+`driver.rs` runs the loop: read, decide, prepare, perform one step, read again.
 
 - Every step is decided from a fresh read made after the previous write.
+- A transport's pre-dispatch check can refuse with `refused_before_write`.
+  That step is not submitted or counted in `performed`; a failure after
+  submission remains `write_outcome_unknown`. The default preparation is a
+  no-op for the offline simulator. It is not a live execution permit.
 - A step is performed at most once per run. If a fresh read still proposes a
   step that was already performed, the write was not observed and the run
   ends `step_not_observed`. It is not written again.
@@ -211,21 +243,23 @@ decision with its classification, request ID and authorization ID.
 
 ## Rehearsal
 
-The in-memory remote in `simulate.rs` holds a tag, one release and its
-assets, and refuses any write that would replace or duplicate an object.
+The in-memory remote in `simulate.rs` starts with the exact reserved tag,
+then holds one release and its assets. It refuses any write that would replace
+or duplicate an object. The fixture reservation is an explicit starting premise,
+not a simulated tag-creation step.
 
 | `--fault` | What misbehaves | Expected outcome |
 | --- | --- | --- |
-| `none` (default) | Nothing | `complete`, five writes |
+| `none` (default) | Nothing | `complete`, four writes for two subjects |
 | `upload_corrupts` | An upload stores other bytes | `stopped`, `remote_conflict` |
 | `write_error_after_apply` | The draft is created but the write reports failure | `write_outcome_unknown` |
-| `write_lost` | The tag write reports success and writes nothing | `step_not_observed` |
+| `write_lost` | The draft write reports success and writes nothing | `step_not_observed` |
 | `no_provenance` | No subject has provenance | `stopped`, `attestation_not_verified` |
 | `reads_fail_after_write` | Every read after the first write fails | `stopped`, `remote_unavailable` |
 
-`--resume-after <uploads>` starts from a transaction interrupted after the
-tag, the draft and that many uploads; a count above the number of subjects is
-refused. The command exits zero only for
+`--resume-after <uploads>` starts with the reserved tag and a transaction
+interrupted after the draft and that many uploads; a count above the number of
+subjects is refused. The command exits zero only for
 `complete` with the simulated release public. No fault ends with a public
 release.
 
@@ -234,13 +268,18 @@ does not show that GitHub behaves like the simulated remote.
 
 ## Proof
 
-`cargo test -p xtask release_github_transaction` runs 30 tests. One sweeps all
+`cargo test -p xtask release_github_transaction` selects the decision, observer
+and driver controls. One sweeps all
 1,000 combinations of tag, release, asset and provenance state the model can
 observe and checks, against the classification alone, that a mutation is
 proposed only when the object it writes is absent and everything present is
 exact. Because the sweep trusts the classification, classification errors are
 caught by the named conflict cases instead: removing the tag-object comparison
 fails the "foreign annotated tag object at the candidate" case.
+The absent-tag control supplies tag-creation authority and still requires a
+refusal, while the same request with the exact reservation can create a draft.
+The preparation-refusal control checks both the receipt and the actual write
+hook: neither can count or attempt a write after that refusal.
 
 The decision tests use stand-in inventories. The observer tests use scripted
 HTTP answers and check each row of the observation table, including that a

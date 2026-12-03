@@ -1,0 +1,1 @@
+crates/ripr/tests/pilot_subdirectory_scope.rs|Command::new|10|pilot-scope-honesty|#16556: isolated Git fixture setup, the exact Cargo-built CLI, Check and Agent Status controls, and the decoded printed recovery from a foreign working directory. No shell or network; each child is awaited and fixture directories are owned by the test.

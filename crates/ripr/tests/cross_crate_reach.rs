@@ -1371,3 +1371,119 @@ fn dependent_test_host_hint_yields_to_the_facade_witness() -> Result<(), String>
     assert_eq!(actual, expected);
     Ok(())
 }
+
+#[test]
+fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), String> {
+    for (module, expected) in [
+        ("pub mod sub { pub use super::discount; }", NOTICED),
+        ("pub mod sub { pub use super::*; }", NOTICED),
+        ("pub mod sub;", NOTICED),
+        (
+            "pub mod sub { pub use super::*; pub use super::other as r#discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "#[cfg(feature = \"owner\")] pub mod sub;\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub { pub use super::*; pub const discount: fn(u32) -> u32 = super::other; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub {\n    #[cfg(feature = \"owner\")] pub use super::discount;\n    #[cfg(not(feature = \"owner\"))] pub use super::other as discount;\n}",
+            NOT_NOTICED,
+        ),
+        (
+            "#[cfg(feature = \"owner\")] pub mod sub { pub use super::discount; }\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+    ] {
+        let core =
+            |owner: &str| format!("{owner}pub fn other(price: u32) -> u32 {{ price }}\n{module}\n");
+        let mut case = Case::audit()
+            .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            // The same file is live, conditional, or unused according to
+            // the module declaration in this row.
+            .with("wscore/src/sub.rs", "pub use super::discount;\n")
+            .with("wscore/Cargo.toml", &format!("{WSCORE_TOML}\n[features]\nowner = []\n"))
+            .with("app/src/lib.rs", "")
+            .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at(module, &check, case.location)?;
+        assert!(check.contains(expected), "{module}: {check}");
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(), String> {
+    for alias in [
+        "pub use internal as sub;",
+        "pub use crate::internal::{self as sub};",
+    ] {
+        let core = |owner: &str| format!("pub mod internal {{ {owner}}}\n{alias}\n");
+        let mut case = Case::audit()
+        .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+        .with("app/src/lib.rs", "")
+        .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at("module alias", &check, case.location)?;
+        assert!(check.contains(NOTICED), "{check}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), String> {
+    for (path, export, nested_import, expected) in [
+        ("wscore::sub::discount", "discount", None, NOT_NOTICED),
+        ("wscore::sub::discount", "discount", Some(""), NOTICED),
+        (
+            "wscore::sub::discount",
+            "discount",
+            Some("use super::wscore;"),
+            NOT_NOTICED,
+        ),
+        ("::wscore::sub::discount", "discount", None, NOTICED),
+        ("::{wscore::sub::discount}", "discount", None, NOTICED),
+        ("wscore::{sub::discount}", "discount", None, NOT_NOTICED),
+        (
+            "::wscore::sub::discount",
+            "other as discount",
+            None,
+            NOT_NOTICED,
+        ),
+    ] {
+        let core = |owner: &str| {
+            format!(
+                "{owner}pub fn other(price: u32) -> u32 {{ price }}\npub mod sub {{ pub use super::{export}; }}\n"
+            )
+        };
+        let test = format!(
+            "use {path};\n#[test]\nfn boundary() {{\n    assert_eq!(discount(100), 100);\n}}\n"
+        );
+        let test = match nested_import {
+            Some(import) => format!("mod nested {{\n{import}\n{test}}}\n"),
+            None => test,
+        };
+        let test = format!(
+            "mod wscore {{ pub mod sub {{ pub use ::wscore::other as discount; }} }}\n{test}"
+        );
+        let mut case = Case::audit()
+            .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            .with("app/src/lib.rs", "")
+            .with("app/tests/t.rs", &test);
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at("consumer shadow", &check, case.location)?;
+        assert!(check.contains(expected), "{path} with {export}: {check}");
+    }
+    Ok(())
+}
