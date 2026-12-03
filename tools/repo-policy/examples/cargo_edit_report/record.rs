@@ -352,6 +352,8 @@ pub(super) fn record(dir: &Path, label: &str, expected_plan: &str) -> R<Value> {
         )?)
         .map_err(|e| e.to_string())?;
         if empty_target()?
+            || previous["label"] != slots[i - 1].0
+            || previous["argv"] != json!(slots[i - 1].1)
             || previous["context"] != expected_plan
             || previous["target_dir_id"] != string("stat", &["-c", "%d:%i", "target"], &vars)?
         {

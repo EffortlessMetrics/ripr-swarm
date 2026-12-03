@@ -109,8 +109,8 @@ pub(super) fn plan(root: &Path, digest: &str) -> Result<Plan, String> {
         || plan.cargo.is_empty()
         || !hex_id(&plan.lock, 64)
         || !hex_id(&plan.cargo_config, 64)
-        || !Path::new(&plan.root).is_absolute()
-        || Path::new(&plan.root).join("target") != Path::new(&plan.target)
+        || !plan.root.starts_with('/')
+        || format!("{}/target", plan.root.trim_end_matches('/')) != plan.target
         || !plan.env.contains_key("CARGO_INCREMENTAL")
         || !plan.env.contains_key("CARGO_BUILD_JOBS")
         || !matches!(plan.initial_target.as_str(), "absent" | "absent_or_empty")
@@ -160,7 +160,7 @@ fn units(
                     || target["edition"].as_str().is_none_or(str::is_empty)
                     || target["src_path"]
                         .as_str()
-                        .is_none_or(|s| !Path::new(s).is_absolute())
+                        .is_none_or(|s| !s.starts_with('/'))
                     || row["profile"]["opt_level"]
                         .as_str()
                         .is_none_or(str::is_empty)
