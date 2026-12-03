@@ -247,3 +247,46 @@ fn a_closure_parameter_that_shadows_a_probed_name_credits_no_call() -> Result<()
     assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
     Ok(())
 }
+
+#[test]
+fn a_selecting_call_the_test_may_never_run_credits_no_arm() -> Result<(), String> {
+    // #16907 review: a two-empty call under `if false` never runs, so it
+    // does not select the `Equal` arm.
+    for dead in [
+        "    if false {\n        assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);\n    }",
+        "    for _ in 0..0 {\n        assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);\n    }",
+        "    let _never = || assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
+        "    return;\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
+    ] {
+        let body = format!("{CMP_PRE_BODY}\n{dead}");
+        let tests = cmp_pre_tests(&body);
+        assert!(tests.contains(dead), "fixture: {tests}");
+        let (full, compact, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state,
+                StageState::Unknown,
+                "{dead}: {evidence:?}"
+            );
+        }
+        assert_eq!(class, [SeamGripClass::ActivationUnknown; 2], "{dead}");
+        // The live `Greater` call before it still selects its arm.
+        let (_, _, class) = return_evidence(CMP_PRE, &tests, "Ordering::Greater")?;
+        assert_eq!(class, [SeamGripClass::StronglyGripped; 2], "{dead}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_dead_selecting_call_beside_a_live_one_on_one_line_credits_no_arm() -> Result<(), String> {
+    // The gate reads the line the call sits on, so a live `Greater` call
+    // cannot lend its execution to a dead `Equal` call beside it.
+    let body = "    assert_eq!(cmp_pre(\"\", \"rc.1\"), Ordering::Greater); if false { assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal); }";
+    let tests = cmp_pre_tests(body);
+    let (full, compact, class) = return_evidence(CMP_PRE, &tests, "Ordering::Equal")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}

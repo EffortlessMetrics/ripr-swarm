@@ -61,6 +61,10 @@ impl EmptinessTupleArm {
         let method = owner.item.has_self_param || owner_has_self_parameter(owner);
         line_starts_of(&test.body, &mentions)
             .into_iter()
+            // Only a call the test always runs selects the arm: a call
+            // under `if false`, in a loop, closure or match arm, or after
+            // an early exit may never execute.
+            .filter(|line_start| call_line_always_runs(&masked, *line_start))
             .any(|line_start| {
                 let line_end = test.body[line_start..]
                     .find('\n')
@@ -97,6 +101,47 @@ impl EmptinessTupleArm {
         };
         matches(last) && !earlier.iter().any(|slots| matches(slots))
     }
+}
+
+/// Whether the test-body line starting at `line_start` sits directly in the
+/// test function's body, after no statement that may leave it without
+/// failing: every `{` before it is closed again except the body's own,
+/// nothing before it returns, breaks or continues, and the line itself
+/// opens no closure, branch or loop. (An earlier failing assertion ends the
+/// test as a failure, so it does not hide the call.) `masked` is the body with comments and strings masked.
+fn call_line_always_runs(masked: &str, line_start: usize) -> bool {
+    let Some(body_open) = masked.find('{') else {
+        return false;
+    };
+    let Some(before) = masked.get(body_open + 1..line_start) else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for ch in before.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    let line_end = masked[line_start..]
+        .find('\n')
+        .map_or(masked.len(), |offset| line_start + offset);
+    let line = &masked[line_start..line_end];
+    depth == 0
+        && !line.contains('|')
+        && !line.trim_start().starts_with('#')
+        && [
+            "return", "break", "continue", "loop", "while", "for", "if", "match",
+        ]
+        .iter()
+        .all(|keyword| whole_word_offsets(line, keyword).is_empty())
+        && ["return", "break", "continue"]
+            .iter()
+            .all(|keyword| whole_word_offsets(before, keyword).is_empty())
 }
 
 /// Whether `argument` is one plain string literal, and if so whether it is
