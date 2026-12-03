@@ -26,6 +26,8 @@ const NEW_PYTHON: &str = "def over(qty):\n    return qty >= 10\n";
 const POINTER: &str = "(see the note below)";
 const RUST_FIX: &str = "  Fix: The effective [languages].enabled set is [\"typescript\"], which excludes rust; add \"rust\" to [languages].enabled in ripr.toml and re-run the analysis.";
 const PYTHON_NOTE: &str = "Note: this diff contains 1 Python file.";
+/// The hint for a `ripr.toml` that already lists `enabled = ["python"]`.
+const APPEND_TS_HINT: &str = "To enable, append \"typescript\" to the existing `languages.enabled` array in the configuration listed above.";
 
 struct Repo(PathBuf);
 
@@ -145,11 +147,14 @@ fn rust_switched_off_prints_its_recovery_instead_of_a_pointer() -> Result<(), St
 #[test]
 fn a_preview_language_keeps_the_pointer_and_its_note() -> Result<(), String> {
     let repo = Repo::create()?;
+    // A root-level Python file now auto-enables Python (#13342); an explicit
+    // Rust-only opt-in keeps Python a preview language that is not enabled.
+    repo.write("ripr.toml", "[languages]\nenabled = [\"rust\"]\n")?;
     repo.write("over.py", NEW_PYTHON)?;
     let screen = repo.check_change()?;
     require(
         &screen,
-        "  Not analyzed: 1 changed file(s) in a language ripr is not set up to analyze (see the note below).\n",
+        "  Not analyzed: 1 changed Python file, a language ripr is not set up to analyze (see the note below).\n",
         true,
     )?;
     require(&screen, PYTHON_NOTE, true)?;
@@ -172,4 +177,350 @@ fn a_mixed_diff_points_only_the_preview_language_at_the_note() -> Result<(), Str
         ));
     }
     require_no_dangling_pointer(&screen)
+}
+
+const OLD_TS: &str = "export function over(qty: number) { return qty > 10; }\n";
+const NEW_TS: &str = "export function over(qty: number) { return qty >= 10; }\n";
+
+/// #15288: two preview languages off print one line naming both and one
+/// snippet that enables both, not one anonymous line and one conflicting
+/// snippet per language.
+#[test]
+fn two_preview_languages_off_get_named_lines_and_one_combined_snippet() -> Result<(), String> {
+    let repo = Repo::create()?;
+    let before = "[languages]\nenabled = [\"rust\"]\n[reports]\nmax_related_tests = 3\n";
+    repo.write("ripr.toml", before)?;
+    repo.write("web.ts", OLD_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "ts"])?;
+    repo.write("over.py", NEW_PYTHON)?;
+    repo.write("web.ts", NEW_TS)?;
+    repo.write("src/lib.rs", NEW_RUST)?;
+    let screen = repo.check_change()?;
+    require(
+        &screen,
+        "  Not analyzed: 1 changed TypeScript file and 1 changed Python file, languages ripr is not set up to analyze (see the notes below).\n",
+        true,
+    )?;
+    if screen.matches("Not analyzed:").count() != 1 {
+        return Err(format!("one Not analyzed line expected:\n{screen}"));
+    }
+    require(
+        &screen,
+        "To enable, append \"typescript\", \"python\" to the existing `languages.enabled` array",
+        true,
+    )?;
+    if screen.matches("To enable,").count() != 1 {
+        return Err(format!("one combined snippet expected:\n{screen}"));
+    }
+    let after = apply_additions_and_check(&repo, &screen, before, "\"rust\"")?;
+    require(
+        &after,
+        "1 TypeScript file analyzed under preview support",
+        true,
+    )?;
+    require(&after, "1 Python file analyzed under preview support", true)?;
+    require(&after, "To enable,", false)
+}
+
+/// A mixed repository keeps its crate under `backend/`, so the root has no
+/// Rust marker. Its Rust change is analyzed, and the snippet that turns
+/// Python on must keep `rust`: pasted without it, the next run would report
+/// the Rust file as not analyzed.
+#[test]
+fn the_snippet_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "-r", "Cargo.toml", "src", "over.py"])?;
+    for dir in ["backend/src", "scripts/tools"] {
+        std::fs::create_dir_all(repo.0.join(dir)).map_err(|e| e.to_string())?;
+    }
+    repo.write("backend/Cargo.toml", CARGO_TOML)?;
+    repo.write("backend/src/lib.rs", OLD_RUST)?;
+    repo.write("scripts/pyproject.toml", "[project]\nname = \"tools\"\n")?;
+    repo.write("scripts/tools/over.py", OLD_PYTHON)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "nested"])?;
+    repo.write("backend/src/lib.rs", NEW_RUST)?;
+    repo.write("scripts/tools/over.py", NEW_PYTHON)?;
+    let screen = repo.check_change()?;
+    // The premise: Rust was analyzed, Python was not.
+    require(&screen, "backend/src/lib.rs:2", true)?;
+    require(&screen, PYTHON_NOTE, true)?;
+    require(
+        &screen,
+        "[languages]\nenabled = [\"rust\", \"python\"]\n",
+        true,
+    )?;
+    // `ripr doctor` prints the same list for the same root.
+    let doctor = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.0)
+        .arg("doctor")
+        .output()
+        .map_err(|e| e.to_string())?;
+    require(
+        &String::from_utf8_lossy(&doctor.stdout),
+        "Set `enabled = [\"rust\", \"python\"]` under `[languages]`",
+        true,
+    )
+}
+
+/// #15989: a `ripr.toml` that enables only Python is the list being
+/// replaced. The snippet for the TypeScript file keeps `python`, which this
+/// diff does not touch, and does not put back the `rust` the list leaves
+/// out, although the root has a `Cargo.toml`. `ripr doctor` agrees.
+#[test]
+fn the_snippet_starts_from_an_explicit_language_list() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    repo.write("web.ts", OLD_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "ts"])?;
+    repo.write("web.ts", NEW_TS)?;
+    let screen = repo.check_change()?;
+    require(&screen, APPEND_TS_HINT, true)?;
+    require(&screen, "\"rust\"", false)?;
+    let doctor = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.0)
+        .arg("doctor")
+        .output()
+        .map_err(|e| e.to_string())?;
+    require(
+        &String::from_utf8_lossy(&doctor.stdout),
+        "Set `enabled = [\"python\", \"typescript\"]` under `[languages]`",
+        true,
+    )
+}
+
+/// A candidate-tree check runs under the candidate's configuration, so its
+/// snippet starts from the candidate's list. The checkout already enables TypeScript, so using its
+/// uncommitted config would incorrectly suppress the candidate's hint.
+#[test]
+fn a_candidate_tree_snippet_starts_from_the_candidate_list() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    repo.write("web.ts", OLD_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "ts"])?;
+    repo.write("web.ts", NEW_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "change"])?;
+    repo.write("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n")?;
+    let tree = Command::new("git")
+        .current_dir(&repo.0)
+        .args(["rev-parse", "HEAD^{tree}"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let tree = String::from_utf8_lossy(&tree.stdout).trim().to_string();
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.0)
+        .env("RIPR_QUIET", "1")
+        .args([
+            "check",
+            "--candidate-tree",
+            &tree,
+            "--candidate-base",
+            "HEAD~1",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let screen = String::from_utf8_lossy(&output.stdout).into_owned();
+    require(&screen, "To enable, append \"typescript\" to the existing `languages.enabled` array in the candidate tree's ripr.toml.", true)
+        .map_err(|e| format!("{e}\n{}", String::from_utf8_lossy(&output.stderr)))
+}
+
+/// #15989: the hint for an existing `enabled` list is an edit the user can
+/// apply to an inline table. After appending the printed item the file
+/// validates, its unrelated reports setting survives, and the next
+/// check analyzes the TypeScript file while Python stays enabled.
+#[test]
+fn the_hint_for_an_existing_list_applies_as_printed() -> Result<(), String> {
+    let repo = Repo::create()?;
+    let before = "languages = { enabled = [\"python\"] }\n[reports]\nmax_related_tests = 3\n";
+    repo.write("ripr.toml", before)?;
+    repo.write("web.ts", OLD_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "ts"])?;
+    repo.write("web.ts", NEW_TS)?;
+    let screen = repo.check_change()?;
+    require(&screen, APPEND_TS_HINT, true)?;
+    require(&screen, "To enable, add to ripr.toml", false)?;
+    require(&screen, "\n[languages]\n", false)?;
+    let after = apply_additions_and_check(&repo, &screen, before, "\"python\"")?;
+    require(&after, "File: web.ts:1", true)?;
+    require(&after, "Language: typescript", true)?;
+    let edited = std::fs::read_to_string(repo.0.join("ripr.toml")).map_err(|e| e.to_string())?;
+    require(&edited, "[reports]\nmax_related_tests = 3", true)?;
+    require(&edited, "enabled = [\"python\", \"typescript\"]", true)?;
+    require(&after, "To enable", false)?;
+    require(
+        &after,
+        "TypeScript adapter is preview and not enabled",
+        false,
+    )?;
+    require(&after, "enabled = [\"python\", \"typescript\"]", false)
+}
+
+fn apply_additions_and_check(
+    repo: &Repo,
+    screen: &str,
+    before: &str,
+    existing: &str,
+) -> Result<String, String> {
+    let additions = screen
+        .split("To enable, append ")
+        .nth(1)
+        .and_then(|rest| rest.split_once(" to the existing `languages.enabled` array"))
+        .map(|(items, _)| items)
+        .ok_or_else(|| format!("no additions printed:\n{screen}"))?;
+    let edited = before.replace(existing, &format!("{existing}, {additions}"));
+    repo.write("ripr.toml", &edited)?;
+    validate_and_check(repo)
+}
+
+fn validate_and_check(repo: &Repo) -> Result<String, String> {
+    let validate = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.0)
+        .args(["config", "validate"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !validate.status.success() {
+        return Err(format!(
+            "the edited ripr.toml must validate:\n{}{}",
+            String::from_utf8_lossy(&validate.stdout),
+            String::from_utf8_lossy(&validate.stderr)
+        ));
+    }
+    let rerun = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.0)
+        .env("RIPR_QUIET", "1")
+        .args(["check", "--base", "HEAD~1"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let after = String::from_utf8_lossy(&rerun.stdout).into_owned();
+    if !rerun.status.success() {
+        return Err(format!("check failed: {after}"));
+    }
+    Ok(after)
+}
+
+/// Without an `enabled` list the hint is still a block to add.
+#[test]
+fn the_hint_without_a_list_is_a_block_to_add() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "over.py"])?;
+    std::fs::create_dir(repo.0.join("docs")).map_err(|e| e.to_string())?;
+    repo.write("docs/tool.ts", OLD_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "ts"])?;
+    repo.write("docs/tool.ts", NEW_TS)?;
+    let screen = repo.check_change()?;
+    require(
+        &screen,
+        "To enable, add to ripr.toml:\n\n[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+        true,
+    )
+}
+
+/// An adapter-only header leaves the parent table implicit. The printed
+/// block must work at EOF, even if the last table configures another feature.
+#[test]
+fn implicit_languages_parent_accepts_the_printed_block() -> Result<(), String> {
+    check_table_edit(
+        "[languages.rust]\ngenerated_file_patterns = [\"*.example.rs\"]\n[reports]\nmax_related_tests = 3\n",
+        "To enable, add to the configuration listed above:\n\n",
+        "[languages]\nenabled",
+        false,
+    )
+}
+
+#[test]
+fn dotted_language_keys_accept_the_printed_top_level_assignment() -> Result<(), String> {
+    check_table_edit(
+        "languages.rust.generated_file_patterns = [\"*.example.rs\"]\n[reports]\nmax_related_tests = 3\n",
+        "To enable, add this line at the start of the configuration listed above:\n\n",
+        "languages.enabled",
+        true,
+    )
+}
+
+fn check_table_edit(before: &str, hint: &str, key: &str, prepend: bool) -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "over.py"])?;
+    repo.write("ripr.toml", before)?;
+    std::fs::create_dir_all(repo.0.join("scripts/nested")).map_err(|e| e.to_string())?;
+    repo.write("scripts/nested/tool.ts", OLD_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "base"])?;
+    repo.write("scripts/nested/tool.ts", NEW_TS)?;
+    let screen = repo.check_change()?;
+    let (_, block) = screen
+        .split_once(hint)
+        .ok_or_else(|| format!("missing edit:\n{screen}"))?;
+    require(block, &format!("{key} = [\"rust\", \"typescript\"]"), true)?;
+    let edited = if prepend {
+        format!("{block}{before}")
+    } else {
+        format!("{before}{block}")
+    };
+    repo.write("ripr.toml", &edited)?;
+    let after = validate_and_check(&repo)?;
+    require(&after, "File: scripts/nested/tool.ts:1", true)?;
+    require(&after, "Language: typescript", true)
+}
+
+/// #15989: a `[languages]` table written without an `enabled` list is still
+/// a table a second header would duplicate. The hint names the line to set,
+/// and adding that line under the existing header validates.
+#[test]
+fn the_hint_for_a_table_without_a_list_is_a_line_to_set() -> Result<(), String> {
+    // Every spelling TOML reads as the `languages` table header.
+    for before in [
+        "[languages] # adapters\n",
+        "[ languages ]\n",
+        "[\"languages\"]\n",
+        "languages = {}\n",
+    ] {
+        hint_for_bare_table_is_a_line_to_set(before)?;
+    }
+    Ok(())
+}
+
+fn hint_for_bare_table_is_a_line_to_set(before: &str) -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "over.py"])?;
+    repo.write("ripr.toml", before)?;
+    std::fs::create_dir(repo.0.join("docs")).map_err(|e| e.to_string())?;
+    repo.write("docs/tool.ts", OLD_TS)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "ts"])?;
+    repo.write("docs/tool.ts", NEW_TS)?;
+    let screen = repo.check_change()?;
+    require(
+        &screen,
+        "To enable, set the `enabled` field of `languages` in the configuration listed above:\n\nenabled = [\"rust\", \"typescript\"]\n",
+        true,
+    )?;
+    require(&screen, "To enable, add to ripr.toml", false)?;
+    repo.write(
+        "ripr.toml",
+        &if before.starts_with("languages = {") {
+            before.replace("{}", "{ enabled = [\"rust\", \"typescript\"] }")
+        } else {
+            format!("{before}enabled = [\"rust\", \"typescript\"]\n")
+        },
+    )?;
+    let validate = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.0)
+        .args(["config", "validate"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if validate.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the edited ripr.toml ({before:?}) must validate:\n{}{}",
+            String::from_utf8_lossy(&validate.stdout),
+            String::from_utf8_lossy(&validate.stderr)
+        ))
+    }
 }
