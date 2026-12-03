@@ -92,11 +92,11 @@ fn reuse_checks_native_status_expected_source_and_the_observed_bytes()
     assert!(result["right"]["timings_html_sha256"].is_null());
     let mut foreign = req.clone();
     foreign["right"]["head"] = json!("c".repeat(40));
-    assert_eq!(check(&foreign).unwrap_err(), "changed or unexpected source");
+    assert!(matches!(check(&foreign), Err(e) if e=="changed or unexpected source"));
     let path = root.join("warm.stdout");
     let good = fs::read(&path)?;
     fs::write(&path, fs::read(root.join("cold.stdout"))?)?;
-    assert!(check(&req).unwrap_err().contains("digest mismatch"));
+    assert!(matches!(check(&req), Err(e) if e.contains("digest mismatch")));
     fs::write(&path, good)?;
     let receipt_path = root.join("warm.json");
     let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
@@ -105,9 +105,6 @@ fn reuse_checks_native_status_expected_source_and_the_observed_bytes()
     fs::write(receipt_path, &bytes)?;
     let mut failed = req;
     failed["right"]["receipt_sha256"] = json!(digest(&bytes));
-    assert_eq!(
-        check(&failed).unwrap_err(),
-        "failed, stale or different invocation"
-    );
+    assert!(matches!(check(&failed), Err(e) if e=="failed, stale or different invocation"));
     Ok(())
 }

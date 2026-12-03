@@ -334,14 +334,14 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn incomplete_failed_duplicate_and_trailing_streams_do_not_count() {
+    fn incomplete_failed_duplicate_and_trailing_streams_do_not_count() -> Result<(), String> {
         let end = json!({"reason":"build-finished","success":true});
         let fail = json!({"reason":"build-finished","success":false});
         let row = artifact(true);
         let mut partial = row.clone();
         partial["profile"]
             .as_object_mut()
-            .unwrap()
+            .ok_or("fixture profile must be an object")?
             .remove("opt_level");
         for rows in [
             vec![end.clone()],
@@ -359,5 +359,6 @@ mod tests {
         assert!(units(&mixed, false).is_err());
         assert!(units(&stream(&[row.clone(), end, row]), true).is_err());
         assert!(units(b"{", false).is_err());
+        Ok(())
     }
 }
