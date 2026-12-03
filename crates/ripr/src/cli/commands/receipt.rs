@@ -120,11 +120,31 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     // (orphan_receipt or receipt_gap_mismatch).
     if cross_ref.is_error() {
         return Err(format!(
-            "receipt cross-reference failed: {}; regenerate the receipt with `ripr receipt write` against the current gap ledger, or pass the matching `--gap`",
-            cross_ref.as_str()
+            "receipt cross-reference failed: {}; {}",
+            cross_ref.as_str(),
+            cross_ref_failure_advice(&cross_ref)
         ));
     }
     Ok(())
+}
+
+/// State-specific remediation for a failed cross-reference (#16511).
+///
+/// Regenerating a receipt under the same id, or passing `--gap`, reproduces
+/// the identical failure for both states, so neither is prescribed. Deleting
+/// the stale receipt is the exit to the designed `receipt_missing` state.
+fn cross_ref_failure_advice(cross_ref: &ReceiptCrossRefResult) -> &'static str {
+    match cross_ref {
+        ReceiptCrossRefResult::OrphanReceipt => {
+            "no gap in the ledger matches the receipt's canonical_gap_id; add that gap to the ledger, or delete the stale receipt file (a missing receipt is the `receipt_missing` state)"
+        }
+        ReceiptCrossRefResult::ReceiptGapMismatch => {
+            "the receipt's canonical_gap_id differs from the ledger's fingerprint for that gap; write a new receipt with `ripr receipt write --gap <ledger canonical id>`, or delete the stale receipt file"
+        }
+        ReceiptCrossRefResult::NotAvailable | ReceiptCrossRefResult::ReceiptOk => {
+            "no cross-reference failure to repair"
+        }
+    }
 }
 
 /// Render the `ripr receipt check --json` document: the typed cross-reference

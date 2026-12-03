@@ -441,3 +441,18 @@ fn valid_verify_statuses_are_the_four_canonical_values() {
     assert!(VALID_VERIFY_STATUSES.contains(&"unknown"));
     assert_eq!(VALID_VERIFY_STATUSES.len(), 4);
 }
+
+#[test]
+fn cross_ref_failure_advice_discriminates_orphan_from_mismatch() {
+    let orphan = cross_ref_failure_advice(&ReceiptCrossRefResult::OrphanReceipt);
+    let mismatch = cross_ref_failure_advice(&ReceiptCrossRefResult::ReceiptGapMismatch);
+    assert!(orphan.contains("add that gap to the ledger"));
+    assert!(!mismatch.contains("add that gap to the ledger"));
+    assert!(mismatch.contains("write a new receipt"));
+    assert!(!orphan.contains("write a new receipt"));
+    for advice in [orphan, mismatch] {
+        assert!(advice.contains("delete the stale receipt"));
+        assert!(!advice.contains("regenerate the receipt"));
+        assert!(!advice.contains("pass the matching"));
+    }
+}
