@@ -366,6 +366,33 @@
       ]
     },
     {
+      "id": "python_recorded_container_assert_message",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_recorded_container_assert_message",
+      "vector": "assert_failure_message_and_discarded_string_do_not_observe_the_recorded_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:src/clock.py::Clock.tick"
+        }
+      ]
+    },
+    {
       "id": "python_recorded_container_size_only_reader",
       "language": "python",
       "tier": "pure",
@@ -24289,6 +24316,222 @@
         {
           "type": "expected_class",
           "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_closure_operand_custom_default",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_closure_operand_custom_default",
+      "vector": "a_shadowing_type_alias_may_name_a_default_that_returns_the_owner_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_closure_operand_custom_default_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_closure_operand_custom_default",
+      "vector": "a_shadowing_type_alias_may_name_a_default_that_returns_the_owner_field",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_closure_operand_owner",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_closure_operand_owner",
+      "vector": "a_closure_operand_read_on_the_owner_result_observes_the_changed_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_closure_operand_owner_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_closure_operand_owner",
+      "vector": "a_closure_operand_read_on_the_owner_result_observes_the_changed_field",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_closure_operand_shadow",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_closure_operand_shadow",
+      "vector": "a_closure_operand_read_on_a_test_constructed_receiver_does_not_promote_the_changed_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_closure_operand_shadow_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_closure_operand_shadow",
+      "vector": "a_closure_operand_read_on_a_test_constructed_receiver_does_not_promote_the_changed_field",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_match_operand_shadow",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_match_operand_shadow",
+      "vector": "a_match_operand_read_on_a_test_constructed_receiver_does_not_promote_the_changed_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_match_operand_shadow_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_match_operand_shadow",
+      "vector": "a_match_operand_read_on_a_test_constructed_receiver_does_not_promote_the_changed_field",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_field_construction_inline_other_branch_call",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_construction_inline_other_branch_call",
+      "vector": "a_read_from_the_opposite_inline_arm_does_not_confirm_the_changed_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
         }
       ]
     },

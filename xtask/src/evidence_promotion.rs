@@ -13,6 +13,7 @@ use super::*;
 mod digest_delta;
 mod partial_analysis;
 mod pre_label;
+pub(crate) use pre_label::{check_preflight_composition, preflight_base};
 #[cfg(test)]
 mod python_coarse_tests;
 mod repo_seam_reports;
