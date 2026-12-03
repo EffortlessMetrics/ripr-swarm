@@ -3,7 +3,7 @@ use crate::analysis::classify::{
     CallTarget, call_text_may_call_free_function, free_helper_call_resolves, impl_self_type_name,
     inherent_owner_call_resolves, method_call_resolves_to_impl, module_stem,
     owner_call_selects_generic_sibling, owner_dispatch_trait, owner_impl_identity_shadowed,
-    requires_inherent_receiver_identity, test_calls_free_function,
+    owner_trait_name, requires_inherent_receiver_identity, test_calls_free_function,
 };
 use crate::analysis::facts::FunctionImplContext;
 use std::sync::Arc;
@@ -382,6 +382,24 @@ impl<'index> OwnerContext<'index> {
     fn cross_package_direct_owner(&self) -> Option<&'index FunctionSummary> {
         self.function
             .filter(|_| self.free_function && self.same_name_count == 1)
+    }
+
+    /// The type names a path call must spell to reach an associated owner
+    /// (#16523): the impl's self type and, for a trait impl, its trait.
+    /// `None` for an owner outside an impl, whose path is a module path.
+    fn associated_path_qualifiers(&self) -> Option<Vec<String>> {
+        let impl_type = self.impl_type.as_deref()?;
+        let trait_name = self
+            .function
+            .and_then(|function| owner_trait_name(&function.id.0));
+        // A raw identifier (`r#gen`) is compared by its name: the line scan
+        // splits on `#`.
+        Some(
+            std::iter::once(impl_type)
+                .chain(trait_name.as_deref())
+                .map(|name| name.strip_prefix("r#").unwrap_or(name).to_string())
+                .collect(),
+        )
     }
 
     pub(super) fn resolve(seam: &RepoSeam, context: &CompactGripContext<'index>) -> Self {
@@ -924,11 +942,17 @@ pub(super) fn match_import_path_affinity(
     let Some(indices) = context.tests_by_import_token.get(&owner.name) else {
         return;
     };
+    let qualifiers = owner.associated_path_qualifiers();
     for test_index in indices {
         if !context
             .tests
             .get(*test_index)
-            .is_some_and(|indexed| test_imports_owner_compact(indexed, &owner.name))
+            .is_some_and(|indexed| match &qualifiers {
+                Some(qualifiers) => {
+                    test_names_associated_owner_compact(indexed, &owner.name, qualifiers)
+                }
+                None => test_imports_owner_compact(indexed, &owner.name),
+            })
         {
             continue;
         }
@@ -1391,6 +1415,79 @@ pub(super) fn test_imports_owner_compact(test: &CompactTest<'_>, owner_name: &st
         }
     }
     false
+}
+
+/// Import-path affinity for an owner inside an impl (#16523). `::name` alone
+/// names no type: every test that calls any `X::new(..)` spells `::new`. The
+/// line that spells `::name` must also name one of `qualifiers` (the owner's
+/// self type or trait). A `use` item cannot import an associated function,
+/// so its text is not read, and a `#[test]` function is never inside an impl,
+/// so `Self::name` cannot name the owner from a test body.
+///
+/// Line-level, like the rule it narrows: `Other::new(Owner::default())`
+/// still relates, and a call through a renamed import (`use a::Owner as Z;
+/// Z::new()`) or split across lines does not. A default method in a trait
+/// body is not inside an impl and keeps the bare `::name` rule.
+pub(super) fn test_names_associated_owner_compact(
+    test: &CompactTest<'_>,
+    owner_name: &str,
+    qualifiers: &[String],
+) -> bool {
+    if owner_name.is_empty() {
+        return false;
+    }
+    let qualified = format!("::{owner_name}");
+    test.code_lines.iter().any(|code| {
+        let code = without_use_items(code);
+        code.contains(&qualified)
+            && identifier_words(&code).any(|word| qualifiers.iter().any(|q| q == word))
+    })
+}
+
+/// `code` with every `use ...;` item removed, so a grouped import such as
+/// `use crate::{types::Alpha, support::new};` cannot pair a type with an
+/// unrelated `::new` (#16523). An item with no `;` on the line runs to its end.
+fn without_use_items(code: &str) -> std::borrow::Cow<'_, str> {
+    let mut kept = String::new();
+    let mut rest = code;
+    let mut removed = false;
+    while let Some(start) = use_item_start(rest) {
+        removed = true;
+        kept.push_str(&rest[..start]);
+        rest = match rest[start..].find(';') {
+            Some(end) => &rest[start + end + 1..],
+            None => "",
+        };
+    }
+    if !removed {
+        return std::borrow::Cow::Borrowed(code);
+    }
+    kept.push_str(rest);
+    std::borrow::Cow::Owned(kept)
+}
+
+/// Byte offset of the first `use ` keyword in `code` that starts a word.
+fn use_item_start(code: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = code[from..].find("use ") {
+        let start = from + found;
+        let word_start = code[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+        if word_start {
+            return Some(start);
+        }
+        from = start + "use ".len();
+    }
+    None
+}
+
+/// Identifier words of `code`. A raw identifier (`r#gen`) yields its name
+/// (`gen`) after an `r` word, which is how the qualifiers are spelled.
+fn identifier_words(code: &str) -> impl Iterator<Item = &str> {
+    code.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
 }
 
 /// The one eligibility rule shared by the import readers below and by
