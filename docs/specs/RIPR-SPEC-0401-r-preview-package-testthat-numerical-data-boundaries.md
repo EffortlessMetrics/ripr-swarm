@@ -243,6 +243,8 @@ Merging families into a single "object exists" check is forbidden.
 
 #### Numerical oracles
 
+For the row-local rule and paired controls, see [tolerance-aware numerical discrimination](RIPR-SPEC-0457-tolerance-aware-numerical-discrimination.md).
+
 - **Exact equality**: `expect_identical(x, y)` and other comparators whose
   testthat semantics are exact by definition — records compared **expressions**
   and literal expected values when syntactically visible.

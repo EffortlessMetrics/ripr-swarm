@@ -79,7 +79,6 @@ pub(crate) mod pr_inline_comment_publish_plan;
 pub(crate) mod pr_review_front_panel;
 pub(crate) mod pr_summary_comment;
 pub(crate) mod preview_actionability;
-pub(crate) mod python_env;
 pub(crate) mod python_repair_card;
 pub mod receipt_lifecycle;
 pub(crate) mod receipt_write;
@@ -87,6 +86,8 @@ pub(crate) mod refusal;
 pub(crate) mod related_test_miss;
 pub(crate) mod render;
 pub(crate) mod repo_exposure;
+#[cfg(test)]
+mod repo_exposure_limitation_tests;
 pub(crate) mod repo_seams;
 pub(crate) mod report_packet_index;
 pub(crate) mod review_comments;
@@ -97,7 +98,10 @@ pub(crate) mod schemas;
 pub(crate) mod stage_rows;
 pub mod start_here_state;
 pub(crate) mod suppression_health;
+#[path = "suppressions_confined.rs"]
 pub(crate) mod suppressions;
+#[path = "suppressions.rs"]
+pub(crate) mod suppressions_core;
 pub(crate) mod swarm_ingest;
 pub(crate) mod test_oracle_assistant_proof;
 pub(crate) mod typescript_false_actionable;
@@ -148,20 +152,5 @@ const _: fn(
 const _: &str = crate::domain::RIPR_INTERVENTION_STUDY_SCHEMA_VERSION;
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use std::path::{Path, PathBuf};
-
-    pub(crate) fn repo_root() -> Result<PathBuf, String> {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest_dir
-            .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .ok_or_else(|| "failed to resolve repo root".to_string())
-    }
-
-    pub(crate) fn read_file(path: &Path) -> Result<String, String> {
-        std::fs::read_to_string(path)
-            .map_err(|err| format!("read {} failed: {err}", path.display()))
-    }
-}
+#[path = "test_support_tests.rs"]
+pub(crate) mod test_support;

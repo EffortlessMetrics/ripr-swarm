@@ -35,7 +35,9 @@
 //! and reaps the direct child even on panic unwinding. Unix MCP attempts opt
 //! into process-group containment through their captured cancellation token.
 //! Other callers retain their prepared process-group configuration. Group
-//! cleanup precedes the OS reap, which releases PID custody.
+//! cleanup precedes the OS reap, which releases PID custody. On Darwin a
+//! group whose leader exited and which answers `EPERM` is reported settled;
+//! that does not prove no member remains (see [`OwnedProcess::terminate_tree`]).
 
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::time::{Duration, Instant};
@@ -228,13 +230,30 @@ pub struct OwnedProcess {
     group_owned: bool,
     #[cfg(unix)]
     custody_lost: bool,
-    /// Unix PID custody: the group signal has been issued and the primary
-    /// reaped. Once the leader is reaped its pgid becomes recyclable by an
+    /// Unix PID custody: the group signal has been issued, so repeated
+    /// requests are disarmed even while settlement retains the leader.
+    /// Once the leader is reaped its pgid becomes recyclable by an
     /// unrelated process group, so every later release path — `Drop`, a
     /// repeated `terminate_tree` — must stay disarmed rather than risk
     /// signaling a group that reused the number (#9895 review).
     #[cfg(all(unix, not(windows)))]
     group_settled: bool,
+    /// The group was settled on Darwin's `EPERM` for an exited leader, so
+    /// no signal was delivered; reports must not say one was (#16104).
+    #[cfg(all(unix, not(windows)))]
+    group_settled_without_signal: bool,
+    #[cfg(target_os = "linux")]
+    group_cleanup_error: Option<String>,
+    #[cfg(target_os = "linux")]
+    group_quiescent: bool,
+    /// One cumulative Linux settlement window, started by the first
+    /// successful group signal and never renewed by polls or cleanup retries.
+    #[cfg(target_os = "linux")]
+    group_settlement_deadline: Option<Instant>,
+    /// Model a persistently nonterminal snapshot without creating an
+    /// unkillable kernel process. The public owner paths still enforce time.
+    #[cfg(all(test, target_os = "linux"))]
+    injected_group_nonterminal: bool,
     /// Unix test oracle: the custody contract allows exactly one group
     /// signal per owner lifetime; each `request_kill` on unix increments
     /// this counter so a witness can pin it.
@@ -344,6 +363,15 @@ impl OwnedProcess {
             group_owned,
             custody_lost: false,
             group_settled: false,
+            group_settled_without_signal: false,
+            #[cfg(target_os = "linux")]
+            group_cleanup_error: None,
+            #[cfg(target_os = "linux")]
+            group_quiescent: false,
+            #[cfg(target_os = "linux")]
+            group_settlement_deadline: None,
+            #[cfg(all(test, target_os = "linux"))]
+            injected_group_nonterminal: false,
             #[cfg(test)]
             test_group_kills: 0,
             #[cfg(test)]
@@ -412,10 +440,14 @@ impl OwnedProcess {
         }
     }
 
-    /// Non-blocking exit check. Contained Unix groups settle while the leader
-    /// is still waitable: WNOWAIT observes exit without releasing its identity.
-    /// The group is disarmed before the subsequent standard-library reap.
+    /// Poll direct-child exit and at most one Linux group snapshot without
+    /// sleeping for settlement. WNOWAIT retains the leader identity while
+    /// members settle; the group is disarmed before the standard-library reap.
     pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        #[cfg(target_os = "linux")]
+        if let Some(error) = &self.group_cleanup_error {
+            return Err(std::io::Error::other(error.clone()));
+        }
         #[cfg(unix)]
         if self.custody_lost {
             return Err(std::io::Error::other(
@@ -429,19 +461,56 @@ impl OwnedProcess {
             }
             self.request_kill()?;
         }
+        #[cfg(target_os = "linux")]
+        if self.group_owned && !self.group_quiescent {
+            let observation = self.linux_settlement_deadline().and_then(|deadline| {
+                #[cfg(test)]
+                if self.injected_group_nonterminal {
+                    return Ok(false);
+                }
+                linux_group_is_quiescent(self.child.id(), deadline)
+            });
+            match observation {
+                Ok(false) => return Ok(None),
+                Ok(true) => self.group_quiescent = true,
+                Err(error) => {
+                    self.group_cleanup_error = Some(error.to_string());
+                    return Err(error);
+                }
+            }
+        }
         self.child.try_wait()
     }
 
     /// Reap the direct child, preserving the same prereap settlement ordering
-    /// as `try_wait`. Callers that need a deadline use their bounded poll loop.
+    /// as `try_wait`. Running-child time remains caller-bounded. On Linux,
+    /// once group termination starts, all polls share one settlement deadline;
+    /// a permanently nonterminal member returns an error instead of renewing it.
     pub fn wait(&mut self) -> std::io::Result<ExitStatus> {
         let mut backoff = PollBackoff::new();
         loop {
             if let Some(status) = self.try_wait()? {
                 return Ok(status);
             }
-            backoff.sleep(None);
+            #[cfg(target_os = "linux")]
+            let deadline = self.group_settlement_deadline;
+            #[cfg(not(target_os = "linux"))]
+            let deadline = None;
+            backoff.sleep(deadline);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_settlement_deadline(&self) -> std::io::Result<Instant> {
+        let deadline = self.group_settlement_deadline.ok_or_else(|| {
+            std::io::Error::other("owned group settlement has no signal-bound deadline")
+        })?;
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::other(
+                "owned group settlement exceeded its deadline after SIGKILL",
+            ));
+        }
+        Ok(deadline)
     }
 
     #[cfg(unix)]
@@ -482,6 +551,10 @@ impl OwnedProcess {
                         "owned child custody was lost; signalling is disarmed",
                     ));
                 }
+                #[cfg(target_os = "linux")]
+                if let Some(error) = &self.group_cleanup_error {
+                    return Err(std::io::Error::other(error.clone()));
+                }
                 if self.group_settled {
                     return Ok(());
                 }
@@ -491,9 +564,33 @@ impl OwnedProcess {
                 {
                     self.test_group_kills += 1;
                 }
-                match rustix::process::kill_process_group(pid, rustix::process::Signal::KILL) {
-                    Ok(()) | Err(rustix::io::Errno::SRCH) => {
+                let mut refused = false;
+                let signalled =
+                    match rustix::process::kill_process_group(pid, rustix::process::Signal::KILL) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            refused = error == rustix::io::Errno::PERM;
+                            // Re-observe only for EPERM: the leader may have
+                            // exited between the first observation and the
+                            // signal. Other answers keep their old meaning.
+                            let leader_exited =
+                                error == rustix::io::Errno::PERM && self.observe_owned_exit()?;
+                            group_signal_outcome(
+                                error,
+                                leader_exited,
+                                ZOMBIE_ONLY_GROUP_SIGNAL_IS_EPERM,
+                            )
+                        }
+                    };
+                match signalled {
+                    Ok(()) => {
+                        #[cfg(target_os = "linux")]
+                        {
+                            self.group_settlement_deadline =
+                                Some(Instant::now() + FALLBACK_REAP_BUDGET);
+                        }
                         self.group_settled = true;
+                        self.group_settled_without_signal = refused;
                         return Ok(());
                     }
                     Err(error) => return Err(error.into()),
@@ -506,9 +603,13 @@ impl OwnedProcess {
     /// Terminate the whole owned tree and reap the direct child before
     /// returning. Windows: one termination request kills every process in
     /// the job. Unix: one `SIGKILL` to the child's process group reaches
-    /// every descendant, including pipe-inheriting grandchildren, and — per
-    /// the PID-custody contract — that group signal is always issued BEFORE
-    /// the primary is reaped: an unreaped leader pins its pgid, so the
+    /// every descendant this owner may signal, including pipe-inheriting
+    /// grandchildren. On Darwin an exited leader whose group answers `EPERM`
+    /// is reported settled; that answer does not rule out a live member that
+    /// changed to a user id this owner may not signal (see
+    /// `group_signal_outcome`), so `Ok` there is not proof that no member
+    /// remains. Per the PID-custody contract, that group signal is always
+    /// issued BEFORE the primary is reaped: an unreaped leader pins its pgid, so the
     /// signal can only reach this owner's tree; after the reap the number
     /// becomes recyclable and later release paths stay disarmed. Other
     /// platforms: the direct child kill and reap.
@@ -537,8 +638,26 @@ impl OwnedProcess {
                 }
                 return Err(self.failed_termination_fallback(error.to_string()));
             }
+            #[cfg(target_os = "linux")]
+            if !self.group_quiescent {
+                let settlement = self.linux_settlement_deadline().and_then(|deadline| {
+                    wait_for_linux_group_quiescence(self.child.id(), deadline)
+                });
+                if let Err(error) = settlement {
+                    self.group_cleanup_error = Some(error.to_string());
+                    return Err(self.failed_termination_fallback(error.to_string()));
+                }
+                self.group_quiescent = true;
+            }
             return if self.reap_within(FALLBACK_REAP_BUDGET) {
                 Ok(())
+            } else if self.group_settled_without_signal {
+                Err(
+                    "owned group answered EPERM after its leader exited, so no signal was \
+                     delivered, and the primary reap exceeded its budget; check whether any \
+                     helper processes are still running before retrying"
+                        .to_string(),
+                )
             } else {
                 Err("owned group was signalled but primary reap exceeded its budget".to_string())
             };
@@ -583,7 +702,9 @@ impl OwnedProcess {
     /// child but cannot certify that every descendant stopped, so the
     /// caller always receives the `incomplete tree cleanup` error carrying
     /// the fallback evidence — never a plain termination failure and never
-    /// an `Ok` that would imply confirmed containment.
+    /// an `Ok` from this fallback. A successful group settlement is a
+    /// different path; [`OwnedProcess::terminate_tree`] says what its `Ok`
+    /// does and does not establish on Darwin.
     fn failed_termination_fallback(&mut self, termination_err: String) -> String {
         let fallback_kill = self.kill().map_err(|err| err.to_string());
         let reaped = match &fallback_kill {
@@ -644,6 +765,145 @@ impl OwnedProcess {
         self.test_direct_kills
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.child.kill()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_stat_tail(stat: &[u8]) -> std::io::Result<&str> {
+    // Linux comm is arbitrary bytes, including non-UTF8 and ')' characters.
+    // Only the numeric/state tail is textual; do not decode comm.
+    let end = stat
+        .iter()
+        .rposition(|byte| *byte == b')')
+        .ok_or_else(|| std::io::Error::other("malformed process stat"))?;
+    let tail = stat
+        .get(end + 1..)
+        .ok_or_else(|| std::io::Error::other("missing process stat tail"))?;
+    std::str::from_utf8(tail).map_err(std::io::Error::other)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_stat_group_is_quiescent(stat: impl AsRef<[u8]>, group: u32) -> std::io::Result<bool> {
+    let fields: Vec<_> = linux_stat_tail(stat.as_ref())?.split_whitespace().collect();
+    let field = |index: usize| {
+        fields
+            .get(index)
+            .copied()
+            .ok_or_else(|| std::io::Error::other("incomplete process stat"))
+    };
+    // do_task_stat can emit pgid=-1 when lock_task_sighand loses task
+    // teardown. Membership is then unknown, even if the sampled state is X/Z.
+    // Keep the observation pending under the existing settlement deadline.
+    if field(2)? == "-1" {
+        return Ok(false);
+    }
+    let pgrp = field(2)?.parse::<u32>().map_err(std::io::Error::other)?;
+    if pgrp != group {
+        return Ok(true);
+    }
+    let threads = field(17)?.parse::<u32>().map_err(std::io::Error::other)?;
+    Ok(matches!(field(0)?, "Z" | "X") && threads <= 1)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_group_is_quiescent(group: u32, deadline: Instant) -> std::io::Result<bool> {
+    let mut quiescent = true;
+    let mut leader_seen = false;
+    for entry in std::fs::read_dir("/proc")? {
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::other(
+                "owned group observation exceeded its budget",
+            ));
+        }
+        let entry = entry?;
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        match std::fs::read(entry.path().join("stat")) {
+            Ok(stat) => {
+                quiescent &= linux_stat_group_is_quiescent(&stat, group)?;
+                if pid == group {
+                    let leader_group = linux_stat_tail(&stat)?
+                        .split_whitespace()
+                        .nth(2)
+                        .and_then(|value| value.parse::<u32>().ok());
+                    if leader_group != Some(group) {
+                        return Err(std::io::Error::other("owned leader changed process group"));
+                    }
+                    leader_seen = true;
+                }
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(3) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if Instant::now() >= deadline {
+        return Err(std::io::Error::other(
+            "owned group observation exceeded its budget",
+        ));
+    }
+    if !leader_seen {
+        return Err(std::io::Error::other(
+            "owned unreaped leader absent from process snapshot",
+        ));
+    }
+    Ok(quiescent)
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_linux_group_quiescence(group: u32, deadline: Instant) -> std::io::Result<()> {
+    loop {
+        if linux_group_is_quiescent(group, deadline)? {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::other(
+                "owned group not quiescent after SIGKILL",
+            ));
+        }
+        std::thread::sleep(
+            Duration::from_millis(1).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+}
+
+/// Whether this kernel answers a group signal with `EPERM` when every
+/// remaining member is a zombie. Darwin's `kill(2)` skips zombies while it
+/// walks the group and reports `EPERM` when it found no member to signal;
+/// Linux delivers the signal to the zombie and succeeds, and answers `ESRCH`
+/// only once the group is gone. Our unreaped leader is exactly such a zombie
+/// once it has exited, so on Darwin an exited childless tree returns `EPERM`
+/// (#16104).
+#[cfg(unix)]
+const ZOMBIE_ONLY_GROUP_SIGNAL_IS_EPERM: bool = cfg!(target_vendor = "apple");
+
+/// Classify a refused `SIGKILL` to the owned process group.
+///
+/// `ESRCH` means no member remains: the group is settled. `EPERM` is the
+/// same answer on a kernel that reports a zombie-only group that way, but
+/// only when the owned leader is observed exited: a live leader is always
+/// signallable by its owner, so `EPERM` with a live leader is a real
+/// refusal and stays an error. Every other error is returned unchanged.
+///
+/// Limitation: Darwin gives the same `EPERM` when the leader has exited and
+/// every live member left is one this owner may not signal, which needs a
+/// descendant that changed its real and saved user id (a setuid program
+/// alone keeps the caller's real id and stays signallable). That group is
+/// reported settled while such a member may still run. The two cases cannot
+/// be told apart without enumerating the group, which this crate does not
+/// do on Darwin, and no signal from this owner could stop that member.
+#[cfg(unix)]
+fn group_signal_outcome(
+    error: rustix::io::Errno,
+    leader_exited: bool,
+    zombie_only_group_is_eperm: bool,
+) -> Result<(), rustix::io::Errno> {
+    match error {
+        rustix::io::Errno::SRCH => Ok(()),
+        rustix::io::Errno::PERM if zombie_only_group_is_eperm && leader_exited => Ok(()),
+        error => Err(error),
     }
 }
 
@@ -764,939 +1024,4 @@ impl Drop for OwnedProcess {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Read;
-    use std::process::Stdio;
-
-    /// #9375: the console-free spawn keeps Job Object ownership and adds the
-    /// no-window hook. Dropping either registration fails here; the console
-    /// state of a real child is not observed by this test.
-    #[cfg(windows)]
-    #[test]
-    fn spawn_without_console_registers_job_object_and_no_window_hook() {
-        let wrapped = no_console_wrap(Command::new("git"));
-        assert!(
-            wrapped.has_wrap::<JobObject>(),
-            "Job Object ownership must stay"
-        );
-        assert!(
-            wrapped.has_wrap::<NoConsoleWindow>(),
-            "the CREATE_NO_WINDOW hook must be registered"
-        );
-    }
-
-    /// #9375: the hook replaces `JobObject`'s flags, so it must keep
-    /// `CREATE_SUSPENDED` (0x4) for assign-before-resume, not only add
-    /// `CREATE_NO_WINDOW` (0x0800_0000).
-    #[cfg(windows)]
-    #[test]
-    fn no_console_creation_flags_keep_the_suspended_spawn() {
-        let flags = NO_CONSOLE_SUSPENDED_CREATION_FLAGS;
-        assert_eq!(flags & 0x0800_0000, 0x0800_0000, "CREATE_NO_WINDOW");
-        assert_eq!(flags & 0x0000_0004, 0x0000_0004, "CREATE_SUSPENDED");
-    }
-
-    fn platform_sleep_command(seconds: u32) -> Command {
-        #[cfg(windows)]
-        {
-            let mut command = Command::new("powershell");
-            command.args([
-                "-NoProfile",
-                "-Command",
-                &format!("Start-Sleep -Seconds {seconds}"),
-            ]);
-            command
-        }
-        #[cfg(not(windows))]
-        {
-            let mut command = Command::new("sleep");
-            command.arg(seconds.to_string());
-            command
-        }
-    }
-
-    /// Force-stop test-owned processes by PID. An already-exited PID is a
-    /// silent no-op (`-ErrorAction SilentlyContinue`), so one gone survivor
-    /// does not keep the others running.
-    #[cfg(windows)]
-    fn stop_processes_on_windows(pids: &[u32]) {
-        if pids.is_empty() {
-            return;
-        }
-        let ids = pids
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let _ = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!("Stop-Process -Id {ids} -Force -ErrorAction SilentlyContinue"),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-
-    #[cfg(windows)]
-    fn alive_on_windows(pid: u32) -> bool {
-        #[cfg(windows)]
-        {
-            Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    &format!(
-                        "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
-                    ),
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = pid;
-            false
-        }
-    }
-
-    /// #9564: the bind runs its action once per slot and every caller sees
-    /// that first outcome, so a failed assignment is neither retried nor
-    /// replaced by a second job. Negative experiment: calling `bind` on every
-    /// invocation (no `OnceLock`) makes the counter 2 and fails the assertion.
-    #[test]
-    fn bind_once_runs_the_action_once_and_replays_its_outcome() {
-        use std::sync::OnceLock;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let calls = AtomicUsize::new(0);
-        let slot: OnceLock<Result<(), String>> = OnceLock::new();
-        let first = bind_once(&slot, || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Err("nested job refused".to_string())
-        });
-        let second = bind_once(&slot, || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        });
-        assert_eq!(first, Err("nested job refused".to_string()));
-        assert_eq!(second, first, "a later call must replay the first outcome");
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-
-    /// Off Windows there is nothing to bind: the call is an `Ok` no-op, and
-    /// repeated calls stay `Ok` (Unix containment is configured per spawn).
-    #[cfg(not(windows))]
-    #[test]
-    fn bind_process_lifetime_is_an_idempotent_no_op_off_windows() {
-        assert_eq!(bind_process_lifetime(), Ok(()));
-        assert_eq!(bind_process_lifetime(), Ok(()));
-    }
-
-    /// Environment names of the re-exec'd hard-kill helper (#9564).
-    #[cfg(windows)]
-    const KILL_HELPER_MODE_ENV: &str = "RIPR_OWNER_KILL_HELPER_MODE";
-    #[cfg(windows)]
-    const KILL_HELPER_MARKER_ENV: &str = "RIPR_OWNER_KILL_HELPER_MARKER";
-
-    /// Helper entry, executed only in a process re-exec'd by
-    /// `force_terminated_owner_ends_descendants_only_when_bound`; a plain test run
-    /// returns immediately. It plays the owner: optionally binds its lifetime,
-    /// spawns an `OwnedProcess` whose primary starts a long-lived descendant
-    /// and records the descendant PID, then idles until the test hard-kills it.
-    #[cfg(windows)]
-    #[test]
-    fn hard_kill_helper_owner_entry() -> Result<(), String> {
-        let Ok(mode) = std::env::var(KILL_HELPER_MODE_ENV) else {
-            return Ok(());
-        };
-        let marker = std::env::var(KILL_HELPER_MARKER_ENV)
-            .map_err(|err| format!("helper marker path: {err}"))?;
-        if mode == "bind" {
-            bind_process_lifetime()?;
-        }
-        let marker = marker.replace('\'', "''");
-        let mut command = Command::new("powershell");
-        // The primary records its own PID first (`{marker}.primary`) so the
-        // unbound control can end it too; the descendant marker is the
-        // readiness signal and is written last.
-        command.args([
-            "-NoProfile",
-            "-Command",
-            &format!(
-                "Set-Content -LiteralPath '{marker}.primary' -Value $PID; \
-                 $p = Start-Process -FilePath powershell -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 40') -NoNewWindow -PassThru; \
-                 Set-Content -LiteralPath '{marker}' -Value $p.Id; Start-Sleep -Seconds 40"
-            ),
-        ]);
-        command.stdin(Stdio::null()).stdout(Stdio::null());
-        let _owned = OwnedProcess::spawn(command).map_err(|err| format!("helper spawn: {err}"))?;
-        std::thread::sleep(Duration::from_mins(2));
-        Ok(())
-    }
-
-    /// Re-exec this test binary as the helper owner in `mode`, wait until its
-    /// descendant is demonstrably alive, then hard-kill the helper with
-    /// `TerminateProcess` (std `Child::kill`), so no `Drop` can run.
-    /// Returns the descendant PID and the owned primary's PID, so the unbound
-    /// control can end both survivors.
-    #[cfg(windows)]
-    fn hard_kill_helper_owner(mode: &str) -> Result<(u32, u32), String> {
-        /// End the helper and any survivor PIDs already learned, so a setup
-        /// failure leaves nothing holding the harness's inherited pipe (#12223).
-        fn abandon(helper: &mut std::process::Child, survivors: &[u32]) {
-            let _ = helper.kill();
-            let _ = helper.wait();
-            stop_processes_on_windows(survivors);
-        }
-        let marker_path = std::env::temp_dir().join(format!(
-            "ripr-owner-hardkill-{mode}-{}.pid",
-            std::process::id()
-        ));
-        let primary_path = std::path::PathBuf::from(format!("{}.primary", marker_path.display()));
-        let _ = std::fs::remove_file(&marker_path);
-        let _ = std::fs::remove_file(&primary_path);
-        let exe = std::env::current_exe().map_err(|err| format!("current_exe: {err}"))?;
-        let mut helper = Command::new(exe)
-            .args([
-                "--exact",
-                "process_owner::tests::hard_kill_helper_owner_entry",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(KILL_HELPER_MODE_ENV, mode)
-            .env(KILL_HELPER_MARKER_ENV, &marker_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|err| format!("spawn helper owner: {err}"))?;
-        let descendant_pid = match wait_for_descendant_marker(&marker_path) {
-            Ok(pid) => pid,
-            Err(err) => {
-                // No descendant PID was learned; the primary marker is written
-                // first, so it may still name a survivor.
-                let primary = std::fs::read_to_string(&primary_path)
-                    .ok()
-                    .and_then(|text| text.trim().parse::<u32>().ok());
-                abandon(&mut helper, primary.as_slice());
-                let _ = std::fs::remove_file(&primary_path);
-                return Err(err);
-            }
-        };
-        let _ = std::fs::remove_file(&marker_path);
-        let primary_pid = std::fs::read_to_string(&primary_path)
-            .map_err(|err| format!("read primary PID marker: {err}"))
-            .and_then(|text| {
-                text.trim()
-                    .parse::<u32>()
-                    .map_err(|err| format!("primary PID marker {:?}: {err}", text.trim()))
-            });
-        let _ = std::fs::remove_file(&primary_path);
-        let primary_pid = match primary_pid {
-            Ok(pid) => pid,
-            Err(err) => {
-                abandon(&mut helper, &[descendant_pid]);
-                return Err(err);
-            }
-        };
-        if !alive_on_windows(descendant_pid) {
-            abandon(&mut helper, &[descendant_pid, primary_pid]);
-            return Err(format!(
-                "setup failure: descendant {descendant_pid} was not alive before the owner was terminated"
-            ));
-        }
-        if let Err(err) = helper.kill() {
-            abandon(&mut helper, &[descendant_pid, primary_pid]);
-            return Err(format!("hard-kill helper owner: {err}"));
-        }
-        if let Err(err) = helper.wait() {
-            stop_processes_on_windows(&[descendant_pid, primary_pid]);
-            return Err(format!("reap helper owner: {err}"));
-        }
-        Ok((descendant_pid, primary_pid))
-    }
-
-    /// #9564 / #9323 F2: a force-terminated owner must not leak descendants once it
-    /// has called `bind_process_lifetime`, and the same owner without the bind
-    /// does leak, which proves the helper really bypasses `Drop` and the
-    /// assertion can fail. Native Windows only; proved by the advisory lane's
-    /// `process_owner::tests::force_terminated_owner_ends_descendants_only_when_bound`.
-    #[cfg(windows)]
-    #[test]
-    fn force_terminated_owner_ends_descendants_only_when_bound() -> Result<(), String> {
-        // Control: an unbound owner's descendant survives the hard kill.
-        let (leaked_pid, leaked_primary_pid) = hard_kill_helper_owner("nobind")?;
-        std::thread::sleep(Duration::from_secs(3));
-        let leaked = alive_on_windows(leaked_pid);
-        // Clean both of the control's survivors before asserting so a failure
-        // leaks nothing. The unbound owned primary outlives the hard kill too,
-        // and left running it holds the harness's inherited output pipe for
-        // its remaining 40 s, which nextest reports as LEAK.
-        stop_processes_on_windows(&[leaked_pid, leaked_primary_pid]);
-        if !leaked {
-            return Err(format!(
-                "control invalid: descendant {leaked_pid} of an unbound force-terminated owner did not survive, so the bound cell proves nothing"
-            ));
-        }
-        // Subject: a bound owner's descendant ends with it.
-        let (bound_pid, _bound_primary_pid) = hard_kill_helper_owner("bind")?;
-        assert_descendant_terminated(bound_pid, "hard kill of a kill-on-close-bound owner")
-    }
-
-    /// #5348: the child-exit poll starts at 1 ms and doubles to the 50 ms
-    /// ceiling. Negative experiment: a constant 50 ms schedule (the
-    /// pre-#5348 `WAIT_POLL_INTERVAL`) fails the first-delay assertion.
-    #[test]
-    fn poll_backoff_starts_at_one_millisecond_and_caps_at_the_ceiling() {
-        let mut backoff = PollBackoff::new();
-        let delays: Vec<Duration> = (0..10).map(|_| backoff.next_delay()).collect();
-        assert_eq!(delays[0], Duration::from_millis(1));
-        assert_eq!(
-            &delays[..6],
-            &[1, 2, 4, 8, 16, 32].map(Duration::from_millis),
-            "schedule must double from 1 ms"
-        );
-        assert!(
-            delays[6..]
-                .iter()
-                .all(|delay| *delay == POLL_BACKOFF_CEILING)
-        );
-    }
-
-    /// Deadline clamping is asserted on the computed delay, not wall-clock sleep
-    /// (see #10592).
-    #[test]
-    fn poll_backoff_clamped_delay_respects_deadline() {
-        let now = Instant::now();
-
-        let mut past_deadline = PollBackoff::new();
-        for _ in 0..8 {
-            let _ = past_deadline.next_delay();
-        }
-        assert_eq!(
-            past_deadline.clamped_delay(Some(now), now),
-            Duration::ZERO,
-            "a deadline already in the past must clamp to zero"
-        );
-
-        let mut no_deadline = PollBackoff::new();
-        assert_eq!(
-            no_deadline.clamped_delay(None, now),
-            POLL_BACKOFF_FIRST,
-            "without a deadline the scheduled delay is returned"
-        );
-
-        let mut near_deadline = PollBackoff::new();
-        for _ in 0..8 {
-            let _ = near_deadline.next_delay();
-        }
-        let remaining = Duration::from_millis(10);
-        assert_eq!(
-            near_deadline.clamped_delay(Some(now + remaining), now),
-            remaining,
-            "a near deadline must clamp the scheduled ceiling delay"
-        );
-    }
-
-    /// Mutant guard: returning the scheduled delay while ignoring the deadline
-    /// would fail the past-deadline case above.
-    #[test]
-    fn poll_backoff_clamped_delay_deadline_clamp_is_load_bearing() {
-        let now = Instant::now();
-        let mut backoff = PollBackoff::new();
-        for _ in 0..8 {
-            let _ = backoff.next_delay();
-        }
-        let clamped = backoff.clamped_delay(Some(now), now);
-        assert_eq!(clamped, Duration::ZERO);
-        assert_eq!(POLL_BACKOFF_CEILING, Duration::from_millis(50));
-        assert_ne!(
-            POLL_BACKOFF_CEILING, clamped,
-            "ignoring the deadline would return the ceiling delay"
-        );
-    }
-
-    /// Normal completion, captured output and pipe teardown through the
-    /// owner (native control 1: normal exit and complete output).
-    #[test]
-    fn owned_process_completes_and_captures_output() -> Result<(), String> {
-        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
-        if cfg!(windows) {
-            command.args(["/C", "echo ripr-owned-ok"]);
-        } else {
-            command.args(["-c", "echo ripr-owned-ok"]);
-        }
-        command.stdin(Stdio::null()).stdout(Stdio::piped());
-        let mut owned = OwnedProcess::spawn(command).map_err(|err| format!("spawn: {err}"))?;
-        let mut stdout = owned
-            .stdout_pipe()
-            .take()
-            .ok_or_else(|| "stdout pipe missing".to_string())?;
-        let status = owned.wait().map_err(|err| format!("wait: {err}"))?;
-        let mut captured = String::new();
-        stdout
-            .read_to_string(&mut captured)
-            .map_err(|err| format!("read: {err}"))?;
-        drop(owned);
-        if !status.success() {
-            return Err(format!("child should exit successfully, got {status}"));
-        }
-        if !captured.contains("ripr-owned-ok") {
-            return Err(format!(
-                "captured stdout should carry the marker: {captured}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// Environment and working-directory configuration survive the owned
-    /// spawn (native control 11: arguments/environment fidelity).
-    #[test]
-    fn owned_process_preserves_environment_and_directory() -> Result<(), String> {
-        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
-        if cfg!(windows) {
-            command.args(["/C", "echo %RIPR_OWNER_TEST_MARKER%"]);
-        } else {
-            command.args(["-c", "echo $RIPR_OWNER_TEST_MARKER"]);
-        }
-        command
-            .env("RIPR_OWNER_TEST_MARKER", "env-fidelity-ok")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped());
-        let mut owned = OwnedProcess::spawn(command).map_err(|err| format!("spawn: {err}"))?;
-        let mut stdout = owned
-            .stdout_pipe()
-            .take()
-            .ok_or_else(|| "stdout pipe missing".to_string())?;
-        let status = owned.wait().map_err(|err| format!("wait: {err}"))?;
-        let mut captured = String::new();
-        stdout
-            .read_to_string(&mut captured)
-            .map_err(|err| format!("read: {err}"))?;
-        drop(owned);
-        if !status.success() || !captured.contains("env-fidelity-ok") {
-            return Err(format!(
-                "owned spawn should preserve child environment (status {status}): {captured}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// A still-running owned child is terminated and reaped when the owner
-    /// is dropped without an explicit wait — the kill-on-close owner
-    /// boundary (Windows host-verified containment).
-    #[cfg(windows)]
-    #[test]
-    fn owner_drop_terminates_a_still_running_child() -> Result<(), String> {
-        let command = platform_sleep_command(60);
-        let pid;
-        {
-            let owned = OwnedProcess::spawn(command).map_err(|err| format!("spawn: {err}"))?;
-            pid = owned.id();
-            // Give the child one poll window to reach Start-Sleep so the
-            // later liveness check observes the terminated process, not a
-            // process that had not fully started.
-            std::thread::sleep(Duration::from_millis(500));
-            drop(owned);
-        }
-        if alive_on_windows(pid) {
-            return Err(format!("owned child {pid} persisted past owner drop"));
-        }
-        Ok(())
-    }
-
-    /// A descendant created by the owned child is terminated by
-    /// `terminate_tree` even when it holds inherited pipe handles, and the
-    /// call returns after the direct child is reaped (native controls 3-5).
-    #[cfg(windows)]
-    #[test]
-    fn terminate_tree_kills_pipe_inheriting_descendants() -> Result<(), String> {
-        let marker_path =
-            std::env::temp_dir().join(format!("ripr-owner-descendant-{}.pid", std::process::id()));
-        let _ = std::fs::remove_file(&marker_path);
-        let marker_path_text = marker_path.display().to_string().replace('\'', "''");
-        let mut command = Command::new("powershell");
-        command.args([
-            "-NoProfile",
-            "-Command",
-            &format!(
-                "$p = Start-Process -FilePath powershell -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 60') -NoNewWindow -PassThru; Set-Content -LiteralPath '{marker_path_text}' -Value $p.Id; Wait-Process -Id $p.Id"
-            ),
-        ]);
-        command.stdin(Stdio::null()).stdout(Stdio::piped());
-        let mut owned = OwnedProcess::spawn(command).map_err(|err| format!("spawn: {err}"))?;
-        // Wait for the marker so the descendant demonstrably exists before
-        // termination; a missing marker after a generous window is a setup
-        // failure, not a containment success.
-        let descendant_pid = wait_for_descendant_marker(&marker_path)?;
-        let termination = owned.terminate_tree();
-        let _ = std::fs::remove_file(&marker_path);
-        termination?;
-        if alive_on_windows(descendant_pid) {
-            return Err(format!(
-                "descendant {descendant_pid} persisted past terminate_tree; tree containment not established"
-            ));
-        }
-        Ok(())
-    }
-
-    /// Termination of an owned tree leaves unrelated same-name processes
-    /// alone (native control 10).
-    #[cfg(windows)]
-    #[test]
-    fn terminate_tree_leaves_unrelated_processes_alive() -> Result<(), String> {
-        // The unrelated process must outlive the whole observation window,
-        // not merely start alive: under full-suite parallelism the cold
-        // PowerShell starts, the bounded termination and the PowerShell
-        // alive-check itself can legitimately exceed a short sleep, and an
-        // expired unrelated process misreads as "terminated" (#7937). The
-        // window matches the sibling containment tests; the test kills the
-        // unrelated process itself on every exit path, so nothing leaks.
-        let mut unrelated_command = platform_sleep_command(60);
-        let mut unrelated = unrelated_command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|err| format!("spawn unrelated: {err}"))?;
-        let unrelated_pid = unrelated.id();
-
-        let owned_result = OwnedProcess::spawn(platform_sleep_command(60));
-        let mut owned = match owned_result {
-            Ok(owned) => owned,
-            Err(err) => {
-                let _ = unrelated.kill();
-                let _ = unrelated.wait();
-                return Err(format!("spawn owned: {err}"));
-            }
-        };
-        std::thread::sleep(Duration::from_millis(500));
-        let termination = owned.terminate_tree();
-
-        let unrelated_alive = alive_on_windows(unrelated_pid);
-        let _ = unrelated.kill();
-        let _ = unrelated.wait();
-        termination?;
-        if !unrelated_alive {
-            return Err("terminate_tree terminated an unrelated same-name process".to_string());
-        }
-        Ok(())
-    }
-
-    /// A program that cannot start surfaces as the typed spawn error from
-    /// `OwnedProcess::spawn` itself, before any ownership exists (#3803
-    /// native control 7, spawn arm; the assign/resume arms need an injection
-    /// seam and stay tracked on #9323).
-    #[test]
-    fn spawning_a_missing_program_returns_a_typed_not_found_error() -> Result<(), String> {
-        let mut command = Command::new("ripr-owner-no-such-program-9323");
-        command.stdin(Stdio::null());
-        match OwnedProcess::spawn(command) {
-            Ok(_) => Err("a missing program must not produce an owned process".to_string()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!("expected NotFound, got {:?}: {err}", err.kind())),
-        }
-    }
-
-    /// Arguments containing spaces, embedded quotes, a trailing backslash and
-    /// non-ASCII text reach the child unchanged through the suspended-create
-    /// path (#3803 native control 11). The child is this test binary running
-    /// [`argument_recorder_child`], which records its own `env::args` as UTF-8
-    /// to a file, so only the Rust command-line round trip is observed, with
-    /// no shell parser or console code page in between.
-    #[test]
-    fn arguments_round_trip_through_owned_spawn() -> Result<(), String> {
-        let out = std::env::temp_dir().join(format!("ripr-owner-args-{}.txt", std::process::id()));
-        let _ = std::fs::remove_file(&out);
-        let expected = [
-            "two words",
-            "say \"hi\"",
-            "naïve ✓ ключ",
-            "trailing slash\\",
-        ];
-        let exe = std::env::current_exe().map_err(|err| format!("current_exe: {err}"))?;
-        let mut command = Command::new(exe);
-        command
-            .args([
-                "--exact",
-                "--nocapture",
-                "process_owner::tests::argument_recorder_child",
-                "--",
-            ])
-            .args(expected)
-            .env("RIPR_OWNER_ARGV_OUT", &out)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut owned = OwnedProcess::spawn(command).map_err(|err| format!("spawn: {err}"))?;
-        let status = owned.wait().map_err(|err| format!("wait: {err}"))?;
-        let observed = std::fs::read_to_string(&out);
-        let _ = std::fs::remove_file(&out);
-        if !status.success() {
-            return Err(format!("recorder child failed: {status}"));
-        }
-        let observed = observed.map_err(|err| format!("read recorded args: {err}"))?;
-        let lines: Vec<&str> = observed.lines().collect();
-        let tail = lines
-            .iter()
-            .position(|line| *line == "--")
-            .map(|at| lines.get(at + 1..).unwrap_or_default().to_vec())
-            .ok_or_else(|| format!("no argument separator recorded: {lines:?}"))?;
-        if tail != expected {
-            return Err(format!("arguments changed in transit: {tail:?}"));
-        }
-        Ok(())
-    }
-
-    /// Child half of [`arguments_round_trip_through_owned_spawn`]: a no-op
-    /// unless the parent set the output variable.
-    #[test]
-    fn argument_recorder_child() -> Result<(), String> {
-        let Some(path) = std::env::var_os("RIPR_OWNER_ARGV_OUT") else {
-            return Ok(());
-        };
-        let mut text = String::new();
-        for arg in std::env::args() {
-            text.push_str(&arg);
-            text.push('\n');
-        }
-        std::fs::write(path, text).map_err(|err| format!("record args: {err}"))
-    }
-
-    /// A failed tree-termination request never reads as a clean end: the
-    /// owner reports the incomplete cleanup as a typed error, still reaps the
-    /// direct child through the bounded fallback, and leaves nothing running
-    /// (#3803 native control 9, via the test-only injection).
-    #[test]
-    fn injected_termination_failure_surfaces_as_incomplete_tree_cleanup() -> Result<(), String> {
-        let mut owned = OwnedProcess::spawn(platform_sleep_command(60))
-            .map_err(|err| format!("spawn: {err}"))?;
-        owned.injected_kill_failure = Some(std::io::ErrorKind::PermissionDenied);
-        let error = match owned.terminate_tree() {
-            Ok(()) => return Err("an injected failure must not report a clean end".to_string()),
-            Err(error) => error,
-        };
-        if !error.contains("incomplete tree cleanup") {
-            return Err(format!("cleanup failure lost its typed marker: {error}"));
-        }
-        // The fallback ended the direct child, so ownership is not leaked.
-        match owned.try_wait() {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => Err(
-                "the direct child remained running after the failed-cleanup fallback".to_string(),
-            ),
-            Err(err) => Err(format!("probe after fallback: {err}")),
-        }
-    }
-
-    /// Cancellation lands at each stage of the child's life without error:
-    /// while running, again after it was already ended, and after it exited
-    /// on its own (#3803 native control 8).
-    #[test]
-    fn terminate_tree_is_safe_at_every_stage() -> Result<(), String> {
-        let mut running = OwnedProcess::spawn(platform_sleep_command(60))
-            .map_err(|err| format!("spawn running: {err}"))?;
-        running.terminate_tree()?;
-        if !matches!(running.try_wait(), Ok(Some(_))) {
-            return Err("running child was not reaped by terminate_tree".to_string());
-        }
-        // Idempotent: a second request after the end is still a clean end.
-        running.terminate_tree()?;
-
-        let mut finished = OwnedProcess::spawn(platform_sleep_command(0))
-            .map_err(|err| format!("spawn finished: {err}"))?;
-        finished.wait().map_err(|err| format!("wait: {err}"))?;
-        finished.terminate_tree()
-    }
-
-    /// Poll until the marker holds a whole PID. `Set-Content` creates the
-    /// file before writing it, so an early read can see it empty or partial;
-    /// that is not yet a marker, and stopping on it failed the setup rather
-    /// than the containment under test. The window covers two cold
-    /// PowerShell starts on a loaded runner; the last observation is kept so
-    /// a setup failure still says what was seen.
-    #[cfg(windows)]
-    fn wait_for_descendant_marker(marker_path: &std::path::Path) -> Result<u32, String> {
-        let mut last = "marker not written".to_string();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            match std::fs::read_to_string(marker_path) {
-                Ok(text) => match text.trim().parse::<u32>() {
-                    Ok(pid) => return Ok(pid),
-                    Err(err) => last = format!("marker {:?} not a PID yet: {err}", text.trim()),
-                },
-                Err(err) => last = format!("marker not written: {err}"),
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        Err(format!("descendant PID marker after 30s: {last}"))
-    }
-
-    /// Spawn an owned primary that starts a long-lived descendant, records
-    /// the descendant PID, and exits immediately on its own. The returned
-    /// descendant is demonstrably alive while the owned primary has already
-    /// exited — the early-exit containment setup under review.
-    #[cfg(windows)]
-    fn spawn_exited_primary_with_descendant(
-        marker_path: &std::path::Path,
-    ) -> Result<(OwnedProcess, u32), String> {
-        let marker_path_text = marker_path.display().to_string().replace('\'', "''");
-        let mut command = Command::new("powershell");
-        command.args([
-            "-NoProfile",
-            "-Command",
-            &format!(
-                "$p = Start-Process -FilePath powershell -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 60') -NoNewWindow -PassThru; \
-                 Set-Content -LiteralPath '{marker_path_text}' -Value $p.Id; exit 0"
-            ),
-        ]);
-        command.stdin(Stdio::null()).stdout(Stdio::null());
-        let mut owned = OwnedProcess::spawn(command).map_err(|err| format!("spawn: {err}"))?;
-        let descendant_pid = wait_for_descendant_marker(marker_path)?;
-        // Observe the primary's own exit before the containment claim: the
-        // descendant must outlive a primary that already exited.
-        let mut primary_exited = false;
-        for _ in 0..100 {
-            if matches!(owned.try_wait(), Ok(Some(_))) {
-                primary_exited = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        if !primary_exited {
-            return Err("primary did not exit after writing the descendant marker".to_string());
-        }
-        if !alive_on_windows(descendant_pid) {
-            return Err(format!(
-                "setup failure: descendant {descendant_pid} was not alive after the primary exited"
-            ));
-        }
-        Ok((owned, descendant_pid))
-    }
-
-    /// Bounded liveness confirmation: the descendant must disappear within
-    /// the window after ownership release; a survivor past it is the
-    /// containment failure under review, not an observation lag.
-    #[cfg(windows)]
-    fn assert_descendant_terminated(descendant_pid: u32, boundary: &str) -> Result<(), String> {
-        for _ in 0..30 {
-            if !alive_on_windows(descendant_pid) {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        Err(format!(
-            "descendant {descendant_pid} persisted past {boundary}; early-exit tree containment not established"
-        ))
-    }
-
-    /// The primary exits successfully on its own while a descendant keeps
-    /// running: ending ownership must still terminate the descendant even
-    /// though no explicit termination was requested — the early-exit
-    /// `Drop` arm (the per-child job is not kill-on-close; an owner that
-    /// stays alive must end the tree itself).
-    #[cfg(windows)]
-    #[test]
-    fn owner_drop_kills_descendants_after_the_primary_exits() -> Result<(), String> {
-        let marker_path =
-            std::env::temp_dir().join(format!("ripr-owner-exited-drop-{}.pid", std::process::id()));
-        let _ = std::fs::remove_file(&marker_path);
-        let (owned, descendant_pid) = spawn_exited_primary_with_descendant(&marker_path)?;
-        let _ = std::fs::remove_file(&marker_path);
-        drop(owned);
-        assert_descendant_terminated(descendant_pid, "owner drop after the primary exited")
-    }
-
-    /// `terminate_tree` on a tree whose primary already exited still
-    /// terminates the surviving descendant and reports success — the
-    /// early-exit `terminate_tree` arm.
-    #[cfg(windows)]
-    #[test]
-    fn terminate_tree_after_primary_exit_kills_descendants() -> Result<(), String> {
-        let marker_path =
-            std::env::temp_dir().join(format!("ripr-owner-exited-term-{}.pid", std::process::id()));
-        let _ = std::fs::remove_file(&marker_path);
-        let (mut owned, descendant_pid) = spawn_exited_primary_with_descendant(&marker_path)?;
-        let _ = std::fs::remove_file(&marker_path);
-        owned.terminate_tree()?;
-        assert_descendant_terminated(descendant_pid, "terminate_tree after the primary exited")
-    }
-
-    #[cfg(unix)]
-    fn contained_command(command: Command) -> Result<OwnedProcess, String> {
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let token =
-            crate::analysis::cancellation::AnalysisCancellationToken::with_server_interrupt(flag);
-        crate::analysis::cancellation::with_token(&token, || OwnedProcess::spawn(command))
-            .map_err(|error| error.to_string())
-    }
-
-    #[cfg(unix)]
-    fn successful_group_command() -> Result<OwnedProcess, String> {
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", "printf owned-output; exit 7"])
-            .stdout(Stdio::piped());
-        contained_command(command)
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_wait_settles_before_reap_preserving_output_and_status() -> Result<(), String> {
-        let mut owned = successful_group_command()?;
-        let status = owned.wait().map_err(|error| error.to_string())?;
-        assert_eq!(status.code(), Some(7));
-        let mut output = String::new();
-        owned
-            .stdout_pipe()
-            .take()
-            .ok_or("missing stdout")?
-            .read_to_string(&mut output)
-            .map_err(|error| error.to_string())?;
-        assert_eq!(output, "owned-output");
-        assert_eq!(owned.test_group_kills, 1);
-        assert!(
-            observe_unreaped_exit(&owned.child).is_err(),
-            "wait must actually reap"
-        );
-        owned.terminate_tree()?;
-        owned.terminate_tree()?;
-        assert_eq!(owned.test_group_kills, 1, "later releases stay disarmed");
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_try_wait_settles_before_reap_without_descendants() -> Result<(), String> {
-        let mut owned = successful_group_command()?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(status) = owned.try_wait().map_err(|error| error.to_string())? {
-                assert_eq!(status.code(), Some(7));
-                break;
-            }
-            if Instant::now() >= deadline {
-                return Err("owned fixture did not exit".to_string());
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(owned.test_group_kills, 1);
-        owned.terminate_tree()?;
-        assert_eq!(owned.test_group_kills, 1);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_reap_before_signal_is_refused_without_signalling() -> Result<(), String> {
-        let mut owned = successful_group_command()?;
-        // Deliberate wrong ordering, but the production signal boundary must
-        // refuse it before killpg. No PID reuse or unrelated process is needed.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let status = loop {
-            if let Some(status) = owned.child.try_wait().map_err(|error| error.to_string())? {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                return Err("owned fixture did not exit before deliberate reap".into());
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        assert_eq!(status.code(), Some(7));
-        assert!(owned.request_kill().is_err());
-        assert_eq!(owned.test_group_kills, 0);
-        assert!(owned.group_settled);
-        Ok(())
-    }
-
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "cygwin",
-            target_os = "horizon",
-            target_os = "openbsd",
-            target_os = "redox"
-        ))
-    ))]
-    #[test]
-    fn unix_external_reap_disarms_direct_fallback_and_drop() -> Result<(), String> {
-        use rustix::process::{WaitId, WaitIdOptions, waitid};
-        let mut owned = successful_group_command()?;
-        let pid = checked_child_pid(&owned.child).map_err(|error| error.to_string())?;
-        // An OS reap deliberately bypasses std Child's cached exit status.
-        // This is a disposable child; no PID reuse is attempted or required.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if waitid(
-                WaitId::Pid(pid),
-                WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
-            )
-            .map_err(|error| error.to_string())?
-            .is_some()
-            {
-                break;
-            }
-            if Instant::now() >= deadline {
-                return Err("owned fixture did not exit before external reap".into());
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let direct = owned.test_direct_kills.clone();
-        assert!(owned.terminate_tree().is_err());
-        assert!(owned.kill().is_err());
-        // The refusal must name the lost custody, not an arbitrary wait error.
-        let Err(refusal) = owned.try_wait() else {
-            return Err("try_wait after external reap unexpectedly succeeded".into());
-        };
-        assert!(
-            refusal.to_string().contains("custody was lost"),
-            "{refusal}"
-        );
-        assert!(owned.custody_lost);
-        assert_eq!(owned.test_group_kills, 0);
-        drop(owned);
-        assert_eq!(direct.load(std::sync::atomic::Ordering::SeqCst), 0);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_repeated_terminate_tree_stays_disarmed() -> Result<(), String> {
-        let mut command = Command::new("sleep");
-        command.arg("60");
-        let mut owned = contained_command(command)?;
-        owned.terminate_tree()?;
-        owned.terminate_tree()?;
-        assert_eq!(owned.test_group_kills, 1);
-        assert!(
-            owned
-                .child
-                .try_wait()
-                .map_err(|error| error.to_string())?
-                .is_some()
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_public_spawn_preserves_the_callers_group() -> Result<(), String> {
-        use std::os::unix::process::CommandExt;
-        let group = rustix::process::getpgrp();
-        let mut command = Command::new("sleep");
-        command.arg("60").process_group(group.as_raw_pid());
-        let mut owned = OwnedProcess::spawn(command).map_err(|error| error.to_string())?;
-        let pid = checked_child_pid(&owned.child).map_err(|error| error.to_string())?;
-        let observed = rustix::process::getpgid(Some(pid)).map_err(|error| error.to_string())?;
-        assert_eq!(observed, group);
-        assert!(!owned.group_owned);
-        owned.terminate_tree()?;
-        assert_eq!(owned.test_group_kills, 0);
-        Ok(())
-    }
-}
+mod tests;

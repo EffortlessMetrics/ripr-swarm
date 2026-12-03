@@ -211,6 +211,8 @@ fn is_bolero_check(call: &ast::MacroCall, bolero_bound: bool) -> bool {
 }
 
 fn file_binds_bolero_check(source: &str) -> bool {
+    #[cfg(test)]
+    BINDING_SCANS.with(|scans| scans.set(scans.get() + 1));
     if source.contains("mod bolero") || source.contains("macro_rules! check") {
         return false;
     }
@@ -218,6 +220,13 @@ fn file_binds_bolero_check(source: &str) -> bool {
         let line = line.split("//").next().unwrap_or(line);
         use_imports_bolero_check(line)
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// File-wide `use bolero::check` scans run on this thread, so a test can
+    /// prove an unrelated opaque macro does not pay for one.
+    static BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn use_imports_bolero_check(line: &str) -> bool {
@@ -256,11 +265,15 @@ pub(crate) fn bolero_macro_escape_allowed(
     macro_path: &str,
 ) -> bool {
     let path = compact(macro_path);
-    let bolero_bound = file_binds_bolero_check(module_source);
+    // The file-wide `use bolero::check` scan only matters for a bare `check`
+    // path, so every other opaque macro skips it. The owner-pin context check
+    // asks once per test function with an opaque macro, and each ask rescanned
+    // the whole module source line by line.
     let qualified_path = matches!(
         path.as_str(),
         "bolero::check" | "::bolero::check" | "bolero::check!" | "::bolero::check!"
-    ) || (bolero_bound && matches!(path.as_str(), "check" | "check!"));
+    ) || (matches!(path.as_str(), "check" | "check!")
+        && file_binds_bolero_check(module_source));
     if !qualified_path {
         return false;
     }
@@ -290,100 +303,4 @@ fn unparenthesized(closure: &ast::ClosureExpr) -> SyntaxNode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const GOOD: &str = r#"
-fn increment(n: u8) -> u16 {
-    u16::from(n) + 1
-}
-
-#[test]
-fn increment_matches_model() {
-    bolero::check!()
-        .with_type::<u8>()
-        .for_each(|n| {
-            assert_eq!(increment(*n), u16::from(*n) + 1);
-        });
-}
-"#;
-
-    #[test]
-    fn prefixed_crate_import_does_not_bind_check() {
-        let source = r#"
-use bolero_engine::check;
-#[test]
-fn fake() {
-    check!().with_type::<u8>().for_each(|n| { assert_eq!(*n, 1); });
-}
-"#;
-        assert!(bolero_profiles(source).is_empty());
-    }
-
-    #[test]
-    fn qualified_chain_is_admitted() {
-        let profiles = bolero_profiles(GOOD);
-        assert_eq!(profiles.len(), 1);
-        assert_eq!(profiles[0].input_type, "u8");
-        assert!(profiles[0].complete);
-    }
-
-    #[test]
-    fn builder_without_for_each_is_not_complete() {
-        let source = GOOD.replace(
-            ".for_each(|n| {\n            assert_eq!(increment(*n), u16::from(*n) + 1);\n        });",
-            ";",
-        );
-        let profiles = bolero_profiles(&source);
-        assert!(
-            profiles.is_empty() || profiles.iter().all(|profile| !profile.complete),
-            "builder-only must not complete the profile"
-        );
-    }
-
-    #[test]
-    fn local_check_lookalike_is_ignored() {
-        let source = r#"
-macro_rules! check { ($($t:tt)*) => {}; }
-#[test]
-fn fake() {
-    check!().with_type::<u8>().for_each(|n| { assert_eq!(*n, 1); });
-}
-"#;
-        assert!(bolero_profiles(source).is_empty());
-    }
-
-    #[test]
-    fn unsupported_engine_method_refuses_the_chain() {
-        let source = GOOD.replace(
-            ".with_type::<u8>()",
-            ".with_type::<u8>().with_generator(/* unsupported */)",
-        );
-        assert!(bolero_profiles(&source).is_empty());
-    }
-
-    #[test]
-    fn eager_path_accepts_bolero_for_each_closure() -> Result<(), &'static str> {
-        let parsed = parse_clean_source_file(GOOD).ok_or("parse")?;
-        let function = parsed
-            .tree()
-            .syntax()
-            .descendants()
-            .filter_map(ast::Fn::cast)
-            .find(|function| {
-                function
-                    .name()
-                    .is_some_and(|name| name.text() == "increment_matches_model")
-            })
-            .ok_or("test function")?;
-        let closure = function
-            .body()
-            .ok_or("body")?
-            .syntax()
-            .descendants()
-            .find_map(ast::ClosureExpr::cast)
-            .ok_or("closure")?;
-        assert!(bolero_for_each_consumer(&closure, &function).is_some());
-        Ok(())
-    }
-}
+mod tests;
