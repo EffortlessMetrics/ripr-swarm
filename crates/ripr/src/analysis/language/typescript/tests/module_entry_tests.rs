@@ -317,6 +317,28 @@ fn a_factory_returning_a_generator_gives_its_product_no_call_edge() {
 }
 
 #[test]
+fn an_exported_factory_returning_a_generator_does_not_run_its_body() {
+    // The generator's body runs for neither `build()` nor its product, so
+    // `helper` stays unreached; a returned plain function still keeps its
+    // body out of the factory's own calls.
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\nexport function build() {\n  return function* (x: number) {\n    yield helper(x);\n  };\n}\nexport const arrow = () => function* (x: number) {\n  yield helper(x);\n};\n";
+    assert!(entry_names(generator, "helper").is_empty());
+    let plain = generator.replace("function* (x", "function (x");
+    assert!(
+        !entry_names(&plain, "helper")
+            .iter()
+            .any(|name| name == "build")
+    );
+    assert!(
+        !entry_names(&plain, "helper")
+            .iter()
+            .any(|name| name == "arrow")
+    );
+    let inline = "function helper(x: number): number {\n  return x * 2;\n}\nexport function build() {\n  helper(1);\n  return function* (x: number) {\n    yield x;\n  };\n}\n";
+    assert_eq!(entry_names(inline, "helper"), ["build"]);
+}
+
+#[test]
 fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
     let three_hops = "function _merge(a: any): any {\n  return a;\n}\nfunction one(a: any) {\n  return _merge(a);\n}\nfunction two(a: any) {\n  return one(a);\n}\nexport function three(a: any) {\n  return two(a);\n}\n";
     assert_eq!(entry_names(three_hops, "_merge"), ["three"]);
