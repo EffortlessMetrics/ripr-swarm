@@ -1,2 +1,0 @@
-<!-- section: Internal / CI -->
-- The mechanical relocation verifier stops refusing two kinds of movable owners. It refuses the location API by shape (`::caller`, `.location(`, `panic::Location`, `#[track_caller]`) instead of every token named `Location`, which unblocks `app/test_stub.rs` and `lsp/diagnostics.rs`. It treats `build.rs` as a crate root only outside `src/`, which unblocks `analysis/facts/build.rs` (#15193).
