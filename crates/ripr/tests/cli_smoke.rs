@@ -6367,10 +6367,6 @@ fn check_json_timeout_and_bad_base_have_distinct_identities() -> Result<(), Stri
     Ok(())
 }
 
-/// #6956: a `git` shim that hangs on every invocation, first on `PATH`.
-/// Fixture setup with real git must finish before installing the override.
-/// Returns the shim dir (for cleanup) and the search path for the run.
-#[cfg(unix)]
 /// A `git` shim that hangs for a minute and then leaves a marker file. The
 /// tests assert the marker is absent after `ripr` returns: the hang never ran
 /// to its end, so the git timeout (not the hang) ended the call. That holds
@@ -6389,12 +6385,15 @@ fn hanging_git_script(shim_dir: &std::path::Path) -> String {
 }
 
 #[cfg(unix)]
-fn hanging_git_path_override(label: &str) -> Result<(PathBuf, String), String> {
+// Install the selected shim first on the child PATH, after real Git setup.
+fn hanging_git_path_override(
+    label: &str,
+    script: impl FnOnce(&Path) -> String,
+) -> Result<(PathBuf, String), String> {
     let shim_dir = unique_temp_workspace(label);
     std::fs::create_dir_all(&shim_dir).map_err(|err| format!("create shim dir: {err}"))?;
     let shim = shim_dir.join("git");
-    std::fs::write(&shim, hanging_git_script(&shim_dir))
-        .map_err(|err| format!("write git shim: {err}"))?;
+    std::fs::write(&shim, script(&shim_dir)).map_err(|err| format!("write git shim: {err}"))?;
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
@@ -6411,16 +6410,23 @@ fn hanging_git_path_override(label: &str) -> Result<(PathBuf, String), String> {
     Ok((shim_dir, search_path))
 }
 
-/// #6956: with no `--base`, a stalled default-base probe is a timeout,
-/// not a missing ref: the refusal names `git_invocation_timeout` while
-/// stderr keeps the timeout diagnostic.
+/// #6956: with no `--base`, an all-Git stall produces the typed timeout
+/// refusal and preserves the diagnostic on stderr.
 #[cfg(unix)]
 #[test]
 fn check_json_omitted_base_git_timeout_names_timeout_identity() -> Result<(), String> {
     let root = init_check_refusal_repo("check-json-omitted-base-timeout", 1)?;
     let root_arg = root.display().to_string();
     let (shim_dir, search_path) =
-        hanging_git_path_override("check-json-omitted-base-timeout-shim")?;
+        hanging_git_path_override("check-json-omitted-base-timeout-shim", |_| {
+            // Keep every invocation stalled. Replacing the shell prevents
+            // a separate sleep process from retaining Git's output pipes.
+            r#"#!/bin/sh
+: > "${0%/*}/git-started" || exit 1
+exec sleep 60
+"#
+            .to_owned()
+        })?;
 
     let output = run_command_with_env(
         env!("CARGO_BIN_EXE_ripr"),
@@ -6439,10 +6445,9 @@ fn check_json_omitted_base_git_timeout_names_timeout_identity() -> Result<(), St
     .map_err(|err| format!("run check with hanging git: {err}"))?;
     let value =
         assert_check_json_refusal(&output, "git_invocation_timeout", "analysis/git-timeout")?;
-    assert!(
-        !hang_finished_marker(&shim_dir).exists(),
-        "check waited: the hang ran to its end instead of being cut by the timeout"
-    );
+    if !shim_dir.join("git-started").is_file() {
+        return Err("the Git stall fixture never started".into());
+    }
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !stderr.contains("git_invocation_timeout") {
         return Err(format!("stderr must keep the timeout prose: {stderr}"));
@@ -6450,9 +6455,9 @@ fn check_json_omitted_base_git_timeout_names_timeout_identity() -> Result<(), St
     let message = value["run_limitations"][0]["message"]
         .as_str()
         .ok_or("refusal must carry a message")?;
-    if !message.contains("git_invocation_timeout") {
+    if !message.contains("git_invocation_timeout") || !message.contains("(process terminated)") {
         return Err(format!(
-            "the envelope message must echo the timeout diagnostic: {message}"
+            "the envelope message must confirm the Git process timed out and was terminated: {message}"
         ));
     }
     ignore_remove_dir_all(&root);
@@ -6475,7 +6480,7 @@ fn check_json_bound_subject_config_timeout_names_timeout_identity() -> Result<()
     let tree = fixture_git_output(&root, &["rev-parse", "HEAD^{tree}"])?;
     let tree = tree.trim().to_string();
     let (shim_dir, search_path) =
-        hanging_git_path_override("check-json-subject-config-timeout-shim")?;
+        hanging_git_path_override("check-json-subject-config-timeout-shim", hanging_git_script)?;
 
     let output = run_command_with_env(
         env!("CARGO_BIN_EXE_ripr"),
