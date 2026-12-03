@@ -106,7 +106,10 @@ pub(crate) use diff::bare_repository_message;
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
 // The `ci-packet` capture through the same assembly (#9365).
+pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
+#[cfg(test)]
+pub(crate) use diff::not_a_work_tree_message;
 /// Shared NUL-delimited Git path-record authority (#4006), consumed by the
 /// product and xtask routes alike.
 pub use diff::records::{
@@ -124,9 +127,6 @@ pub(crate) use diff::{
     resolve_effective_base_core, ripr_artifact_roots, untrack_artifacts_command,
     working_tree_has_tracked_changes, working_tree_has_uncommitted_changes,
 };
-pub(crate) use diff::editor_root_remedies;
-#[cfg(test)]
-pub(crate) use diff::not_a_work_tree_message;
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
 /// consumed by the analysis route and the xtask badge route alike. Neither
