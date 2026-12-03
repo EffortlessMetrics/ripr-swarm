@@ -93,6 +93,11 @@ on:
         required: false
         default: ''
         type: string
+      native-formatting-receipt:
+        description: Successful same-attempt hosted formatting; empty retains local formatting.
+        required: false
+        default: ''
+        type: string
       test-shards:
         description: >-
           1 runs the required nextest step in this job. 2 leaves it to
@@ -110,6 +115,10 @@ on:
         required: false
         default: ''
         type: string
+      group-members:
+        description: Ordered constituents verified by native merge-group admission, for the hosted observation.
+        type: string
+        default: ''
       admission-head:
         description: The exact PR head the admission bound.
         required: false
@@ -126,6 +135,9 @@ on:
         default: ''
         type: string
     outputs:
+      group_digest:
+        description: Hosted gates checkout and admission observation for this attempt.
+        value: ${{ jobs.rust-gates.outputs.group_digest }}
       scratch_status:
         value: ${{ jobs.rust-gates.outputs.scratch_status }}
       scratch_message:
@@ -142,7 +154,12 @@ jobs:
     name: Rust gates
     runs-on: ${{ fromJSON(inputs.runner-config) }}
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     outputs:
+      group_digest: ${{ steps.group_receipt.outputs.digest }}
       scratch_status: ${{ steps.scratch.outputs.status }}
       scratch_message: ${{ steps.scratch.outputs.message }}
       pr_evidence: ${{ steps.pr_evidence.outputs.evidence }}
@@ -154,6 +171,9 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.subject-sha || github.sha }}
+
+      - name: Check native queue group before gate setup
+        uses: ./.github/actions/queue-group-current
 
       - name: Verify admitted integration before proof
         id: admitted
@@ -277,14 +297,44 @@ jobs:
           echo "status=success" >> "$GITHUB_OUTPUT"
           echo "message=ok" >> "$GITHUB_OUTPUT"
 
+      - name: Isolate hosted Rust toolchain
+        if: ${{ !inputs.use-scratch }}
+        # The cache action hashes the home path. Keep it stable across images.
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.95.0
           components: llvm-tools-preview
+        id: rust_toolchain
+
+      - name: Verify hosted Rust toolchain
+        if: ${{ !inputs.use-scratch }}
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
 
       - name: Formatting preflight
         id: formatting
-        run: cargo fmt --check
+        env:
+          NATIVE_FORMATTING_RECEIPT: ${{ inputs.native-formatting-receipt }}
+          USE_SCRATCH: ${{ inputs.use-scratch }}
+          TEST_SHARDS: ${{ inputs.test-shards }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NATIVE_FORMATTING_RECEIPT" ]; then
+            [[ "$USE_SCRATCH:$TEST_SHARDS" == false:2 ]]
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+            git diff --quiet HEAD --
+            expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.95.0"
+            [[ "$NATIVE_FORMATTING_RECEIPT" == "$expected" ]]
+            echo 'Formatting bound to the successful check before product allocation'
+          else
+            cargo fmt --check
+          fi
 
       - name: Install CI tools
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
@@ -313,12 +363,37 @@ jobs:
           mkdir -p "$CARGO_TARGET_DIR" "$SCCACHE_DIR"
           sccache --start-server || true
 
+      # #7827: only a native-qualified landed seed can populate an empty target.
+      # This optional reader never changes whether the required commands run.
+      - name: Restore gate dependency seed
+        id: gate-dependency-seed
+        if: ${{ !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -I tools/ci/dependency-seed.py restore
+          --receipt "$RUNNER_TEMP/ripr-gate-deps-read.json"
+
       # The two extracted policy checks fail before allocating the product build.
       # ci-policy verifies their source/toolchain/input-bound receipt and retains
       # every other policy obligation without executing workflow checks twice.
       - name: Agent skill contracts
         id: agent_skills
-        run: cargo policy preflight
+        # Expand the locked policy alias only to observe its native compilation.
+        # Bounded capture keeps draining after storage failure. Both pipeline
+        # exits are retained; only a complete current capture is observable.
+        run: |
+          set +e
+          {
+            cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
+          set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
+          exit "$native_exit"
 
       - name: Prepare locked owner-return fixture dependencies
         run: |
@@ -429,6 +504,8 @@ jobs:
         # The PR's goldens are judged by the original matcher at the merge base,
         # so the PR cannot qualify a weakened version of its own gate (#11385).
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          HOSTED_RUSTUP: ${{ !inputs.use-scratch }}
         run: |
           set -euo pipefail
           base_tree="$RUNNER_TEMP/user-text-base"
@@ -438,6 +515,13 @@ jobs:
             exit 0
           fi
           cd "$base_tree"
+          # A mixed-pin proof must keep its own compiler without adding it to
+          # the Rustup home used by the hosted cache.
+          if [ "${HOSTED_RUSTUP:-false}" = true ] && [ -f rust-toolchain.toml ] &&
+             ! cmp -s rust-toolchain.toml "$GITHUB_WORKSPACE/rust-toolchain.toml"; then
+            unset RUSTUP_TOOLCHAIN
+            export RUSTUP_HOME="$RUNNER_TEMP/ripr-proof-rustup"
+          fi
           if test -f tools/repo-policy/src/main.rs && grep -qF 'Some("check-user-text")' tools/repo-policy/src/main.rs; then
             cargo policy check-user-text --tree "$GITHUB_WORKSPACE"
           else
@@ -446,21 +530,62 @@ jobs:
           fi
           cd "$GITHUB_WORKSPACE"
 
+      - name: Check native queue group before repository policy
+        uses: ./.github/actions/queue-group-current
+
       - name: Repository policy preflight
         id: precommit
         env:
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
         # Includes dependency, process (with CLI exit vocabulary), and network
         # policy. Preserve their original reports without launching them twice.
-        run: cargo xtask ci-policy
+        # This records the outer xtask build, not nested coverage builds.
+        run: |
+          set +e
+          {
+            cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
+          set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
+          exit "$native_exit"
 
       - name: Evidence promotion honesty
         id: promotion_honesty
+        env:
+          RIPR_HONESTY_PROFILE: ${{ inputs.proof-profile }}
+          RIPR_HONESTY_ADMITTED_BASE: ${{ steps.admitted.outputs.base }}
         run: cargo xtask check-evidence-promotion-honesty
+
+      # #15935: the hosted runner has 16 GiB, and the only swap is the 4 GB
+      # file its image ships (see the shard job's swap step). The `ripr`
+      # lib-test lint unit alone reaches about 11 GiB resident, and the
+      # workspace pass checks `xtask` beside it. A local 16 GiB run of that
+      # pass needed 4.2 GB of swap at three build jobs, which is the whole
+      # image file, and the hosted runner was lost mid-step (exit 143). Another
+      # 8 GB turns that peak into slower minutes instead of a lost runner. It
+      # only adds memory: every lint target and both passes below stay as they
+      # are. The scratch route keeps its own configured capacity.
+      - name: Add swap headroom for the lint builds
+        if: ${{ !inputs.use-scratch }}
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the lint builds run without extra headroom (#15935)"
+          fi
+          free -m
+          awk '$1 == "pswpout" || $1 == "oom_kill" { print "lint_memory_before_" $1 "=" $2 }' /proc/vmstat || echo "::warning::memory counters unavailable"
 
       # Lint optional-feature code as well as type-checking it (#13152).
       # Keep the default-feature workspace pass below: cfg(not(feature = ...))
       # branches are absent from this all-features build.
+      - name: Check native queue group before Clippy
+        uses: ./.github/actions/queue-group-current
+
       - name: Strict all-features ripr Clippy
         id: all_features_check
         run: cargo clippy -p ripr --all-targets --all-features -- -D warnings
@@ -473,11 +598,23 @@ jobs:
           CARGO_BUILD_JOBS: ${{ inputs.use-scratch && inputs.cargo-build-jobs || '3' }}
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # #15935: retain what the lint builds cost in memory. The counters are
+      # host totals since boot, so read them against the `lint_memory_before_`
+      # lines printed by the swap step: the difference is what the two lint
+      # passes swapped out and whether the kernel ended a process. A lost
+      # runner never reaches this step, so it reports surviving runs only.
+      - name: Report lint memory pressure
+        if: ${{ always() && !inputs.use-scratch }}
+        run: |
+          free -m
+          swapon --show || true
+          awk '$1 == "pswpout" || $1 == "oom_kill" { print "lint_memory_after_" $1 "=" $2 }' /proc/vmstat || echo "::warning::memory counters unavailable"
+
       # PR-side `actions/checkout` checks out `refs/pull/N/merge`, whose base can
       # lag `origin/$BASE_REF` by hours. Re-merge `HEAD^2` onto current
       # `origin/$BASE_REF` for the goldens gate so stale-base golden drift fails PR
       # qualification instead of passing and ejecting in `merge_group` (#14999),
-      # then restore the admitted checkout so downstream steps keep `HEAD`.
+      # while downstream gates retain the admitted checkout and its binaries (#15792).
       - name: Prepare fresh base merge for goldens
         id: goldens_fresh_merge
         if: github.event_name == 'pull_request' && inputs.subject-sha == ''
@@ -509,9 +646,14 @@ jobs:
             echo "::warning title=Fresh base merge unavailable::git merge-tree exited $rc; running goldens on checkout."
             exit 0
           fi
-          git -c user.name=ci -c user.email=ci@invalid checkout --detach "$fresh_base"
-          git -c user.name=ci -c user.email=ci@invalid merge --no-ff --no-edit "$pr_head"
-          echo "switched=true" >> "$GITHUB_OUTPUT"
+          scratch_root="$(realpath -- "${TMPDIR:-$RUNNER_TEMP}")"
+          fresh_tree="$(mktemp -d "$scratch_root/ripr-goldens.XXXXXXXX")"
+          echo "worktree=$fresh_tree" >> "$GITHUB_OUTPUT"
+          git worktree add --detach "$fresh_tree" "$fresh_base"
+          git -C "$fresh_tree" -c user.name=ci -c user.email=ci@invalid merge --no-ff --no-edit "$pr_head"
+          mkdir -p "$fresh_tree/target" "$GITHUB_WORKSPACE/target/ripr"
+          # Goldens and calibration publish the actual outputs at the usual report paths.
+          ln -s "$GITHUB_WORKSPACE/target/ripr" "$fresh_tree/target/ripr"
 
       # The gates below need only the `ripr` build, not the test run. They run before
       # the ~18-minute nextest step so a main-side drift (goldens, fixtures, capability
@@ -521,14 +663,47 @@ jobs:
       # One evaluation writes both reports and fails for either obligation.
       - name: Golden and fixture contracts
         id: goldens_fixtures
-        run: cargo xtask goldens check-with-fixtures
-
-      - name: Restore admitted checkout after goldens
-        id: goldens_restore_checkout
-        if: always() && steps.goldens_fresh_merge.outputs.switched == 'true'
         env:
+          FRESH_TREE: ${{ steps.goldens_fresh_merge.outputs.worktree }}
+          HOSTED_RUSTUP: ${{ !inputs.use-scratch }}
+        run: |
+          if [ -n "$FRESH_TREE" ]; then
+            export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}}"
+            export CARGO_TARGET_DIR="$FRESH_TREE/target"
+            # Cargo hashes the wrapper path. A unique directory isolates workspace
+            # artifacts while preserving the invocation name used by multicall tools.
+            wrapper="${RUSTC_WORKSPACE_WRAPPER:-${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER:-env}}"
+            wrapper_path="$(command -v "$wrapper")"
+            wrapper_dir="$FRESH_TREE/target/workspace-wrapper"
+            mkdir -p "$wrapper_dir"
+            ln -s "$(realpath "$wrapper_path")" "$wrapper_dir/${wrapper_path##*/}"
+            export RUSTC_WORKSPACE_WRAPPER="$wrapper_dir/${wrapper_path##*/}"
+            cd "$FRESH_TREE"
+            if [ "${HOSTED_RUSTUP:-false}" = true ] && [ -f rust-toolchain.toml ] &&
+               ! cmp -s rust-toolchain.toml "$GITHUB_WORKSPACE/rust-toolchain.toml"; then
+              unset RUSTUP_TOOLCHAIN
+              export RUSTUP_HOME="$RUNNER_TEMP/ripr-proof-rustup"
+            fi
+          fi
+          cargo xtask goldens check-with-fixtures
+
+      - name: Remove fresh goldens worktree
+        id: goldens_cleanup
+        if: always() && steps.goldens_fresh_merge.outputs.worktree != ''
+        env:
+          FRESH_TREE: ${{ steps.goldens_fresh_merge.outputs.worktree }}
           ORIG_HEAD: ${{ steps.goldens_fresh_merge.outputs.orig_head }}
-        run: git checkout --detach "$ORIG_HEAD"
+        run: |
+          status=0
+          if git worktree list --porcelain | grep -Fx "worktree $FRESH_TREE" >/dev/null; then
+            git worktree remove --force "$FRESH_TREE" || status=1
+          elif [ -d "$FRESH_TREE" ]; then
+            rmdir "$FRESH_TREE" || status=1
+          fi
+          actual_head="$(git rev-parse HEAD)" || status=1
+          echo "Admitted checkout: expected=$ORIG_HEAD actual=$actual_head"
+          [ "$actual_head" = "$ORIG_HEAD" ] || status=1
+          exit "$status"
 
       # Retain bounded wildcard and affected matcher/guard calibration subjects:
       # drift report contains counts and first differences, not full stdout.
@@ -577,6 +752,9 @@ jobs:
       # finds the fixture step's artifacts current, so it compiles nothing
       # new; it runs cases in parallel and runs no mutation testing. Required runs happen on the merge-ready request and on main
       # pushes, so a verdict move is caught on the PR that makes it.
+      - name: Check native queue group before verdict corpora
+        uses: ./.github/actions/queue-group-current
+
       - name: Verdict corpora
         id: verdict_corpus
         run: cargo xtask verdict-corpus check-all
@@ -605,6 +783,17 @@ jobs:
           fi
           echo "::error title=Base moved and now conflicts::$BASE_REF moved after this run was admitted and now conflicts with PR head $(git rev-parse --short HEAD^2). Merge $BASE_REF into the branch, resolve, then remove and re-apply merge-ready."
           exit 1
+
+      # #14263: the Rust-only build (`--no-default-features --features lang-rust`)
+      # is a supported configuration, and between Nov 11 and Nov 18 main added
+      # seven preview-only items that warned there because nothing failed. Lint
+      # its library here on routes that run tests in this job; with
+      # `test-shards: 2` shard 2 of rust-test-shards.yml runs the same command,
+      # off this job's critical path. Library only: test helpers still warn.
+      - name: Strict Rust-only ripr library Clippy
+        id: rust_only_clippy
+        if: inputs.test-shards == 1
+        run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
 
       # Skipped only when the caller passes `test-shards: 2`; it then owns running
       # the same tests as two partitions in rust-test-shards.yml and must fail
@@ -658,6 +847,9 @@ jobs:
       # Nextest does not execute Rust doctests; Cargo/rustdoc owns them (#3825).
       - name: Required Rust doctests
         run: cargo test --workspace --doc
+
+      - name: Check native queue group before PR evidence
+        uses: ./.github/actions/queue-group-current
 
       - name: PR evidence
         id: pr_evidence
@@ -855,6 +1047,20 @@ jobs:
             echo "This summary is diagnostic; Ripr Rust Small Result remains the required check."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Retain gate dependency seed observations
+        if: ${{ !cancelled() && !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          CAPTURE_POLICY: ${{ steps.agent_skills.outputs.capture }}
+          CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}
+        run: |
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$CAPTURE_POLICY" "$CAPTURE_XTASK"
+          mkdir -p target/ripr/reports/dependency-seed/
+          for receipt in "$RUNNER_TEMP"/ripr-gate-deps-*.json "$RUNNER_TEMP"/ripr-gate-*.artifacts.jsonl; do
+            if [ -f "$receipt" ]; then cp -- "$receipt" target/ripr/reports/dependency-seed/; fi
+          done
+
       - name: Remove RIPR analysis cache before artifact upload
         if: failure() || inputs.upload-success-artifacts
         run: rm -rf target/ripr/cache
@@ -885,3 +1091,30 @@ jobs:
         uses: ./.github/actions/ci-scratch-lease
         with:
           mode: release
+
+      # An advisory record, only after hosted gates completed. The terminal Result
+      # still requires the separate shards, verifier, review and eligibility.
+      - name: Record hosted group checkout
+        id: group_receipt
+        if: success() && github.event_name == 'merge_group' && inputs.group-members != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          MEMBERS: ${{ inputs.group-members }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP: ${{ github.event.merge_group.head_sha }}
+          CHECK_ID: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" = "$GROUP" && "$(git rev-parse HEAD)" = "$GROUP" ]]
+          [[ "$CHECK_ID" =~ ^[1-9][0-9]*$ ]]
+          git diff --no-ext-diff --quiet HEAD --
+          tree=$(git rev-parse 'HEAD^{tree}')
+          # Sorted compact UTF-8 JSON including its terminating newline.
+          digest=$(jq -ceS --arg base "$BASE" --arg group "$GROUP" --arg tree "$tree" \
+            --arg repository "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" \
+            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg check "$CHECK_ID" \
+            'select(type == "array" and length > 0) | {schema:"hosted-group-v1",
+             $repository,$base,$group,$tree,$run,$attempt,$check,
+             members:map({pr,head,queue_entry})}' <<<"$MEMBERS" | sha256sum)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"

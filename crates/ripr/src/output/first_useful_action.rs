@@ -545,6 +545,43 @@ fn suppressed_report(
     if has_card_to_act_on(parsed.pr_guidance.as_ref()) {
         return None;
     }
+    use super::review_comments::{PACKAGE_ROOT_RECOVERY, UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT};
+    if let Some(item) = parsed
+        .pr_guidance
+        .as_ref()
+        .and_then(|v| v.get("suppressed"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|item| item["reason"] == UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT)
+    {
+        let mut selected = selected_from_guidance_item(input, Some(item), "pr_guidance")?;
+        selected.gap_id = string_path(item, &["gap_id"]);
+        selected.canonical_gap_id = string_path(item, &["canonical_gap_id"]);
+        selected.path = string_path(item, &["file"]);
+        return Some(base_report(
+            input,
+            inputs,
+            generated_at,
+            "stale",
+            "developer",
+            "refresh_evidence",
+            Some(selected),
+            "Restore the TypeScript package and refresh its evidence",
+            PACKAGE_ROOT_RECOVERY,
+            vec!["The ledger's package directory is unavailable under the selected root."],
+            None,
+            ActionCommands::default(),
+            evidence(input, "unknown"),
+            Some(ActionFallback {
+                kind: "refresh_evidence".to_string(),
+                summary: Some(PACKAGE_ROOT_RECOVERY.to_string()),
+                missing: None,
+            }),
+            Vec::new(),
+            vec!["Static evidence only."],
+        ));
+    }
     Some(base_report(
         input,
         inputs,

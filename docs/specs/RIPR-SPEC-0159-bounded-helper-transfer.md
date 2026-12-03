@@ -854,7 +854,7 @@ branch); `analysis/classify/activation.rs` (transferred rows and the
 call operand); fixtures `helper_chain_{one_hop,multi_hop,controls}`;
 `crates/ripr/tests/helper_wrapper_reach.rs` (relation precedence, hop
 propagation stop, rebinding stop);
-`crates/ripr/tests/method_helper_reach.rs` (#5352 method hops: public
+`crates/ripr/tests/receiver_reach/method_helper_reach.rs` (#5352 method hops: public
 entry credit, smoke/wrong-owner/variable-receiver controls, the
 wrong-receiver tail-forwarding control, the #8633 review controls
 (transformed tail, self-computed expectation, projected entry value,

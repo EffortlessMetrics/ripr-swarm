@@ -79,64 +79,21 @@ pub(crate) fn reconcile_root(
     Ok(PathBuf::from(value))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_root_sets_the_value_from_the_implicit_default() -> Result<(), String> {
-        let reconciled = reconcile_root(Path::new("."), false, "workspace", "check")?;
-        if reconciled.as_path() != Path::new("workspace") {
-            return Err(format!("first --root was not stored: {reconciled:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn identical_repeat_is_absorbed() -> Result<(), String> {
-        let reconciled = reconcile_root(Path::new("workspace"), true, "workspace", "check")?;
-        if reconciled.as_path() != Path::new("workspace") {
-            return Err(format!("identical repeat changed the root: {reconciled:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn conflicting_repeat_refuses_and_names_both_values() -> Result<(), String> {
-        match reconcile_root(Path::new("a"), true, "b", "check") {
-            Err(error) if error == "check takes --root once (got 'a' and 'b')" => Ok(()),
-            other => Err(format!(
-                "conflicting repeat was not refused as expected: {other:?}"
-            )),
-        }
-    }
-
-    #[test]
-    fn upgrade_from_implicit_default_then_conflict_refuses() -> Result<(), String> {
-        // `--root x` upgrades the implicit default `.`...
-        let first = reconcile_root(Path::new("."), false, "x", "status")?;
-        if first.as_path() != Path::new("x") {
-            return Err(format!("first --root was not stored: {first:?}"));
-        }
-        // ...so a later `--root y` conflicts with x, not with the default.
-        match reconcile_root(Path::new("x"), true, "y", "status") {
-            Err(error) if error == "status takes --root once (got 'x' and 'y')" => Ok(()),
-            other => Err(format!(
-                "second explicit --root with a different value was not refused: {other:?}"
-            )),
-        }
-    }
-
-    #[test]
-    fn implicit_default_never_conflicts_with_itself() -> Result<(), String> {
-        // No explicit --root yet: any first value is accepted, including the
-        // default spelled out (`--root .` on a `.`-defaulted parser).
-        let reconciled = reconcile_root(Path::new("."), false, ".", "doctor")?;
-        if reconciled.as_path() != Path::new(".") {
-            return Err(format!(
-                "--root . on the implicit default changed the root: {reconciled:?}"
-            ));
-        }
-        Ok(())
+/// Place an implicit default output under the selected root (#15378).
+///
+/// Report readers (`reports ci-summary --root`, the gate report's hints and
+/// the agent commands) look under `<root>/target/ripr`, so a writer's
+/// *default* destination follows `--root` too. An explicit relative output
+/// keeps its documented invoking-directory meaning; only defaults move. The
+/// implicit `.` root keeps the bare relative spelling so existing messages
+/// and reports are unchanged.
+pub(crate) fn default_output_under_root(root: &Path, default: &str) -> PathBuf {
+    if root == Path::new(".") || root.as_os_str().is_empty() {
+        PathBuf::from(default)
+    } else {
+        root.join(default)
     }
 }
+
+#[cfg(test)]
+mod tests;
