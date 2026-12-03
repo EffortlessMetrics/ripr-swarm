@@ -1941,11 +1941,19 @@ fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Re
     assert!(origin_tracks_a_single_branch(&dir, None));
 
     let err = load_diff(&dir, Some("fea"), None, None).expect_err("`fea` is a typo");
+    // A close match leads with the spelling fix, but `fea` could still be a
+    // real upstream branch this single-branch clone never fetched, so the
+    // root-bound widening follows as the conditional repair.
+    let mean_at = err.find("did you mean `feat`");
+    let widen_at = err.find("remote set-branches origin \"*\"");
     assert!(
-        err.contains("No ref named `fea`")
-            && err.contains("did you mean `feat`")
-            && !err.contains(WIDEN_ORIGIN_COMMAND),
-        "a close typo must lead with a did-you-mean, got: {err}"
+        err.starts_with("the base `fea` does not resolve")
+            && err.contains("No ref named `fea`")
+            && err.contains("If `fea` is a branch on origin")
+            && err.contains("git -C ")
+            && err.contains("fetch --unshallow origin")
+            && matches!((mean_at, widen_at), (Some(m), Some(w)) if m < w),
+        "a close typo leads with a did-you-mean, then the conditional widening, got: {err}"
     );
     let err = load_diff(&dir, Some("origin/fea"), None, None).expect_err("typo");
     assert!(

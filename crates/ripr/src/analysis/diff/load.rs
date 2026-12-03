@@ -2427,6 +2427,20 @@ fn missing_ref_repair(
             && base_advice::is_plain_ref_name(missing_ref)
             && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
         {
+            // A close local match does not prove the name is a typo: in a
+            // single-branch clone a real upstream branch (`main2` beside
+            // `main`) was never fetched, so the widening stays as the
+            // conditional repair.
+            if origin_tracks_a_single_branch(root, git_timeout) {
+                let prefix = base_advice::git_in_root_prefix(root);
+                return format!(
+                    "No ref named `{missing_ref}` exists here; did you mean `{near}`. If \
+                     `{missing_ref}` is a branch on origin, this shallow clone tracks a single \
+                     branch and never fetched it: widen it with `{prefix}remote set-branches \
+                     origin \"*\"`, then fetch the missing history with `{prefix}fetch \
+                     --unshallow origin`"
+                );
+            }
             return format!("No ref named `{missing_ref}` exists here; did you mean `{near}`");
         }
         if plain_typo_candidate && origin_tracks_a_single_branch(root, git_timeout) {
