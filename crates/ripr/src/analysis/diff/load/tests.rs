@@ -1961,6 +1961,22 @@ fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Re
             && err.contains("If `fea` is a branch on origin"),
         "a close remote-qualified typo gets the did-you-mean and names the upstream branch, got: {err}"
     );
+    // The widening fetches from origin, so a near-miss qualified by another
+    // configured remote gets the did-you-mean alone.
+    run_git_checked(&dir, &["remote", "add", "upstream", &origin_url])?;
+    run_git_checked(&dir, &["update-ref", "refs/remotes/upstream/feat", "HEAD"])?;
+    let err = load_diff(&dir, Some("upstream/fea"), None, None).expect_err("typo");
+    assert!(
+        err.contains("did you mean `upstream/feat`") && !err.contains("set-branches"),
+        "another remote's near-miss is not told to widen origin, got: {err}"
+    );
+    // A ref that exists but names no commit is never its own correction.
+    run_git_checked(&dir, &["tag", "treetag", "HEAD^{tree}"])?;
+    let err = load_diff(&dir, Some("treetag"), None, None).expect_err("a tree is no commit");
+    assert!(
+        !err.contains("did you mean `treetag`"),
+        "a present ref is not suggested as its own spelling, got: {err}"
+    );
     let err = load_diff(&dir, Some("nope"), None, None).expect_err("`nope` matches nothing");
     assert!(
         err.starts_with("the base `nope` does not resolve")

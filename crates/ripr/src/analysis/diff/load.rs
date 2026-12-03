@@ -2432,7 +2432,14 @@ fn missing_ref_repair(
             // single-branch clone a real upstream branch (`main2` beside
             // `main`) was never fetched, so the widening stays as the
             // conditional repair.
-            if origin_tracks_a_single_branch(root, git_timeout) {
+            // The widening fetches from origin, so a name qualified by
+            // another configured remote (`upstream/fea`) gets no widening.
+            let other_remote = missing_ref.split_once('/').is_some_and(|(head, _)| {
+                head != "origin"
+                    && configured_remotes(root, git_timeout)
+                        .is_some_and(|remotes| remotes.iter().any(|remote| remote == head))
+            });
+            if !other_remote && origin_tracks_a_single_branch(root, git_timeout) {
                 let prefix = base_advice::git_in_root_prefix(root);
                 // `origin/fea` names the branch `fea` on origin.
                 let upstream = missing_ref.strip_prefix("origin/").unwrap_or(missing_ref);

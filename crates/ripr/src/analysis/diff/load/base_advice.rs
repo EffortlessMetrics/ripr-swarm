@@ -219,7 +219,9 @@ pub(super) fn near_miss_ref(
                 .or_else(|| full.strip_prefix("refs/tags/"))
                 .or_else(|| full.strip_prefix("refs/remotes/"))
         })
-        .filter(|name| is_plain_ref_name(name) && !name.ends_with("/HEAD"))
+        // A ref that exists but does not peel to a commit (a tag on a
+        // tree) must not be offered as its own correction.
+        .filter(|name| is_plain_ref_name(name) && !name.ends_with("/HEAD") && *name != missing_ref)
         .collect();
     crate::config::did_you_mean(missing_ref, &names).map(str::to_string)
 }
