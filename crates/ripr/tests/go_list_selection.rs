@@ -195,7 +195,10 @@ fn literal_operands_preserve_siblings_and_account_for_caps() -> Result<(), Strin
             packages: 0,
             ..LIMITS
         }),
-        Err(SelectionError::NoPackages)
+        Err(SelectionError::NoPackages {
+            omitted_packages: 2,
+            limited_directories: capped.limited_directories.clone()
+        })
     );
     assert_eq!(
         pick(Limits {

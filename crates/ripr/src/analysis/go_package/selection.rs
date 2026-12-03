@@ -57,7 +57,7 @@ pub struct Limits {
 /// a live worktree. The digest describes selection, not tool output or build context.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Selection {
-    /// Concrete selected root after canonicalization.
+    /// Concrete selected root. Worktree discovery canonicalizes this path.
     pub root: PathBuf,
     /// Concrete selected module directory; this is the working directory.
     pub cwd: PathBuf,
@@ -102,7 +102,12 @@ pub enum SelectionError {
     /// The shared package resolver refused the snapshot.
     Snapshot(SnapshotError),
     /// No eligible directory, or a zero package cap. Never run Go with no operands.
-    NoPackages,
+    NoPackages {
+        /// Otherwise eligible directories excluded by a zero cap.
+        omitted_packages: usize,
+        /// Directories lacking the authority for a literal operand.
+        limited_directories: Vec<String>,
+    },
 }
 
 /// Discover one worktree and select packages from the named root-relative
@@ -231,7 +236,10 @@ pub fn select_snapshot(
         }
     }
     if packages.is_empty() {
-        return Err(SelectionError::NoPackages);
+        return Err(SelectionError::NoPackages {
+            omitted_packages,
+            limited_directories,
+        });
     }
     Ok(Selection {
         cwd: root.join(module_dir),
