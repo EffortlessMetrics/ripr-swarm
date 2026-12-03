@@ -512,7 +512,7 @@ fn digit_named_and_extensionless_files_still_get_a_cause_or_hint() -> Result<(),
     Ok(())
 }
 
-const EMPTY_RANGE: &str = "this range is empty and that listing names no ids";
+const EMPTY_RANGE: &str = "this range is empty and the committed listing names no ids";
 
 /// #16522: with HEAD at the default comparison base the range is empty, so the
 /// same-scope listing names no ids. `explain` and `context --at` name the same

@@ -422,7 +422,7 @@ pub(crate) fn no_finding_matched_fresh_run(
     // end; the explicit root rides on the owner's command.
     if committed_history && !worktree && crate::output::human::last_commit_retry_applies(output) {
         message.push_str(&format!(
-            ". HEAD is at the comparison base, so this range is empty and that listing names no ids; if the change under review is the last commit, list its finding ids with `{}`",
+            ". HEAD is at the comparison base, so this range is empty and the committed listing names no ids; if the change under review is the last commit, list its finding ids with `{}`",
             crate::output::human::last_commit_retry_command(output, Some("json"))
         ));
     }
