@@ -1552,21 +1552,24 @@ fn classify_change_for_owner_inner<'a>(
         })
         .flatten();
     // Recorded-container reader gate (#16010): a rewritten
-    // `self._name.append(..)` is observed only by a test that reads the
-    // container or calls something that reads it. A pin on the method's own
-    // result reaches the owner without observing what it records. Shapes
-    // whose readers cannot be listed from this file fail open.
+    // `self.name.append(..)` or `NAME.append(..)` is observed only by a test
+    // that reads the container or calls something that reads it. A pin on
+    // the owner's own result reaches it without observing what it records.
+    // Shapes whose readers cannot all be listed fail open.
     let self_container_gap = static_limit
         .is_none()
         .then(|| {
             self_container_reader::python_self_container_reader_gap(
-                line_text,
-                old_line_text,
+                &self_container_reader::ChangedRecord {
+                    text: line_text,
+                    old_text: old_line_text,
+                    line,
+                },
                 owner,
                 owners,
                 owner_source,
-                line,
                 &related_candidates,
+                all_tests,
             )
         })
         .flatten();

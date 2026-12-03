@@ -527,8 +527,16 @@ test("public bin missing-native failure gives exact recovery after a directory m
         `ripr npm launcher: native package ${selected.package}@${version} does not contain ${selected.executable}; restore ${selected.executable} from the matching native package tarball, or reinstall ${manifest.name}@${version} in its owning npm environment with optional dependencies enabled\n`);
       assert.doesNotMatch(missing.stderr, /PATH-FALLBACK|9\.9\.9|latest|node:internal/);
 
-      // Node bytes exercise recovery/transport only, not a qualified RIPR payload.
       fs.mkdirSync(path.dirname(executable), { recursive: true });
+      fs.writeFileSync(executable, "", { mode: 0o755 });
+      const empty = spawnSync(process.execPath, [bin, "--version"], options);
+      assert.ifError(empty.error);
+      assert.equal(empty.status, 1);
+      assert.equal(empty.stdout, "");
+      assert.equal(empty.stderr,
+        `ripr npm launcher: native package ${selected.package}@${version} contains an empty executable: ${selected.executable}; restore it from the matching native package tarball or reinstall ${manifest.name}@${version} with optional dependencies enabled\n`);
+
+      // Node bytes exercise recovery/transport only, not a qualified RIPR payload.
       fs.copyFileSync(process.execPath, executable);
       fs.chmodSync(executable, 0o755);
       const restored = spawnSync(process.execPath, [bin, "-e", "process.exit(23)"], options);

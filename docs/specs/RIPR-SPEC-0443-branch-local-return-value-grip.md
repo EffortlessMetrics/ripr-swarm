@@ -346,6 +346,117 @@ spelled through the package's own library path) and
 file declares a module with the library's name) pin the own-crate spelling
 there too.
 
+## Amendment (#13037): a bare parameter or local returned as the changed tail
+
+A changed tail that is one bare name (`amount + 5` changed to `amount` in
+the `else` of the owner's tail `if`, or a local such as `fee`) read
+`propagation_unknown`: the return-value sink accepted only text that spells a
+literal, a call or arithmetic, so the name had no sink and the reached-tail
+pin above never applied.
+
+The name now reaches the return sink (`bare_name_returned_tail` in
+`classify/flow.rs`) when the owner declares a non-unit return type, the probe
+is one snake_case identifier before and after the edit, and the parser places
+that identifier, once on its line, at a position whose value the owner
+returns: the body's tail, or the tail of a plain block or of either `if`
+branch in such a position. `self`, paths, generics, labelled or
+`async`/`unsafe` blocks, `match` arms, loops, closures and a `let`
+initializer add no sink.
+
+The reader also needs syntactic binding evidence at that position
+(`owner_binding_visible_at`): a preceding `let` in a block enclosing the
+tail, or else a parameter, that names the identifier. A `let` in a disjoint
+scope, such as the other `if` branch, does not count. The reader declines
+when it sees an item declared in an enclosing block that mentions the name,
+or a preceding `let .. else` that names it (a refutable pattern, where a
+bare name may be a constant pattern). It also declines a deferred
+`let name;` assigned later: the reveal side's owner-binding facts skip an
+initializer-less `let`, so the same-named test-local refusal below could not
+hold for it.
+
+A numeric literal tail (`105`) is not a name, so it keeps the owner-bound
+token credit it had before (#5830).
+
+The reader sees only the new-side owner, so a `cfg` gate that lets the tests
+run a twin in its place would be credited through this owner's tail. The
+classifier therefore asks the shared owner's gate decision
+(`owner_may_be_swapped`, #15104) for every probe whose sink this reader
+produces (`returns_bare_name_tail`), as it does for the constant tail: when a
+`cfg` gate on the owner, its items, file or module chain, or a same-path
+twin may answer the name, propagation stays unknown (`cfg_gated_owner`).
+For the same reason, when the diff removes lines inside the owner and the
+tail line is not the owner's only change (`owner_sole_change`), the direct
+return does not complete: an old owner that held more, such as an early
+return the diff deletes beside the tail, may have returned the pinned value
+too, so propagation stays unknown (`bare_name_tail_unpaired`). A new owner,
+with nothing removed inside it, has no old return to agree with. A prefix `-`/`!` deleted from the name stays
+with the #14815 unary-tail reader.
+A trailing comment on the tail (`amount /* unchanged */`) is not part of the
+probe's expression, so the sink and the token refusal below read the same
+bare name.
+
+This is not name resolution. Syntax alone cannot tell a binding from a path
+pattern: `let Fallback = x;` is a unit-struct pattern when
+`struct Fallback;` is in scope, and a module-level
+`use defaults::Fallback as fallback;` gives a unit constructor a lowercase
+spelling this reader cannot see. The snake_case rule and the item and
+let-else declines withhold the item-like spellings and ambiguous patterns the
+reader sees; they do not claim to rule out every item. The reading admits
+only the sink, so it can withhold credit but not add it: credit still comes
+from the reached-tail pin (or the other existing readers).
+
+A bare owner name is the one token the changed text offers, and a test that
+spells it names its own binding (`let amount = discounted(100, true);`), so
+in `classify/reveal.rs` such a token never confirms observation, even in an
+assertion bound to the owner's result. The same coincidence on a computed
+tail (`amount + 6` with that test) is unchanged by this amendment.
+
+Fixtures `fixtures/rust_bare_name_return_tail_reached` (promoted),
+`fixtures/rust_bare_name_return_tail_other_branch` (not promoted) and
+`fixtures/rust_bare_name_return_tail_test_local_same_name` (not promoted:
+the test's local shares the tail's name and the call takes the other branch)
+pin both sides in the evidence-promotion honesty corpus.
+
+## Amendment (#16524): a call that takes the other branch does not infect a changed line
+
+`ripr check` read a changed literal field inside one `if` branch
+(`Point { x: dx, y: 0 }` to `y: 1` under `if dx > 0`) as `exposed`, for both
+its `field_construction` and its `return_value` finding, from a test whose
+only call `origin_shift(-1)` takes the `else` branch. The seam gate above
+already refused that test in the repo seam view; the probe classifier did
+not, so the changed line read as infected and observed.
+
+The infection stage now reads `weak` when every related test is a direct
+owner caller and `changed_line_reached` (`value_contradiction/branch_line.rs`)
+answers that no owner call in it can run the changed line. That holds only
+when all of these do:
+
+- the owner's only changed line is the probe's (`owner_sole_change`), the
+  workspace is complete, the owner has no other caller and no assertion
+  macro is rebound;
+- the owner is a unique free function in the test's own file whose
+  parameters are plain names of primitive integer type;
+- the owner body runs no user code a call could re-enter the owner through:
+  no call but a capitalized constructor, no method call, macro, closure,
+  nested item, index, `?`, `.await`, deref, arithmetic on an operand other
+  than a literal, a parameter or a constant, and no pattern that rebinds a
+  parameter's name;
+- every value the owner builds is `Some`/`Ok`/`Err` or a non-generic struct
+  of that file with primitive fields and only standard derives, and the file
+  implements no trait by hand and declares no macro, so equality, clone and
+  drop of the result run no user code;
+- the test holds only `let` statements and `assert!`/`assert_eq!`/
+  `assert_ne!` calls, and every call in it is a bare owner call with one
+  integer literal per parameter that fits the parameter's type;
+- `BranchIndex::line_reached` places the changed line in exactly one arm of
+  every `if` whose arms hold it, after that `if`'s condition and on no line
+  the other arm shares, and each call's literals fold a condition on that
+  path away from the line.
+
+Any shape outside these keeps today's reading. A call whose literals take the
+changed branch, a second call or test that does, or an argument the reader
+cannot fold leaves the finding `exposed`.
+
 ## Test Mapping
 
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::branch_local_return_value_seam_is_not_strongly_gripped_by_an_else_branch_test`
@@ -396,6 +507,27 @@ there too.
 - `crates/ripr/tests/computed_return_tail_crate_qualified.rs::an_explicit_library_name_is_the_spelling_that_counts`
 - `crates/ripr/tests/computed_return_tail_crate_qualified.rs::an_expected_name_bound_twice_resolves_to_the_binding_in_scope`
 - `crates/ripr/tests/computed_return_tail_crate_qualified.rs::a_let_bound_qualified_call_reads_like_the_bare_let_bound_call`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::an_exact_pin_of_the_branch_returning_a_bare_parameter_is_exposed`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_bare_local_tail_reached_by_the_pin_is_exposed`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_pin_of_the_other_branch_or_a_far_input_is_not_credited`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_test_binding_named_like_the_tail_does_not_confirm_it`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_bare_name_whose_value_is_not_returned_gets_no_return_sink`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::only_a_name_the_owner_binds_gets_the_return_sink`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_same_named_local_in_a_disjoint_scope_does_not_bind_the_tail`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_bare_name_in_a_preceding_let_else_is_not_read_as_a_local`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_name_spelled_like_an_item_is_not_read_as_a_local`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::an_item_in_an_enclosing_block_shadows_an_outer_local`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_numeric_literal_tail_keeps_its_owner_bound_token_credit`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_deferred_local_tail_is_not_credited_by_a_same_named_test_binding`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_commented_bare_tail_is_read_as_the_bare_name`
+- `crates/ripr/tests/base_owner_cfg_gates.rs::the_bare_name_tail_sink_reads_the_same_gates`
+- `crates/ripr/tests/computed_return_tail/bare_name_tail.rs::a_bare_tail_whose_owner_lost_an_early_return_is_not_credited`
+- `crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_other_branch_does_not_confirm_the_changed_literal`
+- `crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_changed_branch_stays_exposed`
+- `crates/ripr/tests/changed_line_branch_16524.rs::an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path`
+- `crates/ripr/tests/changed_line_branch_16524.rs::an_argument_the_reader_cannot_fold_keeps_todays_credit`
+- `crates/ripr/tests/changed_line_branch_16524.rs::code_that_may_reenter_the_owner_keeps_todays_credit`
+- `crates/ripr/tests/changed_line_branch_16524.rs::a_line_the_reader_cannot_place_in_one_arm_keeps_todays_credit`
 
 ## Implementation Mapping
 
@@ -415,6 +547,17 @@ there too.
 - `crates/ripr/src/analysis/classifier/evidence.rs`: the `reached_tail_pin`
   admission; `crates/ripr/src/analysis/classify/reveal.rs`: its use in
   observation confirmation.
+- `crates/ripr/src/analysis/classify/flow.rs`: `bare_name_returned_tail`, the
+  return sink of a bare returned name, and `owner_binding_visible_at`, its
+  lexical binding check, and `returns_bare_name_tail`, the probes for which
+  `crates/ripr/src/analysis/classifier.rs` asks `owner_may_be_swapped`, and
+  `bare_name_tail_unpaired` in `crates/ripr/src/analysis/classifier/evidence.rs`;
+  `crates/ripr/src/analysis/classify/reveal.rs`:
+  `bare_owner_name_tail`, which keeps that name from confirming by token (#13037).
+- `crates/ripr/src/analysis/test_grip_evidence/value_contradiction/branch_line.rs`:
+  `changed_line_reached` (#16524); `branch_index.rs`: `BranchIndex::line_reached`;
+  `crates/ripr/src/analysis/classifier/evidence.rs`: the infection-stage
+  withhold that reads it.
 
 ## Metrics
 

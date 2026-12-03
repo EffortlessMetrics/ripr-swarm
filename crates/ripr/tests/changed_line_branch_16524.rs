@@ -1,0 +1,331 @@
+//! #16524: a changed field initializer inside one `if` branch read `exposed`
+//! from a test whose call takes the other branch. `origin_shift(-1)` builds
+//! the `else` literal, so `assert_eq!(origin_shift(-1).y, 9)` passes on the
+//! old and the new code, yet both the `field_construction` and the
+//! `return_value` finding on the changed `then` literal read `exposed`.
+//!
+//! Infection is now withheld when every related test calls the owner only
+//! with integer literals that fold every condition on the path away from the
+//! changed line, and nothing else the test or the owner runs can reach it.
+//! Every shape the reader cannot follow keeps today's reading.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const POINT: &str = "#[derive(Debug, Default, PartialEq, Clone)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+";
+
+const OWNER: &str = "
+pub fn origin_shift(dx: i32) -> Point {
+    if dx > 0 {
+        Point { x: dx, y: 1 }
+    } else {
+        Point { x: 0, y: 9 }
+    }
+}
+";
+
+/// The changed line in every owner below: `y: 0` became `y: 1`.
+const CHANGED: &str = "y: 1 }";
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl TempRepo {
+    fn create(source: &str, tests: &str) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-changed-line-branch-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("src"))
+            .map_err(|error| format!("create source directory failed: {error}"))?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"changed-line-branch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
+        let lib =
+            format!("{source}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}\n}}\n");
+        let changed: Vec<(usize, &str)> = lib
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(CHANGED))
+            .map(|(at, line)| (at + 1, line))
+            .collect();
+        let [(line, text)] = changed.as_slice() else {
+            return Err(format!("premise: one changed line, got {changed:?}"));
+        };
+        let old = text.replace(CHANGED, "y: 0 }");
+        let patch = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{old}\n+{text}\n"
+        );
+        std::fs::write(root.join("src/lib.rs"), &lib)
+            .map_err(|error| format!("write source failed: {error}"))?;
+        std::fs::write(root.join("diff.patch"), patch)
+            .map_err(|error| format!("write diff failed: {error}"))?;
+        Ok(Self { root })
+    }
+
+    /// The class of the one finding of `family` on the changed line.
+    fn class(&self, family: ProbeFamily) -> Result<ExposureClass, String> {
+        let output = check_workspace(CheckInput {
+            root: self.root.clone(),
+            base: None,
+            diff_file: Some(self.root.join("diff.patch")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        let mut found = output
+            .findings
+            .into_iter()
+            .filter(|finding| finding.probe.family == family);
+        match (found.next(), found.next()) {
+            (Some(finding), None) => Ok(finding.class),
+            other => Err(format!(
+                "premise: exactly one {family:?} finding, got {other:?}"
+            )),
+        }
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn tests(bodies: &[&str]) -> String {
+    bodies
+        .iter()
+        .enumerate()
+        .map(|(at, body)| format!("    #[test]\n    fn pins_{at}() {{\n        {body}\n    }}\n"))
+        .collect()
+}
+
+/// The `field_construction` and `return_value` classes for `owner` (after
+/// [`POINT`] and `extra`) and one test per body.
+fn classes(
+    owner: &str,
+    extra: &str,
+    bodies: &[&str],
+) -> Result<(ExposureClass, ExposureClass), String> {
+    let repo = TempRepo::create(&format!("{POINT}{extra}{owner}"), &tests(bodies))?;
+    Ok((
+        repo.class(ProbeFamily::FieldConstruction)?,
+        repo.class(ProbeFamily::ReturnValue)?,
+    ))
+}
+
+const WEAK: (ExposureClass, ExposureClass) =
+    (ExposureClass::WeaklyExposed, ExposureClass::WeaklyExposed);
+const EXPOSED: (ExposureClass, ExposureClass) = (ExposureClass::Exposed, ExposureClass::Exposed);
+
+#[test]
+fn a_call_that_takes_the_other_branch_does_not_confirm_the_changed_literal() -> Result<(), String> {
+    assert_eq!(
+        classes(OWNER, "", &["assert_eq!(origin_shift(-1).y, 9);"])?,
+        WEAK
+    );
+    assert_eq!(
+        classes(OWNER, "", &["assert_eq!(origin_shift(0).y, 9);"])?,
+        WEAK
+    );
+    assert_eq!(
+        classes(
+            OWNER,
+            "",
+            &["let p = origin_shift(-1);\n        assert_eq!(p.y, 9);"]
+        )?,
+        WEAK
+    );
+    assert_eq!(
+        classes(
+            OWNER,
+            "",
+            &["assert_eq!(origin_shift(-1), Point { x: 0, y: 9 });"]
+        )?,
+        WEAK
+    );
+    Ok(())
+}
+
+#[test]
+fn a_call_that_takes_the_changed_branch_stays_exposed() -> Result<(), String> {
+    assert_eq!(
+        classes(OWNER, "", &["assert_eq!(origin_shift(2).y, 1);"])?,
+        EXPOSED
+    );
+    // One reaching call among several keeps the credit, in one test or two.
+    assert_eq!(
+        classes(
+            OWNER,
+            "",
+            &["assert_eq!(origin_shift(-1).y, 9);\n        assert_eq!(origin_shift(2).y, 1);"]
+        )?,
+        EXPOSED
+    );
+    assert_eq!(
+        classes(
+            OWNER,
+            "",
+            &[
+                "assert_eq!(origin_shift(-1).y, 9);",
+                "assert_eq!(origin_shift(2).y, 1);"
+            ]
+        )?,
+        EXPOSED
+    );
+    Ok(())
+}
+
+#[test]
+fn an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path() -> Result<(), String> {
+    let chain = "
+pub fn origin_shift(dx: i32) -> Point {
+    if dx > 5 {
+        Point { x: 5, y: 7 }
+    } else if dx > 0 {
+        Point { x: dx, y: 1 }
+    } else {
+        Point { x: 0, y: 9 }
+    }
+}
+";
+    assert_eq!(
+        classes(chain, "", &["assert_eq!(origin_shift(7).y, 7);"])?,
+        WEAK
+    );
+    assert_eq!(
+        classes(chain, "", &["assert_eq!(origin_shift(-1).y, 9);"])?,
+        WEAK
+    );
+    assert_eq!(
+        classes(chain, "", &["assert_eq!(origin_shift(2).y, 1);"])?,
+        EXPOSED
+    );
+    let nested = "
+pub fn origin_shift(dx: i32) -> Point {
+    if dx > -10 {
+        if dx > 0 {
+            Point { x: dx, y: 1 }
+        } else {
+            Point { x: 0, y: 9 }
+        }
+    } else {
+        Point { x: 0, y: 8 }
+    }
+}
+";
+    assert_eq!(
+        classes(nested, "", &["assert_eq!(origin_shift(-20).y, 8);"])?,
+        WEAK
+    );
+    assert_eq!(
+        classes(nested, "", &["assert_eq!(origin_shift(3).y, 1);"])?,
+        EXPOSED
+    );
+    Ok(())
+}
+
+#[test]
+fn an_argument_the_reader_cannot_fold_keeps_todays_credit() -> Result<(), String> {
+    assert_eq!(
+        classes(
+            OWNER,
+            "",
+            &["let n = -1;\n        assert_eq!(origin_shift(n).y, 9);"]
+        )?,
+        EXPOSED
+    );
+    // An argument that does not fit the parameter's type is not read.
+    let narrow = OWNER.replace("dx: i32", "dx: u8").replace("x: dx", "x: 1");
+    assert_eq!(
+        classes(&narrow, "", &["assert_eq!(origin_shift(0).y, 9);"])?,
+        WEAK
+    );
+    assert_eq!(
+        classes(&narrow, "", &["assert_eq!(origin_shift(300).y, 1);"])?,
+        EXPOSED
+    );
+    Ok(())
+}
+
+#[test]
+fn code_that_may_reenter_the_owner_keeps_todays_credit() -> Result<(), String> {
+    // The other arm calls the owner again with an input that reaches the
+    // changed line.
+    let recursive = OWNER.replace("Point { x: 0, y: 9 }", "origin_shift(1)");
+    assert_eq!(
+        classes(&recursive, "", &["assert_eq!(origin_shift(-1).y, 1);"])?,
+        EXPOSED
+    );
+    // A hand-written trait impl in the file may run the owner.
+    let impl_block = "pub struct Wrap(pub i32);\nimpl PartialEq<i32> for Wrap {\n    fn eq(&self, _: &i32) -> bool {\n        origin_shift(1).y == 1\n    }\n}\n";
+    assert_eq!(
+        classes(OWNER, impl_block, &["assert_eq!(origin_shift(-1).y, 9);"])?,
+        EXPOSED
+    );
+    // A helper the test calls may run the owner.
+    let helper = "pub fn helper() -> i32 {\n    origin_shift(1).y * 0\n}\n";
+    assert_eq!(
+        classes(
+            OWNER,
+            helper,
+            &["let n = helper();\n        assert_eq!(origin_shift(-1).y, 9 + n);"]
+        )?,
+        EXPOSED
+    );
+    Ok(())
+}
+
+#[test]
+fn a_line_the_reader_cannot_place_in_one_arm_keeps_todays_credit() -> Result<(), String> {
+    // The changed line also holds the condition and the other arm.
+    let one_line = "
+pub fn origin_shift(dx: i32) -> Point {
+    if dx > 0 { Point { x: dx, y: 1 } } else { Point { x: 0, y: 9 } }
+}
+";
+    let repo = TempRepo::create(
+        &format!("{POINT}{one_line}"),
+        &tests(&["assert_eq!(origin_shift(-1).y, 9);"]),
+    )?;
+    assert_eq!(
+        repo.class(ProbeFamily::FieldConstruction)?,
+        ExposureClass::Exposed
+    );
+    // A match arm rebinds the parameter's name, so the condition does not
+    // read the call's argument.
+    let shadowed = "
+pub fn origin_shift(dx: i32) -> Point {
+    match -dx {
+        dx => {
+            if dx > 0 {
+                Point { x: dx, y: 1 }
+            } else {
+                Point { x: 0, y: 9 }
+            }
+        }
+    }
+}
+";
+    let repo = TempRepo::create(
+        &format!("{POINT}{shadowed}"),
+        &tests(&["assert_eq!(origin_shift(-1).y, 1);"]),
+    )?;
+    assert_eq!(
+        repo.class(ProbeFamily::FieldConstruction)?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

@@ -1,7 +1,7 @@
 //! The current change, as pilot sees it.
 //!
-//! Pilot ranks seams across the whole repository. A developer who just ran
-//! `ripr check` on a branch reads pilot's top recommendation as the next step
+//! Pilot ranks seams across the disclosed repository scope. A developer who
+//! just ran `ripr check` on a branch reads pilot's top recommendation as the next step
 //! for that change, so pilot names whether the recommendation is part of it
 //! and ranks seams on changed lines first. The diff itself comes from the
 //! shared diff loaders (selected in the pilot CLI adapter: base against the
@@ -16,6 +16,26 @@ use crate::analysis_outcome::AnalysisLimitation;
 use crate::output::path::display_path;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+/// One producer limitation on the current change's package scope. The typed
+/// limitation stays the producer-owned fact; `recovery_root` is the verified
+/// corrected root when one can be established. Consumers build commands from
+/// that path through the shared quoting owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PilotScopeLimitation {
+    pub(crate) limitation: AnalysisLimitation,
+    pub(crate) recovery_root: Option<PathBuf>,
+}
+
+impl PilotScopeLimitation {
+    pub(crate) fn recovery_command(&self) -> Option<String> {
+        self.recovery_root.as_ref().map(|root| {
+            crate::app::agent_status::pilot_select_command(
+                &crate::agent::loop_commands::root_path_display(root),
+            )
+        })
+    }
+}
 
 /// What pilot knows about the current change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +68,10 @@ pub(crate) enum PilotCurrentChange {
         /// `absent_file_limitations`: it is not an absent file. Empty for a
         /// healthy classification, and when none ran.
         evidence_limitations: Vec<AnalysisLimitation>,
+        /// Package/dependency scope limitations for the diff-first change
+        /// analysis. Empty when the reverse-dependency producer covers the
+        /// selected root or the mode does not use that scope expansion.
+        scope_limitations: Vec<PilotScopeLimitation>,
     },
     /// The default diff loaded and is empty: there is no current change.
     /// `working_tree` still records the diff source, which `ripr check` picks
@@ -111,6 +135,7 @@ impl PilotCurrentChange {
             diff_only: Vec::new(),
             absent_file_limitations: None,
             evidence_limitations: Vec::new(),
+            scope_limitations: Vec::new(),
         }
     }
 
@@ -326,6 +351,28 @@ impl PilotCurrentChange {
                 evidence_limitations,
                 ..
             } => evidence_limitations,
+            Self::NoChange { .. } | Self::Unavailable { .. } => &[],
+        }
+    }
+
+    /// Record package/dependency scope limitations for the change analysis.
+    pub(crate) fn with_scope_limitations(mut self, limitations: Vec<PilotScopeLimitation>) -> Self {
+        if let Self::Changed {
+            scope_limitations, ..
+        } = &mut self
+        {
+            *scope_limitations = limitations;
+        }
+        self
+    }
+
+    /// Package/dependency scope limitations; empty when the scope producer is
+    /// complete, when that expansion is not in use, and without a change.
+    pub(crate) fn scope_limitations(&self) -> &[PilotScopeLimitation] {
+        match self {
+            Self::Changed {
+                scope_limitations, ..
+            } => scope_limitations,
             Self::NoChange { .. } | Self::Unavailable { .. } => &[],
         }
     }
