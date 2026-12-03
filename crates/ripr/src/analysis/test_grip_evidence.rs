@@ -1273,10 +1273,7 @@ fn evidence_for_seam_with_context<'a>(
         &mut activate,
         &mut missing_discriminators,
     );
-    // The same-test boundary pairing guard reads activation as it stood
-    // before the enclosing-arm downgrade: an activation-only downgrade must
-    // not lift discrimination past that guard (#16907).
-    let boundary_activated = activate.state == StageState::Yes && missing_discriminators.is_empty();
+    let before_arm = BeforeArmActivation::snapshot(&activate, &missing_discriminators);
     weaken_seam_in_unselected_arm(
         seam,
         &related,
@@ -1314,7 +1311,7 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         context.index,
         pin_syntax,
-        boundary_activated,
+        before_arm.pairing_guard_input(&activate, &missing_discriminators),
     );
 
     // One admission per test file for this seam: the verdict depends only on
@@ -2998,7 +2995,7 @@ pub(crate) fn compact_evidence_for_seam(
         &mut activate,
         &mut missing_discriminators,
     );
-    let arm_activated = activate.state == StageState::Yes;
+    let before_arm = BeforeArmActivation::snapshot(&activate, &missing_discriminators);
     weaken_seam_in_unselected_arm(
         seam,
         &every_related,
@@ -3055,8 +3052,7 @@ pub(crate) fn compact_evidence_for_seam(
         owner_fn,
         context.index,
         pin_syntax,
-        // Pre-downgrade activation, as in the full path (#16907).
-        arm_activated && missing_discriminators.is_empty(),
+        before_arm.pairing_guard_input(&activate, &missing_discriminators),
     );
     let statically_contradicted_related_tests = related
         .iter()
@@ -3712,6 +3708,41 @@ fn weaken_seam_in_unselected_arm(
             owner.name
         ),
     );
+}
+
+/// Activation as it stood before the enclosing-arm downgrade, which the
+/// same-test boundary pairing guard reads. The full and compact paths share
+/// this one rule (#16907).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BeforeArmActivation {
+    activated: bool,
+    no_missing: bool,
+}
+
+impl BeforeArmActivation {
+    pub(crate) fn snapshot(activate: &StageEvidence, missing: &[MissingDiscriminatorFact]) -> Self {
+        Self {
+            activated: activate.state == StageState::Yes,
+            no_missing: missing.is_empty(),
+        }
+    }
+
+    /// The pairing guard's activation input. When the enclosing-arm
+    /// downgrade moved activation off `Yes`, the guard reads the snapshot:
+    /// an activation-only downgrade must not lift discrimination past it,
+    /// and the facts it cleared still count. Otherwise the guard reads the
+    /// current state, so a later weak-read fact (compact path) still counts.
+    pub(crate) fn pairing_guard_input(
+        self,
+        activate: &StageEvidence,
+        missing: &[MissingDiscriminatorFact],
+    ) -> bool {
+        if self.activated && activate.state != StageState::Yes {
+            self.no_missing
+        } else {
+            activate.state == StageState::Yes && missing.is_empty()
+        }
+    }
 }
 
 /// Opens the activation reason of a seam inside a `match` arm that no

@@ -450,3 +450,31 @@ fn a_call_in_multi_line_macro_input_credits_no_arm() -> Result<(), String> {
     assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
     Ok(())
 }
+
+#[test]
+fn the_pairing_guard_reads_activation_from_before_the_arm_downgrade() {
+    // #16907 review: the full and compact paths share one rule for the
+    // same-test pairing guard's activation input.
+    use super::super::BeforeArmActivation;
+    let yes = StageEvidence::new(StageState::Yes, Confidence::Medium, String::new());
+    let unknown = StageEvidence::new(StageState::Unknown, Confidence::Low, String::new());
+    let fact = MissingDiscriminatorFact {
+        value: "100".to_string(),
+        reason: "boundary".to_string(),
+        flow_sink: None,
+        drafted_boundary: None,
+        shape: DiscriminatorShape::Other,
+    };
+    let clean = BeforeArmActivation::snapshot(&yes, &[]);
+    let with_fact = BeforeArmActivation::snapshot(&yes, std::slice::from_ref(&fact));
+    // Downgraded with no prior fact: the guard still applies.
+    assert!(clean.pairing_guard_input(&unknown, &[]));
+    // Downgraded with a prior fact the downgrade cleared: still not paired.
+    assert!(!with_fact.pairing_guard_input(&unknown, &[]));
+    // No downgrade: the current state, including a later weak-read fact.
+    assert!(clean.pairing_guard_input(&yes, &[]));
+    assert!(!clean.pairing_guard_input(&yes, std::slice::from_ref(&fact)));
+    // Never activated: never paired.
+    let before_unknown = BeforeArmActivation::snapshot(&unknown, &[]);
+    assert!(!before_unknown.pairing_guard_input(&unknown, &[]));
+}
