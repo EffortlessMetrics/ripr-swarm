@@ -1334,7 +1334,7 @@ fn prepare_custody(
             && producers.consumed_sources.digest(fix_path).is_none()
         {
             if item.repair_readiness.ready && site.new_test_kind.is_none() && is_rust(fix_path) {
-                // An existing test the packet tells the agent to extend.
+                // An existing test the packet names as the fix site.
                 return Err(not_verifiable(fix_path, "the fix-site file"));
             }
             custody_notes.push(format!(
@@ -1682,12 +1682,8 @@ impl WorkspaceSession {
                 "new_test_kind": fix_site.new_test_kind,
                 "established_by": if fix_site.new_test_kind.is_some() {
                     "the producer-owned new-test proposal the shared repair gate admitted as this seam's one repair target (the same target `ripr agent repair --phase before` confines the edit to); no existing test is extended, so `test_name`, `line` and `oracle` are empty"
-                } else if fix_site.oracle_strength != "strong" {
-                    "the high-confidence directly-related producer test that reaches the changed behavior without pinning the named missing discriminator; extend this test, as `ripr repair` does, rather than adding a new one"
-                } else if fix_site.inline_test_module.is_some() {
-                    "the strongest directly-related producer test grip (strong oracle, high-confidence direct relation), inside the seam's own governed inline test module that the shared repair gate admitted"
                 } else {
-                    "a directly-related producer test grip (strong oracle, high-confidence direct relation) on a shared test-surface path: the test the shared repair gate recommends extending when it names an existing one, otherwise the strongest such test"
+                    existing_fix_site_established_by(&fix_site)
                 },
             },
             "allowed_edit_surface": [fix_site_file(item)],
@@ -1942,6 +1938,23 @@ fn prepare_limitations(fix_site: &RepairFixSite) -> Vec<&'static str> {
     }];
     limitations.push("the transaction is in-memory: restarting the server drops it; durable attempts survive under the CLI repair workflow and are readable here with ripr_get_repair_attempt");
     limitations
+}
+
+/// Why an existing-test fix site was chosen and what the edit may do with
+/// it. Every Rust repair target the CLI edit cage admits (an inline test
+/// module, #5210, or an external test file, #8710) is a pure insertion of
+/// new test functions: an existing test rewritten in place is refused as
+/// `ExistingAuthorityRewritten`. So the named test is the model to read and
+/// stays byte-identical, matching `must_not_change`; no wording here tells
+/// the agent to extend it (#16979).
+fn existing_fix_site_established_by(fix_site: &RepairFixSite) -> &'static str {
+    if fix_site.oracle_strength != "strong" {
+        "the high-confidence directly-related producer test that reaches the changed behavior without pinning the named missing discriminator; use it as the model and leave it unchanged: add a new test function beside it (inside `inline_test_module` when one is named) that pins the discriminator, because the edit cage admits only a pure insertion of new test functions and keeps existing tests byte-identical"
+    } else if fix_site.inline_test_module.is_some() {
+        "the strongest directly-related producer test grip (strong oracle, high-confidence direct relation), inside the seam's own governed inline test module that the shared repair gate admitted; leave it unchanged and add a new test function inside that module, because the edit cage admits only a pure insertion of new test functions"
+    } else {
+        "a directly-related producer test grip (strong oracle, high-confidence direct relation) on a shared test-surface path: the existing test the shared repair gate names when it names one, otherwise the strongest such test; leave it unchanged and add a new test function in this file, because the edit cage admits only a pure insertion of new test functions"
+    }
 }
 
 /// The module confinement of an inline-test fix site (#5516), or null for a
