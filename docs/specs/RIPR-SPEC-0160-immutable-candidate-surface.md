@@ -85,7 +85,7 @@ parsing command construction.
 - `cli/commands/check.rs` — the flags and the binding call.
 - `analysis/pipeline.rs` — the resolved identity on the internal
   options clone.
-- `analysis_outcome.rs` — the `GitCandidateSubjectIdentity` model.
+- `crates/ripr-contract/src/analysis_outcome.rs` — the `GitCandidateSubjectIdentity` model.
 
 ## Metrics
 
