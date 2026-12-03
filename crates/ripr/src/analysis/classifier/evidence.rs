@@ -649,6 +649,13 @@ impl ClassifiedProbeEvidence {
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
+                integer_names_rebound: context.probe.family == ProbeFamily::ReturnValue
+                    && context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::owner_uses_rebound_integer_name(
+                            owner,
+                            context.index,
+                        )
+                    }),
                 owner: context.owner_fn,
                 literal_length_boundary: gathered.literal_length_boundary.as_ref(),
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
@@ -1872,6 +1879,14 @@ impl ClassifiedProbeEvidence {
                 test.calls
                     .iter()
                     .any(|call| expected_reaches_owner(None, call.name.as_str()))
+            },
+            &|test, assertion| {
+                crate::analysis::classify::compares_fresh_field_projection(
+                    context.probe,
+                    test,
+                    assertion,
+                    context.index,
+                )
             },
         );
         let complete_proximity_oracles_only = reveal.complete_proximity_oracles_only;
@@ -3460,6 +3475,11 @@ fn forwarding_wrapper_invisibility(
     test_summaries: &[&TestSummary],
 ) -> Option<StageEvidence> {
     let (wrapper, arguments) = sole_forwarding_wrapper(index, owner, test_summaries)?;
+    if crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
+        || crate::analysis::classify::owner_uses_rebound_integer_name(wrapper, index)
+    {
+        return None;
+    }
     // Every related test must call the wrapper, and none may name the owner:
     // the fold reads only the wrapper's calls, so an owner call or a test
     // reaching through some other path would go unread.

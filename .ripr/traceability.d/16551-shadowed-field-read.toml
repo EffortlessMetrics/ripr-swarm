@@ -5,3 +5,9 @@ id = "RIPR-SPEC-0225"
 tests = [
   "crates/ripr/src/analysis/classify/activation/tests.rs::a_field_read_is_foreign_only_on_a_value_the_test_built",
 ]
+fixtures = [
+  "fixtures/rust_field_construction_closure_operand_custom_default",
+  "fixtures/rust_field_construction_closure_operand_owner",
+  "fixtures/rust_field_construction_closure_operand_shadow",
+  "fixtures/rust_field_construction_match_operand_shadow",
+]

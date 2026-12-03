@@ -20379,12 +20379,19 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         {
             return Err("expected the delivered warning severity".to_string());
         }
-        if served[0].code
-            != Some(tower_lsp_server::ls_types::NumberOrString::String(
-                super::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE.to_string(),
-            ))
-        {
-            return Err("expected the governed scope code delivered".to_string());
+        let Some(tower_lsp_server::ls_types::NumberOrString::String(code)) = &served[0].code else {
+            return Err("expected a string code for catalog lookup".to_string());
+        };
+        if code != super::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE {
+            return Err(format!("expected the governed scope code, got {code}"));
+        }
+        let catalog = super::diagnostic_catalog::metadata_for(code)
+            .ok_or_else(|| format!("missing catalog entry for {code}"))?;
+        if catalog.default_severity != super::diagnostic_catalog::CatalogDefaultSeverity::Warning {
+            return Err(format!(
+                "catalog severity for {code} must match the delivered warning, got {:?}",
+                catalog.default_severity
+            ));
         }
         if !served[0].message.contains("diff_scope_oversized") {
             return Err("expected the delivered guard message".to_string());

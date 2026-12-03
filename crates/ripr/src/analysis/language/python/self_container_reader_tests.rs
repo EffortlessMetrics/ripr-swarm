@@ -159,6 +159,48 @@ fn record_a_test_reads_keeps_the_oracle_verdict() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn record_assert_message_does_not_observe_private_values() -> Result<(), String> {
+    let source = format!("{CLOCK_PY}\n    def latest(self):\n        return self._seen[-1:]\n");
+    for (label, assertion, expected) in [
+        (
+            "message-reader",
+            "assert c.tick(2) == 3, c.latest()",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "message-direct",
+            "assert c.tick(2) == 3, c._seen",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "message-only-escape",
+            "assert c.tick(2) == 3, (c, c.latest())",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "message-only-dynamic",
+            "assert c.tick(2) == 3, getattr(c, '_seen')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "caught-message",
+            "assert c.tick(2) == 3\n    try:\n        assert False, c.latest()\n    except AssertionError as exc:\n        assert exc.args == ([3],)",
+            ExposureClass::Exposed,
+        ),
+        (
+            "message-and-value",
+            "assert c.tick(2) == 3, c.latest()\n    assert c.latest() == [3], 'value'",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = tests_then("").replace("assert c.tick(2) == 3", assertion);
+        let finding = analyze(label, &source, &test)?;
+        assert_eq!(finding.class, expected, "{label}: {finding:?}");
+    }
+    Ok(())
+}
+
 /// `count` and `total` project only the container's size. The edit appends
 /// one value either way, so a size-only assertion passes on the old and the
 /// new code and must not read `exposed` for the value change (#16569).
