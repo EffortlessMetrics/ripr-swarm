@@ -11,9 +11,11 @@
 //! 2. **Usefulness of the loop.** Does `check --format agent` report exactly
 //!    the keyed gaps (no misses, no extra gaps), stay silent on a control
 //!    change the tests already pin, keep flagging after a weak test, and
-//!    finish with `verify=complete` after the reference test? With cargo
-//!    available the eval also confirms each key: the reference test passes at
-//!    head and fails at base, the weak test passes at both.
+//!    finish with `verify=complete` (or `verify=complete_with_limits`, which
+//!    the loop also accepts as DONE, #14821) after the reference test? Unless
+//!    `--skip-cargo` is given, the eval also confirms each key with the
+//!    scenario's own runner (cargo, pytest or `node --test`): the reference
+//!    test passes at head and fails at base, the weak test passes at both.
 //!
 //! Definitions (do not change silently; they are what the baseline means):
 //! - `bytes`: exact stdout plus stderr bytes of a CLI step (what a shell tool
@@ -30,10 +32,11 @@
 //! verdict moved as expected, not that a test catches a runtime fault.
 
 mod scenarios;
+mod trial;
 
 use crate::normalize_path;
 use crate::run::{ByteCaptureBudget, capture_bytes_in_dir_with_input_env_budget};
-use scenarios::{GapKey, SCENARIOS, Scenario};
+use scenarios::{GapKey, Language, SCENARIOS, Scenario};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,7 +44,7 @@ use std::time::Duration;
 
 const SCHEMA_VERSION: &str = "ripr-agent-eval-v1";
 const BASELINE_PATH: &str = "benchmarks/agent_eval/baseline.json";
-const USAGE: &str = "usage: cargo xtask agent-eval [--ripr <binary>] [--scenario <id>]... [--compare <baseline.json>] [--write-baseline] [--skip-cargo]";
+const USAGE: &str = "usage: cargo xtask agent-eval [--ripr <binary>] [--scenario <id>]... [--compare <baseline.json>] [--write-baseline] [--skip-cargo] | agent-eval trial-setup <dir> | agent-eval trial-score <dir>";
 /// A route regresses when its tokens grow by more than `then / 10` (10%)
 /// plus `REGRESSION_SLACK_TOKENS` over the baseline.
 const REGRESSION_DIVISOR: u64 = 10;
@@ -56,13 +59,14 @@ const GIT_IDENTITY: [(&str, &str); 6] = [
     ("GIT_COMMITTER_EMAIL", "agent-eval@example.invalid"),
     ("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"),
 ];
-const ROUTES: [&str; 6] = [
+const ROUTES: [&str; 7] = [
     "cli-agent-loop",
     "cli-agent-find",
     "cli-human",
     "cli-json-terse",
     "agent-brief",
     "mcp",
+    "mcp-brief",
 ];
 
 #[derive(Debug, Default)]
@@ -105,7 +109,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         return Err("--write-baseline records every scenario; drop --scenario".to_string());
     }
     if options.write_baseline && options.skip_cargo {
-        // A baseline without the cargo key checks would leave them unguarded.
+        // A baseline without the key checks would leave them unguarded.
         return Err("--write-baseline needs the cargo key checks; drop --skip-cargo".to_string());
     }
     if options.write_baseline && options.compare.is_some() {
@@ -206,18 +210,33 @@ fn capture(
         stderr_bytes: 4 * 1024 * 1024,
     };
     let context = format!("{} {}", program.display(), args.join(" "));
-    // The caller's `RIPR_*` settings would change what is measured.
+    // Isolate every scenario child, including analyzer/MCP/Cargo Git descendants.
+    // cwd alone does not override inherited repository/index/object routing or
+    // Git configuration injection (notably under `git bisect run`).
     let ambient: Vec<String> = std::env::vars_os()
         .filter_map(|(name, _)| name.into_string().ok())
-        .filter(|name| name.starts_with("RIPR_"))
+        .filter(|name| {
+            let name = name.to_ascii_uppercase();
+            name.starts_with("RIPR_") || name.starts_with("GIT_")
+        })
         .collect();
     let ambient: Vec<&str> = ambient.iter().map(String::as_str).collect();
+    // Removing config selectors must not fall back to caller global/system config.
+    // Reapply only trusted scenario settings (identity, Cargo target, MCP tools).
+    let mut isolated_envs = envs.to_vec();
+    isolated_envs.extend([
+        (
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        ),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+    ]);
     // An empty input closes stdin instead of inheriting the caller's.
     let output = capture_bytes_in_dir_with_input_env_budget(
         program,
         args,
         (cwd, Some(input.unwrap_or_default())),
-        (envs, &ambient),
+        (&isolated_envs, &ambient),
         budget,
         &context,
     )?;
@@ -263,21 +282,22 @@ fn materialize(scratch: &Path, scenario: &Scenario, label: &str) -> Result<Works
     let root = scratch.join(format!("{}-{label}", scenario.id));
     fs::create_dir_all(&root)
         .map_err(|err| format!("failed to create {}: {err}", root.display()))?;
+    let (manifest, manifest_text) = scenario.language.manifest(scenario.crate_name);
+    write_file(&root.join(manifest), &manifest_text)?;
+    write_file(&root.join(".gitignore"), scenario.language.gitignore())?;
+    for (path, text) in scenario.support_files {
+        write_file(&root.join(path), text)?;
+    }
+    write_file(&root.join(scenario.source_path), scenario.base_lib)?;
     write_file(
-        &root.join("Cargo.toml"),
-        &format!(
-            "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
-            scenario.crate_name
-        ),
+        &root.join(scenario.language.test_path("existing")),
+        scenario.existing_tests,
     )?;
-    write_file(&root.join(".gitignore"), "/target/\n")?;
-    write_file(&root.join("src/lib.rs"), scenario.base_lib)?;
-    write_file(&root.join("tests/existing.rs"), scenario.existing_tests)?;
     git(&root, &["init", "-q", "-b", "main"])?;
     git(&root, &["add", "-A"])?;
     git(&root, &["commit", "-q", "-m", "base"])?;
     git(&root, &["checkout", "-q", "-b", "change"])?;
-    write_file(&root.join("src/lib.rs"), scenario.head_lib)?;
+    write_file(&root.join(scenario.source_path), scenario.head_lib)?;
     git(&root, &["commit", "-q", "-am", "change"])?;
     let mut spellings = vec![root.display().to_string(), normalize_path(&root)];
     if let Ok(canonical) = fs::canonicalize(&root) {
@@ -402,24 +422,77 @@ fn validate_baseline(baseline: &Value) -> Result<(), String> {
     let valid = baseline["scenarios"]
         .as_array()
         .is_some_and(|rows| !rows.is_empty() && rows.iter().all(scenario_ok));
-    if baseline["schema_version"] == SCHEMA_VERSION && valid {
-        Ok(())
-    } else {
-        Err(format!(
+    if baseline["schema_version"] != SCHEMA_VERSION || !valid {
+        return Err(format!(
             "is not a complete {SCHEMA_VERSION} baseline; rerun with --write-baseline"
-        ))
+        ));
     }
+    // A baseline recorded from a noisy run would loosen every later compare.
+    for row in baseline["scenarios"].as_array().into_iter().flatten() {
+        if let Some(detail) = find_runs_disagree(row) {
+            let id = row["id"].as_str().unwrap_or_default();
+            return Err(format!(
+                "recorded {id}: {detail}; rerun with --write-baseline"
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// The `init --agents` loop: FIND, then follow each printed `next=` command
-/// (explain, then the context it points at), as the block tells an agent to.
+/// Whether the `init --agents` DETAIL step applies to a printed `next=`
+/// command: it is skipped when the gap row it selects (its last argument is
+/// the row's `id=`) has code in `missing=`. A row with
+/// `missing=-`, a sentence (see `reads_as_sentence`), or no matching row is followed.
+fn needs_detail(report: &str, args: &[String]) -> bool {
+    let Some(selector) = args.last() else {
+        return true;
+    };
+    let suffix = format!("|id={selector}");
+    // Fields escape a literal `|` as `\|`; keep those inside the field.
+    let missing = report
+        .lines()
+        .find(|line| line.ends_with(&suffix))
+        .map(|row| row.replace("\\|", "\u{1f}"))
+        .and_then(|row| {
+            row.split('|')
+                .find_map(|field| field.strip_prefix("missing="))
+                .map(|field| field.replace('\u{1f}', "|"))
+        });
+    missing.is_none_or(|value| {
+        value == "-"
+            || value.ends_with('…')
+            || value.ends_with(" more)")
+            || reads_as_sentence(&value)
+    })
+}
+
+/// A `missing=` entry written as prose ("No strong discriminator was
+/// detected", "Check unconfirmed: ...", "non-zero discount") rather than code
+/// (`total == 100`, `Size::Medium`, `verbose: flag == "-v"`): two adjacent
+/// words made only of letters and hyphens. Code rarely has two bare words in
+/// a row, and a misread costs only an extra DETAIL step.
+fn reads_as_sentence(value: &str) -> bool {
+    let bare = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_alphabetic() || c == '-');
+    // A guard-domain value is the condition after `if` (`if x > 5`).
+    let value = value.strip_prefix("if ").unwrap_or(value);
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    // The first word takes no `:` (`verbose: flag` is a field init) and is
+    // longer than one letter (`x as u32` is a cast) unless it is `a` or `I`;
+    // the second may end a clause (`Check unconfirmed:`).
+    tokens.windows(2).any(|pair| {
+        let first = pair[0];
+        let first_ok = first.chars().count() > 1 || first == "a" || first == "A" || first == "I";
+        bare(first) && first_ok && bare(pair[1].trim_end_matches([':', ',']))
+    })
+}
+
+/// The `init --agents` loop: FIND, then DETAIL for each printed `next=`
+/// command whose gap row does not already name the exact check (explain, then
+/// the context it points at), as the block tells an agent to.
 fn route_cli_agent_loop(ripr: &Path, workspace: &Workspace) -> Result<Vec<Step>, String> {
     let find = capture(ripr, &find_args(), &workspace.root, None, &[])?;
     let mut steps = vec![raw_step("find", &find, workspace)];
-    let mut queue: Vec<(String, Vec<String>)> = printed_next_commands(&find.stdout)
-        .into_iter()
-        .map(|args| ("detail".to_string(), args))
-        .collect();
+    let mut queue = detail_steps(&find.stdout);
     while let Some((label, args)) = queue.first().cloned() {
         queue.remove(0);
         if steps.len() >= MAX_FOLLOWED_STEPS {
@@ -433,6 +506,17 @@ fn route_cli_agent_loop(ripr: &Path, workspace: &Workspace) -> Result<Vec<Step>,
         }
     }
     Ok(steps)
+}
+
+/// The DETAIL commands the `init --agents` loop follows after `find`: every
+/// printed `next=` except those for rows whose `missing=` already names the
+/// exact check.
+fn detail_steps(find_stdout: &str) -> Vec<(String, Vec<String>)> {
+    printed_next_commands(find_stdout)
+        .into_iter()
+        .filter(|args| needs_detail(find_stdout, args))
+        .map(|args| ("detail".to_string(), args))
+        .collect()
 }
 
 fn raw_step(label: &str, output: &Captured, workspace: &Workspace) -> Step {
@@ -520,18 +604,27 @@ fn unanswered_ids(input: &str, answered: &[i64]) -> Vec<i64> {
         .collect()
 }
 
+/// `RIPR_MCP_TEXT_CONTENT` for one MCP route: `None` keeps the server's
+/// lossless default, `Some("brief")` measures the opt-in text companion.
+type TextContent = Option<&'static str>;
+
 fn mcp_session(
     ripr: &Path,
     workspace: &Workspace,
     input: &str,
+    text_content: TextContent,
 ) -> Result<Vec<(i64, String, Value)>, String> {
+    // The registration docs/AGENT_QUICKSTART.md recommends.
+    let mut env = vec![("RIPR_MCP_TOOLS_LIST", "slim")];
+    if let Some(mode) = text_content {
+        env.push(("RIPR_MCP_TEXT_CONTENT", mode));
+    }
     let output = capture(
         ripr,
         &strings(&["mcp", "--stdio"]),
         &workspace.root,
         Some(input.as_bytes()),
-        // The registration docs/AGENT_QUICKSTART.md recommends.
-        &[("RIPR_MCP_TOOLS_LIST", "slim")],
+        &env,
     )?;
     let mut responses = Vec::new();
     for line in output.stdout.lines().filter(|line| !line.trim().is_empty()) {
@@ -567,10 +660,15 @@ fn mcp_session_problem(exit: Option<i32>, missing: &[i64]) -> Option<String> {
     }
 }
 
-fn route_mcp(ripr: &Path, workspace: &Workspace) -> Result<Vec<Step>, String> {
+fn route_mcp(
+    ripr: &Path,
+    workspace: &Workspace,
+    text_content: TextContent,
+) -> Result<Vec<Step>, String> {
     // A first session lists the gaps, so the measured session can read each
-    // one the way an agent would after seeing the list.
-    let listing = mcp_session(ripr, workspace, &mcp_requests(&[], true))?;
+    // one the way an agent would after seeing the list. Item ids come from
+    // `structuredContent`, which is the same in every text mode.
+    let listing = mcp_session(ripr, workspace, &mcp_requests(&[], true), None)?;
     let gap_ids: Vec<String> = listing
         .iter()
         .filter(|(id, _, _)| *id == 5)
@@ -582,7 +680,12 @@ fn route_mcp(ripr: &Path, workspace: &Workspace) -> Result<Vec<Step>, String> {
         .filter_map(|item| item.get("canonical_id").and_then(Value::as_str))
         .map(str::to_string)
         .collect();
-    let session = mcp_session(ripr, workspace, &mcp_requests(&gap_ids, false))?;
+    let session = mcp_session(
+        ripr,
+        workspace,
+        &mcp_requests(&gap_ids, false),
+        text_content,
+    )?;
     Ok(session
         .iter()
         .map(|(id, line, value)| {
@@ -625,32 +728,41 @@ fn run_route(ripr: &Path, workspace: &Workspace, route: &str) -> Result<Vec<Step
             "brief",
             &strings(&["agent", "brief", "--json", base[0], base[1]]),
         )?]),
-        "mcp" => route_mcp(ripr, workspace),
+        "mcp" => route_mcp(ripr, workspace, None),
+        "mcp-brief" => route_mcp(ripr, workspace, Some("brief")),
         other => Err(format!("unknown route {other}")),
     }
 }
 
 /// True when `text` holds `prefix` immediately followed by `number` and then
-/// a non-digit, so `lib.rs:5` does not match `lib.rs:50`.
+/// a non-digit, so `lib.rs:5` does not match `lib.rs:50`. The prefix must
+/// start a name, so `format.ts:` does not match `reformat.ts:`.
 fn has_number_after(text: &str, prefix: &str, number: u32) -> bool {
     let needle = format!("{prefix}{number}");
     text.match_indices(&needle).any(|(index, _)| {
-        !text[index + needle.len()..]
+        let starts_name = !text[..index]
             .chars()
-            .next()
-            .is_some_and(|next| next.is_ascii_digit())
+            .next_back()
+            .is_some_and(|before| before.is_ascii_alphanumeric() || "_-.".contains(before));
+        starts_name
+            && !text[index + needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_digit())
     })
 }
 
-fn has_line(text: &str, line: u32) -> bool {
-    ["lib.rs:", "\"line\":", "\"line\": "]
+/// `file` is the changed file's name (`lib.rs`, `backoff.py`): a row names
+/// the line as `path/to/file:N`, JSON as `"line": N`.
+fn has_line(text: &str, file: &str, line: u32) -> bool {
+    [format!("{file}:").as_str(), "\"line\":", "\"line\": "]
         .iter()
         .any(|prefix| has_number_after(text, prefix, line))
 }
 
-fn gap_visible(text: &str, gap: &GapKey) -> bool {
+fn gap_visible(text: &str, file: &str, gap: &GapKey) -> bool {
     text.contains(gap.owner)
-        && has_line(text, gap.line)
+        && has_line(text, file, gap.line)
         && gap
             .facts
             .iter()
@@ -663,7 +775,7 @@ fn gap_visible(text: &str, gap: &GapKey) -> bool {
 const DISCOVERY_STEPS: [&str; 4] = ["find", "check", "brief", "ripr_list_gaps"];
 
 /// Cumulative tokens at the first step after which the answer is visible.
-fn tokens_to_answer(steps: &[Step], gaps: &[GapKey]) -> Option<u64> {
+fn tokens_to_answer(steps: &[Step], file: &str, gaps: &[GapKey]) -> Option<u64> {
     let mut seen = String::new();
     let mut tokens = 0;
     for step in steps {
@@ -679,7 +791,7 @@ fn tokens_to_answer(steps: &[Step], gaps: &[GapKey]) -> Option<u64> {
         seen.push_str(&step.text);
         seen.push('\n');
         tokens += step.tokens;
-        if gaps.iter().all(|gap| gap_visible(&seen, gap)) {
+        if gaps.iter().all(|gap| gap_visible(&seen, file, gap)) {
             return Some(tokens);
         }
     }
@@ -731,15 +843,18 @@ fn gaps_header_count(agent_report: &str) -> Option<u64> {
         .and_then(|value| value.parse().ok())
 }
 
+/// Whether the report ends the documented loop in DONE: `verify=complete|`
+/// or `verify=complete_with_limits|` (#14821). Matched by the exact record
+/// names, so a future `verify=complete...` variant does not read as DONE.
 fn verify_complete(agent_report: &str) -> bool {
-    agent_report
-        .lines()
-        .any(|line| line.starts_with("verify=complete"))
+    agent_report.lines().any(|line| {
+        line.starts_with("verify=complete|") || line.starts_with("verify=complete_with_limits|")
+    })
 }
 
 /// What one `cargo test` run established.
 #[derive(Debug, PartialEq)]
-enum Suite {
+pub(super) enum Suite {
     Pass,
     /// The tests compiled, ran, and at least one failed.
     TestFailed,
@@ -751,55 +866,169 @@ enum Suite {
     InstrumentError(String),
 }
 
-/// Classify a finished `cargo test` run. Only a run that compiled and
-/// reported a failing test counts as a failure; a revert that stops the
-/// crate compiling must not credit the agent's tests.
-fn classify_suite(exit: Option<i32>, output: &str) -> Suite {
-    let compile_error = output.contains("could not compile") || output.contains("error[E");
-    match exit {
-        Some(0) if !compile_error => Suite::Pass,
-        Some(101) if !compile_error && output.contains("test result: FAILED") => Suite::TestFailed,
-        None => Suite::InstrumentError("cargo test ended without an exit code".to_string()),
-        Some(code) => {
-            Suite::NotEstablished(format!("cargo test exit {code} without a test result"))
+/// Classify a finished test run. Only a run that loaded the tests and
+/// reported a failing one counts as a failure; a revert that stops the code
+/// compiling or importing must not credit the agent's tests.
+pub(super) fn classify_suite(language: Language, exit: Option<i32>, output: &str) -> Suite {
+    let Some(code) = exit else {
+        return Suite::InstrumentError(format!(
+            "{} ended without an exit code",
+            runner_name(language)
+        ));
+    };
+    let unrecognized = || {
+        Suite::NotEstablished(format!(
+            "{} exit {code} without a test result",
+            runner_name(language)
+        ))
+    };
+    match language {
+        Language::Rust => {
+            let compile_error = output.contains("could not compile") || output.contains("error[E");
+            match code {
+                0 if !compile_error => Suite::Pass,
+                101 if !compile_error && output.contains("test result: FAILED") => {
+                    Suite::TestFailed
+                }
+                _ => unrecognized(),
+            }
+        }
+        // pytest: 0 all passed, 1 some failed; 2 (collection or import
+        // error), 4 (usage) and 5 (nothing collected) say nothing.
+        Language::Python => match code {
+            0 if output.contains(" passed") => Suite::Pass,
+            1 if output.contains(" failed") => Suite::TestFailed,
+            _ => unrecognized(),
+        },
+        Language::TypeScript => {
+            let failed = tap_count(output, "# fail ");
+            let ran = tap_count(output, "# tests ").is_some_and(|tests| tests > 0);
+            match code {
+                0 if ran && failed == Some(0) => Suite::Pass,
+                1 if ran && failed.is_some_and(|failed| failed > 0) && !tap_file_failed(output) => {
+                    Suite::TestFailed
+                }
+                _ => unrecognized(),
+            }
         }
     }
 }
 
-/// Run one test target. A run that did not compile or report a test result
+fn runner_name(language: Language) -> &'static str {
+    match language {
+        Language::Rust => "cargo test",
+        Language::Python => "pytest",
+        Language::TypeScript => "node --test",
+    }
+}
+
+/// The number on a TAP summary line such as `# fail 2`.
+fn tap_count(output: &str, prefix: &str) -> Option<u64> {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(prefix)?.trim().parse().ok())
+}
+
+/// Node reports a test file that failed to load (an import or syntax error)
+/// as a top-level `not ok` row for the file's own subprocess. Only that row's
+/// YAML block carries the subprocess `exitCode:`; a failed test's row never
+/// does, whatever its title says.
+fn tap_file_failed(output: &str) -> bool {
+    let mut in_failed_row = false;
+    for line in output.lines() {
+        if line.starts_with("not ok ") {
+            in_failed_row = true;
+        } else if line.starts_with("ok ") || line.starts_with("# Subtest:") || line == "  ..." {
+            in_failed_row = false;
+        } else if in_failed_row && line.trim_start().starts_with("exitCode:") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run the scenario's tests: one test file (`existing`, `eval_weak`,
+/// `eval_reference`), or the whole suite when `test` is `None`. Nothing is
+/// fetched: cargo runs offline, and pytest and Node use only their standard
+/// library. The runs leave no cache or bytecode in the checkout.
+fn run_tests(
+    language: Language,
+    root: &Path,
+    target_dir: &Path,
+    test: Option<&str>,
+) -> Result<Captured, String> {
+    let target = target_dir.display().to_string();
+    match language {
+        Language::Rust => {
+            let mut args = strings(&["test", "--offline", "-q"]);
+            if let Some(stem) = test {
+                args.extend(strings(&["--test", stem]));
+            }
+            capture(
+                Path::new("cargo"),
+                &args,
+                root,
+                None,
+                &[("CARGO_TARGET_DIR", target.as_str())],
+            )
+        }
+        Language::Python => {
+            let mut args = strings(&["-m", "pytest", "-q", "-p", "no:cacheprovider"]);
+            args.extend(test.map(|stem| language.test_path(stem)));
+            capture(
+                Path::new("python3"),
+                &args,
+                root,
+                None,
+                &[("PYTHONDONTWRITEBYTECODE", "1")],
+            )
+        }
+        Language::TypeScript => {
+            let mut args = strings(&[
+                "--experimental-strip-types",
+                "--no-warnings",
+                "--test",
+                "--test-reporter=tap",
+            ]);
+            args.extend(test.map(|stem| language.test_path(stem)));
+            capture(Path::new("node"), &args, root, None, &[])
+        }
+    }
+}
+
+/// Run one test file. A run that did not load the tests or report a result
 /// is an instrument failure and comes back as `Err`, so it is never read as
 /// the key holding or failing.
-fn cargo_test(root: &Path, target_dir: &Path, test: &str) -> Result<bool, String> {
-    let target = target_dir.display().to_string();
-    let output = capture(
-        Path::new("cargo"),
-        &strings(&["test", "--offline", "-q", "--test", test]),
-        root,
-        None,
-        &[("CARGO_TARGET_DIR", target.as_str())],
-    )?;
+fn key_test(
+    scenario: &Scenario,
+    root: &Path,
+    target_dir: &Path,
+    test: &str,
+) -> Result<bool, String> {
+    let output = run_tests(scenario.language, root, target_dir, Some(test))?;
     let text = format!("{}\n{}", output.stdout, output.stderr);
-    match classify_suite(output.exit, &text) {
+    match classify_suite(scenario.language, output.exit, &text) {
         Suite::Pass => Ok(true),
         Suite::TestFailed => Ok(false),
         Suite::NotEstablished(reason) | Suite::InstrumentError(reason) => {
-            Err(format!("cargo test --test {test}: {reason}"))
+            Err(format!("{test}: {reason}"))
         }
     }
 }
 
-/// A cargo key check: pass at head, then at base (with `src/lib.rs` put back
+/// A key check: pass at head, then at base (with the source file put back
 /// to head afterwards whatever happened).
-fn cargo_key(
+fn test_key(
     root: &Path,
     target_dir: &Path,
     scenario: &Scenario,
     test: &str,
 ) -> Result<(bool, bool), String> {
-    let at_head = cargo_test(root, target_dir, test);
-    write_file(&root.join("src/lib.rs"), scenario.base_lib)?;
-    let at_base = cargo_test(root, target_dir, test);
-    write_file(&root.join("src/lib.rs"), scenario.head_lib)?;
+    let source = root.join(scenario.source_path);
+    let at_head = key_test(scenario, root, target_dir, test);
+    write_file(&source, scenario.base_lib)?;
+    let at_base = key_test(scenario, root, target_dir, test);
+    write_file(&source, scenario.head_lib)?;
     Ok((at_head?, at_base?))
 }
 
@@ -860,9 +1089,11 @@ fn usefulness(
         "weak_key_valid": Value::Null,
     });
     let target_dir = scratch.join("cargo-target");
+    let language = scenario.language;
     if let Some(weak) = scenario.weak_test {
-        write_file(&workspace.root.join("tests/eval_weak.rs"), weak)?;
-        add_intent(&workspace.root, "tests/eval_weak.rs")?;
+        let path = language.test_path("eval_weak");
+        write_file(&workspace.root.join(&path), weak)?;
+        add_intent(&workspace.root, &path)?;
         let after = capture(ripr, &find_args(), &workspace.root, None, &[])?;
         let still = reported_gap_lines(&after.stdout);
         result["weak_test_still_flagged"] = json!(
@@ -871,21 +1102,19 @@ fn usefulness(
                 && !verify_complete(&after.stdout)
         );
         if !skip_cargo {
-            let outcome = cargo_key(&workspace.root, &target_dir, scenario, "eval_weak");
+            let outcome = test_key(&workspace.root, &target_dir, scenario, "eval_weak");
             record_key(&mut result, "weak_key_valid", outcome, |head, base| {
                 head && base
             });
         }
-        git(
-            &workspace.root,
-            &["rm", "-q", "--cached", "tests/eval_weak.rs"],
-        )?;
-        fs::remove_file(workspace.root.join("tests/eval_weak.rs"))
+        git(&workspace.root, &["rm", "-q", "--cached", path.as_str()])?;
+        fs::remove_file(workspace.root.join(&path))
             .map_err(|err| format!("failed to remove weak test: {err}"))?;
     }
     if let Some(reference) = scenario.reference_test {
-        write_file(&workspace.root.join("tests/eval_reference.rs"), reference)?;
-        add_intent(&workspace.root, "tests/eval_reference.rs")?;
+        let path = language.test_path("eval_reference");
+        write_file(&workspace.root.join(&path), reference)?;
+        add_intent(&workspace.root, &path)?;
         let after = capture(ripr, &find_args(), &workspace.root, None, &[])?;
         let still = reported_gap_lines(&after.stdout);
         result["reference_test_closes_loop"] = json!(
@@ -894,7 +1123,7 @@ fn usefulness(
                 && expected.iter().all(|line| !still.contains(line))
         );
         if !skip_cargo {
-            let outcome = cargo_key(&workspace.root, &target_dir, scenario, "eval_reference");
+            let outcome = test_key(&workspace.root, &target_dir, scenario, "eval_reference");
             record_key(&mut result, "reference_key_valid", outcome, |head, base| {
                 head && !base
             });
@@ -903,8 +1132,17 @@ fn usefulness(
     Ok(result)
 }
 
+/// The changed file's name, as rows spell it before `:line`.
+fn source_file_name(scenario: &Scenario) -> &'static str {
+    scenario
+        .source_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(scenario.source_path)
+}
+
 fn route_json(route: &str, steps: &[Step], scenario: &Scenario) -> Value {
-    let to_answer = tokens_to_answer(steps, scenario.gaps);
+    let to_answer = tokens_to_answer(steps, source_file_name(scenario), scenario.gaps);
     json!({
         "route": route,
         "steps": steps.iter().map(Step::to_json).collect::<Vec<_>>(),
@@ -940,6 +1178,7 @@ fn build_report(options: &Options, ripr: &Path) -> Result<Value, String> {
         scenario_rows.push(json!({
             "id": scenario.id,
             "summary": scenario.summary,
+            "language": scenario.language.name(),
             "keyed_gaps": scenario.gaps.len(),
             "routes": routes,
             "loop": loop_checks,
@@ -1153,16 +1392,51 @@ fn render_json(value: &Value, depth: usize) -> Result<String, String> {
 
 /// Every scenario whose cargo key checks could not run.
 fn instrument_failures(report: &Value) -> Vec<String> {
-    report["scenarios"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|scenario| {
-            let reason = scenario["loop"]["cargo_not_established"].as_str()?;
-            let id = scenario["id"].as_str().unwrap_or_default();
-            Some(format!("{id}: cargo key check not established: {reason}"))
-        })
-        .collect()
+    let mut failures = Vec::new();
+    for scenario in report["scenarios"].as_array().into_iter().flatten() {
+        let id = scenario["id"].as_str().unwrap_or_default();
+        if let Some(reason) = scenario["loop"]["cargo_not_established"].as_str() {
+            failures.push(format!("{id}: cargo key check not established: {reason}"));
+        }
+        failures.extend(find_runs_disagree(scenario).map(|detail| format!("{id}: {detail}")));
+    }
+    failures
+}
+
+/// `cli-agent-loop` opens with the same FIND command that `cli-agent-find`
+/// runs, on an identical fresh workspace, so the two captures must match in
+/// exit, bytes and tokens (all the record keeps). When they differ, the run
+/// measured host noise (a stray stderr note, an unnormalized path), not
+/// ripr's output, and must not become a baseline.
+fn find_runs_disagree(scenario: &Value) -> Option<String> {
+    let first_step = |route: &str| {
+        scenario["routes"]
+            .as_array()?
+            .iter()
+            .find(|row| row["route"] == route)?["steps"]
+            .get(0)
+    };
+    let (looped, found) = (first_step("cli-agent-loop")?, first_step("cli-agent-find")?);
+    if looped["exit"] == found["exit"]
+        && looped["bytes"].as_u64() == found["bytes"].as_u64()
+        && looped["tokens"].as_u64() == found["tokens"].as_u64()
+    {
+        return None;
+    }
+    let count = |value: &Value| value.as_u64().map_or("?".to_string(), |n| n.to_string());
+    let show = |step: &Value| {
+        format!(
+            "exit {}, {} bytes/{} tokens",
+            step["exit"],
+            count(&step["bytes"]),
+            count(&step["tokens"])
+        )
+    };
+    Some(format!(
+        "identical FIND runs disagree (cli-agent-loop {}, cli-agent-find {}); the run measured host noise",
+        show(looped),
+        show(found)
+    ))
 }
 
 fn flag(value: &Value) -> &'static str {
@@ -1258,10 +1532,50 @@ fn render_markdown(report: &Value, comparison: Option<&(Vec<String>, Vec<String>
     out
 }
 
+fn trial_dir(args: &[String]) -> Result<PathBuf, String> {
+    match args {
+        // Absolute, so cargo runs in each trial repository resolve it the same
+        // way whatever directory they start in.
+        [_, dir] => {
+            std::path::absolute(dir).map_err(|err| format!("cannot resolve trial dir {dir}: {err}"))
+        }
+        _ => Err(format!("{} needs exactly one <dir>\n{USAGE}", args[0])),
+    }
+}
+
+fn write_trial_score(dir: &Path) -> Result<(), String> {
+    let score = trial::trial_score(dir)?;
+    let report_dir = crate::reports_dir();
+    let path = report_dir.join("agent-eval-trial-score.json");
+    let pretty = serde_json::to_string_pretty(&score)
+        .map_err(|err| format!("failed to render trial score: {err}"))?;
+    write_file(&path, &format!("{pretty}\n"))?;
+    println!("{pretty}");
+    println!(
+        "agent-eval trial-score: {}/{} keyed gaps caught; wrote {}",
+        score["caught"],
+        score["keyed_gaps"],
+        normalize_path(&path)
+    );
+    if score["complete"] == true {
+        Ok(())
+    } else {
+        Err(format!(
+            "agent-eval trial-score: incomplete, scored as zero caught: {}",
+            score["problems"]
+        ))
+    }
+}
+
 pub(crate) fn agent_eval(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{USAGE}");
         return Ok(());
+    }
+    match args.first().map(String::as_str) {
+        Some("trial-setup") => return trial::trial_setup(&trial_dir(args)?),
+        Some("trial-score") => return write_trial_score(&trial_dir(args)?),
+        _ => {}
     }
     let options = parse_options(args)?;
     let ripr = match &options.ripr {
@@ -1376,6 +1690,74 @@ mod tests {
     }
 
     #[test]
+    fn the_loop_follows_detail_only_for_rows_that_need_it() {
+        let find = "weakly_exposed|src/lib.rs:2|t >= 100|missing=t == 100|test=t1|id=probe:a\n\
+reachable_unrevealed|src/lib.rs:9|x|missing=-|test=-|id=probe:c\n\
+next=ripr explain --format agent probe:a\n\
+next=ripr explain --format agent probe:c\n";
+        assert_eq!(
+            detail_steps(find),
+            vec![(
+                "detail".to_string(),
+                strings(&["explain", "--format", "agent", "probe:c"])
+            )]
+        );
+    }
+
+    #[test]
+    fn detail_is_skipped_only_when_the_row_names_the_exact_check() {
+        let report = "weakly_exposed|src/lib.rs:2|t >= 100|missing=t == 100|test=t1|id=probe:a\n\
+weakly_exposed|src/lib.rs:6|d * 3|missing=No strong discriminator was detected|test=t2|id=probe:b\n\
+reachable_unrevealed|src/lib.rs:9|x|missing=-|test=-|id=probe:c\n\
+weakly_exposed|src/lib.rs:10|v|missing=No a \\|\\| b|test=t1|id=probe:d\n\
+weakly_exposed|src/lib.rs:11|v|missing=v: a == x \\|\\| b words here|test=t1|id=probe:e\n\
+weakly_exposed|src/lib.rs:12|v|missing=Err(TooLong) (+1 more)|test=t1|id=probe:f\n\
+weakly_exposed|src/lib.rs:13|v|missing=x == 1…|test=t1|id=probe:g\n";
+        let explain = |id: &str| strings(&["explain", "--format", "agent", id]);
+        assert!(!needs_detail(report, &explain("probe:a")));
+        assert!(needs_detail(report, &explain("probe:b")));
+        assert!(needs_detail(report, &explain("probe:c")));
+        assert!(needs_detail(report, &explain("probe:d")));
+        // The escaped `\|` keeps the field whole: "b words here" is prose.
+        assert!(needs_detail(report, &explain("probe:e")));
+        assert!(needs_detail(report, &explain("probe:f")));
+        assert!(needs_detail(report, &explain("probe:g")));
+        assert!(needs_detail(report, &explain("probe:unknown")));
+        assert!(needs_detail(report, &[]));
+        for prose in [
+            "No strong discriminator was detected",
+            "Check unconfirmed: no supported assertion pairs the input",
+            "Discriminator unconfirmed: pin `x` for an input where it differs",
+            "Typed static limitation (wrapper_error_binding_unresolved)",
+            "Syntax-first analysis cannot classify this change",
+            "non-zero discount",
+            "exact discount payload",
+            "call `f` without x",
+            "a discount",
+            "I think",
+        ] {
+            assert!(reads_as_sentence(prose), "{prose}");
+        }
+        for code in [
+            "total == 100",
+            "Size::Medium",
+            "FREE_SHIPPING_CENTS",
+            "Err(TooLong)",
+            "days * 3",
+            "Point { x: 1 }",
+            r#"verbose: flag == "-v" || flag == "--verbose""#,
+            "x as u32",
+            "if x > 5",
+            "if enabled",
+            "a == b",
+            "a + b",
+            "-",
+        ] {
+            assert!(!reads_as_sentence(code), "{code}");
+        }
+    }
+
+    #[test]
     fn reported_gap_lines_reads_gap_rows_including_expressions_with_equals() {
         let report = "#ripr agent static-advisory base=main findings=2 gaps=2\n\
 weakly_exposed|src/lib.rs:5|a >= B|missing=a == B|test=t1|id=p\n\
@@ -1392,6 +1774,10 @@ verify=refused|outcome=complete_with_findings\n";
         assert_eq!(gaps_header_count(report), Some(2));
         assert!(!verify_complete(report));
         assert!(verify_complete("verify=complete|outcome=x\n"));
+        assert!(verify_complete(
+            "verify=complete_with_limits|outcome=x|limits=static_unknown:1\n"
+        ));
+        assert!(!verify_complete("verify=completed|outcome=x\n"));
     }
 
     #[test]
@@ -1410,26 +1796,31 @@ verify=refused|outcome=complete_with_findings\n";
         };
         let one = std::slice::from_ref(&gap);
         let partial = [step("shipping_cents src/lib.rs:5 5000")];
-        assert_eq!(tokens_to_answer(&partial, one), None);
+        assert_eq!(tokens_to_answer(&partial, "lib.rs", one), None);
         let later = [step("shipping_cents src/lib.rs:5 5000"), step("equal")];
-        assert_eq!(tokens_to_answer(&later, one), Some(20));
+        assert_eq!(tokens_to_answer(&later, "lib.rs", one), Some(20));
         let json_line = [step(
             "{\"owner\":\"shipping_cents\",\"line\": 5,\"x\":\"FREE equal\"}",
         )];
-        assert_eq!(tokens_to_answer(&json_line, one), Some(10));
+        assert_eq!(tokens_to_answer(&json_line, "lib.rs", one), Some(10));
         // `lib.rs:5` must not match `lib.rs:50` or `"line":50`.
         let wrong_line = [step("shipping_cents src/lib.rs:50 \"line\":50 5000 equal")];
-        assert_eq!(tokens_to_answer(&wrong_line, one), None);
+        assert_eq!(tokens_to_answer(&wrong_line, "lib.rs", one), None);
+        // `format.ts:5` must not match a longer name that ends the same way.
+        let other_file = [step("shipping_cents src/reformat.ts:5 5000 equal")];
+        assert_eq!(tokens_to_answer(&other_file, "format.ts", one), None);
+        let this_file = [step("shipping_cents src/format.ts:5 5000 equal")];
+        assert_eq!(tokens_to_answer(&this_file, "format.ts", one), Some(10));
         // A control answer is known once the discovery step is read, and
         // only when that step succeeded with output.
         let mut mcp = [step("init"), step("[]")];
         mcp[1].label = "ripr_list_gaps".to_string();
-        assert_eq!(tokens_to_answer(&mcp, &[]), Some(20));
+        assert_eq!(tokens_to_answer(&mcp, "lib.rs", &[]), Some(20));
         mcp[1].exit = Some(1);
-        assert_eq!(tokens_to_answer(&mcp, &[]), None);
+        assert_eq!(tokens_to_answer(&mcp, "lib.rs", &[]), None);
         mcp[1].exit = Some(0);
         mcp[1].text = String::new();
-        assert_eq!(tokens_to_answer(&mcp, &[]), None);
+        assert_eq!(tokens_to_answer(&mcp, "lib.rs", &[]), None);
     }
 
     fn report(tokens: u64, reached: bool, closes: bool) -> Value {
@@ -1533,6 +1924,53 @@ verify=refused|outcome=complete_with_findings\n";
     }
 
     #[test]
+    fn python_and_node_runs_count_only_a_loaded_failing_test() {
+        let py = Language::Python;
+        assert_eq!(
+            classify_suite(py, Some(0), "2 passed in 0.01s"),
+            Suite::Pass
+        );
+        assert_eq!(
+            classify_suite(py, Some(1), "1 failed, 1 passed in 0.02s"),
+            Suite::TestFailed
+        );
+        // Collection (import) errors exit 2; nothing collected exits 5.
+        for (code, text) in [(2, "1 error in 0.05s"), (5, "no tests ran"), (1, "")] {
+            assert!(
+                matches!(
+                    classify_suite(py, Some(code), text),
+                    Suite::NotEstablished(_)
+                ),
+                "pytest exit {code}"
+            );
+        }
+        let ts = Language::TypeScript;
+        let summary = |tests: u32, fail: u32| {
+            format!("# tests {tests}\n# pass {}\n# fail {fail}\n", tests - fail)
+        };
+        assert_eq!(classify_suite(ts, Some(0), &summary(2, 0)), Suite::Pass);
+        let failed = format!("ok 1 - hours\nnot ok 2 - one hour\n{}", summary(2, 1));
+        assert_eq!(classify_suite(ts, Some(1), &failed), Suite::TestFailed);
+        // A test file that failed to load is a file-named row, not a catch.
+        let unloaded = format!(
+            "not ok 1 - test/eval_reference.test.ts\n  ---\n  location: 'test/eval_reference.test.ts:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  error: 'test failed'\n  ...\n{}",
+            summary(1, 1)
+        );
+        assert!(matches!(
+            classify_suite(ts, Some(1), &unloaded),
+            Suite::NotEstablished(_)
+        ));
+        assert!(matches!(
+            classify_suite(ts, Some(0), &summary(0, 0)),
+            Suite::NotEstablished(_)
+        ));
+        assert!(matches!(
+            classify_suite(ts, None, ""),
+            Suite::InstrumentError(_)
+        ));
+    }
+
+    #[test]
     fn scenario_keys_name_lines_that_changed_and_owners_present_at_head() {
         for scenario in SCENARIOS {
             let base: Vec<&str> = scenario.base_lib.lines().collect();
@@ -1546,7 +1984,9 @@ verify=refused|outcome=complete_with_findings\n";
                     gap.line
                 );
                 assert!(
-                    scenario.head_lib.contains(&format!("fn {}(", gap.owner)),
+                    scenario
+                        .head_lib
+                        .contains(&scenario.language.defines(gap.owner)),
                     "{}: owner {}",
                     scenario.id,
                     gap.owner
@@ -1559,6 +1999,42 @@ verify=refused|outcome=complete_with_findings\n";
                 scenario.id
             );
         }
+    }
+
+    #[test]
+    fn disagreeing_identical_find_runs_are_an_instrument_failure() {
+        let route = |name: &str, bytes: u64, tokens: u64| {
+            json!({"route": name, "answer_reached": true, "failed_steps": 0, "total_tokens": tokens,
+                "tokens_to_answer": tokens, "steps": [{"step": "find", "exit": 0, "bytes": bytes, "tokens": tokens}]})
+        };
+        let checks = json!({"missed_gaps": 0, "extra_gaps": 0, "silent_on_control": null, "weak_test_still_flagged": true,
+            "reference_test_closes_loop": true, "reference_key_valid": true, "weak_key_valid": null});
+        let run = |loop_bytes: u64, loop_tokens: u64| {
+            json!({"schema_version": SCHEMA_VERSION, "scenarios": [{"id": "s", "loop": checks.clone(), "routes": [
+                route("cli-agent-loop", loop_bytes, loop_tokens), route("cli-agent-find", 232, 75)]}]})
+        };
+        let agreeing = run(232, 75);
+        assert!(instrument_failures(&agreeing).is_empty());
+        assert_eq!(validate_baseline(&agreeing), Ok(()));
+        let noisy = run(776, 243);
+        let expected = "s: identical FIND runs disagree (cli-agent-loop exit 0, 776 bytes/243 tokens, cli-agent-find exit 0, 232 bytes/75 tokens); the run measured host noise";
+        assert_eq!(instrument_failures(&noisy), vec![expected.to_string()]);
+        assert!(
+            validate_baseline(&noisy)
+                .is_err_and(|error| error.contains(expected.trim_start_matches("s: ")))
+        );
+        // Same size is all the record keeps; a byte or a token difference alone fails.
+        assert_eq!(instrument_failures(&run(233, 75)).len(), 1);
+        assert_eq!(instrument_failures(&run(232, 76)).len(), 1);
+        let mut exited = agreeing.clone();
+        exited["scenarios"][0]["routes"][0]["steps"][0]["exit"] = json!(2);
+        assert_eq!(instrument_failures(&exited).len(), 1);
+        // A report without one of the two routes has nothing to compare.
+        let mut lone = noisy.clone();
+        if let Some(routes) = lone["scenarios"][0]["routes"].as_array_mut() {
+            routes.truncate(1);
+        }
+        assert!(instrument_failures(&lone).is_empty());
     }
 
     #[test]
@@ -1667,24 +2143,35 @@ verify=refused|outcome=complete_with_findings\n";
 
     #[test]
     fn only_a_compiled_failing_run_counts_as_a_failure() {
-        assert_eq!(classify_suite(Some(0), "test result: ok."), Suite::Pass);
         assert_eq!(
-            classify_suite(Some(101), "test result: FAILED. 0 passed; 1 failed"),
+            classify_suite(Language::Rust, Some(0), "test result: ok."),
+            Suite::Pass
+        );
+        assert_eq!(
+            classify_suite(
+                Language::Rust,
+                Some(101),
+                "test result: FAILED. 0 passed; 1 failed"
+            ),
             Suite::TestFailed
         );
         // A revert that breaks compilation exits 101 too; it is no catch.
         let compile = "error[E0308]: mismatched types\nerror: could not compile `shop`";
         assert!(matches!(
-            classify_suite(Some(101), compile),
+            classify_suite(Language::Rust, Some(101), compile),
             Suite::NotEstablished(_)
         ));
         assert!(matches!(
-            classify_suite(None, ""),
+            classify_suite(Language::Rust, None, ""),
             Suite::InstrumentError(_)
         ));
         assert!(matches!(
-            classify_suite(Some(101), ""),
+            classify_suite(Language::Rust, Some(101), ""),
             Suite::NotEstablished(_)
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "agent_eval/isolation_tests.rs"]
+mod isolation_tests;

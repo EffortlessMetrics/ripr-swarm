@@ -392,6 +392,60 @@ fn missing_config_detects_python_source_under_src_or_tests() -> Result<(), Strin
 }
 
 #[test]
+fn flat_python_detection_respects_explicit_configuration() -> Result<(), String> {
+    let root = temp_root("flat-python-config")?;
+    write_file(&root.join("shop.py"), "def price():\n    return 1\n")?;
+    write_file(&root.join("test_shop.py"), "from shop import price\n")?;
+    assert!(detect_python_project(&root));
+    let detected = load_for_root(&root);
+    if cfg!(feature = "lang-python") {
+        assert_eq!(
+            detected?.languages().enabled_owned(),
+            vec![LanguageId::Rust, LanguageId::Python]
+        );
+    } else {
+        assert!(detected.is_err_and(|err| err.contains("lang-python")));
+    }
+    write_file(
+        &root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    assert_eq!(
+        load_for_root(&root)?.languages().enabled_owned(),
+        vec![LanguageId::Rust]
+    );
+    fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn flat_python_detection_ignores_non_source_entries() -> Result<(), String> {
+    let root = temp_root("flat-python-nonsource")?;
+    for name in [
+        "generated_client.py",
+        "service_pb2.py",
+        "README.md",
+        "app.PY",
+    ] {
+        write_file(&root.join(name), "")?;
+    }
+    fs::create_dir_all(root.join("directory.py")).map_err(|err| format!("mkdir: {err}"))?;
+    write_file(&root.join("scripts/tool.py"), "")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("README.md"), root.join("linked.py"))
+        .map_err(|err| format!("symlink: {err}"))?;
+    assert!(!detect_python_project(&root));
+    assert_eq!(
+        load_for_root(&root)?.languages().enabled_owned(),
+        vec![LanguageId::Rust]
+    );
+    assert!(!detect_python_project(&root.join("missing")));
+    assert!(!detect_python_project(&root.join("README.md")));
+    fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    Ok(())
+}
+
+#[test]
 fn missing_config_does_not_treat_empty_src_or_tests_as_python() -> Result<(), String> {
     let root = temp_root("empty-python-marker-dirs")?;
     fs::create_dir_all(root.join("src")).map_err(|err| format!("create src failed: {err}"))?;
@@ -1358,7 +1412,12 @@ cache_dir = "target/\u0000perl-facts"
         ),
     ] {
         let error = parse_config(source).expect_err("NUL cannot name a filesystem path");
-        assert_eq!(error, format!("{field} must not contain NUL characters"));
+        assert_eq!(
+            error,
+            format!(
+                "{field} must not contain NUL characters; remove the escaped NUL from the path"
+            )
+        );
         assert!(!error.contains('\0'), "diagnostics must not echo the NUL");
     }
 }
@@ -1510,6 +1569,8 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "profiles.bun_ub",
         "source_path",
         "source_text",
+        "languages_enabled_explicit",
+        "deprecation_warnings",
         "workspace_crates",
         "verification_contract_decision",
     ] {
@@ -1817,7 +1878,8 @@ fn parse_config_reads_production_like_targets() -> Result<(), String> {
     let config_text =
         "[analysis]\nproduction_like_targets = [\"tests/api_contract.rs\", \"benches/perf.rs\"]\n";
     let raw = toml::from_str::<RawConfig>(config_text).map_err(|error| error.to_string())?;
-    let config = RiprConfig::from_raw(raw, config_text).map_err(|diagnostic| diagnostic.message)?;
+    let config = RiprConfig::from_raw(raw, config_text, UncompiledLanguagePolicy::Refuse)
+        .map_err(|diagnostic| diagnostic.message)?;
     let targets = config.analysis().production_like_targets();
     assert_eq!(targets.len(), 2);
     assert!(
@@ -1849,7 +1911,7 @@ fn parse_config_rejects_absolute_production_like_target() -> Result<(), String> 
     };
     let text = format!("[analysis]\nproduction_like_targets = ['{outside}']\n");
     let raw = toml::from_str::<RawConfig>(&text).map_err(|error| error.to_string())?;
-    match RiprConfig::from_raw(raw, &text) {
+    match RiprConfig::from_raw(raw, &text, UncompiledLanguagePolicy::Refuse) {
         Err(error) => assert!(
             error.message.contains("production_like_targets"),
             "error must name the field: {}",
@@ -1884,7 +1946,7 @@ marker = 'libtest_mimic'
 
 fn parse_test_harnesses(toml_text: &str) -> Result<Vec<TestHarnessRegistration>, String> {
     let raw = toml::from_str::<RawConfig>(toml_text).map_err(|error| error.to_string())?;
-    RiprConfig::from_raw(raw, toml_text)
+    RiprConfig::from_raw(raw, toml_text, UncompiledLanguagePolicy::Refuse)
         .map(|config| config.analysis.test_harnesses)
         .map_err(|diagnostic| diagnostic.message)
 }
@@ -1933,6 +1995,7 @@ marker = "myco::contract_test"
     let identity = RiprConfig::from_raw(
         toml::from_str::<RawConfig>(config_text).map_err(|error| error.to_string())?,
         config_text,
+        UncompiledLanguagePolicy::Refuse,
     )
     .map_err(|diagnostic| diagnostic.message)?
     .check_artifact_identity_fields();
@@ -2089,57 +2152,6 @@ fn an_unknown_key_gets_no_table_hint() -> Result<(), String> {
 }
 
 #[test]
-fn a_recorded_retired_key_names_its_release_and_replacement() -> Result<(), String> {
-    // #7453: no released key is retired yet, so the production table is empty
-    // and the lookup is proved through an injected table.
-    let retired = [
-        RetiredKey {
-            key: "old_mode",
-            retired_in: "9.9.0",
-            replacement: Some("analysis.mode"),
-        },
-        RetiredKey {
-            key: "gone_key",
-            retired_in: "9.9.0",
-            replacement: None,
-        },
-    ];
-    let err = "unknown field `old_mode`, expected one of `analysis`";
-    let hint = retired_key_hint_in(&retired, err)
-        .ok_or_else(|| "a recorded retired key must produce a hint".to_string())?;
-    assert_eq!(
-        hint,
-        "\n`old_mode` was retired in ripr 9.9.0; use `analysis.mode` instead"
-    );
-    let removed = retired_key_hint_in(&retired, &err.replace("old_mode", "gone_key"))
-        .ok_or_else(|| "a removed key must produce a hint".to_string())?;
-    assert!(removed.ends_with("`gone_key` was retired in ripr 9.9.0; remove it from ripr.toml"));
-    // A key that is not recorded keeps the plain serde error.
-    assert_eq!(
-        retired_key_hint_in(&retired, &err.replace("old_mode", "typo_key")),
-        None
-    );
-    // The shipped table records nothing, so today's errors are unchanged.
-    assert_eq!(retired_key_hint(err), None);
-    // An error that is not an unknown-field refusal never yields a hint.
-    assert_eq!(
-        retired_key_hint_in(&retired, "invalid type: integer `1`, expected a string"),
-        None
-    );
-    // The hint also reads the error the real parser produces, so the lookup is
-    // tied to serde's wording and not only to a hand-built string.
-    let Err(real) = toml::from_str::<RawConfig>("old_mode = 1\n") else {
-        return Err("an unknown top-level key must be refused".to_string());
-    };
-    assert_eq!(
-        retired_key_hint_in(&retired, real.message()),
-        Some("\n`old_mode` was retired in ripr 9.9.0; use `analysis.mode` instead".to_string()),
-        "real parser error: {real}"
-    );
-    Ok(())
-}
-
-#[test]
 fn the_real_parse_path_keeps_the_misplaced_hint_and_adds_no_retirement_note() -> Result<(), String>
 {
     // A valid key in the wrong table still gets its table hint, and the
@@ -2161,25 +2173,14 @@ fn the_real_parse_path_keeps_the_misplaced_hint_and_adds_no_retirement_note() ->
     };
     assert!(!typo.message.contains("is a valid key"), "{}", typo.message);
     assert!(!typo.message.contains("was retired in"), "{}", typo.message);
-    assert_eq!(retired_key_hint(&typo.message), None);
     Ok(())
 }
 
 #[test]
-fn a_config_error_summary_keeps_a_recorded_retirement_but_drops_forged_lines() {
-    let retired = [RetiredKey {
-        key: "old_mode",
-        retired_in: "9.9.0",
-        replacement: Some("analysis.mode"),
-    }];
-    let line = retired_key_hint_line(&retired[0]);
-    let error = format!("TOML parse error\n{line}");
-    assert_eq!(
-        config_error_summary_with(&retired, &error),
-        format!("TOML parse error; {line}")
-    );
-    // Without the record the same text is file content and is dropped.
-    assert_eq!(config_error_summary_with(&[], &error), "TOML parse error");
+fn a_config_error_summary_drops_a_forged_retirement_line() {
+    let forged =
+        "TOML parse error\n`reports.old` was retired in ripr 9.9.0; remove it from ripr.toml";
+    assert_eq!(config_error_summary(forged), "TOML parse error");
 }
 
 #[test]
@@ -3179,5 +3180,273 @@ marker = "libtest_mimic"
             decision.contract.declarations.len()
         ));
     }
+    Ok(())
+}
+
+/// #14310: git stores symbolic links, so a clone can deliver `ripr.toml` as a
+/// link to any file on the machine. A parse error quotes the offending line,
+/// so the target must not be read at all. The refusal is one fixed sentence:
+/// it names the entry, and carries neither the target's path nor its content.
+#[cfg(unix)]
+#[test]
+fn config_link_leaving_the_repository_is_refused_before_it_is_read() -> Result<(), String> {
+    const SENTINEL: &str = "canary-outside-content-14310";
+    let outside = temp_root("link-escape-outside-zq")?;
+    let outside_name = outside
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("outside name")?
+        .to_string();
+    let private = outside.join("private-zq.txt");
+    write_file(&private, &format!("TOKEN={SENTINEL}\n"))?;
+    let repo = temp_root("link-escape-repo")?;
+    fs::create_dir_all(repo.join(".git")).map_err(|err| format!("create .git: {err}"))?;
+    let member = repo.join("member");
+    fs::create_dir_all(&member).map_err(|err| format!("create member: {err}"))?;
+
+    // Control: read directly, the same content is quoted by the parse error.
+    write_file(&repo.join("ripr.toml"), &format!("TOKEN={SENTINEL}\n"))?;
+    let quoted = match load_for_root(&repo) {
+        Ok(_) => return Err("control: expected a parse error".to_string()),
+        Err(error) => error,
+    };
+    assert!(quoted.contains(SENTINEL), "{quoted}");
+    fs::remove_file(repo.join("ripr.toml")).map_err(|err| format!("remove control: {err}"))?;
+
+    // Targets: the file, a directory, and a FIFO (opening it for reading
+    // would block, so a refusal that returns shows the target is not opened).
+    let fifo = outside.join("fifo-zq");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    // Chains that end outside: a link to an in-repository link, and a link
+    // through an in-repository directory link.
+    std::os::unix::fs::symlink(&private, repo.join("hop.toml"))
+        .map_err(|err| format!("hop link: {err}"))?;
+    std::os::unix::fs::symlink(&outside, repo.join("hopdir"))
+        .map_err(|err| format!("hop dir link: {err}"))?;
+
+    let targets: [(&str, PathBuf); 5] = [
+        ("file", private.clone()),
+        ("directory", outside.clone()),
+        ("fifo", fifo.clone()),
+        ("link chain", repo.join("hop.toml")),
+        (
+            "linked directory",
+            repo.join("hopdir").join("private-zq.txt"),
+        ),
+    ];
+    let entries: [(&str, &Path, PathBuf); 3] = [
+        ("root entry", &repo, repo.join("ripr.toml")),
+        ("ancestor entry", &member, repo.join("ripr.toml")),
+        ("member entry", &member, member.join("ripr.toml")),
+    ];
+    for (target_label, target) in &targets {
+        for (entry_label, root, entry) in &entries {
+            let label = format!("{target_label} via {entry_label}");
+            std::os::unix::fs::symlink(target, entry)
+                .map_err(|err| format!("{label}: symlink failed: {err}"))?;
+            let outcome = load_for_root_failure(root);
+            fs::remove_file(entry).map_err(|err| format!("{label}: remove link: {err}"))?;
+            let error = match outcome {
+                Ok(_) => return Err(format!("{label}: expected a refusal, got a config")),
+                Err(ConfigLoadFailure::Read(error)) => error,
+                Err(ConfigLoadFailure::Parse { .. }) => {
+                    return Err(format!("{label}: the target was read and parsed"));
+                }
+            };
+            for leaked in [SENTINEL, "private-zq", "fifo-zq", outside_name.as_str()] {
+                assert!(!error.contains(leaked), "{label}: `{leaked}` in {error}");
+            }
+            assert!(
+                error.contains(CONFIG_LINK_LEAVES_REPOSITORY),
+                "{label}: {error}"
+            );
+            assert!(error.contains("ripr.toml"), "{label}: {error}");
+        }
+    }
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&outside);
+    Ok(())
+}
+
+/// #14310: a link that cannot be resolved keeps the existing loud read error
+/// (#5304), and an absent entry keeps the built-in defaults.
+#[cfg(unix)]
+#[test]
+fn unresolvable_config_links_and_absent_entries_keep_their_contracts() -> Result<(), String> {
+    let repo = temp_root("link-escape-unresolvable")?;
+    fs::create_dir_all(repo.join(".git")).map_err(|err| format!("create .git: {err}"))?;
+    assert!(load_for_root(&repo)?.source_path().is_none());
+    for (label, target) in [
+        ("dangling outside", "/no-such-dir-14310/none.toml"),
+        ("loop", "ripr.toml"),
+    ] {
+        std::os::unix::fs::symlink(target, repo.join("ripr.toml"))
+            .map_err(|err| format!("{label}: symlink failed: {err}"))?;
+        let outcome = load_for_root(&repo);
+        fs::remove_file(repo.join("ripr.toml")).map_err(|err| format!("{label}: {err}"))?;
+        let error = match outcome {
+            Ok(_) => return Err(format!("{label}: expected an error, got a config")),
+            Err(error) => error,
+        };
+        assert!(error.starts_with("read "), "{label}: {error}");
+        assert!(
+            !error.contains(CONFIG_LINK_LEAVES_REPOSITORY),
+            "{label}: {error}"
+        );
+    }
+    let _ = fs::remove_dir_all(&repo);
+    Ok(())
+}
+
+/// #14310 control: a `ripr.toml` link whose target stays inside the
+/// repository still loads, from the root and from a member directory.
+#[cfg(unix)]
+#[test]
+fn config_link_inside_the_repository_still_loads() -> Result<(), String> {
+    let repo = temp_root("link-inside-repo")?;
+    fs::create_dir_all(repo.join(".git")).map_err(|err| format!("create .git: {err}"))?;
+    let member = repo.join("member");
+    fs::create_dir_all(&member).map_err(|err| format!("create member: {err}"))?;
+    let shared = repo.join("shared").join("ripr.shared.toml");
+    write_file(&shared, "[analysis]\nmode = \"deep\"\n")?;
+
+    for (label, root, entry) in [
+        ("root entry", &repo, repo.join("ripr.toml")),
+        ("member entry", &member, member.join("ripr.toml")),
+    ] {
+        std::os::unix::fs::symlink(&shared, &entry)
+            .map_err(|err| format!("{label}: symlink failed: {err}"))?;
+        let loaded = load_for_root(root);
+        fs::remove_file(&entry).map_err(|err| format!("{label}: remove link: {err}"))?;
+        let config = loaded.map_err(|error| format!("{label}: {error}"))?;
+        assert!(
+            config.analysis().mode().is_some(),
+            "{label}: mode not loaded"
+        );
+    }
+    let _ = fs::remove_dir_all(&repo);
+    Ok(())
+}
+
+/// #14310: with no `.git` entry above it, the tree is the link's own
+/// directory, so a link to a sibling directory is refused and a link beside
+/// its target loads.
+#[cfg(unix)]
+#[test]
+fn config_link_without_a_repository_marker_is_bounded_by_its_own_directory() -> Result<(), String> {
+    let base = temp_root("link-no-marker")?;
+    let tree = base.join("tree");
+    let sibling = base.join("sibling");
+    write_file(&sibling.join("other.toml"), "[analysis]\nmode = \"deep\"\n")?;
+    write_file(&tree.join("local.toml"), "[analysis]\nmode = \"deep\"\n")?;
+
+    std::os::unix::fs::symlink(sibling.join("other.toml"), tree.join("ripr.toml"))
+        .map_err(|err| format!("symlink failed: {err}"))?;
+    let refused = load_for_root(&tree);
+    fs::remove_file(tree.join("ripr.toml")).map_err(|err| format!("remove link: {err}"))?;
+    // The bound is the nearest enclosing `.git` entry. Cargo can place the
+    // temporary directory inside a checkout, and then the sibling is inside
+    // that repository and loads; with no marker above, the link's own
+    // directory is the bound and the sibling is refused.
+    let enclosing_marker = base
+        .ancestors()
+        .any(|ancestor| fs::symlink_metadata(ancestor.join(".git")).is_ok());
+    match (enclosing_marker, refused) {
+        (true, Ok(config)) => assert!(config.analysis().mode().is_some()),
+        (false, Err(error)) => {
+            assert!(error.contains(CONFIG_LINK_LEAVES_REPOSITORY), "{error}");
+        }
+        (marker, outcome) => {
+            return Err(format!(
+                "sibling link: enclosing marker {marker}, loaded {}",
+                outcome.is_ok()
+            ));
+        }
+    }
+
+    std::os::unix::fs::symlink("local.toml", tree.join("ripr.toml"))
+        .map_err(|err| format!("symlink failed: {err}"))?;
+    let loaded = load_for_root(&tree);
+    let _ = fs::remove_dir_all(&base);
+    assert!(loaded?.analysis().mode().is_some());
+    Ok(())
+}
+
+#[test]
+fn inherited_language_policy_omits_only_uncompiled_languages() -> Result<(), String> {
+    // #16130: the ancestor-config policy drops a language this build lacks and
+    // keeps every other refusal; the in-root policy still names the feature.
+    let values = ["rust", "python", "typescript"].map(str::to_string);
+    let available: Vec<_> = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| language.is_available())
+        .collect();
+    let unavailable: Vec<_> = [LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| !language.is_available())
+        .collect();
+    assert_eq!(
+        parse_languages_enabled(&values, UncompiledLanguagePolicy::Omit)?,
+        (available.clone(), unavailable)
+    );
+    let refused = parse_languages_enabled(&values, UncompiledLanguagePolicy::Refuse);
+    if available.len() == values.len() {
+        assert_eq!(refused?, (available, Vec::new()));
+    } else {
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("built without Cargo feature")),
+            "{refused:?}"
+        );
+    }
+    let duplicate = ["python", "python"].map(str::to_string);
+    let duplicate = parse_languages_enabled(&duplicate, UncompiledLanguagePolicy::Omit);
+    assert!(
+        duplicate
+            .as_ref()
+            .is_err_and(|error| error.contains("more than once")),
+        "{duplicate:?}"
+    );
+    let unknown = ["pyhton".to_string()];
+    let unknown = parse_languages_enabled(&unknown, UncompiledLanguagePolicy::Omit);
+    assert!(
+        unknown
+            .as_ref()
+            .is_err_and(|error| error.contains("unknown language `pyhton`")),
+        "{unknown:?}"
+    );
+    Ok(())
+}
+
+/// The temp dir bounds discovery in unit tests (#16130). This test is only
+/// discriminating when a `ripr.toml` sits above the temp dir, as the checkout
+/// root's does under the repository's `.cargo/config.toml`; elsewhere it
+/// still checks that a temp-rooted fixture sees no config.
+#[test]
+fn unit_test_temp_dir_bounds_config_discovery() -> Result<(), String> {
+    let temp = fs::canonicalize(std::env::temp_dir()).map_err(|error| error.to_string())?;
+    let root = temp.join(format!(
+        "ripr-config-temp-bound-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    fs::create_dir_all(root.join("member")).map_err(|error| error.to_string())?;
+    let found = discover_config_entry(&root.join("member"));
+    fs::write(root.join(CONFIG_FILE_NAME), "").map_err(|error| error.to_string())?;
+    let inner = discover_config_entry(&root.join("member"));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(found, None);
+    // Discovery inside the temp dir still walks to an ancestor file.
+    assert_eq!(inner, Some((root.join(CONFIG_FILE_NAME), false)));
+    assert!(!is_unit_test_temp_root(&root));
+    assert!(is_unit_test_temp_root(&temp));
     Ok(())
 }

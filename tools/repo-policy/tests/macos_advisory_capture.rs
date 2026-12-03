@@ -11,21 +11,29 @@ mod shell {
     use std::path::PathBuf;
     use std::process::{Command, Output};
 
-    const PRODUCERS: [(&str, &str, &str); 2] = [
+    // (step name, evidence stem, expected Cargo invocation). The library test
+    // step runs the prebuilt executable and starts no Cargo invocation.
+    const PRODUCERS: [(&str, &str, &str); 3] = [
         (
             "Clippy (advisory outcome)",
             "clippy",
             "clippy -p ripr -p xtask --all-targets -- -D warnings",
         ),
         (
-            "Library tests (advisory outcome)",
-            "lib-tests",
-            "test -p ripr --lib --no-fail-fast",
+            "Build the library test executable (advisory outcome)",
+            "lib-build",
+            "test -p ripr --lib --no-run",
         ),
+        ("Library tests (advisory outcome)", "lib-tests", ""),
     ];
     const CARGO: &str = r#"#!/bin/bash
 printf '%s\n' "$*" >> "$RUNNER_TEMP/cargo-calls"
-printf '%s\n' 'fixture diagnostic' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
+printf '%s\n' 'fixture diagnostic' 'running 1 test' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
+exit "$CARGO_FIXTURE_STATUS"
+"#;
+    // Stands in for the prebuilt library test executable.
+    const LIB_BINARY: &str = r#"#!/bin/bash
+printf '%s\n' 'fixture diagnostic' 'running 1 test' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
 exit "$CARGO_FIXTURE_STATUS"
 "#;
     // Leave a nonempty, apparently complete log before failing. Existence-only
@@ -61,12 +69,19 @@ exit "$TEE_FIXTURE_STATUS"
             let fixture = Self(test_support::scratch("macos-capture")?);
             fs::create_dir_all(fixture.0.join("bin")).map_err(|e| e.to_string())?;
             fs::create_dir_all(fixture.0.join("macos-advisory")).map_err(|e| e.to_string())?;
+            fs::create_dir_all(fixture.0.join("macos-lib-binary")).map_err(|e| e.to_string())?;
+            fs::create_dir_all(fixture.0.join("workspace/crates/ripr"))
+                .map_err(|e| e.to_string())?;
             for (name, source) in [("cargo", CARGO), ("tee", TEE)] {
                 let path = fixture.0.join("bin").join(name);
                 fs::write(&path, source).map_err(|e| e.to_string())?;
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755))
                     .map_err(|e| e.to_string())?;
             }
+            let binary = fixture.0.join("macos-lib-binary/ripr-lib-tests");
+            fs::write(&binary, LIB_BINARY).map_err(|e| e.to_string())?;
+            fs::set_permissions(binary, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
             Ok(fixture)
         }
 
@@ -100,6 +115,7 @@ exit "$TEE_FIXTURE_STATUS"
                     std::env::join_paths(paths).map_err(|e| e.to_string())?,
                 )
                 .env("RUNNER_TEMP", &self.0)
+                .env("GITHUB_WORKSPACE", self.0.join("workspace"))
                 .env("GITHUB_STEP_SUMMARY", self.0.join("summary.md"))
                 .env("CARGO_FIXTURE_STATUS", cargo.to_string())
                 .env("TEE_FIXTURE_STATUS", tee.to_string())
@@ -114,13 +130,13 @@ exit "$TEE_FIXTURE_STATUS"
             argv: &str,
             status: Option<i32>,
         ) -> Result<(), String> {
-            let calls =
-                fs::read_to_string(self.0.join("cargo-calls")).map_err(|e| e.to_string())?;
-            assert_eq!(
-                calls,
-                format!("{argv}\n"),
-                "exactly one intended Cargo invocation"
-            );
+            let calls = fs::read_to_string(self.0.join("cargo-calls")).unwrap_or_default();
+            let expected = if argv.is_empty() {
+                String::new()
+            } else {
+                format!("{argv}\n")
+            };
+            assert_eq!(calls, expected, "exactly the intended Cargo invocations");
             let log = fs::read_to_string(self.evidence(stem, "log")).map_err(|e| e.to_string())?;
             assert!(log.contains("fixture diagnostic"));
             assert!(log.contains("test result: ok. 1 passed;"));
@@ -192,32 +208,48 @@ exit "$TEE_FIXTURE_STATUS"
         advisory(0)
     }
     #[test]
-    fn library_outcomes_stay_advisory() -> Result<(), String> {
+    fn library_build_outcomes_stay_advisory() -> Result<(), String> {
         advisory(1)
+    }
+    #[test]
+    fn library_outcomes_stay_advisory() -> Result<(), String> {
+        advisory(2)
     }
     #[test]
     fn clippy_tee_failure_refuses_nonempty_log() -> Result<(), String> {
         failed_tee(0)
     }
     #[test]
-    fn library_tee_failure_refuses_nonempty_log() -> Result<(), String> {
+    fn library_build_tee_failure_refuses_nonempty_log() -> Result<(), String> {
         failed_tee(1)
+    }
+    #[test]
+    fn library_tee_failure_refuses_nonempty_log() -> Result<(), String> {
+        failed_tee(2)
     }
     #[test]
     fn clippy_status_open_failure_refuses() -> Result<(), String> {
         failed_status(0, false)
     }
     #[test]
-    fn library_status_open_failure_refuses() -> Result<(), String> {
+    fn library_build_status_open_failure_refuses() -> Result<(), String> {
         failed_status(1, false)
+    }
+    #[test]
+    fn library_status_open_failure_refuses() -> Result<(), String> {
+        failed_status(2, false)
     }
     #[test]
     fn clippy_status_write_failure_refuses() -> Result<(), String> {
         failed_status(0, true)
     }
     #[test]
-    fn library_status_write_failure_refuses() -> Result<(), String> {
+    fn library_build_status_write_failure_refuses() -> Result<(), String> {
         failed_status(1, true)
+    }
+    #[test]
+    fn library_status_write_failure_refuses() -> Result<(), String> {
+        failed_status(2, true)
     }
 
     #[test]
@@ -227,12 +259,19 @@ exit "$TEE_FIXTURE_STATUS"
             let output = fixture.run(name, 41, 0)?;
             assert_eq!(output.status.code(), Some(0), "{output:?}");
         }
-        let output = fixture.run("Summarize and enforce evidence", 0, 0)?;
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        for name in [
+            "Summarize and enforce clippy evidence",
+            "Summarize and enforce library test evidence",
+        ] {
+            let output = fixture.run(name, 0, 0)?;
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+        }
         let summary =
             fs::read_to_string(fixture.0.join("summary.md")).map_err(|e| e.to_string())?;
         assert!(summary.contains("| clippy -p ripr -p xtask --all-targets | 41 | advisory |"));
-        assert!(summary.contains("| test -p ripr --lib | 41 | test result: ok. 1 passed;"));
+        assert!(
+            summary.contains("| ripr library test executable | 41 | test result: ok. 1 passed;")
+        );
         Ok(())
     }
 }
