@@ -12,7 +12,8 @@ use crate::cli::commands_context::{
 };
 use crate::cli::help;
 use crate::cli::parse::{
-    disclose_attached_terminal_stdin_read, expect_value, parse_format, parse_mode, reconcile_root,
+    disclose_attached_terminal_stdin_read, expect_path_value, expect_value, parse_format,
+    parse_mode, reconcile_root,
 };
 use crate::cli::suggest::unknown_argument;
 use crate::config::{CheckInputExplicit, RiprConfig, apply_to_check_input, load_for_root};
@@ -517,7 +518,16 @@ fn help_request(args: &[String]) -> Option<bool> {
 }
 
 fn parse_git_timeout(value: &str) -> Result<Option<std::time::Duration>, String> {
-    parse_git_timeout_from("--git-timeout", value)
+    parse_seconds_flag("--git-timeout", value)
+}
+
+/// An argv seconds flag (`--git-timeout`, `--timeout`). Only the argv path
+/// notes the typed refusal (#11979): the environment-variable spellings go
+/// through the check refusal envelope instead.
+fn parse_seconds_flag(flag: &str, value: &str) -> Result<Option<std::time::Duration>, String> {
+    parse_git_timeout_from(flag, value).inspect_err(|message| {
+        crate::cli::usage_refusal::note_invalid_value(value, message);
+    })
 }
 
 /// Parse a git timeout in seconds from `source` (the flag or the env var),
@@ -527,16 +537,7 @@ fn parse_git_timeout_from(
     source: &str,
     value: &str,
 ) -> Result<Option<std::time::Duration>, String> {
-    let secs: u64 = value.parse().map_err(|_parse_err| {
-        format!("{source} requires a non-negative integer (seconds); got {value:?}")
-    })?;
-    let timeout = std::time::Duration::from_secs(secs);
-    if std::time::Instant::now().checked_add(timeout).is_none() {
-        return Err(format!(
-            "{source} is too large for the platform deadline; got {secs} seconds; pass a smaller number of seconds"
-        ));
-    }
-    Ok((secs > 0).then_some(timeout))
+    crate::app::parse_git_timeout_seconds(source, value)
 }
 
 /// `--timeout` / `RIPR_CHECK_TIMEOUT`: the whole-run analysis wall-clock
@@ -572,14 +573,7 @@ pub(super) fn git_timeout_from_env(
     if explicit {
         return Ok(None);
     }
-    match env_value {
-        Ok(value) => parse_git_timeout_from("RIPR_GIT_TIMEOUT", &value).map(Some),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        // Present but unreadable is still a misconfiguration (#4374).
-        Err(std::env::VarError::NotUnicode(_)) => {
-            Err("RIPR_GIT_TIMEOUT must be valid UTF-8".to_string())
-        }
-    }
+    crate::app::git_timeout_from_env_value(env_value)
 }
 
 /// Record one argv output selection, refusing a second one that disagrees
@@ -600,6 +594,18 @@ fn select_output_format(
     *format = chosen;
     *selection = Some(spelling);
     Ok(())
+}
+
+/// The usage refusal for `--suppression-policy` on a format that cannot
+/// apply it (#1441, #15377). It names the requested format: `agent`,
+/// `json-terse` and the SARIF formats refuse too, which the old "SARIF,
+/// badge, or repo formats" wording left out.
+fn suppression_policy_format_refusal(format: OutputFormat) -> String {
+    format!(
+        "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt) and to sarif and sarif-compact; \
+         --format {} does not apply it. Drop the flag, or pick one of those formats",
+        format.primary_cli_name()
+    )
 }
 
 /// Refusal exit for a post-argv-parse `check` failure (#6834, widened #7332).
@@ -697,18 +703,10 @@ pub(super) fn machine_refusal_document(
 ) -> Option<Result<String, String>> {
     let notice = error.refusal_notice(&crate::config::config_error_summary);
     match format {
-        OutputFormat::Json | OutputFormat::JsonCompact => {
-            let display = error.to_string();
-            let rendered = match output::limited_check::render_diff_scope_limited_check_json(
-                envelope_input,
-                &display,
-            ) {
-                Ok(Some(rendered)) => Ok(rendered),
-                Ok(None) => output::limited_check::render_check_failure_json(envelope_input, error),
-                Err(render) => Err(render),
-            };
-            Some(rendered.map(|document| output::compact_json::finish(document, &format)))
-        }
+        OutputFormat::Json | OutputFormat::JsonCompact => Some(
+            check_json_refusal(envelope_input, error)
+                .map(|document| output::compact_json::finish(document, &format)),
+        ),
         // SARIF: a schema-valid run whose only signal is a
         // tool-configuration notification — uploadable to code scanning,
         // which an empty stream is not.
@@ -741,10 +739,90 @@ pub(super) fn machine_refusal_document(
         OutputFormat::AgentSeamPacketsJson => {
             Some(Ok(output::agent_seam_packets::render_refusal_json(&notice)))
         }
+        // json-terse and check-findings-json (#14499): the same check JSON
+        // refusal envelope. check-findings-json carries no artifact identity,
+        // so a verify that requires a snapshot still rejects it.
+        OutputFormat::JsonTerse => Some(
+            check_json_refusal(envelope_input, error)
+                .and_then(|document| output::json::render_terse(&document)),
+        ),
+        OutputFormat::CheckFindingsJson => Some(check_json_refusal(envelope_input, error)),
+        // Every other badge family: the same degraded badge under its own
+        // kind and scope, in its own native or Shields projection.
+        OutputFormat::BadgeShields
+        | OutputFormat::BadgePlusJson
+        | OutputFormat::BadgePlusShields
+        | OutputFormat::RepoBadgeJson
+        | OutputFormat::RepoBadgeShields
+        | OutputFormat::RepoBadgePlusJson
+        | OutputFormat::RepoBadgePlusShields => {
+            use output::badge::{BadgeKind, BadgeScope};
+            let kind = match format {
+                OutputFormat::BadgePlusJson
+                | OutputFormat::BadgePlusShields
+                | OutputFormat::RepoBadgePlusJson
+                | OutputFormat::RepoBadgePlusShields => BadgeKind::RiprPlus,
+                _ => BadgeKind::Ripr,
+            };
+            let scope = if format.is_repo_scope() {
+                BadgeScope::Repo
+            } else {
+                BadgeScope::Diff
+            };
+            let summary = output::badge::refusal_badge_summary_for(&notice, kind, scope);
+            let shields = matches!(
+                format,
+                OutputFormat::BadgeShields
+                    | OutputFormat::BadgePlusShields
+                    | OutputFormat::RepoBadgeShields
+                    | OutputFormat::RepoBadgePlusShields
+            );
+            Some(Ok(if shields {
+                output::badge::render_shields_json(&summary)
+            } else {
+                output::badge::render_native_json(&summary)
+            }))
+        }
+        OutputFormat::RepoSarif => Some(Ok(output::sarif::render_repo_refusal_sarif(
+            &notice,
+            &envelope_input.root,
+            envelope_input.base.as_deref(),
+        ))),
+        OutputFormat::RepoSarifCompact => {
+            Some(Ok(output::sarif::render_repo_refusal_sarif_compact(
+                &notice,
+                &envelope_input.root,
+                envelope_input.base.as_deref(),
+            )))
+        }
+        OutputFormat::RepoSeamsJson => Some(Ok(output::repo_seams::render_refusal_json(&notice))),
+        OutputFormat::RepoExposureSummaryJson => {
+            Some(Ok(output::repo_exposure::render_summary_refusal_json(
+                &notice,
+                &envelope_input.root,
+                envelope_input.base.as_deref(),
+                envelope_input.mode.as_str(),
+            )))
+        }
         // Agent: the format's own refused stop/verify record, never zero
         // bytes an agent could read as an empty result (#14452).
         OutputFormat::Agent => Some(Ok(output::human::render_agent_refusal(&notice, None))),
         _ => None,
+    }
+}
+
+/// The check JSON refusal envelope every JSON-family `check` format shares:
+/// a scope-guard refusal keeps its frozen `diff_scope_oversized` /
+/// `repo_scope_oversized` document, and every other failure gets the typed
+/// refusal (#14499 review: the guard runs first for every JSON format).
+fn check_json_refusal(envelope_input: &CheckInput, error: &CoreError) -> Result<String, String> {
+    match output::limited_check::render_diff_scope_limited_check_json(
+        envelope_input,
+        &error.to_string(),
+    ) {
+        Ok(Some(rendered)) => Ok(rendered),
+        Ok(None) => output::limited_check::render_check_failure_json(envelope_input, error),
+        Err(render) => Err(render),
     }
 }
 
@@ -799,7 +877,8 @@ fn stash_timeout_refusal(site: &TimeoutRefusalSite<'_>) {
 }
 
 pub(in crate::cli) fn check(args: &[String]) -> Result<(), String> {
-    check_inner(args, None)
+    // #14700: one run, so each index-level analysis-limit family prints once.
+    crate::analysis::IndexDisclosureRun::default().scope(|| check_inner(args, None))
 }
 
 #[cfg(unix)]
@@ -807,7 +886,7 @@ pub(in crate::cli) fn check_with_interrupt_flags(
     args: &[String],
     flags: crate::cli::interrupt::InterruptFlags,
 ) -> Result<(), String> {
-    check_inner(args, Some(flags))
+    crate::analysis::IndexDisclosureRun::default().scope(|| check_inner(args, Some(flags)))
 }
 
 fn check_inner(
@@ -887,7 +966,7 @@ fn check_inner(
             }
             "--diff" => {
                 i += 1;
-                input.diff_file = Some(PathBuf::from(expect_value(args, i, "--diff")?));
+                input.diff_file = Some(PathBuf::from(expect_path_value(args, i, "--diff")?));
                 scope_explicitly_provided = true;
             }
             // #3237/#3278: immutable Git candidate input. The subject
@@ -971,7 +1050,7 @@ fn check_inner(
             }
             "--suppression-policy" => {
                 i += 1;
-                input.suppression_policy = Some(PathBuf::from(expect_value(
+                input.suppression_policy = Some(PathBuf::from(expect_path_value(
                     args,
                     i,
                     "--suppression-policy",
@@ -986,7 +1065,11 @@ fn check_inner(
             }
             "--write-artifact" => {
                 i += 1;
-                write_artifact = Some(PathBuf::from(expect_value(args, i, "--write-artifact")?));
+                write_artifact = Some(PathBuf::from(expect_path_value(
+                    args,
+                    i,
+                    "--write-artifact",
+                )?));
             }
             "--git-timeout" => {
                 i += 1;
@@ -997,7 +1080,7 @@ fn check_inner(
             "--timeout" => {
                 i += 1;
                 let value = expect_value(args, i, "--timeout")?;
-                check_timeout = parse_check_timeout_from("--timeout", value)?;
+                check_timeout = parse_seconds_flag("--timeout", value)?;
                 check_timeout_explicitly_provided = true;
             }
             "--quiet" => {
@@ -1030,6 +1113,29 @@ fn check_inner(
             || input.suppression_policy.is_some())
     {
         return Err("--output-dir requires a named --diff file and cannot be combined with --format/--json, --worktree/--committed, --candidate-tree/--candidate-base, --gap-ledger, --write-artifact or --suppression-policy; pass a named `--diff <file>` and drop the other flags".into());
+    }
+    // #1441: --suppression-policy applies to the findings-based check
+    // surfaces and, since #15377, to SARIF, where the explicit file replaces
+    // the implicit `[suppressions] path` manifest. Badge/repo formats have
+    // their own suppression projections — silently ignoring the flag there would misreport policy
+    // application, so fail closed. #15377: this is a usage error decided by
+    // argv alone, so it is refused here, before the refusal-envelope
+    // snapshot: an agent or json-terse record would label it
+    // `analysis_failed`, which reads as an analyzer failure.
+    if input.suppression_policy.is_some()
+        && !matches!(
+            input.format,
+            OutputFormat::Human
+                | OutputFormat::HumanFull
+                | OutputFormat::Json
+                | OutputFormat::JsonCompact
+                | OutputFormat::Github
+                | OutputFormat::MissedTxt
+                | OutputFormat::Sarif
+                | OutputFormat::SarifCompact
+        )
+    {
+        return Err(suppression_policy_format_refusal(input.format));
     }
     // #6834: refusal-envelope context for every failure below. Argv usage
     // errors above return before this snapshot exists and stay prose-only.
@@ -1218,31 +1324,6 @@ fn check_inner(
                 message,
             ));
         }
-    }
-    // #1441: --suppression-policy applies to the findings-based check
-    // surfaces only. SARIF keeps its existing `.ripr/suppressions.toml`
-    // finding_id channel, and badge/repo formats have their own suppression
-    // projections — silently ignoring the flag there would misreport policy
-    // application, so fail closed with a named limitation instead.
-    if input.suppression_policy.is_some()
-        && !matches!(
-            input.format,
-            OutputFormat::Human
-                | OutputFormat::HumanFull
-                | OutputFormat::Json
-                | OutputFormat::JsonCompact
-                | OutputFormat::Github
-                | OutputFormat::MissedTxt
-        )
-    {
-        return Err(super::check_fanout::refuse(
-            super::check_fanout::refusal_destination(fanout_custody.as_ref(), output_dir.as_deref()),
-            &envelope_input,
-            effective_format,
-            "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt); \
-             it is not yet supported for SARIF, badge, or repo formats"
-                .to_string(),
-        ));
     }
     // #3237/#3278: bind the immutable subject before the analysis
     // call. Construction runs #3276's typed validation (malformed OIDs,
@@ -1530,6 +1611,9 @@ fn check_inner(
         // Post-subject-config snapshot: the candidate tree's config won.
         envelope_input = input.clone();
     }
+    for warning in &config.deprecation_warnings {
+        eprintln!("ripr: warning: {warning}");
+    }
     if let Some(custody) = fanout_custody.as_mut() {
         custody.bind_config(&config).map_err(|error| {
             super::check_fanout::refuse(
@@ -1700,6 +1784,11 @@ fn check_inner(
     // ripr's artifact root says so once, with the exact entry; `doctor` gives
     // the same verdict. stderr only, so stdout and machine formats are
     // unchanged, and silent when `--quiet` or when git cannot establish it.
+    // The output guard gives an existing `target/ripr` its self-ignore file
+    // before the verdict, so a tree an older ripr left unignored is judged as
+    // this run leaves it; it creates nothing. A refusal here is reported by
+    // the guard on the write path.
+    let _ = crate::atomic_file::ensure_report_output_contained(&input.root);
     if !quiet && let Some(note) = super::doctor::first_check_artifact_ignore_note(&input.root) {
         eprintln!("{}", terminal_safe(note));
     }
@@ -1743,7 +1832,11 @@ fn check_inner(
         app::repo_inventory_with_progress(
             progress_sink,
             || analysis::inventory_classified_seams_report_at_with_config(&input.root, &config),
-            |report| {
+            |mut report| {
+                // #14139: the same withholding `render.rs` applies to every
+                // classified `repo-*` format.
+                let owner_opt_outs =
+                    output::render::withhold_repo_classified_owner_opt_outs(&mut report.classified);
                 let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(
                     &input.root,
                     &report.classified,
@@ -1788,6 +1881,7 @@ fn check_inner(
                     python_guidance.as_ref(),
                     generated_skip.as_ref(),
                     &report.evidence_limitations,
+                    owner_opt_outs,
                     &artifact_context,
                     &mut handle,
                 )?;
@@ -1959,14 +2053,14 @@ fn check_inner(
         && candidate_tree.is_none()
         && output_dir.is_none()
         && write_artifact.is_none()
-        && last_commit_fallback_applies(
+        && app::diff_source::last_commit_fallback_applies(
             &output,
             &limited_check_input.root,
             limited_check_input.git_timeout,
         )
     {
         let mut retry = limited_check_input.clone();
-        retry.base = Some("HEAD~1".to_string());
+        retry.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
         let retry_config = config.clone();
         // Below this, a retry worker would only time out after its cancel
         // grace; keep the original empty result instead.
@@ -1986,23 +2080,38 @@ fn check_inner(
                     None,
                     || {},
                     move || {
-                        app::check_with_progress_core(retry, &retry_config, progress_scope, None)
+                        // Buffer the run's stderr disclosures (for example the
+                        // deletion-only note): they describe the retry's diff,
+                        // so they print only if the retry replaces the output
+                        // (#15330).
+                        let (result, disclosures) = crate::analysis::capture_disclosures(|| {
+                            app::check_with_progress_core(
+                                retry,
+                                &retry_config,
+                                progress_scope,
+                                None,
+                            )
+                        });
+                        result.map(|retried| (retried, disclosures))
                     },
                 )
             });
-        if let Some(Ok(retried)) = retried
+        if let Some(Ok((retried, disclosures))) = retried
             && retried
                 .analysis_outcome
                 .as_ref()
                 .is_some_and(|outcome| outcome.counts.changed_file_count > 0)
         {
+            for message in disclosures {
+                eprintln!("{message}");
+            }
             eprintln!(
                 "ripr: analyzed the last commit (--base HEAD~1). Pass --base to choose another range."
             );
             output = retried;
             // Drill-in, stub and repair routes rebuild their commands from
             // this input; keep them on the range that was actually shown.
-            limited_check_input.base = Some("HEAD~1".to_string());
+            limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
         }
     }
     // The findings formats apply suppression only through the explicit flag.
@@ -2041,6 +2150,7 @@ fn check_inner(
             &limited_check_input,
             &config,
             &output.findings,
+            &output.owner_opt_outs,
             worktree_run,
         )
         .map_err(|err| {
@@ -2201,19 +2311,35 @@ fn check_inner(
         // reported) these cache entries once; the route passes below are
         // secondary builds that must not repeat that warning.
         let _secondary_pass = crate::analysis::SecondaryPassGuard::enter();
-        let mut seam_index = None;
-        let repair_route = crate::app::task_first::check_repair_route(
-            &limited_check_input.root,
-            &config,
-            &output,
-            &mut seam_index,
-        );
-        let stub_routes = app::test_stub::check_stub_routes(
-            &limited_check_input.root,
-            &config,
-            &output,
-            &mut seam_index,
-        );
+        // Both lookups classify every spot in the finding's file. They spend
+        // only what the analysis left of the check budget (as the last-commit
+        // fallback does, #13644), so a file with thousands of spots cannot
+        // hold a finished check past `--timeout`.
+        let route_budget = check_timeout.map(|budget| {
+            let elapsed = analysis_started.elapsed();
+            #[cfg(test)]
+            let elapsed = route_budget_tests::elapsed(elapsed);
+            budget.saturating_sub(elapsed)
+        });
+        let (repair_route, stub_routes) =
+            super::check_budget::run_routes_within(route_budget, || {
+                #[cfg(test)]
+                route_budget_tests::observe_lookup_entry();
+                let mut seam_index = None;
+                let repair_route = crate::app::task_first::check_repair_route(
+                    &limited_check_input.root,
+                    &config,
+                    &output,
+                    &mut seam_index,
+                );
+                let stub_routes = app::test_stub::check_stub_routes(
+                    &limited_check_input.root,
+                    &config,
+                    &output,
+                    &mut seam_index,
+                );
+                (repair_route, stub_routes)
+            });
         navigation
             .with_stub_routes(stub_routes)
             // #8166 Slice C: the repair line reuses the producer-owned
@@ -2378,73 +2504,6 @@ fn record_human_legend_seen(root: &Path, marker: &Path) {
     let _ = crate::atomic_file::write(marker, b"1\n", "legend marker");
 }
 
-/// #13644: true when an unscoped check produced an empty range because HEAD
-/// is the checked-out comparison-base branch itself, the tree is clean and
-/// HEAD has a parent, so `--base HEAD~1` names the last commit.
-fn last_commit_fallback_applies(
-    output: &crate::CheckOutput,
-    root: &Path,
-    git_timeout: Option<std::time::Duration>,
-) -> bool {
-    if !output.findings.is_empty()
-        || output.unanalyzed_working_tree
-        || !output.untracked_working_tree_source_paths.is_empty()
-        || !output.ignored_working_tree_source_paths.is_empty()
-        || output
-            .analysis_outcome
-            .as_ref()
-            .is_none_or(|outcome| outcome.counts.changed_file_count != 0)
-    {
-        return false;
-    }
-    let Some(base) = output.base.as_deref() else {
-        return false;
-    };
-    let git = |args: &[&str]| {
-        crate::git::run_git_output_with_deadline(
-            root,
-            args,
-            // `--git-timeout` bounds these probes like any other git call.
-            Some(git_timeout.unwrap_or(std::time::Duration::from_secs(5))),
-        )
-        .ok()
-        .filter(|out| out.status.success())
-    };
-    // Both spellings below require the base to name HEAD's own commit: an
-    // empty range by construction, not a branch that is merely behind.
-    let Some(branch) = git(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    else {
-        return false;
-    };
-    let commit = |rev: &str| {
-        git(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{rev}^{{commit}}"),
-        ])
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let same_commit = commit(base).is_some_and(|base_commit| commit("HEAD") == Some(base_commit));
-    if !same_commit || commit("HEAD~1").is_none() {
-        return false;
-    }
-    if base == branch {
-        return true;
-    }
-    // A clone resolves the default base to `origin/<branch>` while HEAD is
-    // `<branch>`. That is also the shape of a feature-branch clone whose
-    // `origin/HEAD` tracks the feature branch, where the real base is
-    // elsewhere and the existing hedge names it (#7644); only narrow to the
-    // last commit when the branch is a conventional default or no other base
-    // candidate exists (a full clone of `main` usually carries other remote
-    // branches, which must not disable the fallback).
-    base.strip_prefix("origin/") == Some(branch.as_str())
-        && (matches!(branch.as_str(), "main" | "master")
-            || crate::analysis::another_base_candidate(root, git_timeout).is_none())
-}
-
 /// The stderr warning for an empty default-base result when the default base
 /// and HEAD each resolve to the same commit after analysis. It states those
 /// two later observations only; it does not attribute the analyzed range.
@@ -2503,10 +2562,11 @@ fn zero_findings_diff_hedge(
     // A well-formed binary- or mode-only diff already got its own stderr note
     // from the pipeline; the generic "may not be a valid diff" hedge would
     // contradict it.
-    if outcome.limitations.iter().any(|limitation| {
-        limitation.kind == AnalysisLimitationKind::MalformedDiff
-            && limitation.bounded_detail.as_deref() == Some(crate::analysis::NON_TEXT_ONLY_DETAIL)
-    }) {
+    if outcome
+        .limitations
+        .iter()
+        .any(crate::analysis_outcome::AnalysisLimitation::is_non_text_only)
+    {
         return None;
     }
     let causes = outcome
@@ -2527,7 +2587,12 @@ fn zero_findings_diff_hedge(
             causes.join("; ")
         ));
     }
-    if outcome.counts.changed_file_count > 0 {
+    if outcome.counts.changed_file_count > 0
+        || outcome
+            .limitations
+            .iter()
+            .any(crate::analysis::names_parsed_file_limitation)
+    {
         return None;
     }
     Some(generic.to_string())
@@ -2549,7 +2614,7 @@ fn render_check_gap_ledger_badge(
             );
         }
     };
-    let text = crate::bounded_input::read_to_string(gap_ledger)
+    let text = crate::bounded_input::read_artifact_text(gap_ledger)
         .map_err(|err| format!("failed to read gap ledger {}: {err}; check the path passed to `--gap-ledger` exists and you can read it", gap_ledger.display()))?;
     let policy = output::badge::BadgePolicy {
         suppressions_path: config.suppressions().display_path(),
@@ -2611,1408 +2676,25 @@ mod gap_ledger_legend_tests;
 mod member_selector_tests;
 
 #[cfg(test)]
-mod candidate_tree_tests {
-    use super::super::super::commands::check;
-
-    fn repo_with_candidate(name: &str) -> Result<(std::path::PathBuf, String, String), String> {
-        let root = std::env::temp_dir().join(format!("ripr-3278-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
-        let run = |args: &[&str]| -> Result<String, String> {
-            let out = crate::git::run_git_output_with_deadline(
-                &root,
-                args,
-                Some(std::time::Duration::from_secs(30)),
-            )
-            .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err(format!(
-                    "git {} failed: {}",
-                    args[0],
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        };
-        run(&["init", "--initial-branch=main"])?;
-        run(&["config", "user.email", "r@e.in"])?;
-        run(&["config", "user.name", "r"])?;
-        std::fs::write(
-            root.join("src/lib.rs"),
-            "pub fn one() -> u8 { 1 }
-",
-        )
-        .map_err(|e| e.to_string())?;
-        run(&["add", "."])?;
-        run(&["commit", "-qm", "base"])?;
-        let base = run(&["rev-parse", "HEAD"])?;
-        std::fs::write(
-            root.join("src/lib.rs"),
-            "pub fn one() -> u8 { 2 }
-",
-        )
-        .map_err(|e| e.to_string())?;
-        run(&["add", "."])?;
-        run(&["commit", "-qm", "candidate"])?;
-        let candidate = run(&["rev-parse", "HEAD"])?;
-        Ok((root, base, candidate))
-    }
-
-    struct Guard(std::path::PathBuf);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn root_args(root: &std::path::Path, extra: &[&str]) -> Vec<String> {
-        let mut args = vec!["--root".to_string(), root.to_string_lossy().to_string()];
-        args.extend(extra.iter().map(|a| a.to_string()));
-        args
-    }
-
-    // #3278: a valid subject runs end to end through the real CLI
-    // parser, and the rendered JSON carries the exact resolved identity
-    // (candidate_tree equals the supplied commit's tree — argv is never
-    // the source).
-    #[test]
-    fn candidate_tree_cli_runs_the_subject() -> Result<(), String> {
-        let (root, base, candidate) = repo_with_candidate("cli-run")?;
-        let _guard = Guard(root.clone());
-        check(&root_args(
-            &root,
-            &[
-                "--candidate-tree",
-                &candidate,
-                "--candidate-base",
-                &base,
-                "--format",
-                "json",
-            ],
-        ))?;
-        Ok(())
-    }
-
-    // #3278 review B1/M1: the artifact, repo-scope, and gap-ledger paths
-    // must fail closed on a bound subject instead of silently dropping
-    // it; --candidate-base without a tree is a named dangling input.
-    #[test]
-    fn candidate_tree_rejects_live_repo_and_artifact_paths() -> Result<(), String> {
-        let (root, _base, candidate) = repo_with_candidate("cli-paths")?;
-        let _guard = Guard(root.clone());
-        let cases: [Vec<&str>; 4] = [
-            vec!["--candidate-tree", &candidate, "--write-artifact", "a.json"],
-            vec![
-                "--candidate-tree",
-                &candidate,
-                "--format",
-                "repo-badge-json",
-            ],
-            vec![
-                "--candidate-tree",
-                &candidate,
-                "--format",
-                "repo-exposure-json",
-            ],
-            vec!["--candidate-base", "main"],
-        ];
-        let expected = [
-            "cannot be combined with --candidate-tree",
-            "cannot be combined with the live-repository path",
-            "cannot be combined with the live-repository path",
-            "--candidate-base requires --candidate-tree",
-        ];
-        for (extra, want) in cases.iter().zip(expected.iter()) {
-            let error = check(&root_args(&root, extra)).err().unwrap_or_default();
-            assert!(error.contains(want), "expected `{want}` in: {error}");
-        }
-        Ok(())
-    }
-
-    // #3278: the conflicting-input controls fail before analysis.
-    #[test]
-    fn candidate_tree_rejects_conflicting_inputs() -> Result<(), String> {
-        let (root, _base, candidate) = repo_with_candidate("cli-conflict")?;
-        let _guard = Guard(root.clone());
-        let cases: [Vec<&str>; 3] = [
-            vec!["--candidate-tree", &candidate, "--diff", "x.diff"],
-            vec!["--candidate-tree", &candidate, "--base", "main"],
-            vec!["--candidate-tree", "deadbeef"],
-        ];
-        for extra in cases {
-            let error = check(&root_args(&root, &extra)).err().unwrap_or_default();
-            assert!(
-                error.contains("git candidate subject"),
-                "must fail closed naming the subject: {error}"
-            );
-        }
-        Ok(())
-    }
-
-    // #3278: the app layer projects the exact resolved identity —
-    // subject_kind, both trees, and a sha256 diff identity — into the
-    // check JSON the CLI renders.
-    #[test]
-    fn candidate_tree_json_carries_exact_subject_identity() -> Result<(), String> {
-        let (root, base, candidate) = repo_with_candidate("cli-json")?;
-        let _guard = Guard(root.clone());
-        let subject = crate::domain::GitCandidateSubject::new(
-            &root,
-            crate::domain::GitCandidateBase::Treeish(
-                crate::domain::GitTreeish::new(&base).map_err(|e| e.to_string())?,
-            ),
-            crate::domain::GitObjectId::parse(&candidate).map_err(|e| e.to_string())?,
-        );
-        let input = crate::app::CheckInput {
-            root: root.clone(),
-            base: None,
-            diff_file: None,
-            git_candidate: Some(subject),
-            ..crate::app::CheckInput::default()
-        };
-        let output = crate::app::check_workspace(input)?;
-        let outcome = output
-            .analysis_outcome
-            .as_ref()
-            .ok_or("candidate run must carry an analysis outcome")?;
-        let identity = outcome
-            .identity
-            .git_candidate_subject
-            .as_ref()
-            .ok_or("git_candidate_subject missing from identity")?;
-        assert_eq!(identity.subject_kind, "tree_to_tree");
-        assert!(!identity.base_tree.is_empty());
-        assert!(!identity.candidate_tree.is_empty());
-        assert!(identity.diff_identity.starts_with("sha256:"));
-        Ok(())
-    }
-}
+#[path = "check_route_budget_tests.rs"]
+mod route_budget_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::{
-        args, copy_sample_workspace_to_temp, repo_root, unique_command_test_dir,
-        unique_repo_relative_test_dir,
-    };
-    use super::*;
-    use crate::config::config_discovered_for_root;
+#[path = "check_candidate_tree_tests.rs"]
+mod candidate_tree_tests;
 
-    #[test]
-    fn check_refuses_two_output_selections_that_disagree() -> Result<(), String> {
-        // #4535: before, the last selection silently won.
-        for (argv, first, second) in [
-            (
-                ["--json", "--format", "human"],
-                "`--json`",
-                "`--format human`",
-            ),
-            (
-                ["--format", "sarif", "--json"],
-                "`--format sarif`",
-                "`--json`",
-            ),
-        ] {
-            let Err(error) = check(&args(&argv)) else {
-                return Err(format!("{argv:?} must be refused"));
-            };
-            if !(error.contains(first)
-                && error.contains(second)
-                && error.ends_with("select different output formats; pass one"))
-            {
-                return Err(format!("{argv:?} must name both selections, got {error}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn config_load_refusal_without_any_config_entry_falls_back() -> Result<(), String> {
-        // #6952 review: no ripr.toml anywhere means automatic language
-        // detection refused, not a broken file. The refusal must not
-        // claim `config_invalid`.
-        let dir = unique_command_test_dir("config-load-refusal");
-        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-        if config_discovered_for_root(&dir) {
-            return Err(format!(
-                "precondition: {} must have no config entry in scope",
-                dir.display()
-            ));
-        }
-        let refusal = config_load_refusal(&dir, "synthetic detection error".to_string());
-        if refusal.check_refusal().identity != crate::core_error::ANALYSIS_FAILED_IDENTITY {
-            return Err("undiscovered config must fall back to analysis_failed".to_string());
-        }
-        std::fs::write(dir.join("ripr.toml"), "[\n").map_err(|err| err.to_string())?;
-        let refusal = config_load_refusal(&dir, "synthetic parse error".to_string());
-        if refusal.check_refusal().identity != "config_invalid" {
-            return Err("a present-but-broken entry must stay config_invalid".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn select_output_format_accepts_a_repeated_selection() -> Result<(), String> {
-        let mut selection = None;
-        let mut format = OutputFormat::Human;
-        select_output_format(
-            &mut selection,
-            &mut format,
-            "--json".into(),
-            OutputFormat::Json,
-        )?;
-        select_output_format(
-            &mut selection,
-            &mut format,
-            "--format json".into(),
-            OutputFormat::Json,
-        )?;
-        if format != OutputFormat::Json {
-            return Err(format!("expected json, got {format:?}"));
-        }
-        Ok(())
-    }
-
-    /// Run the real diff pipeline over the sample workspace's valid Rust diff
-    /// with the given effective language set, returning the producer outcome
-    /// the zero-findings hedge consumes.
-    fn sample_diff_outcome(
-        label: &str,
-        enabled: Vec<crate::domain::LanguageId>,
-    ) -> Result<(usize, crate::analysis_outcome::AnalysisOutcome), String> {
-        let root = copy_sample_workspace_to_temp(label)?;
-        let mut config = RiprConfig::default();
-        config.languages.enabled = enabled;
-        let input = CheckInput {
-            root: root.clone(),
-            diff_file: Some(root.join("example.diff")),
-            ..CheckInput::default()
-        };
-        let result = app::check_workspace_with_config(input, &config);
-        if let Ok(()) = std::fs::remove_dir_all(&root) {}
-        let output = result?;
-        let outcome = output
-            .analysis_outcome
-            .ok_or_else(|| "diff pipeline must project an analysis outcome".to_string())?;
-        Ok((output.findings.len(), outcome))
-    }
-
-    #[test]
-    fn default_base_equal_to_head_is_named_and_distinct_commits_stay_silent() {
-        let hedge =
-            default_base_is_head_hedge("origin/feat", Some("abc"), Some("abc"), Some("main"));
-        assert!(
-            hedge.as_deref().is_some_and(|text| {
-                text.contains("`origin/feat`")
-                    && text.contains("each resolved to the same commit")
-                    && text.contains("--base main")
-                    && !text.contains("origin/main")
-            }),
-            "{hedge:?}"
-        );
-        assert_eq!(
-            default_base_is_head_hedge("origin/main", Some("abc"), Some("def"), Some("main")),
-            None
-        );
-        // An unresolved side is never asserted equal.
-        assert_eq!(
-            default_base_is_head_hedge("main", None, None, Some("other")),
-            None
-        );
-        assert_eq!(
-            default_base_is_head_hedge("main", Some("abc"), None, Some("other")),
-            None
-        );
-    }
-
-    #[test]
-    fn default_base_hedge_names_the_probed_candidate_never_the_current_base() {
-        // HEAD == `origin/main` is the reported loop: the old hardcoded
-        // `--base origin/main` example re-ran the same empty comparison.
-        let hedge =
-            default_base_is_head_hedge("origin/main", Some("abc"), Some("abc"), Some("main"));
-        assert!(
-            hedge.as_deref().is_some_and(
-                |text| text.contains("--base main") && !text.contains("--base origin/main")
-            ),
-            "{hedge:?}"
-        );
-        // A candidate equal to the current base is no remediation at all.
-        assert_eq!(
-            default_base_is_head_hedge(
-                "origin/main",
-                Some("abc"),
-                Some("abc"),
-                Some("origin/main")
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn default_base_hedge_stays_silent_when_no_other_ref_could_be_a_base() {
-        // #7644: a fresh single-branch repository has no ref the `--base`
-        // advice could name, so the Start-here action owns the remediation.
-        assert_eq!(
-            default_base_is_head_hedge("master", Some("abc"), Some("abc"), None),
-            None
-        );
-    }
-
-    #[test]
-    fn zero_findings_hedge_names_config_excluded_rust_instead_of_diff_validity()
-    -> Result<(), String> {
-        // #4376(a): `[languages] enabled = ["typescript"]` over a valid Rust
-        // diff. The hedge must name the configuration cause, never the
-        // "may not be a valid unified diff" guess.
-        use crate::domain::LanguageId;
-        for (label, enabled) in [
-            ("hedge-rust-excluded-ts", vec![LanguageId::TypeScript]),
-            ("hedge-rust-excluded-empty", Vec::new()),
-        ] {
-            let root = copy_sample_workspace_to_temp(label)?;
-            let mut config = RiprConfig::default();
-            config.languages.enabled = enabled;
-            let input = CheckInput {
-                root: root.clone(),
-                diff_file: Some(root.join("example.diff")),
-                ..CheckInput::default()
-            };
-            let result = app::check_workspace_with_config(input, &config);
-            if let Ok(()) = std::fs::remove_dir_all(&root) {}
-            let output = result?;
-            let findings = output.findings.len();
-            let outcome = output
-                .analysis_outcome
-                .as_ref()
-                .ok_or("diff pipeline must project an analysis outcome")?;
-            assert_eq!(
-                findings, 0,
-                "fixture precondition: {label} must analyze nothing"
-            );
-            assert!(
-                outcome.counts.changed_file_count > 0,
-                "fixture precondition: the valid sample diff must parse"
-            );
-            assert_eq!(
-                outcome.kind,
-                crate::analysis_outcome::AnalysisOutcomeKind::PartialWithLimitations,
-                "an excluded Rust adapter must not claim a complete analysis ({label})"
-            );
-            let hedge = zero_findings_diff_hedge(Some(outcome), false)
-                .ok_or_else(|| format!("{label}: a typed exclusion must be named on stderr"))?;
-            assert!(
-                hedge.contains("rust is not in the effective [languages].enabled set"),
-                "{label}: {hedge}"
-            );
-            assert!(
-                !hedge.contains("not a valid unified diff"),
-                "{label}: {hedge}"
-            );
-            // #13138: the real incomplete zero-finding check result must not
-            // become done= when the compact Agent renderer projects it.
-            assert!(!output.no_scope_provided);
-            let text =
-                output::render::render_check_with_config(&output, &OutputFormat::Agent, &config)?;
-            assert!(
-                text.contains("analysis=incomplete|outcome=partial_with_limitations\n"),
-                "{text}"
-            );
-            assert!(
-                text.contains("limitation=language_adapter_unavailable|"),
-                "{text}"
-            );
-            assert!(text.contains("|recovery="), "{text}");
-            assert!(
-                text.contains("\nstop=analysis incomplete; zero findings is not a clean result\n"),
-                "{text}"
-            );
-            assert!(!text.contains("\ndone="), "{text}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn zero_findings_hedge_stays_silent_for_a_well_formed_non_text_only_diff() -> Result<(), String>
-    {
-        let root = copy_sample_workspace_to_temp("hedge-binary-only")?;
-        std::fs::write(
-            root.join("example.diff"),
-            "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n",
-        )
-        .map_err(|err| err.to_string())?;
-        let input = CheckInput {
-            root: root.clone(),
-            diff_file: Some(root.join("example.diff")),
-            ..CheckInput::default()
-        };
-        let result = app::check_workspace_with_config(input, &RiprConfig::default());
-        if let Ok(()) = std::fs::remove_dir_all(&root) {}
-        let outcome = result?
-            .analysis_outcome
-            .ok_or_else(|| "diff pipeline must project an analysis outcome".to_string())?;
-        assert_eq!(zero_findings_diff_hedge(Some(&outcome), false), None);
-        Ok(())
-    }
-
-    #[test]
-    fn zero_findings_hedge_names_unavailable_adapter_before_diff_validity() -> Result<(), String> {
-        // #4395(c): a valid diff whose only changed file needs an adapter
-        // that is not available (Perl in a default build) must lead with
-        // the availability cause.
-        use crate::analysis_outcome::{
-            AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
-            AnalysisOutcomeCounts, AnalysisOutcomeKind, AnalysisRecovery, AnalysisRecoveryKind,
-            AnalysisStage,
-        };
-        let outcome = AnalysisOutcome::new(
-            AnalysisOutcomeKind::PartialWithLimitations,
-            AnalysisIdentity::default(),
-            AnalysisOutcomeCounts {
-                changed_file_count: 1,
-                changed_line_count: 1,
-                ..AnalysisOutcomeCounts::default()
-            },
-            vec![
-                AnalysisLimitation::new(
-                    AnalysisLimitationKind::LanguageAdapterUnavailable,
-                    AnalysisStage::LanguageAdapter,
-                    AnalysisRecovery::new(
-                        AnalysisRecoveryKind::EnableLanguage,
-                        "Use a ripr binary built with Cargo feature `lang-perl`.",
-                    )?,
-                )
-                .with_detail(
-                    "perl changed 1 file(s), but the preview adapter was not enabled or available",
-                )?,
-            ],
-        )?;
-        let hedge = zero_findings_diff_hedge(Some(&outcome), false)
-            .ok_or_else(|| "an unavailable adapter must be named on stderr".to_string())?;
-        assert!(hedge.contains("perl changed 1 file(s)"), "{hedge}");
-        assert!(!hedge.contains("not a valid unified diff"), "{hedge}");
-        Ok(())
-    }
-
-    #[test]
-    fn zero_findings_hedge_is_silent_for_a_parsed_diff_and_generic_when_nothing_parsed()
-    -> Result<(), String> {
-        // A parsed Rust diff with Rust enabled: the diff was valid, so no
-        // diff-validity guess is printed (the outcome on stdout explains).
-        let (_, outcome) =
-            sample_diff_outcome("hedge-rust-enabled", vec![crate::domain::LanguageId::Rust])?;
-        assert!(outcome.counts.changed_file_count > 0);
-        assert!(
-            zero_findings_diff_hedge(Some(&outcome), false).is_none(),
-            "a parsed diff must not be blamed for diff validity"
-        );
-        // Nothing parsed (or no outcome): the generic hint remains.
-        let empty = crate::analysis_outcome::AnalysisOutcome::new(
-            crate::analysis_outcome::AnalysisOutcomeKind::NoScope,
-            crate::analysis_outcome::AnalysisIdentity::default(),
-            crate::analysis_outcome::AnalysisOutcomeCounts::default(),
-            Vec::new(),
-        )?;
-        for outcome in [Some(&empty), None] {
-            let hedge = zero_findings_diff_hedge(outcome, false)
-                .ok_or_else(|| "an unparsed diff must keep the generic hint".to_string())?;
-            assert!(
-                hedge.contains("the diff file is not a valid unified diff"),
-                "{hedge}"
-            );
-            let stdin_hedge = zero_findings_diff_hedge(outcome, true)
-                .ok_or_else(|| "an unparsed stdin diff must keep the generic hint".to_string())?;
-            assert!(
-                stdin_hedge.contains("the diff piped on stdin is not a valid unified diff"),
-                "{stdin_hedge}"
-            );
-            assert!(!stdin_hedge.contains("diff file"), "{stdin_hedge}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn repo_scope_format_with_base_emits_scope_warning() -> Result<(), String> {
-        let warning = repo_scope_diff_bound_warning(OutputFormat::RepoExposureJson, true, None)
-            .ok_or_else(|| "repo-scoped format plus --base should warn".to_string())?;
-
-        assert!(warning.contains("format repo-exposure-json is repo-scoped"));
-        assert!(warning.contains("--base/--diff does not bound it"));
-        assert!(warning.contains("--format json"));
-        assert!(warning.contains("--format repo-exposure-summary-json"));
-        Ok(())
-    }
-
-    #[test]
-    fn repo_scope_format_with_diff_emits_scope_warning() -> Result<(), String> {
-        let warning = repo_scope_diff_bound_warning(
-            OutputFormat::RepoSarif,
-            false,
-            Some(Path::new("changes.diff")),
-        )
-        .ok_or_else(|| "repo-scoped format plus --diff should warn".to_string())?;
-
-        assert!(warning.contains("format repo-sarif is repo-scoped"));
-        assert!(warning.contains("--base/--diff does not bound it"));
-        Ok(())
-    }
-
-    #[test]
-    fn diff_json_with_base_does_not_emit_repo_scope_warning() {
-        let warning = repo_scope_diff_bound_warning(OutputFormat::Json, true, None);
-
-        assert!(warning.is_none());
-    }
-
-    #[test]
-    fn implicit_workspace_root_walks_up_to_a_workspace_manifest() -> Result<(), String> {
-        let root = unique_repo_relative_test_dir("workspace-root-walk");
-        let nested = root.join("crates/member/src");
-        std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n")
-            .map_err(|error| error.to_string())?;
-
-        let resolved = resolve_workspace_root(&nested)?
-            .ok_or_else(|| "expected a workspace root from the nested path".to_string())?;
-        let expected = std::fs::canonicalize(&root).map_err(|error| error.to_string())?;
-        let mismatch = (resolved != expected).then(|| {
-            format!(
-                "resolved workspace root {} differs from expected {}",
-                resolved.display(),
-                expected.display()
-            )
-        });
-        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        if let Some(error) = mismatch {
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_root_walk_ignores_a_package_only_manifest() -> Result<(), String> {
-        let workspace = std::fs::canonicalize(repo_root()).map_err(|error| error.to_string())?;
-        let candidate = unique_command_test_dir("workspace-root-package");
-        let parent = workspace
-            .parent()
-            .ok_or_else(|| "workspace root has no parent".to_string())?;
-        let name = candidate
-            .file_name()
-            .ok_or_else(|| "temporary fixture has no file name".to_string())?;
-        let root = parent.join(name);
-        let nested = root.join("src");
-        std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"package-only\"\nversion = \"0.1.0\"\n",
-        )
-        .map_err(|error| error.to_string())?;
-
-        let resolved = resolve_workspace_root(&nested)?;
-        let found_workspace = resolved.is_some();
-        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        if found_workspace {
-            return Err("package-only manifest must not be treated as a workspace".to_string());
-        }
-        Ok(())
-    }
-
-    fn outside_workspace_fixture(label: &str) -> Result<PathBuf, String> {
-        let workspace = std::fs::canonicalize(repo_root()).map_err(|error| error.to_string())?;
-        let candidate = unique_command_test_dir(label);
-        let parent = workspace
-            .parent()
-            .ok_or_else(|| "workspace root has no parent".to_string())?;
-        let name = candidate
-            .file_name()
-            .ok_or_else(|| "temporary fixture has no file name".to_string())?;
-        Ok(parent.join(name))
-    }
-
-    #[test]
-    fn project_root_walk_reaches_a_js_or_python_workspace_from_a_package() -> Result<(), String> {
-        let cases: [(&str, &str, &str, ImplicitRootReason); 3] = [
-            (
-                "pnpm-workspace.yaml",
-                "packages:\n  - 'packages/*'\n",
-                "packages/utils/src",
-                ImplicitRootReason::PnpmWorkspace,
-            ),
-            (
-                "package.json",
-                r#"{"name":"root","private":true,"workspaces":["packages/*"]}"#,
-                "packages/utils/src",
-                ImplicitRootReason::PackageJsonWorkspaces,
-            ),
-            (
-                "pyproject.toml",
-                "[tool.uv.workspace]\nmembers = [\"packages/*\"]\n",
-                "packages/core/src/core",
-                ImplicitRootReason::UvWorkspace,
-            ),
-        ];
-        for (index, (manifest, contents, nested, marker)) in cases.into_iter().enumerate() {
-            let root = outside_workspace_fixture(&format!("non-cargo-walk-{index}"))?;
-            let repo = root.join("repo");
-            let nested = repo.join(nested);
-            std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-            crate::testing::fixture_git::fixture_git_ok(&repo, &["init", "-b", "main"])?;
-            std::fs::write(repo.join(manifest), contents).map_err(|error| error.to_string())?;
-            // A package-level manifest between the start and the workspace
-            // root must not stop the walk.
-            let package = nested
-                .ancestors()
-                .find(|dir| {
-                    dir.parent()
-                        .is_some_and(|parent| parent.ends_with("packages"))
-                })
-                .map(Path::to_path_buf)
-                .ok_or_else(|| "fixture has no package directory".to_string())?;
-            std::fs::write(package.join("package.json"), r#"{"name":"member"}"#)
-                .map_err(|error| error.to_string())?;
-            std::fs::write(
-                package.join("pyproject.toml"),
-                "[project]\nname = \"member\"\n",
-            )
-            .map_err(|error| error.to_string())?;
-
-            let resolved = resolve_project_root(&nested);
-            let expected = std::fs::canonicalize(&repo).map_err(|error| error.to_string());
-            std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-            assert_eq!(resolved?, Some((expected?, marker)), "{manifest}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn project_root_walk_reaches_a_package_manifest_from_its_source_dir() -> Result<(), String> {
-        let root = outside_workspace_fixture("project-root-package")?;
-        let nested = root.join("src/inner");
-        std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-        crate::testing::fixture_git::fixture_git_ok(&root, &["init", "-b", "main"])?;
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"package-only\"\nversion = \"0.1.0\"\n",
-        )
-        .map_err(|error| error.to_string())?;
-
-        let resolved = resolve_project_root(&nested);
-        let expected = std::fs::canonicalize(&root).map_err(|error| error.to_string());
-        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        assert_eq!(
-            resolved?,
-            Some((expected?, ImplicitRootReason::Package)),
-            "a package-only crate run from src/ must analyze the crate root"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn project_root_walk_ignores_markers_above_the_git_top_level() -> Result<(), String> {
-        let root = outside_workspace_fixture("non-cargo-walk-bounded")?;
-        let repo = root.join("repo");
-        let nested = repo.join("packages/utils");
-        std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-        crate::testing::fixture_git::fixture_git_ok(&repo, &["init", "-b", "main"])?;
-        // A workspace marker above the work tree belongs to something else.
-        std::fs::write(root.join("pnpm-workspace.yaml"), "packages: []\n")
-            .map_err(|error| error.to_string())?;
-        // A package.json without a workspaces field is not a marker.
-        std::fs::write(repo.join("package.json"), r#"{"name":"root"}"#)
-            .map_err(|error| error.to_string())?;
-
-        let resolved = resolve_project_root(&nested);
-        let expected = std::fs::canonicalize(&repo).map_err(|error| error.to_string());
-        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        assert_eq!(
-            resolved?,
-            Some((expected?, ImplicitRootReason::GitTopLevel))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn project_root_walk_stops_at_the_git_top_level() -> Result<(), String> {
-        let outer = outside_workspace_fixture("project-root-git-stop")?;
-        let repo = outer.join("repo");
-        let nested = repo.join("web/src");
-        std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-        crate::testing::fixture_git::fixture_git_ok(&repo, &["init", "-b", "main"])?;
-        // A manifest outside the repository must never be adopted.
-        std::fs::write(
-            outer.join("Cargo.toml"),
-            "[package]\nname = \"outside\"\nversion = \"0.1.0\"\n",
-        )
-        .map_err(|error| error.to_string())?;
-
-        let resolved = resolve_project_root(&nested);
-        let expected = std::fs::canonicalize(&repo).map_err(|error| error.to_string());
-        std::fs::remove_dir_all(&outer).map_err(|error| error.to_string())?;
-        assert_eq!(
-            resolved?,
-            Some((expected?, ImplicitRootReason::GitTopLevel)),
-            "the walk must stop at the git top level"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn enclosing_workspace_does_not_claim_a_nested_repository() -> Result<(), String> {
-        let outer = outside_workspace_fixture("project-root-nested-repo")?;
-        let inner = outer.join("vendor/tool");
-        let nested = inner.join("src");
-        std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-        crate::testing::fixture_git::fixture_git_ok(&inner, &["init", "-b", "main"])?;
-        std::fs::write(outer.join("Cargo.toml"), "[workspace]\nmembers = []\n")
-            .map_err(|error| error.to_string())?;
-        std::fs::write(
-            inner.join("Cargo.toml"),
-            "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n",
-        )
-        .map_err(|error| error.to_string())?;
-
-        let resolved = resolve_project_root(&nested);
-        let expected = std::fs::canonicalize(&inner).map_err(|error| error.to_string());
-        std::fs::remove_dir_all(&outer).map_err(|error| error.to_string())?;
-        assert_eq!(
-            resolved?,
-            Some((expected?, ImplicitRootReason::Package)),
-            "an enclosing workspace must not cross the nested repository's git boundary"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn project_root_does_not_promote_an_invalid_git_marker() -> Result<(), String> {
-        for is_file in [false, true] {
-            let root = outside_workspace_fixture("project-root-inert-git")?;
-            let project = root.join("project");
-            std::fs::create_dir_all(&project).map_err(|error| error.to_string())?;
-            if is_file {
-                std::fs::write(root.join(".git"), "gitdir: missing\n")
-                    .map_err(|error| error.to_string())?;
-            } else {
-                std::fs::create_dir(root.join(".git")).map_err(|error| error.to_string())?;
-            }
-            let resolved = resolve_project_root(&project);
-            std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-            assert_eq!(resolved?, None, "an invalid marker is not a Git top level");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn project_root_does_not_cross_an_unverified_git_boundary() -> Result<(), String> {
-        let outer = outside_workspace_fixture("project-root-unverified-boundary")?;
-        let marker = outer.join("unverified");
-        let project = marker.join("project");
-        std::fs::create_dir_all(&project).map_err(|error| error.to_string())?;
-        std::fs::write(outer.join("Cargo.toml"), "[workspace]\nmembers = []\n")
-            .map_err(|error| error.to_string())?;
-        std::fs::write(marker.join(".git"), "gitdir: missing\n")
-            .map_err(|error| error.to_string())?;
-        let resolved = resolve_project_root(&project);
-        std::fs::remove_dir_all(&outer).map_err(|error| error.to_string())?;
-        assert_eq!(resolved?, None, "a refused marker must not widen discovery");
-        Ok(())
-    }
-
-    #[test]
-    fn project_root_passes_an_inert_marker_inside_a_real_repository() -> Result<(), String> {
-        let root = outside_workspace_fixture("project-root-inert-inside-git")?;
-        let nested = root.join("inert/src");
-        std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-        crate::testing::fixture_git::fixture_git_ok(&root, &["init", "-b", "main"])?;
-        std::fs::create_dir(root.join("inert/.git")).map_err(|error| error.to_string())?;
-        let resolved = resolve_project_root(&nested);
-        let expected = std::fs::canonicalize(&root).map_err(|error| error.to_string());
-        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        assert_eq!(
-            resolved?,
-            Some((expected?, ImplicitRootReason::GitTopLevel))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn project_root_recognizes_a_linked_worktree_git_file() -> Result<(), String> {
-        let outer = outside_workspace_fixture("project-root-linked-worktree")?;
-        let repo = outer.join("repo");
-        let linked = outer.join("linked");
-        std::fs::create_dir_all(&repo).map_err(|error| error.to_string())?;
-        crate::testing::fixture_git::fixture_git_ok(&repo, &["init", "-b", "main"])?;
-        crate::testing::fixture_git::fixture_git_ok(
-            &repo,
-            &[
-                "-c",
-                "user.name=RIPR test",
-                "-c",
-                "user.email=ripr@example.invalid",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "seed linked worktree",
-            ],
-        )?;
-        // Relative on purpose: the fixture root is a canonicalized verbatim
-        // path on Windows, and Git for Windows rejects a verbatim worktree
-        // path argument ("could not create leading directories", #6855).
-        // `repo` and `linked` are siblings under the same fixture root, so
-        // `../linked` names the same directory on every host.
-        crate::testing::fixture_git::fixture_git_ok(
-            &repo,
-            &["worktree", "add", "--detach", "../linked", "HEAD"],
-        )?;
-        assert!(linked.join(".git").is_file(), "fixture must use a Git file");
-        let nested = linked.join("src");
-        std::fs::create_dir(&nested).map_err(|error| error.to_string())?;
-        std::fs::write(outer.join("Cargo.toml"), "[workspace]\nmembers = []\n")
-            .map_err(|error| error.to_string())?;
-        let resolved = resolve_project_root(&nested);
-        let expected = std::fs::canonicalize(&linked).map_err(|error| error.to_string());
-        std::fs::remove_dir_all(&outer).map_err(|error| error.to_string())?;
-        assert_eq!(
-            resolved?,
-            Some((expected?, ImplicitRootReason::GitTopLevel))
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn project_root_keeps_exact_git_path_bytes() -> Result<(), String> {
-        use std::os::unix::ffi::OsStringExt;
-        for name in [b" whitespace \n".to_vec(), b"non-utf8-\xff".to_vec()] {
-            let outer = outside_workspace_fixture("project-root-exact-bytes")?;
-            let repo = outer.join(std::ffi::OsString::from_vec(name));
-            let nested = repo.join("src");
-            std::fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-            crate::testing::fixture_git::fixture_git_ok(&repo, &["init", "-b", "main"])?;
-            let resolved = resolve_project_root(&nested);
-            let expected = std::fs::canonicalize(&repo).map_err(|error| error.to_string());
-            std::fs::remove_dir_all(&outer).map_err(|error| error.to_string())?;
-            assert_eq!(
-                resolved?,
-                Some((expected?, ImplicitRootReason::GitTopLevel))
-            );
-        }
-        Ok(())
-    }
-
-    /// A flag documented with a value placeholder (`--root PATH`, or the
-    /// placeholder on the next line) takes a value; `CHECK_VALUE_OPTIONS` must
-    /// list exactly those, or `--newflag --all --help` would misread the value.
-    #[test]
-    fn check_value_options_match_the_documented_value_taking_flags() -> Result<(), String> {
-        let help = help::help_text_for("check").ok_or("check help must exist")?;
-        let is_placeholder = |token: &str| {
-            token.len() >= 3 && token.chars().all(|c| c.is_ascii_uppercase() || c == '_')
-        };
-        let mut documented = std::collections::BTreeSet::new();
-        let lines: Vec<&str> = help
-            .lines()
-            .skip_while(|line| *line != "Options:")
-            .take_while(|line| !line.is_empty() || *line == "Options:")
-            .collect();
-        let mut index = 0;
-        while index < lines.len() {
-            if let Some(rest) = lines[index].strip_prefix("  --") {
-                let mut words = rest.split_whitespace();
-                let flag = format!("--{}", words.next().unwrap_or_default());
-                let placeholder = match words.next() {
-                    Some(token) => Some(token),
-                    None => lines
-                        .get(index + 1)
-                        .and_then(|next| next.split_whitespace().next()),
-                };
-                if placeholder.is_some_and(is_placeholder) {
-                    documented.insert(flag);
-                }
-            }
-            index += 1;
-        }
-        let declared: std::collections::BTreeSet<String> = CHECK_VALUE_OPTIONS
-            .iter()
-            .map(|flag| (*flag).to_string())
-            .collect();
-        assert_eq!(documented, declared);
-        Ok(())
-    }
-
-    /// The value-taking flags the parser actually consumes, read from the
-    /// option `match` arms of this file. Unlike the documentation-derived test
-    /// above, this fails when a flag is dropped from BOTH `CHECK_VALUE_OPTIONS`
-    /// and the help while its parser arm still takes a value.
-    #[test]
-    fn check_value_options_match_the_parser_arms() -> Result<(), String> {
-        let source = include_str!("check.rs");
-        let start = source
-            .find("            \"--root\" => {")
-            .ok_or("option match start not found")?;
-        let end = source[start..]
-            .find("other => return Err(unknown_argument(\"check\", other))")
-            .map(|offset| start + offset)
-            .ok_or("option match end not found")?;
-        let mut parsed = std::collections::BTreeSet::new();
-        let mut arms = 0usize;
-        let mut current: Option<&str> = None;
-        for line in source[start..end].lines() {
-            let trimmed = line.trim_start();
-            let is_arm_head = line.starts_with("            \"") && trimmed.contains("=>");
-            if is_arm_head {
-                arms += 1;
-                current = trimmed
-                    .strip_prefix('"')
-                    .and_then(|rest| rest.split('"').next())
-                    .filter(|flag| flag.starts_with("--"));
-            }
-            if let Some(flag) = current
-                && line.contains("expect_value(")
-            {
-                parsed.insert(flag.to_string());
-            }
-        }
-        assert!(arms >= 15, "parser arm scan found only {arms} arms");
-        let declared: std::collections::BTreeSet<String> = CHECK_VALUE_OPTIONS
-            .iter()
-            .map(|flag| (*flag).to_string())
-            .collect();
-        assert_eq!(parsed, declared);
-        Ok(())
-    }
-
-    #[test]
-    fn git_timeout_cli_values_are_parsed_before_dispatch() -> Result<(), String> {
-        assert_eq!(check(&args(&["--git-timeout", "0", "--help"])), Ok(()));
-        assert_eq!(check(&args(&["--git-timeout", "12", "--help"])), Ok(()));
-
-        let error = check(&args(&["--git-timeout", "not-a-number"]))
-            .err()
-            .ok_or("invalid git timeout should fail closed")?;
-        assert!(error.contains("--git-timeout requires a non-negative integer"));
-        Ok(())
-    }
-
-    #[test]
-    fn quiet_is_accepted_without_running_analysis() {
-        assert_eq!(check(&args(&["--quiet", "--help"])), Ok(()));
-    }
-
-    #[test]
-    fn git_timeout_environment_is_a_fallback_and_zero_disables() -> Result<(), String> {
-        assert_eq!(
-            git_timeout_from_env(false, Ok("12".to_string())),
-            Ok(Some(Some(std::time::Duration::from_secs(12))))
-        );
-        assert_eq!(
-            git_timeout_from_env(false, Ok("0".to_string())),
-            Ok(Some(None))
-        );
-        assert_eq!(
-            git_timeout_from_env(false, Err(std::env::VarError::NotPresent)),
-            Ok(None)
-        );
-        assert_eq!(git_timeout_from_env(true, Ok("12".to_string())), Ok(None));
-        // An explicit --git-timeout wins, so a bad env value is not read.
-        assert_eq!(
-            git_timeout_from_env(true, Ok("invalid".to_string())),
-            Ok(None)
-        );
-        let error = git_timeout_from_env(false, Ok("18446744073709551615".to_string()))
-            .err()
-            .ok_or("an overflowing timeout should fail closed")?;
-        assert!(error.contains("RIPR_GIT_TIMEOUT is too large"), "{error}");
-        // #4374: non-numeric and beyond-u64 values fail closed naming the
-        // variable instead of silently keeping the default deadline.
-        for value in ["invalid", "99999999999999999999", "-1", ""] {
-            let error = git_timeout_from_env(false, Ok(value.to_string()))
-                .err()
-                .ok_or(format!("RIPR_GIT_TIMEOUT={value:?} should fail closed"))?;
-            assert_eq!(
-                error,
-                format!(
-                    "RIPR_GIT_TIMEOUT requires a non-negative integer (seconds); got {value:?}"
-                )
-            );
-        }
-        assert_eq!(
-            git_timeout_from_env(
-                false,
-                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
-                    "x"
-                )))
-            ),
-            Err("RIPR_GIT_TIMEOUT must be valid UTF-8".to_string())
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn check_requires_values_for_value_flags() {
-        assert_eq!(
-            check(&args(&["--diff"])),
-            Err("missing value for --diff; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            check(&args(&["--mode"])),
-            Err("missing value for --mode; pass a value right after it".to_string())
-        );
-    }
-
-    #[test]
-    fn check_repo_exposure_json_streams_output() -> Result<(), String> {
-        let root = copy_sample_workspace_to_temp("repo-exposure-json")?;
-        let root_arg = root.to_string_lossy().into_owned();
-        assert_eq!(
-            check(&[
-                "--root".to_string(),
-                root_arg,
-                "--format".to_string(),
-                "repo-exposure-json".to_string()
-            ]),
-            Ok(())
-        );
-        std::fs::remove_dir_all(root)
-            .map_err(|err| format!("failed to remove temp sample workspace: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn check_json_returns_limited_artifact_error_for_oversized_diff() -> Result<(), String> {
-        let root = unique_repo_relative_test_dir("oversized-diff");
-        let diff = root.join("oversized.diff");
-        std::fs::create_dir_all(&root)
-            .map_err(|err| format!("failed to create oversized diff root: {err}"))?;
-        std::fs::write(&diff, oversized_rust_diff(2001))
-            .map_err(|err| format!("failed to write oversized diff: {err}"))?;
-        let root_arg = root.to_string_lossy().into_owned();
-        let diff_arg = diff.to_string_lossy().into_owned();
-
-        let result = check(&[
-            "--root".to_string(),
-            root_arg,
-            "--diff".to_string(),
-            diff_arg,
-            "--json".to_string(),
-        ]);
-
-        let cleanup = std::fs::remove_dir_all(&root)
-            .map_err(|err| format!("failed to remove oversized diff root: {err}"));
-        assert!(
-            matches!(result, Err(ref message) if message.contains("diff_scope_oversized")),
-            "expected diff_scope_oversized error, got {result:?}"
-        );
-        cleanup
-    }
-
-    fn oversized_rust_diff(changed_lines: usize) -> String {
-        let mut diff = format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\n\
-             index 0000000..1111111 100644\n\
-             --- a/src/lib.rs\n\
-             +++ b/src/lib.rs\n\
-             @@ -0,0 +1,{changed_lines} @@\n",
-        );
-        for index in 0..changed_lines {
-            diff.push_str(&format!(
-                "+pub fn generated_{index}() -> usize {{ {index} }}\n"
-            ));
-        }
-        diff
-    }
-
-    #[test]
-    fn check_rejects_unknown_argument() {
-        assert_eq!(
-            check(&args(&["--wat"])),
-            Err("unknown check argument \"--wat\". Run `ripr check --help --all`.".to_string())
-        );
-    }
-
-    #[test]
-    fn check_rejects_diff_file_plus_worktree_mode() -> Result<(), String> {
-        let result = check(&args(&["--diff", "change.patch", "--worktree"]));
-        match result {
-            Err(message) if message == "check --worktree cannot be combined with --diff" => Ok(()),
-            other => Err(format!(
-                "expected --diff plus --worktree rejection, got {other:?}"
-            )),
-        }
-    }
-
-    #[test]
-    fn check_requires_values_for_all_value_flags() {
-        assert_eq!(
-            check(&args(&["--root"])),
-            Err("missing value for --root; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            check(&args(&["--base"])),
-            Err("missing value for --base; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            check(&args(&["--format"])),
-            Err("missing value for --format; pass a value right after it".to_string())
-        );
-    }
-}
+#[cfg(test)]
+#[path = "check_tests.rs"]
+mod tests;
 
 // #4951/#4958: on Windows trailing dots and spaces are stripped from every
 // path component, so an artifact name carrying one — final or interior —
 // cannot land on disk as typed and must be refused with the normalized path
 // the platform would actually write.
 #[cfg(all(test, windows))]
-mod write_artifact_stripped_name_tests {
-    use super::super::super::commands::check;
-
-    struct Guard(std::path::PathBuf);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn trailing_dot_artifact_name_is_refused_with_the_stripped_name() -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!("ripr-4951-artifact-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let _guard = Guard(root.clone());
-        let error = check(&[
-            "--root".to_string(),
-            root.display().to_string(),
-            "--write-artifact".to_string(),
-            "artifact.".to_string(),
-        ])
-        .err()
-        .unwrap_or_default();
-        assert!(
-            error.contains("--write-artifact artifact. would be written as \"artifact\""),
-            "{error}"
-        );
-        assert!(
-            error.contains("Windows strips trailing dots and spaces"),
-            "{error}"
-        );
-        assert!(
-            error.contains("pass a name without trailing dots or spaces"),
-            "{error}"
-        );
-        // The refusal precedes analysis, so nothing was written under either
-        // spelling.
-        assert!(
-            !root.join("artifact").exists(),
-            "artifact must not be written"
-        );
-        assert!(
-            !root.join("artifact.").exists(),
-            "artifact. must not be written"
-        );
-        Ok(())
-    }
-
-    // #4958: an interior stripped component is refused too, naming the
-    // normalized path the platform would actually write.
-    #[test]
-    fn interior_stripped_artifact_component_is_refused_with_the_written_path() -> Result<(), String>
-    {
-        let root = std::env::temp_dir().join(format!("ripr-4958-artifact-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let _guard = Guard(root.clone());
-        let error = check(&[
-            "--root".to_string(),
-            root.display().to_string(),
-            "--write-artifact".to_string(),
-            "a./b.json".to_string(),
-        ])
-        .err()
-        .unwrap_or_default();
-        assert!(
-            error.contains("--write-artifact a./b.json would be written as"),
-            "{error}"
-        );
-        // The normalized written path is named (path Debug escapes the
-        // separator), and the refusal keeps the landed repair hint.
-        assert!(error.contains(r"a\\b.json"), "{error}");
-        assert!(
-            error.contains("Windows strips trailing dots and spaces"),
-            "{error}"
-        );
-        assert!(
-            error.contains("pass a name without trailing dots or spaces"),
-            "{error}"
-        );
-        // The refusal precedes analysis, so nothing was written under either
-        // interior spelling.
-        assert!(
-            !root.join("a").exists(),
-            "normalized directory must not be written"
-        );
-        assert!(
-            !root.join("a.").exists(),
-            "typed directory must not be written"
-        );
-        Ok(())
-    }
-}
+#[path = "check_write_artifact_stripped_name_tests.rs"]
+mod write_artifact_stripped_name_tests;
 
 #[cfg(test)]
-mod closer_config_warning_tests {
-    use super::super::tests::unique_command_test_dir;
-    use super::skipped_closer_config_warning;
-    use crate::output;
-    use std::path::PathBuf;
-
-    fn closer_config_fixture(label: &str) -> Result<(PathBuf, PathBuf), String> {
-        let workspace = unique_command_test_dir(label);
-        let member = workspace.join("crates/alpha");
-        std::fs::create_dir_all(&member).map_err(|err| format!("mkdir member: {err}"))?;
-        std::fs::write(
-            workspace.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/alpha\"]\n",
-        )
-        .map_err(|err| format!("write workspace manifest: {err}"))?;
-        std::fs::write(
-            member.join("Cargo.toml"),
-            "[package]\nname = \"alpha\"\nversion = \"0.0.0\"\n",
-        )
-        .map_err(|err| format!("write member manifest: {err}"))?;
-        Ok((workspace, member))
-    }
-
-    /// #7468: implicit check names the skipped member file, the file that
-    /// governed, and the `--root` recovery.
-    #[test]
-    fn skipped_closer_config_warning_names_both_files_and_the_recovery_root() -> Result<(), String>
-    {
-        let (workspace, member) = closer_config_fixture("check-closer-both")?;
-        std::fs::write(
-            workspace.join(crate::config::CONFIG_FILE_NAME),
-            "[analysis]\nmode = \"deep\"\n",
-        )
-        .map_err(|err| format!("write workspace config: {err}"))?;
-        std::fs::write(
-            member.join(crate::config::CONFIG_FILE_NAME),
-            "[analysis]\nmode = \"instant\"\n",
-        )
-        .map_err(|err| format!("write member config: {err}"))?;
-        let warning = skipped_closer_config_warning(&member, &workspace).ok_or_else(|| {
-            "implicit check must warn when it skips the member ripr.toml".to_string()
-        })?;
-        let shown_workspace_config =
-            output::path::human_path(&workspace.join(crate::config::CONFIG_FILE_NAME));
-        let shown_member_config =
-            output::path::human_path(&member.join(crate::config::CONFIG_FILE_NAME));
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        assert!(warning.contains("applied"), "{warning}");
-        assert!(warning.contains(&shown_workspace_config), "{warning}");
-        assert!(warning.contains("ignored closer"), "{warning}");
-        assert!(warning.contains(&shown_member_config), "{warning}");
-        assert!(
-            warning.contains("Pass `--root .`"),
-            "recovery must be shell-neutral `--root .`: {warning}"
-        );
-        assert!(
-            !warning.contains("used built-in defaults"),
-            "a loaded workspace file must be named: {warning}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn skipped_closer_config_warning_names_built_in_defaults_when_the_workspace_has_no_file()
-    -> Result<(), String> {
-        let (workspace, member) = closer_config_fixture("check-closer-defaults")?;
-        std::fs::write(
-            member.join(crate::config::CONFIG_FILE_NAME),
-            "[analysis]\nmode = \"instant\"\n",
-        )
-        .map_err(|err| format!("write member config: {err}"))?;
-        let warning = skipped_closer_config_warning(&member, &workspace).ok_or_else(|| {
-            "implicit check must still warn when the skipped file is the only ripr.toml".to_string()
-        })?;
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        assert!(warning.contains("used built-in defaults"), "{warning}");
-        assert!(warning.contains("ignored closer"), "{warning}");
-        Ok(())
-    }
-
-    #[test]
-    fn skipped_closer_config_warning_keeps_root_dot_when_the_invocation_path_has_an_apostrophe()
-    -> Result<(), String> {
-        let (workspace, member) = closer_config_fixture("alice's closer ws")?;
-        assert!(
-            workspace
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.contains('\'')),
-            "fixture name must contain an apostrophe: {}",
-            workspace.display()
-        );
-        std::fs::write(
-            member.join(crate::config::CONFIG_FILE_NAME),
-            "[analysis]\nmode = \"instant\"\n",
-        )
-        .map_err(|err| format!("write member config: {err}"))?;
-        let warning = skipped_closer_config_warning(&member, &workspace)
-            .ok_or_else(|| "an apostrophe in the member path must still warn".to_string())?;
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        assert!(
-            warning.contains("Pass `--root .`"),
-            "recovery must not Bash-quote the invocation path: {warning}"
-        );
-        assert!(
-            !warning.contains(r"'\''"),
-            "PowerShell cannot parse Bash apostrophe quoting: {warning}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn skipped_closer_config_warning_stays_quiet_at_the_analysis_root() -> Result<(), String> {
-        let (workspace, _member) = closer_config_fixture("check-closer-quiet")?;
-        std::fs::write(
-            workspace.join(crate::config::CONFIG_FILE_NAME),
-            "[analysis]\nmode = \"deep\"\n",
-        )
-        .map_err(|err| format!("write workspace config: {err}"))?;
-        let warning = skipped_closer_config_warning(&workspace, &workspace);
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        assert_eq!(warning, None);
-        Ok(())
-    }
-
-    /// A member symlink to a different file must name the member entry, not
-    /// the canonical target `discover_config_path` would load.
-    #[cfg(unix)]
-    #[test]
-    fn skipped_closer_config_warning_names_the_member_entry_when_it_is_a_symlink_to_a_different_file()
-    -> Result<(), String> {
-        let (workspace, member) = closer_config_fixture("check-closer-symlink-elsewhere")?;
-        let elsewhere = workspace.join("elsewhere.toml");
-        std::fs::write(
-            workspace.join(crate::config::CONFIG_FILE_NAME),
-            "[analysis]\nmode = \"deep\"\n",
-        )
-        .map_err(|err| format!("write workspace config: {err}"))?;
-        std::fs::write(&elsewhere, "[analysis]\nmode = \"instant\"\n")
-            .map_err(|err| format!("write elsewhere config: {err}"))?;
-        let member_entry = member.join(crate::config::CONFIG_FILE_NAME);
-        std::os::unix::fs::symlink(&elsewhere, &member_entry)
-            .map_err(|err| format!("symlink member config: {err}"))?;
-        let warning = skipped_closer_config_warning(&member, &workspace)
-            .ok_or_else(|| "a member symlink to a different file must still warn".to_string())?;
-        let shown_member = output::path::human_path(&member_entry);
-        let shown_elsewhere = output::path::human_path(&elsewhere);
-        std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
-        assert!(
-            warning.contains(&shown_member),
-            "warning must name the skipped member entry: {warning}"
-        );
-        assert!(
-            !warning.contains(&shown_elsewhere),
-            "warning must not substitute the symlink target: {warning}"
-        );
-        Ok(())
-    }
-}
+#[path = "check_closer_config_warning_tests.rs"]
+mod closer_config_warning_tests;

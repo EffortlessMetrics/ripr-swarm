@@ -4,25 +4,36 @@
 const WORKFLOW: &str = include_str!("../../.github/workflows/rust-gates.yml");
 const SHARDS: &str = include_str!("../../.github/workflows/rust-test-shards.yml");
 const ROUTED: &str = include_str!("../../.github/workflows/routed-rust.yml");
+const POLICY_SOURCE: &str = include_str!("../src/main.rs");
+const COLLECT_ALL_SOURCE: &str = include_str!("../src/policy/all.rs");
+const COLLECTED_POLICY_COMMANDS: &[&str] = &[
+    "check-dependencies",
+    "check-process-policy",
+    "check-network-policy",
+];
+#[cfg(target_os = "linux")]
+#[path = "rust_gate_workflow_contract/matcher_replay.rs"]
+mod matcher_replay;
 /// The only condition the required test step may carry: the hosted caller passes
-/// `test-shards: 4` and runs the same tests in `rust-test-shards.yml` instead (#10507).
+/// `test-shards: 2` and runs the same tests in `rust-test-shards.yml` instead (#10507).
 const SHARDED_TEST_CONDITION: &str = "        if: inputs.test-shards == 1";
-const SHARDED_TEST_COMMAND: &str =
-    "cargo nextest run --workspace --profile ci --partition hash:${{ matrix.shard }}/4";
-const SHARDED_LIST_COMMAND: &str = "cargo nextest list --workspace --profile ci --partition hash:${{ matrix.shard }}/4 --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-${{ matrix.shard }}.txt";
-const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/4\\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/4\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard }}\"";
+const SHARDED_TEST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2"#;
+const SHARDED_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt"#;
+const SHARDED_FULL_LIST_COMMAND: &str = r#"cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-all.txt"#;
+const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\\n' \"${{ matrix.shard }}\" \"${{ matrix.shard }}\"";
 const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_evidence scope | %s |\\n' \"${PR_EVIDENCE_RESULT:-not_reported}\" \"${PR_EVIDENCE_SCOPE:-not_reported}\"";
+const AGENT_SKILLS_COMMAND: &str =
+    "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
+const CI_POLICY_COMMAND: &str =
+    "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
 const REQUIRED_GATES: &[(&str, &str)] = &[
     ("formatting", "cargo fmt --check"),
-    ("agent_skills", "cargo policy preflight"),
-    ("precommit", "cargo xtask ci-policy"),
+    ("agent_skills", AGENT_SKILLS_COMMAND),
+    ("precommit", CI_POLICY_COMMAND),
     (
         "promotion_honesty",
         "cargo xtask check-evidence-promotion-honesty",
     ),
-    ("dependencies", "cargo xtask check-dependencies"),
-    ("process_policy", "cargo xtask check-process-policy"),
-    ("network_policy", "cargo xtask check-network-policy"),
     (
         "all_features_check",
         "cargo clippy -p ripr --all-targets --all-features -- -D warnings",
@@ -31,8 +42,10 @@ const REQUIRED_GATES: &[(&str, &str)] = &[
         "clippy",
         "cargo clippy --workspace --all-targets -- -D warnings",
     ),
-    ("goldens", "cargo xtask goldens check"),
-    ("fixtures", "cargo xtask fixtures"),
+    (
+        "goldens_fixtures",
+        "cargo xtask goldens check-with-fixtures",
+    ),
     (
         "capability_producers",
         "cargo xtask check-capability-producers",
@@ -49,8 +62,28 @@ fn step_id(block: &str) -> Option<&str> {
         .find_map(|line| line.strip_prefix("        id: "))
 }
 
+fn job_body<'a>(workflow: &'a str, id: &str) -> Option<&'a str> {
+    let marker = format!("\n  {id}:\n");
+    if workflow.matches(&marker).count() != 1 {
+        return None;
+    }
+    let (_, tail) = workflow.split_once(&marker)?;
+    let mut end = 0;
+    for line in tail.split_inclusive('\n') {
+        if !line.trim().is_empty() && !line.starts_with("    ") {
+            break;
+        }
+        end += line.len();
+    }
+    Some(&tail[..end])
+}
+
 fn contract_violations(workflow: &str) -> Vec<String> {
-    let blocks: Vec<_> = workflow.split("\n      - ").skip(1).collect();
+    let blocks: Vec<_> = job_body(workflow, "rust-gates")
+        .unwrap_or_default()
+        .split("\n      - ")
+        .skip(1)
+        .collect();
     let mut findings = Vec::new();
     let mut previous = None;
     for &(id, command) in REQUIRED_GATES {
@@ -92,6 +125,28 @@ fn contract_violations(workflow: &str) -> Vec<String> {
             findings.push(format!("{id}: gate order changed"));
         }
         previous = Some(index);
+    }
+    // ci-policy already owns these required leaves. Reintroducing their shell
+    // commands repeats the same source scans, rather than adding qualification.
+    for command in COLLECTED_POLICY_COMMANDS {
+        if blocks.iter().any(|block| {
+            block.lines().any(|line| {
+                let line = line.trim();
+                !line.starts_with('#') && line.contains(&format!("cargo xtask {command}"))
+            })
+        }) {
+            findings.push(format!("{command}: already executed by ci-policy"));
+        }
+    }
+    if workflow.lines().any(|line| {
+        let line = line.trim();
+        matches!(
+            line.strip_prefix("run: ").unwrap_or(line),
+            "cargo xtask goldens check" | "cargo xtask fixtures"
+        )
+    }) {
+        findings
+            .push("goldens_fixtures: standalone producer repeats fixture evaluation".to_owned());
     }
     for (name, id) in [
         ("Prepare independent user-text base", "user_text_base"),
@@ -158,6 +213,71 @@ fn contract_violations(workflow: &str) -> Vec<String> {
     }) {
         findings.push("summary: pr_evidence scope must retain its actual output".to_owned());
     }
+    for id in ["dependencies", "process_policy", "network_policy"] {
+        if summary.contains(&format!("steps.{id}.outcome"))
+            || summary.contains(&format!("| {id} |"))
+        {
+            findings.push(format!("summary: {id} has no separate execution outcome"));
+        }
+    }
+    findings
+}
+
+fn policy_owner_violations(source: &str, collect_all: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    let policy = source
+        .split_once("fn precommit_policy(")
+        .and_then(|(_, tail)| tail.split_once(") -> Result<(), String> {"))
+        .and_then(|(_, tail)| tail.split_once("\n/// Prefix of a `precommit` failure"))
+        .map(|(body, _)| body)
+        .unwrap_or_default();
+    if !policy.contains("if collect_all {\n        policy::check_policy_all()?;\n    } else {") {
+        findings.push("ci-policy: collect-all errors must propagate".to_owned());
+    }
+    let remaining = source
+        .split_once("fn precommit_policy_remaining(")
+        .and_then(|(_, tail)| tail.split_once(") -> Result<(), String> {"))
+        .and_then(|(_, tail)| tail.split_once("\n/// Output-surface diffs"))
+        .map(|(body, _)| body)
+        .unwrap_or_default();
+    // This small owner contains no brace-bearing strings. Count the retained
+    // statement at function scope, not inside local-only or optional branches.
+    let mut depth = 0isize;
+    let mut dependencies = 0;
+    for line in remaining.lines().map(str::trim) {
+        if line.starts_with("//") {
+            continue;
+        }
+        if depth == 0 && line == "check_dependencies()?;" {
+            dependencies += 1;
+        }
+        depth += line.matches('{').count() as isize - line.matches('}').count() as isize;
+    }
+    if dependencies != 1 {
+        findings.push("ci-policy: dependencies must execute once and propagate errors".to_owned());
+    }
+    let outcomes = collect_all
+        .split_once("let outcomes = [")
+        .and_then(|(_, tail)| tail.split_once("];"))
+        .map(|(body, _)| body)
+        .unwrap_or_default();
+    for (command, call) in [
+        ("check-process-policy", "check_process_policy"),
+        ("check-network-policy", "check_network_policy"),
+    ] {
+        let expected = format!("(\"{command}\", {call}()),");
+        if outcomes
+            .lines()
+            .map(str::trim)
+            .filter(|line| *line == expected.as_str())
+            .count()
+            != 1
+        {
+            findings.push(format!(
+                "ci-policy: {command} must execute once in collect-all"
+            ));
+        }
+    }
     findings
 }
 
@@ -165,6 +285,48 @@ fn contract_violations(workflow: &str) -> Vec<String> {
 fn rust_gate_workflow_preserves_complete_ordered_command_inventory() {
     let findings = contract_violations(WORKFLOW);
     assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn shared_golden_fixture_producer_cannot_drop_either_obligation_or_run_twice() {
+    let joint = "cargo xtask goldens check-with-fixtures";
+    for command in ["cargo xtask goldens check", "cargo xtask fixtures"] {
+        let changed = WORKFLOW.replace(joint, command);
+        assert_ne!(changed, WORKFLOW);
+        assert!(
+            contract_violations(&changed)
+                .contains(&"goldens_fixtures: exact command missing".to_owned())
+        );
+    }
+    for changed in [
+        WORKFLOW.replace(joint, &format!("{joint} || true")),
+        format!("{WORKFLOW}\n          {joint}\n"),
+        format!("{WORKFLOW}\n        run: cargo xtask goldens check\n"),
+        format!("{WORKFLOW}\n        run: cargo xtask fixtures\n"),
+        WORKFLOW.replace(
+            "        id: goldens_fixtures",
+            "        id: goldens_fixtures\n        if: false",
+        ),
+    ] {
+        assert_ne!(changed, WORKFLOW);
+        assert!(!contract_violations(&changed).is_empty());
+    }
+}
+
+#[test]
+fn shared_golden_fixture_summary_must_report_its_actual_combined_outcome() {
+    for replacement in [
+        "success",
+        "steps.precommit.outcome",
+        "steps.fixtures.outcome",
+    ] {
+        let changed = WORKFLOW.replace("steps.goldens_fixtures.outcome", replacement);
+        assert_ne!(changed, WORKFLOW);
+        assert!(
+            contract_violations(&changed)
+                .contains(&"summary: goldens_fixtures must retain its actual outcome".to_owned())
+        );
+    }
 }
 
 #[test]
@@ -364,13 +526,128 @@ fn user_text_summary_scratch_preserves_replacement_directory()
 }
 
 #[test]
-fn rust_gate_workflow_rejects_missing_required_command() {
+fn verdict_corpus_gate_cannot_be_replaced_by_check_affected() {
     let changed = WORKFLOW.replace(
-        "        run: cargo xtask check-network-policy",
-        "        run: echo policy omitted",
+        "cargo xtask verdict-corpus check-all",
+        "cargo xtask verdict-corpus check-affected",
     );
+    assert_ne!(changed, WORKFLOW);
     let findings = contract_violations(&changed);
-    assert!(findings.contains(&"network_policy: exact command missing".to_owned()));
+    assert!(
+        findings.contains(&"verdict_corpus: exact command missing".to_owned()),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn rust_gate_workflow_rejects_missing_required_command() {
+    let changed = WORKFLOW.replace(CI_POLICY_COMMAND, "echo policy omitted");
+    let findings = contract_violations(&changed);
+    assert!(findings.contains(&"precommit: exact command missing".to_owned()));
+}
+
+#[test]
+fn rust_gate_workflow_rejects_repeated_collected_policy_commands() {
+    for command in COLLECTED_POLICY_COMMANDS {
+        let changed = format!("{WORKFLOW}\n      - run: cargo xtask {command}\n");
+        assert!(
+            contract_violations(&changed)
+                .contains(&format!("{command}: already executed by ci-policy"))
+        );
+    }
+}
+
+#[test]
+fn rust_gate_policy_owner_accepts_compatible_signature_changes() -> Result<(), String> {
+    let (_, tail) = POLICY_SOURCE
+        .split_once("fn precommit_policy(")
+        .ok_or("precommit_policy function is missing")?;
+    let (parameters, _) = tail
+        .split_once(") -> Result<(), String> {")
+        .ok_or("precommit_policy body is missing")?;
+    let original = format!("fn precommit_policy({parameters}) -> Result<(), String> {{");
+    assert_eq!(POLICY_SOURCE.matches(&original).count(), 1);
+    for signature in [
+        "fn precommit_policy(collect_all: bool) -> Result<(), String> {",
+        "fn precommit_policy(\n    collect_all: bool,\n    coverage: policy::CoverageEnumeration,\n) -> Result<(), String> {",
+    ] {
+        let changed = POLICY_SOURCE.replacen(&original, signature, 1);
+        assert!(policy_owner_violations(&changed, COLLECT_ALL_SOURCE).is_empty());
+        for replacement in [
+            "let _ = policy::check_policy_all();",
+            "Ok::<(), String>(())?;",
+        ] {
+            let omitted = changed.replacen("policy::check_policy_all()?;", replacement, 1);
+            assert_ne!(omitted, changed);
+            assert!(!policy_owner_violations(&omitted, COLLECT_ALL_SOURCE).is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rust_gate_workflow_keeps_collected_policy_owners_required() {
+    assert!(policy_owner_violations(POLICY_SOURCE, COLLECT_ALL_SOURCE).is_empty());
+    for replacement in [
+        "",
+        "let _ = check_dependencies();",
+        "if !collect_all { check_dependencies()?; }",
+        "check_dependencies()?;\n    check_dependencies()?;",
+    ] {
+        let changed = POLICY_SOURCE.replacen("    check_dependencies()?;", replacement, 1);
+        assert_ne!(changed, POLICY_SOURCE);
+        assert!(!policy_owner_violations(&changed, COLLECT_ALL_SOURCE).is_empty());
+    }
+    for replacement in [
+        "let _ = policy::check_policy_all();",
+        "Ok::<(), String>(())?;",
+    ] {
+        let changed = POLICY_SOURCE.replacen("policy::check_policy_all()?;", replacement, 1);
+        assert_ne!(changed, POLICY_SOURCE);
+        assert!(!policy_owner_violations(&changed, COLLECT_ALL_SOURCE).is_empty());
+    }
+    for (command, call) in [
+        ("check-process-policy", "check_process_policy"),
+        ("check-network-policy", "check_network_policy"),
+    ] {
+        let original = format!("(\"{command}\", {call}()),");
+        for replacement in [
+            String::new(),
+            format!("(\"{command}\", Ok(())),"),
+            format!("{original}\n        {original}"),
+        ] {
+            let changed = COLLECT_ALL_SOURCE.replace(&original, &replacement);
+            assert_ne!(changed, COLLECT_ALL_SOURCE);
+            assert!(!policy_owner_violations(POLICY_SOURCE, &changed).is_empty());
+        }
+    }
+}
+
+#[test]
+fn rust_gate_workflow_rejects_optional_ci_policy_and_invented_leaf_outcomes() {
+    for extra in ["        if: false", "        continue-on-error: true"] {
+        let changed = WORKFLOW.replace(
+            "        id: precommit",
+            &format!("        id: precommit\n{extra}"),
+        );
+        assert!(
+            contract_violations(&changed)
+                .contains(&"precommit: required step must remain unconditional".to_owned())
+        );
+    }
+    let summary_header = "            printf '| Gate | Outcome |\\n| --- | --- |\\n'";
+    assert_eq!(WORKFLOW.matches(summary_header).count(), 1);
+    for id in ["dependencies", "process_policy", "network_policy"] {
+        let changed = WORKFLOW.replace(
+            summary_header,
+            &format!("{summary_header}\n            printf '| {id} | success |\\n'"),
+        );
+        assert_ne!(changed, WORKFLOW);
+        assert!(
+            contract_violations(&changed)
+                .contains(&format!("summary: {id} has no separate execution outcome"))
+        );
+    }
 }
 
 #[test]
@@ -385,7 +662,7 @@ fn rust_gate_workflow_rejects_duplicate_required_command() {
 #[test]
 fn hosted_formatting_cannot_disappear_when_ci_policy_omits_its_duplicate() {
     for changed in [
-        WORKFLOW.replace("        run: cargo fmt --check", "        run: true"),
+        WORKFLOW.replace("            cargo fmt --check", "            true"),
         WORKFLOW.replace(
             "        id: formatting",
             "        id: formatting\n        if: false",
@@ -394,7 +671,7 @@ fn hosted_formatting_cannot_disappear_when_ci_policy_omits_its_duplicate() {
             "        id: formatting",
             "        id: formatting\n        continue-on-error: true",
         ),
-        WORKFLOW.replace("run: cargo fmt --check", "run: cargo fmt --check || true"),
+        WORKFLOW.replace("cargo fmt --check", "cargo fmt --check || true"),
         format!("{WORKFLOW}\n      - name: Duplicate formatter\n        run: cargo fmt --check\n"),
         WORKFLOW.replace(
             "FORMATTING_RESULT: ${{ steps.formatting.outcome }}",
@@ -449,8 +726,7 @@ fn rust_gate_workflow_rejects_policy_after_workspace_tests() {
 #[test]
 fn rust_gate_workflow_pins_fast_gates_before_workspace_tests() {
     for id in [
-        "goldens",
-        "fixtures",
+        "goldens_fixtures",
         "capability_producers",
         "capability_docs",
         "verdict_corpus",
@@ -526,7 +802,7 @@ fn combined_pr_evidence_summary_cannot_swap_or_fabricate_its_outcome() {
 
 #[test]
 fn rust_gate_workflow_rejects_local_convenience_clippy_composition() {
-    let changed = WORKFLOW.replace("run: cargo xtask ci-policy", "run: cargo xtask precommit");
+    let changed = WORKFLOW.replace(CI_POLICY_COMMAND, "cargo xtask precommit");
     assert!(contract_violations(&changed).contains(&"precommit: exact command missing".to_owned()));
 }
 
@@ -686,14 +962,565 @@ fn rust_gate_workflow_rejects_missing_unlocked_suppressed_or_duplicate_property_
     }
 }
 
+// Only these complete transport/observation steps may fail softly. Native
+// compilation, tests, verifier handoff and job-level failures remain required.
+const OPTIONAL_GATE_DEPENDENCY_SEED_STEPS: &[&str] = &[
+    r#"name: Restore gate dependency seed
+        id: gate-dependency-seed
+        if: ${{ !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -I tools/ci/dependency-seed.py restore
+          --receipt "$RUNNER_TEMP/ripr-gate-deps-read.json""#,
+    r#"name: Retain gate dependency seed observations
+        if: ${{ !cancelled() && !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          CAPTURE_POLICY: ${{ steps.agent_skills.outputs.capture }}
+          CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}
+        run: |
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$CAPTURE_POLICY" "$CAPTURE_XTASK"
+          mkdir -p target/ripr/reports/dependency-seed/
+          for receipt in "$RUNNER_TEMP"/ripr-gate-deps-*.json "$RUNNER_TEMP"/ripr-gate-*.artifacts.jsonl; do
+            if [ -f "$receipt" ]; then cp -- "$receipt" target/ripr/reports/dependency-seed/; fi
+          done"#,
+];
+
+fn gate_dependency_seed_scope_is_closed(workflow: &str) -> bool {
+    let Some(job) = job_body(workflow, "rust-gates") else {
+        return false;
+    };
+    let mut seen = vec![0usize; OPTIONAL_GATE_DEPENDENCY_SEED_STEPS.len()];
+    for block in job.split("\n      - ").skip(1) {
+        let mut lines: Vec<_> = block.lines().collect();
+        while lines
+            .last()
+            .is_some_and(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+        {
+            lines.pop();
+        }
+        let body = lines.join("\n");
+        if let Some(index) = OPTIONAL_GATE_DEPENDENCY_SEED_STEPS
+            .iter()
+            .position(|expected| *expected == body)
+        {
+            seen[index] += 1;
+        } else if block.contains("continue-on-error") && step_id(block) != Some("group_receipt") {
+            // Preserve the pre-existing optional group observer. This leaf
+            // adds no other authority to soften implementation proof.
+            return false;
+        }
+    }
+    seen.iter().all(|count| *count == 1)
+        && count(workflow, "continue-on-error") == OPTIONAL_GATE_DEPENDENCY_SEED_STEPS.len() + 1
+}
+
+fn measured_gate_exits_are_native(workflow: &str) -> bool {
+    let Some(job) = job_body(workflow, "rust-gates") else {
+        return false;
+    };
+    for (id, phase, command) in [
+        ("agent_skills", "agent-skills", AGENT_SKILLS_COMMAND),
+        ("precommit", "ci-policy", CI_POLICY_COMMAND),
+    ] {
+        let steps: Vec<_> = job
+            .split("\n      - ")
+            .filter(|block| step_id(block) == Some(id))
+            .collect();
+        let [step] = steps.as_slice() else {
+            return false;
+        };
+        let Some((_, script)) = step.split_once("        run: |\n") else {
+            return false;
+        };
+        let lines: Vec<_> = script
+            .lines()
+            .take_while(|line| line.is_empty() || line.starts_with("          "))
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        if lines
+            != [
+                "set +e",
+                "{",
+                command,
+                &format!(
+                    "}} | python3 -I tools/ci/dependency-seed.py capture --capture-output \"$RUNNER_TEMP/ripr-gate-{phase}.artifacts.jsonl\""
+                ),
+                "outcomes=(\"${PIPESTATUS[@]}\")",
+                "native_exit=${outcomes[0]}",
+                "set -e",
+                &format!(
+                    "if [ \"$native_exit:${{outcomes[1]}}\" = 0:0 ]; then printf 'capture=%s\\n' \"$RUNNER_TEMP/ripr-gate-{phase}.artifacts.jsonl\" >> \"$GITHUB_OUTPUT\" || echo \"::warning::completed Cargo capture could not be published\"; fi"
+                ),
+                "exit \"$native_exit\"",
+            ]
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn gate_dependency_reader_and_observation_have_closed_optional_scope() {
+    assert!(gate_dependency_seed_scope_is_closed(WORKFLOW));
+    assert!(measured_gate_exits_are_native(WORKFLOW));
+    for &step in OPTIONAL_GATE_DEPENDENCY_SEED_STEPS {
+        for changed in [
+            WORKFLOW.replace(step, ""),
+            WORKFLOW.replace(step, &step.replace("continue-on-error: true", "")),
+            WORKFLOW.replace(step, &format!("{step}\n          {CI_POLICY_COMMAND}")),
+            format!("{WORKFLOW}\n      - {step}\n"),
+            format!(
+                "{}\n  wrong-job:\n    runs-on: ubuntu-latest\n    steps:\n      - {step}\n",
+                WORKFLOW.replace(&format!("      - {step}"), "")
+            ),
+        ] {
+            assert_ne!(changed, WORKFLOW);
+            assert!(!gate_dependency_seed_scope_is_closed(&changed));
+        }
+    }
+    for command in [AGENT_SKILLS_COMMAND, CI_POLICY_COMMAND] {
+        let changed = WORKFLOW.replace(command, "true");
+        assert!(!measured_gate_exits_are_native(&changed));
+        assert!(!contract_violations(&changed).is_empty());
+    }
+    for (before, after) in [
+        ("native_exit=${outcomes[0]}", "native_exit=${outcomes[1]}"),
+        ("native_exit=${outcomes[0]}", "native_exit=0"),
+        ("exit \"$native_exit\"", "exit 0"),
+        (
+            "\"$native_exit:${outcomes[1]}\" = 0:0",
+            "\"$native_exit\" = 0",
+        ),
+        ("outcomes=(\"${PIPESTATUS[@]}\")", "outcomes=(0 0)"),
+    ] {
+        let changed = WORKFLOW.replace(before, after);
+        assert_ne!(changed, WORKFLOW);
+        assert!(!measured_gate_exits_are_native(&changed));
+    }
+}
+
+const OPTIONAL_DEPENDENCY_SEED_STEPS: &[&str] = &[
+    r#"name: Restore landed dependency seed
+        id: dependency-seed
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_BUILD_JOBS: "3"
+        run: >-
+          python3 -I tools/ci/dependency-seed.py restore
+          --receipt "$RUNNER_TEMP/ripr-deps-read.json""#,
+    r#"name: Freeze registry dependency seed
+        id: dependency-snapshot
+        if: github.event_name == 'merge_group' && matrix.shard == 1 && github.run_attempt == 1
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_BUILD_JOBS: "3"
+          RIPR_SEED_SHARD: ${{ matrix.shard }}
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
+        run: >-
+          python3 -I tools/ci/dependency-seed.py snapshot
+          --read-receipt "$RUNNER_TEMP/ripr-deps-read.json"
+          --receipt "$RUNNER_TEMP/ripr-deps-snapshot.json"
+          --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE""#,
+    r#"name: Retain dependency seed observations
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
+        run: |
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          mkdir -p target/nextest/ci/build-metrics
+          for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
+            if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
+          done"#,
+    r#"name: Upload dependency seed candidate
+        if: success() && github.event_name == 'merge_group' && matrix.shard == 1 && github.run_attempt == 1 && steps.dependency-snapshot.outcome == 'success' && steps.dependency-snapshot.outputs.directory != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.dependency-snapshot.outputs.artifact-name }}
+          path: ${{ steps.dependency-snapshot.outputs.directory }}
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error"#,
+];
+
+fn count(text: &str, needle: &str) -> usize {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.contains(needle))
+        .count()
+}
+
+fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let Some(jobs) = document["jobs"].as_hash() else {
+        return false;
+    };
+    let mut expected = Vec::new();
+    for body in OPTIONAL_DEPENDENCY_SEED_STEPS {
+        let source = format!("- {}\n", body.replace("\n        ", "\n  "));
+        let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
+            return false;
+        };
+        let [document] = parsed.as_slice() else {
+            return false;
+        };
+        let Some(steps) = document.as_vec() else {
+            return false;
+        };
+        let [step] = steps.as_slice() else {
+            return false;
+        };
+        expected.push(step.clone());
+    }
+    let mut seen = vec![0usize; expected.len()];
+    for (name, job) in jobs {
+        if job.as_hash().is_none() || job["continue-on-error"] != yaml_rust2::Yaml::BadValue {
+            return false;
+        }
+        let Some(steps) = job["steps"].as_vec() else {
+            return false;
+        };
+        for step in steps {
+            if step.as_hash().is_none() {
+                return false;
+            }
+            if step["continue-on-error"] != yaml_rust2::Yaml::BadValue {
+                if name.as_str() != Some("rust-test-shard") {
+                    return false;
+                }
+                let Some(index) = expected.iter().position(|allowed| allowed == step) else {
+                    return false;
+                };
+                seen[index] += 1;
+            }
+        }
+    }
+    if !seen.iter().all(|count| *count == 1) || count(shards, "continue-on-error") != expected.len()
+    {
+        return false;
+    }
+    let Some(steps) = document["jobs"]["rust-test-shard"]["steps"].as_vec() else {
+        return false;
+    };
+    let mut previous = None;
+    for name in [
+        "Restore landed dependency seed",
+        "Build the test binaries one memory-heavy crate at a time",
+        "Freeze registry dependency seed",
+        "Retain dependency seed observations",
+        "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+        "Upload dependency seed candidate",
+    ] {
+        let positions: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step["name"].as_str() == Some(name)).then_some(index))
+            .collect();
+        let [position] = positions.as_slice() else {
+            return false;
+        };
+        if previous.is_some_and(|prior| prior >= *position) {
+            return false;
+        }
+        previous = Some(*position);
+    }
+    true
+}
+
+const GUIDE_HELP_STEPS: &[&str] = &[
+    r#"name: Bind source inputs for optional guide help
+        run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable""#,
+    r#"name: Prepare the existing CLI for guide help
+        env:
+          CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
+          CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
+        run: python3 -I tools/ci/guide-help.py freeze --captures "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE" || echo "::notice::optional guide help handoff unavailable""#,
+];
+
+fn guide_help_handoff_is_closed(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let job = &document["jobs"]["rust-test-shard"];
+    if job["env"]["RIPR_GUIDE_PREPARED_HELP"].as_str() != Some("1")
+        || count(shards, "tools/ci/guide-help.py") != 2
+    {
+        return false;
+    }
+    let Some(steps) = job["steps"].as_vec() else {
+        return false;
+    };
+    let mut positions = Vec::new();
+    for expected in GUIDE_HELP_STEPS {
+        let source = format!("- {}\n", expected.replace("\n        ", "\n  "));
+        let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
+            return false;
+        };
+        let matching: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step == &parsed[0][0]).then_some(index))
+            .collect();
+        let [position] = matching.as_slice() else {
+            return false;
+        };
+        positions.push(*position);
+    }
+    let location = |name| {
+        let found: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step["name"].as_str() == Some(name)).then_some(index))
+            .collect();
+        match found.as_slice() {
+            [position] => Some(*position),
+            _ => None,
+        }
+    };
+    matches!(
+        (
+            location("Build the test binaries one memory-heavy crate at a time"),
+            location("Required Rust tests (shard ${{ matrix.shard }} of 2)")
+        ),
+        (Some(build), Some(tests))
+            if positions[0] < build && build < positions[1] && positions[1] < tests
+    )
+}
+
+#[test]
+fn prepared_guide_help_cannot_cover_native_commands_or_change_owner_and_order() {
+    assert!(guide_help_handoff_is_closed(SHARDS));
+    for step in GUIDE_HELP_STEPS {
+        for changed in [
+            SHARDS.replacen(step, "name: missing optional guide help", 1),
+            SHARDS.replacen(step, &format!("{step}\n        continue-on-error: true"), 1),
+            SHARDS.replacen(step, &step.replace("guide-help.py", "other.py"), 1),
+        ] {
+            assert_ne!(changed, SHARDS, "control must change the guide step");
+            assert!(!guide_help_handoff_is_closed(&changed));
+        }
+    }
+    let prepare = format!("      - {}\n", GUIDE_HELP_STEPS[0]);
+    let freeze = format!("      - {}\n", GUIDE_HELP_STEPS[1]);
+    let removed = SHARDS.replacen(&freeze, "", 1);
+    let early = removed.replacen(&prepare, &format!("{freeze}{prepare}"), 1);
+    assert_ne!(early, SHARDS);
+    assert!(!guide_help_handoff_is_closed(&early));
+    let other_owner = format!("{removed}\n{freeze}");
+    assert!(!guide_help_handoff_is_closed(&other_owner));
+    let changed = SHARDS.replacen(
+        "steps.dependency-build.outputs.capture_workspace",
+        "github.event.head_commit.message",
+        1,
+    );
+    assert_ne!(changed, SHARDS);
+    assert!(!guide_help_handoff_is_closed(&changed));
+    let changed = SHARDS.replacen(
+        "RIPR_GUIDE_PREPARED_HELP: \"1\"",
+        "RIPR_GUIDE_PREPARED_HELP: \"0\"",
+        1,
+    );
+    assert!(!guide_help_handoff_is_closed(&changed));
+}
+
+const NATIVE_LIST_TOOL_CONFIG: &str = r#"[scripts.wrapper."@tool:ripr-ci:list-deadline"]
+command = { command-line = ["target/debug/xtask", "native-libtest", "nextest-list", "--"], relative-to = "workspace-root" }
+target-runner = "within-wrapper"
+
+[[profile.ci.scripts]]
+platform = { host = 'cfg(target_os = "linux")', target = 'cfg(target_os = "linux")' }
+filter = 'all()'
+list-wrapper = "@tool:ripr-ci:list-deadline"
+"#;
+
+fn discovery_hook_is_closed(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let Some(steps) = document["jobs"]["rust-test-shard"]["steps"].as_vec() else {
+        return false;
+    };
+    let selected: Vec<_> = steps
+        .iter()
+        .filter(|step| step["id"].as_str() == Some("rust-test-shard"))
+        .collect();
+    let [step] = selected.as_slice() else {
+        return false;
+    };
+    let Some(run) = step["run"].as_str() else {
+        return false;
+    };
+    let Some((_, config)) = run.split_once("<<'NEXTEST_LIST_CONFIG'\n") else {
+        return false;
+    };
+    let Some((config, _)) = config.split_once("NEXTEST_LIST_CONFIG\n") else {
+        return false;
+    };
+    if config != NATIVE_LIST_TOOL_CONFIG || !run.starts_with("set -o pipefail\n") {
+        return false;
+    }
+
+    let Some(verify_steps) = document["jobs"]["rust-test-shards-verify"]["steps"].as_vec() else {
+        return false;
+    };
+    let verify_calls: Vec<_> = verify_steps
+        .iter()
+        .filter_map(|step| step["run"].as_str())
+        .filter(|run| run.contains("-- verify-test-shards"))
+        .collect();
+    let [verify_run] = verify_calls.as_slice() else {
+        return false;
+    };
+    if !verify_run.contains("-- verify-test-shards \\\n  --require-native-list-supervision \\\n") {
+        return false;
+    }
+    for command in [
+        SHARDED_LIST_COMMAND,
+        SHARDED_FULL_LIST_COMMAND,
+        SHARDED_TEST_COMMAND,
+    ] {
+        if run.lines().filter(|line| line.trim() == command).count() != 1 {
+            return false;
+        }
+    }
+    let actual_calls = run
+        .lines()
+        .filter(|line| line.trim_start().starts_with("cargo nextest "))
+        .filter(|line| !line.trim().ends_with("--version"))
+        .count();
+    actual_calls == 3
+        && run.contains("tool_config=\"$(mktemp \"$RUNNER_TEMP/ripr-nextest-list.XXXXXX\")\"")
+        && run.contains("cp -- \"$tool_config\" target/nextest/ci/nextest-list-tool-config.toml")
+        && run.contains("command_semantics=normalized-test-selection")
+        && run.contains("native_list_supervision=native-list-v1")
+        && run.contains("rm -rf -- target/nextest/ci/discovery")
+        && run
+            .find("native-argv-run.bin\n")
+            .zip(run.find("set +e\n"))
+            .is_some_and(|(receipt, relaxed)| receipt < relaxed)
+        && ["partition", "full", "run"]
+            .iter()
+            .all(|phase| run.contains(&format!("native-argv-{phase}.bin")))
+}
+
+fn replace_command_line(workflow: &str, command: &str, replacement: &str) -> String {
+    let matching_lines = workflow.lines().filter(|line| line.trim() == command);
+    assert_eq!(
+        matching_lines.count(),
+        1,
+        "control must select exactly one complete command line"
+    );
+    workflow
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.trim() == command {
+                line.replacen(command, replacement, 1)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn native_discovery_hook_preserves_calls_and_scope() {
+    assert!(discovery_hook_is_closed(SHARDS));
+    let recorded_argv: Vec<_> = SHARDS
+        .lines()
+        .filter(|line| {
+            line.trim_start()
+                .starts_with("printf '%s\\0' cargo nextest ")
+        })
+        .collect();
+    assert_eq!(recorded_argv.len(), 3);
+    for command in [
+        SHARDED_LIST_COMMAND,
+        SHARDED_FULL_LIST_COMMAND,
+        SHARDED_TEST_COMMAND,
+    ] {
+        let changed = replace_command_line(
+            SHARDS,
+            command,
+            &command.replace(" --tool-config-file \"ripr-ci:$tool_config\"", ""),
+        );
+        assert_ne!(changed, SHARDS);
+        for record in &recorded_argv {
+            assert!(changed.lines().any(|line| line == *record));
+        }
+        assert!(!discovery_hook_is_closed(&changed));
+    }
+    for (before, after) in [
+        ("list-wrapper =", "run-wrapper ="),
+        (
+            " --message-format oneline | sort",
+            " --message-format oneline 2> /dev/null | sort",
+        ),
+        ("filter = 'all()'", "filter = 'package(ripr)'"),
+        ("target_os = \"linux\"", "target_os = \"windows\""),
+        (
+            "command-line = [\"target/debug/xtask\"",
+            "command-line = [\"target/debug/other\"",
+        ),
+        ("set -o pipefail", "set +o pipefail"),
+        ("$RUNNER_TEMP/ripr-nextest-list.", "target/nextest-list."),
+        (
+            "native_list_supervision=native-list-v1",
+            "native_list_supervision=other",
+        ),
+        ("            --require-native-list-supervision \\\n", ""),
+        ("rm -rf -- target/nextest/ci/discovery", ":"),
+    ] {
+        let changed = SHARDS.replacen(before, after, 1);
+        assert_ne!(changed, SHARDS);
+        assert!(!discovery_hook_is_closed(&changed), "{before}");
+    }
+    let allowance = include_str!("../../policy/workflow_allowlist.txt");
+    let bound = allowance
+        .lines()
+        .find_map(|line| line.strip_prefix(".github/workflows/rust-test-shards.yml|"))
+        .and_then(|value| value.split_once('|'))
+        .map(|(limit, _)| limit);
+    assert_eq!(bound, Some("54"));
+    let largest = repo_policy::extract_workflow_run_blocks(SHARDS)
+        .iter()
+        .map(|block| block.non_empty_lines)
+        .max();
+    assert_eq!(largest, Some(54));
+    let global = include_str!("../../.config/nextest.toml");
+    assert!(global.contains("experimental = [\"wrapper-scripts\"]"));
+    assert!(!global.contains("list-wrapper"));
+    assert!(!global.contains("run-wrapper"));
+}
+
 fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     let mut findings = Vec::new();
-    let count = |text: &str, needle: &str| {
-        text.lines()
-            .map(str::trim)
-            .filter(|line| line.contains(needle))
-            .count()
-    };
     for (label, command) in [
         ("test", SHARDED_TEST_COMMAND),
         ("list", SHARDED_LIST_COMMAND),
@@ -720,23 +1547,35 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     {
         findings.push("shards: nextest must remain pinned to 0.9.149".to_owned());
     }
-    if count(shards, "continue-on-error") != 0 {
-        findings.push("shards: no step may continue on error".to_owned());
+    if !dependency_seed_error_scope_is_closed(shards) {
+        findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
     }
-    if !shards.contains("        shard: [1, 2, 3, 4]\n") {
-        findings.push("shards: the matrix must stay shards 1 to 4".to_owned());
+    if !discovery_hook_is_closed(shards) {
+        findings.push("shards: native listing supervision must retain its exact scope".into());
     }
-    // `verify` is what makes four partitions equal the one command: a missing,
+    if !guide_help_handoff_is_closed(shards) {
+        findings
+            .push("shards: guide help must remain optional and bound to native preparation".into());
+    }
+    if !shards.contains("        shard: [1, 2]\n") {
+        findings.push("shards: the matrix must stay shards 1 to 2".to_owned());
+    }
+    // `verify` is what makes two partitions equal the one command: a missing,
     // cancelled or red shard and a non-disjoint or incomplete cover must all fail.
     for required in [
         "    needs: rust-test-shard\n    if: ${{ !cancelled() }}\n",
-        "\"$xtask\" verify-test-shards \\\n",
-        "xtask=\"$(find xtask-binary -type f -name xtask | sort -V | tail -n 1)\"\n",
-        "pattern: ${{ inputs.artifact-name }}-xtask-*\n          path: xtask-binary\n",
-        "name: ${{ inputs.artifact-name }}-xtask-${{ github.run_attempt }}\n          path: target/xtask-binary/xtask\n",
-        "        if: matrix.shard == 1\n        run: |\n          mkdir -p target/xtask-binary\n          strip --strip-debug -o target/xtask-binary/xtask target/debug/xtask\n",
+        "python3 tools/ci/shard-verifier-artifact.py launch \\\n",
+        "            --prefix \"$ARTIFACT_PREFIX\" --runner-temp \"$RUNNER_TEMP\" \\\n",
+        "            --provenance target/nextest/ci/verifier-artifact.json \\\n",
+        "            -- verify-test-shards \\\n",
+        "            --require-native-list-supervision \\\n",
+        "name: ${{ inputs.artifact-name }}-xtask-${{ github.run_attempt }}\n          path: ${{ steps.xtask-artifact.outputs.path }}\n",
+        "        id: xtask-artifact\n        if: matrix.shard == 1\n        run: |\n          staging=\"$(mktemp -d \"$RUNNER_TEMP/ripr-xtask-upload.XXXXXX\")\"\n",
+        "          strip --strip-debug -o \"$stripped\" target/debug/xtask\n",
+        "          python3 tools/ci/shard-verifier-artifact.py retain \\\n            --binary \"$stripped\" --destination \"$staging/payload\" \\\n",
+        "          printf 'path=%s\\n' \"$staging/payload\" >> \"$GITHUB_OUTPUT\"\n",
         "if-no-files-found: error\n          retention-days: 1\n",
-        "            --shards 4 \\\n",
+        "            --shards 2 \\\n",
         "            --sha \"$(git rev-parse HEAD)\" \\\n",
         "            --run-id \"$GITHUB_RUN_ID\" \\\n",
         "name: ${{ inputs.artifact-name }}-nextest-${{ github.run_attempt }}\n          path: |\n            target/nextest/ci/junit.xml\n            target/nextest/ci/run-context.txt\n",
@@ -745,13 +1584,23 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
             findings.push(format!("shards: verify lost `{required}`"));
         }
     }
+    for forbidden in [
+        "find xtask-binary",
+        "pattern: ${{ inputs.artifact-name }}-xtask-*",
+    ] {
+        if shards.contains(forbidden) {
+            findings.push(format!(
+                "shards: obsolete executable selection `{forbidden}`"
+            ));
+        }
+    }
     // The hosted route must start the shards on the hosted gates job's own
     // condition (alongside it, so the required context fits the merge queue's
     // status-check timeout, #4838) and may not report the required result green
     // without them.
     for required in [
-        "      test-shards: 4\n",
-        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, route, detect-docs-only, rust-cx43, rust-cpx42, rust-cx53]\n    if: >-\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true' &&\n      (needs.route.outputs.router_target == 'github' ||\n      (needs.route.outputs.router_target == 'cx43' && needs.rust-cx43.outputs.scratch_status == 'tempfail') ||\n      (needs.route.outputs.router_target == 'cpx42' && needs.rust-cpx42.outputs.scratch_status == 'tempfail') ||\n      (needs.route.outputs.router_target == 'cx53' && needs.rust-cx53.outputs.scratch_status == 'tempfail'))\n    uses: ./.github/workflows/rust-test-shards.yml\n",
+        "      test-shards: 2\n",
+        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only]\n    if: >-\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.admission.outputs.proof_phase == 'qualification' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml\n",
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
@@ -760,14 +1609,86 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
             findings.push(format!("routed: lost `{required}`"));
         }
     }
-    if count(
-        routed,
-        "[ \"$GITHUB_RESULT\" = \"success\" ] && [ \"$GITHUB_TESTS_RESULT\" = \"success\" ]",
-    ) != 3
-    {
-        findings.push("routed: every tempfail fallback must require the sharded tests".to_owned());
+    for retired in ["needs.route", "rust-cx43", "rust-cpx42", "rust-cx53"] {
+        if routed.contains(retired) {
+            findings.push(format!(
+                "routed: retired inventory route `{retired}` returned"
+            ));
+        }
     }
     findings
+}
+
+#[test]
+fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transport() {
+    assert!(dependency_seed_error_scope_is_closed(SHARDS));
+    for &step in OPTIONAL_DEPENDENCY_SEED_STEPS {
+        for changed in [
+            SHARDS.replacen(step, &step.replace("continue-on-error: true", ""), 1),
+            SHARDS.replacen(step, &format!("{step}\n        run: true"), 1),
+            format!("{SHARDS}\n      - {step}\n"),
+        ] {
+            assert_ne!(changed, SHARDS, "control must change the optional step");
+            assert!(!dependency_seed_error_scope_is_closed(&changed));
+        }
+    }
+    for step in [
+        "name: Build the test binaries one memory-heavy crate at a time",
+        "name: Required Rust tests (shard ${{ matrix.shard }} of 2)",
+        "name: Check the shards are a complete, disjoint, green cover",
+    ] {
+        let changed = SHARDS.replacen(step, &format!("{step}\n        continue-on-error: true"), 1);
+        assert_ne!(changed, SHARDS, "control must soften a native proof step");
+        assert!(!dependency_seed_error_scope_is_closed(&changed));
+    }
+    let observer = OPTIONAL_DEPENDENCY_SEED_STEPS[2];
+    let without_test = replace_command_line(SHARDS, SHARDED_TEST_COMMAND, "true");
+    assert!(
+        !without_test
+            .lines()
+            .any(|line| line.trim() == SHARDED_TEST_COMMAND),
+        "control must remove the required command before relocating it"
+    );
+    let moved = without_test.replacen(
+        observer,
+        &format!("{observer}\n          {SHARDED_TEST_COMMAND}"),
+        1,
+    );
+    assert_eq!(
+        moved
+            .lines()
+            .filter(|line| line.trim() == SHARDED_TEST_COMMAND)
+            .count(),
+        1,
+        "the moved command must remain present exactly once"
+    );
+    let recorded_run =
+        format!("printf '%s\\0' {SHARDED_TEST_COMMAND} > target/nextest/ci/native-argv-run.bin");
+    let run_records = moved.lines().filter(|line| line.trim() == recorded_run);
+    assert_eq!(
+        run_records.count(),
+        1,
+        "moving the native command must preserve its argv receipt"
+    );
+    assert!(!dependency_seed_error_scope_is_closed(&moved));
+    for step in OPTIONAL_DEPENDENCY_SEED_STEPS {
+        let original = format!("      - {step}\n");
+        assert_eq!(SHARDS.matches(&original).count(), 1);
+        let removed = SHARDS.replacen(&original, "", 1);
+        let moved_to_verifier = format!("{removed}\n{original}");
+        assert!(!dependency_seed_error_scope_is_closed(&moved_to_verifier));
+    }
+    let original = format!("      - {observer}\n");
+    let removed = SHARDS.replacen(&original, "", 1);
+    let upload = format!("      - {}\n", OPTIONAL_DEPENDENCY_SEED_STEPS[3]);
+    let late_observer = removed.replacen(&upload, &format!("{original}{upload}"), 1);
+    assert!(!dependency_seed_error_scope_is_closed(&late_observer));
+    let soft_job = SHARDS.replacen(
+        "  rust-test-shards-verify:\n",
+        "  rust-test-shards-verify:\n    continue-on-error: true\n",
+        1,
+    );
+    assert!(!dependency_seed_error_scope_is_closed(&soft_job));
 }
 
 #[test]
@@ -879,21 +1800,43 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
             "cargo nextest run --workspace --profile ci",
         ),
         ("fail-fast: false", "continue-on-error: true"),
-        ("shard: [1, 2, 3, 4]", "shard: [1, 2, 3]"),
-        ("\"$xtask\" verify-test-shards", "true"),
+        ("shard: [1, 2]", "shard: [1]"),
+        ("-- verify-test-shards", "-- other-command"),
+        ("            --require-native-list-supervision \\\n", ""),
         (
-            "find xtask-binary -type f -name xtask | sort -V | tail -n 1",
-            "find xtask-binary -type f -name xtask | head -n 1",
+            "python3 tools/ci/shard-verifier-artifact.py launch",
+            "target/xtask-binary/xtask verify-test-shards",
+        ),
+        ("--runner-temp \"$RUNNER_TEMP\"", "--runner-temp \"$PWD\""),
+        (
+            "--provenance target/nextest/ci/verifier-artifact.json",
+            "--provenance discarded.json",
+        ),
+        (
+            "path: ${{ steps.xtask-artifact.outputs.path }}",
+            "path: target/xtask-binary/",
+        ),
+        (
+            "staging=\"$(mktemp -d \"$RUNNER_TEMP/ripr-xtask-upload.XXXXXX\")\"",
+            "staging=target/xtask-binary",
+        ),
+        (
+            "--destination \"$staging/payload\"",
+            "--destination target/xtask-binary",
+        ),
+        (
+            "printf 'path=%s\\n' \"$staging/payload\" >> \"$GITHUB_OUTPUT\"",
+            "printf 'path=target/xtask-binary\\n' >> \"$GITHUB_OUTPUT\"",
         ),
         (
             "if-no-files-found: error\n          retention-days: 1",
             "if-no-files-found: warn\n          retention-days: 1",
         ),
         (
-            "-xtask-${{ github.run_attempt }}\n          path: target",
-            "-xtask-0\n          path: target",
+            "-xtask-${{ github.run_attempt }}\n          path:",
+            "-xtask-0\n          path:",
         ),
-        ("            --shards 4 \\\n", "            --shards 3 \\\n"),
+        ("            --shards 2 \\\n", "            --shards 3 \\\n"),
         ("            --sha \"$(git rev-parse HEAD)\" \\\n", ""),
         (
             "    if: ${{ !cancelled() }}\n    runs-on",
@@ -913,9 +1856,25 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
 }
 
 #[test]
+fn sharded_verifier_rejects_obsolete_download_or_selector_beside_bound_handoff() {
+    for obsolete in [
+        "find xtask-binary -type f -name xtask | sort -V | tail -n 1",
+        "pattern: ${{ inputs.artifact-name }}-xtask-*",
+    ] {
+        let changed = format!("{SHARDS}\n{obsolete}\n");
+        assert!(
+            shard_contract_violations(&changed, ROUTED)
+                .iter()
+                .any(|finding| finding.contains("obsolete executable selection")),
+            "obsolete executable selection was not rejected: {obsolete}"
+        );
+    }
+}
+
+#[test]
 fn routed_result_cannot_pass_without_the_hosted_shards() {
     for (from, to) in [
-        ("test-shards: 4\n", "test-shards: 1\n"),
+        ("test-shards: 2\n", "test-shards: 1\n"),
         (
             "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
             "elif false; then status=fail",
@@ -925,8 +1884,8 @@ fn routed_result_cannot_pass_without_the_hosted_shards() {
             "rust-github, docs-gate,",
         ),
         (
-            "scratch_status == 'tempfail'))\n    uses: ./.github/workflows/rust-test-shards.yml",
-            "scratch_status == 'tempfail')) || always()\n    uses: ./.github/workflows/rust-test-shards.yml",
+            "needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml",
+            "needs.admission.outputs.docs_only != 'true' || always()\n    uses: ./.github/workflows/rust-test-shards.yml",
         ),
     ] {
         let changed = ROUTED.replace(from, to);
@@ -959,10 +1918,10 @@ fn test_build_script(workflow: &str) -> Result<String, String> {
 
 fn checks_with_prepared_xtask(workflow: &str) -> bool {
     let commands = [
-        "          build_phase workspace cargo test --no-run --locked --workspace",
+        "          build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
         "        run: target/debug/xtask check-covered-by",
-        "          strip --strip-debug -o target/xtask-binary/xtask target/debug/xtask",
-        "      - name: Required Rust tests (shard ${{ matrix.shard }} of 4)",
+        "          strip --strip-debug -o \"$stripped\" target/debug/xtask",
+        "      - name: Required Rust tests (shard ${{ matrix.shard }} of 2)",
     ];
     let mut previous = None;
     for command in commands {
@@ -1015,7 +1974,7 @@ fn shards_reject_missing_early_conditional_or_suppressed_prepared_checks() {
         SHARDS.replace(command, &format!("{command}\n{command}")),
         format!("{step}{}", SHARDS.replace(&step, "")),
         SHARDS.replace(
-            "          build_phase workspace cargo test --no-run --locked --workspace",
+            "          build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
             "",
         ),
     ] {
@@ -1033,8 +1992,8 @@ fn hosted_build_metrics_keep_commands_and_the_existing_artifact_root() -> Result
     assert_eq!(
         commands,
         [
-            "build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask",
-            "build_phase workspace cargo test --no-run --locked --workspace",
+            "build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
+            "build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
         ]
     );
     for required in [
@@ -1047,6 +2006,10 @@ fn hosted_build_metrics_keep_commands_and_the_existing_artifact_root() -> Result
         "sampled_min_available_mb=",
         "sampled_max_swap_used_mb=",
         "measurement=unavailable",
+        "python3 -I tools/ci/dependency-seed.py capture --capture-output",
+        "outcomes=(\"${PIPESTATUS[@]}\")",
+        "native_exit=\"${outcomes[0]}\"",
+        "\"$native_exit:${outcomes[1]}\" = 0:0",
     ] {
         assert!(
             script.contains(required),
@@ -1154,6 +2117,16 @@ exit "$status"
             let scratch = Scratch(path);
             let bin = scratch.0.join("bin");
             fs::create_dir(&bin)?;
+            let helpers = scratch.0.join("tools/ci");
+            fs::create_dir_all(&helpers)?;
+            for helper in ["dependency-seed.py", "main-qualification.py"] {
+                fs::copy(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../tools/ci")
+                        .join(helper),
+                    helpers.join(helper),
+                )?;
+            }
             for (binary, source) in [
                 ("cargo", CARGO),
                 ("time", TIMER),
@@ -1194,6 +2167,7 @@ exit "$status"
                 .env("GITHUB_REPOSITORY", "fixture/repo")
                 .env("GITHUB_RUN_ID", "123")
                 .env("GITHUB_RUN_ATTEMPT", "4")
+                .env("GITHUB_OUTPUT", scratch.0.join("step-outputs"))
                 .output()?;
             let expected_exit = if first != 0 { first } else { second };
             assert_eq!(
@@ -1203,9 +2177,9 @@ exit "$status"
             );
             let trace = fs::read_to_string(scratch.0.join("trace"))?;
             let expected = if first != 0 {
-                "test --no-run --locked --workspace --exclude xtask\n"
+                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\n"
             } else {
-                "test --no-run --locked --workspace --exclude xtask\ntest --no-run --locked --workspace\n"
+                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\ntest --no-run --locked --workspace --message-format=json-render-diagnostics\n"
             };
             assert_eq!(trace, expected, "{name}: Cargo count/order/argv changed");
             let metrics = scratch.0.join("target/nextest/ci/build-metrics");
@@ -1215,7 +2189,7 @@ exit "$status"
                 "checkout_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "run_id=123",
                 "run_attempt=4",
-                "shard=2/4",
+                "shard=2/2",
                 "sample_period_seconds=5",
             ] {
                 assert!(context.contains(field), "{name}: missing {field}");
@@ -1287,4 +2261,184 @@ exit "$status"
         }
         Ok(())
     }
+}
+
+/// The Rust-only library lint (#14263). The supported Rust-only build decayed to
+/// 38 warnings in a week because nothing failed on it; one step per workflow,
+/// conditioned so exactly one of them runs for each `test-shards` route.
+const RUST_ONLY_CLIPPY_COMMAND: &str =
+    "cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings";
+const RUST_ONLY_CLIPPY_GATES_CONDITION: &str = "if: inputs.test-shards == 1";
+const RUST_ONLY_CLIPPY_SHARD_CONDITION: &str = "if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}";
+
+fn rust_only_clippy_violations(workflow: &str, shards: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    for (label, text, condition) in [
+        ("rust-gates", workflow, RUST_ONLY_CLIPPY_GATES_CONDITION),
+        ("shards", shards, RUST_ONLY_CLIPPY_SHARD_CONDITION),
+    ] {
+        // A step ends at the next step or at the next job/top-level key.
+        let steps: Vec<Vec<&str>> = text
+            .split("\n      - ")
+            .map(|step| {
+                let mut lines = step.lines();
+                let head = lines.next().into_iter();
+                head.chain(lines.take_while(|line| line.is_empty() || line.starts_with("      ")))
+                    .collect()
+            })
+            .filter(|step: &Vec<&str>| {
+                step.iter()
+                    .any(|line| line.trim() == format!("run: {RUST_ONLY_CLIPPY_COMMAND}"))
+            })
+            .collect();
+        let [step] = steps.as_slice() else {
+            findings.push(format!(
+                "{label}: expected exactly one Rust-only library Clippy step, found {}",
+                steps.len()
+            ));
+            continue;
+        };
+        let conditions: Vec<&str> = step
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| line.starts_with("if:"))
+            .collect();
+        if conditions != [condition] {
+            findings.push(format!(
+                "{label}: the Rust-only library Clippy step must carry only `{condition}`, found {conditions:?}"
+            ));
+        }
+        if step.iter().any(|line| line.contains("continue-on-error")) {
+            findings.push(format!(
+                "{label}: the Rust-only library Clippy step must not continue on error"
+            ));
+        }
+    }
+    findings
+}
+
+#[test]
+fn rust_only_library_lint_runs_once_on_each_test_route() {
+    let findings = rust_only_clippy_violations(WORKFLOW, SHARDS);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn rust_only_library_lint_rejects_removal_weakening_and_condition_drift() {
+    let run_line = format!("run: {RUST_ONLY_CLIPPY_COMMAND}");
+    let without_deny = RUST_ONLY_CLIPPY_COMMAND.replace(" -- -D warnings", "");
+    let cases: [(&str, String, String, &str); 5] = [
+        (
+            "removed from rust-gates",
+            WORKFLOW.replace(&run_line, "run: true"),
+            SHARDS.to_owned(),
+            "rust-gates: expected exactly one Rust-only library Clippy step, found 0",
+        ),
+        (
+            "warnings allowed in shards",
+            WORKFLOW.to_owned(),
+            SHARDS.replace(RUST_ONLY_CLIPPY_COMMAND, &without_deny),
+            "shards: expected exactly one Rust-only library Clippy step, found 0",
+        ),
+        (
+            "rust-gates runs it on every route",
+            WORKFLOW.replace(
+                &format!(
+                    "{RUST_ONLY_CLIPPY_GATES_CONDITION}\n        run: cargo clippy -p ripr --lib"
+                ),
+                "run: cargo clippy -p ripr --lib",
+            ),
+            SHARDS.to_owned(),
+            "rust-gates: the Rust-only library Clippy step must carry only `if: inputs.test-shards == 1`, found []",
+        ),
+        (
+            "both shards run it",
+            WORKFLOW.to_owned(),
+            SHARDS.replace(RUST_ONLY_CLIPPY_SHARD_CONDITION, "if: ${{ !cancelled() }}"),
+            "shards: the Rust-only library Clippy step must carry only `if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}`, found [\"if: ${{ !cancelled() }}\"]",
+        ),
+        (
+            "shard step made advisory",
+            WORKFLOW.to_owned(),
+            SHARDS.replace(
+                &format!("{RUST_ONLY_CLIPPY_SHARD_CONDITION}\n"),
+                &format!("{RUST_ONLY_CLIPPY_SHARD_CONDITION}\n        continue-on-error: true\n"),
+            ),
+            "shards: the Rust-only library Clippy step must not continue on error",
+        ),
+    ];
+    for (label, workflow, shards, expected) in cases {
+        assert!(
+            workflow != WORKFLOW || shards != SHARDS,
+            "{label}: the mutation did not change either workflow"
+        );
+        let findings = rust_only_clippy_violations(&workflow, &shards);
+        assert!(
+            findings.iter().any(|finding| finding == expected),
+            "{label}: expected {expected:?}, got {findings:?}"
+        );
+    }
+    let duplicated = format!("{WORKFLOW}\n      - name: Again\n        {run_line}\n");
+    assert!(rust_only_clippy_violations(&duplicated, SHARDS).contains(
+        &"rust-gates: expected exactly one Rust-only library Clippy step, found 2".to_owned()
+    ));
+    let decoy = format!(
+        "{}\n# {run_line}\n",
+        WORKFLOW.replace(&run_line, "run: true")
+    );
+    assert!(
+        !rust_only_clippy_violations(&decoy, SHARDS).is_empty(),
+        "a comment hid the removal"
+    );
+}
+
+#[test]
+fn goldens_fresh_base_merge_brackets_goldens_step() -> Result<(), String> {
+    check_fresh_golden_steps(WORKFLOW)?;
+    for condition in [PREPARE_GOLDENS_IF, CLEANUP_GOLDENS_IF] {
+        let disabled = WORKFLOW.replace(condition, &format!("{condition} && false"));
+        if check_fresh_golden_steps(&disabled).is_ok() {
+            return Err(format!("disabled workflow condition passed: {condition}"));
+        }
+    }
+    Ok(())
+}
+
+const PREPARE_GOLDENS_IF: &str =
+    "if: github.event_name == 'pull_request' && inputs.subject-sha == ''";
+const CLEANUP_GOLDENS_IF: &str = "if: always() && steps.goldens_fresh_merge.outputs.worktree != ''";
+
+fn check_fresh_golden_steps(source: &str) -> Result<(), String> {
+    let blocks: Vec<_> = source.split("\n      - ").skip(1).collect();
+    let idx = |id: &str| -> Result<usize, String> {
+        blocks
+            .iter()
+            .position(|block| step_id(block) == Some(id))
+            .ok_or_else(|| format!("missing step id `{id}`"))
+    };
+    let prep_idx = idx("goldens_fresh_merge")?;
+    let goldens_idx = idx("goldens_fixtures")?;
+    let cleanup_idx = idx("goldens_cleanup")?;
+    if !(prep_idx < goldens_idx && goldens_idx < cleanup_idx) {
+        return Err("the fresh worktree must bracket the unconditional golden gate".into());
+    }
+    let prep = blocks
+        .get(prep_idx)
+        .ok_or("missing fresh merge preparation")?;
+    let gate = blocks.get(goldens_idx).ok_or("missing golden gate")?;
+    let cleanup = blocks
+        .get(cleanup_idx)
+        .ok_or("missing fresh worktree cleanup")?;
+    if !prep.lines().any(|line| line.trim() == PREPARE_GOLDENS_IF)
+        || !prep.contains("git merge-tree --write-tree --no-messages")
+        || !gate.contains("FRESH_TREE: ${{ steps.goldens_fresh_merge.outputs.worktree }}")
+        || !cleanup
+            .lines()
+            .any(|line| line.trim() == CLEANUP_GOLDENS_IF)
+        || !cleanup.contains("FRESH_TREE: ${{ steps.goldens_fresh_merge.outputs.worktree }}")
+        || !cleanup.contains("ORIG_HEAD: ${{ steps.goldens_fresh_merge.outputs.orig_head }}")
+    {
+        return Err("fresh merge, golden producer and cleanup must bind the admitted PR and one disposable worktree".into());
+    }
+    Ok(())
 }
