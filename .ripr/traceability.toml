@@ -206,7 +206,7 @@ tests = [
   "crates/ripr/src/analysis/seam_cache/generation_transition_tests.rs::classified_seams_written_by_another_build_of_this_version_are_a_miss",
   "crates/ripr/src/analysis/seam_cache/tests.rs::discarded_property_oracle_predecessor_misses_and_current_facts_reuse",
   "crates/ripr/src/analysis/seam_cache/tests.rs::favorable_classified_predecessors_miss_and_current_values_reuse",
-  "crates/ripr/src/analysis/seam_cache/tests.rs::favorable_033_shard_generation_is_refused_with_current_outer_key",
+  "crates/ripr/src/analysis/seam_cache/tests.rs::favorable_shard_predecessors_are_refused_with_current_outer_key",
   "crates/ripr/src/build_identity/tests.rs::cache_identity_binds_the_build_not_only_the_version",
   "crates/ripr/src/analysis/classify/flow.rs",
   "crates/ripr/src/analysis/classifier.rs",
@@ -8197,7 +8197,7 @@ tests = [
   "crates/ripr/src/analysis/seam_cache/tests.rs::cache_envelope_with_limit_info_round_trips",
   "crates/ripr/src/analysis/seam_cache/tests.rs::cache_envelope_missing_limit_info_field_deserializes_as_none",
   "crates/ripr/src/analysis/seam_cache/tests.rs::complete_run_stores_none_limit_info_in_envelope",
-  "crates/ripr/src/analysis/seam_cache/tests.rs::capped_cold_then_warm_cache_hit_returns_same_limit_info",
+  "crates/ripr/src/analysis/seam_inventory/tests.rs::capped_cold_run_stores_limit_info_and_warm_run_returns_seam_limit_applied",
   "crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_limit_source_configured_when_env_set",
   "crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_cache_roundtrip_preserves_seam_limit_applied",
   "crates/ripr/src/output/repo_exposure/tests.rs::json_discloses_generated_rust_skip_without_changing_run_status"
@@ -14363,7 +14363,7 @@ tests = [
   "crates/ripr/src/analysis/facts/harness_registry/tests.rs::given_one_line_dormant_macro_then_live_same_line_evidence_survives",
   "crates/ripr/src/analysis/facts/harness_registry/tests.rs::trial_qualified_assertions_keep_the_full_path",
   "crates/ripr/src/analysis/facts/harness_registry/tests.rs::given_dead_construction_then_subjects_still_claim_named_invocation",
-  "crates/ripr/src/analysis/seam_cache/tests.rs::previous_generation_classified_seam_envelope_with_identical_identity_is_a_miss",
+  "crates/ripr/src/analysis/seam_cache/tests.rs::typed_reach_limit_survives_cold_then_warm_and_previous_generation_is_a_miss",
   "crates/ripr/src/analysis/seam_cache/tests.rs::schema_versions_pin_the_role_composition_generation",
 ]
 fixtures = []
