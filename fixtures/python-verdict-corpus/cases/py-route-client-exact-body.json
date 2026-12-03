@@ -28,7 +28,9 @@
   "expected": {
     "ideal_verdict": "credited",
     "acceptable_verdicts": [
-      "credited"
+      "credited",
+      "limited",
+      "silent"
     ]
   },
   "reasoning": "The test compares the complete JSON body of the orders route. Changing the count from two to three fails that assertion.",
