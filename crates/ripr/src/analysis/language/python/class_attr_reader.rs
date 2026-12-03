@@ -183,6 +183,12 @@ pub(super) fn python_dunder_alias_dispatch_limit(
         return None;
     };
     let class = enclosing_class(&module.body, source, line)?;
+    // A decorator (`@total_ordering`, `@dataclass`) can synthesize or wrap
+    // dunders, so a decorated class keeps its earlier verdict, as the value
+    // gate in `readers_of` does.
+    if !class.decorator_list.is_empty() {
+        return None;
+    }
     if owner.start_line != line_of(source, usize::from(class.range.start())) {
         return None;
     }

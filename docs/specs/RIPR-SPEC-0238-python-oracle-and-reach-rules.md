@@ -377,9 +377,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    show dispatch through the class. Known limit: the remaining protocol
    readings (`len(`, `iter(`, `next(`, subscripts) still credit any use. Implicit truthiness
    (`if obj:`, `assert obj`, `not obj`) is not read as dispatch through
-   `__bool__`, so a test that only uses it also gets the limit. A class
-   whose owner does not start at its `class` header (such as a decorated
-   class) is not read, and keeps its verdict.
+   `__bool__`, so a test that only uses it also gets the limit. A decorated
+   class (a decorator can synthesize or wrap dunders) and a multi-target
+   binding (`__a__ = __b__ = x`) are not read, and keep their verdict.
    Recorded container (#16010): when the changed line rewrites a
    `self.name.<mutator>(..)` statement (`append`, `appendleft`, `extend`,
    `extendleft`, `insert`, `add`, `update`) of an ordinary method, or a

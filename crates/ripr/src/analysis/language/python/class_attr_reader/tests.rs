@@ -403,3 +403,65 @@ fn a_context_dunder_binding_needs_its_name_not_any_with_block() -> Result<(), St
     assert!(names_dunder_binding_limit(&finding), "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn a_dunder_binding_fails_open_for_decorated_classes_and_multi_target_bindings()
+-> Result<(), String> {
+    // A decorator can synthesize or wrap dunders.
+    let decorated = format!("@total_ordering\n{DELTA}");
+    let finding = classify_binding(
+        &decorated,
+        Some("    __bool__ = nonempty"),
+        "    __bool__ = empty",
+        N_TEST,
+    )?;
+    assert!(!names_dunder_binding_limit(&finding), "{finding:?}");
+    // `a = b = x` is not a plain single-target binding.
+    let chained = DELTA.replace(
+        "    __bool__ = empty\n",
+        "    __bool__ = __nonzero__ = empty\n",
+    );
+    let finding = classify_binding(
+        &chained,
+        Some("    __bool__ = __nonzero__ = nonempty"),
+        "    __bool__ = __nonzero__ = empty",
+        N_TEST,
+    )?;
+    assert!(!names_dunder_binding_limit(&finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn excluded_dunders_need_their_name_not_generic_syntax() -> Result<(), String> {
+    // Each generic spelling runs on a value that is not a `Delta`, so it does
+    // not show dispatch through the changed binding; the spelled name does.
+    for (dunder, generic) in [
+        ("__ne__", "    assert Delta(1).n != 2\n"),
+        ("__hash__", "    assert hash(Delta(1).n) == hash(1)\n"),
+        ("__str__", "    assert str(Delta(1).n) == \"1\"\n"),
+        ("__contains__", "    assert Delta(1).n in [1]\n"),
+        (
+            "__enter__",
+            "    with pytest.raises(ValueError):\n        int(\"x\")\n    assert Delta(1).n == 1\n",
+        ),
+    ] {
+        let new_line = format!("    {dunder} = empty");
+        let old_line = format!("    {dunder} = nonempty");
+        let source = DELTA.replace("    __bool__ = empty", &new_line);
+        let tests = format!("import pytest\nfrom delta import Delta\n\n\ndef test_n():\n{generic}");
+        let finding = classify_binding(&source, Some(&old_line), &new_line, &tests)?;
+        assert!(
+            names_dunder_binding_limit(&finding),
+            "{dunder}: {finding:?}"
+        );
+        let spelled = format!(
+            "from delta import Delta\n\n\ndef test_n():\n    assert Delta(1).{dunder}() == 0\n"
+        );
+        let finding = classify_binding(&source, Some(&old_line), &new_line, &spelled)?;
+        assert!(
+            !names_dunder_binding_limit(&finding),
+            "{dunder}: {finding:?}"
+        );
+    }
+    Ok(())
+}
