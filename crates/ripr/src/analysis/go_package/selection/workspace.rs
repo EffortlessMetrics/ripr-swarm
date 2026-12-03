@@ -1,18 +1,18 @@
 use super::{PackageFacts, SelectionError, manifest, usable_module};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 // Only root-relative literal members. Unsupported directives (including replace)
 // or malformed siblings withhold this workspace route. Standalone mode is independent.
-pub(super) fn check(
+pub(super) fn members(
     bytes: Option<&[u8]>,
     selected: &str,
     facts: &PackageFacts<'_>,
-) -> Result<(), SelectionError> {
+) -> Result<BTreeMap<String, String>, SelectionError> {
     let err = SelectionError::Workspace;
     let text = bytes
         .and_then(|b| std::str::from_utf8(b).ok())
         .ok_or(SelectionError::Workspace)?;
-    let mut members = BTreeSet::new();
+    let mut members = BTreeMap::new();
     let mut block = false;
     let mut version = false;
     let mut found = false;
@@ -54,13 +54,13 @@ pub(super) fn check(
             format!("{relative}/go.mod")
         };
         let module = usable_module(facts, &path).ok_or(SelectionError::Workspace)?;
-        if !members.insert(module) {
+        found |= path == selected;
+        if members.insert(module.to_owned(), path).is_some() {
             return Err(err);
         }
-        found |= path == selected;
     }
     if found && version && !block {
-        Ok(())
+        Ok(members)
     } else {
         Err(err)
     }

@@ -571,3 +571,4 @@ pub fn ripr::analysis::go_package::selection::select_worktree
 pub mod ripr::analysis::go_package::selection
 pub struct ripr::analysis::go_package::selection::Limits
 pub struct ripr::analysis::go_package::selection::Selection
+pub trait ripr::analysis::go_package::selection::SourcePolicy

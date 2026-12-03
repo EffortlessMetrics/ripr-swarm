@@ -19,6 +19,19 @@ pub enum SourceAdmission {
     Excluded,
 }
 
+/// Interface to the syntax and role producer. Package resolution supplies the
+/// ordinary name before the adapter decides whether a source is selectable.
+pub trait SourcePolicy {
+    /// Identity of the parser and role policy used for this selection.
+    fn generation(&self) -> &str;
+    /// Identify the package identifier in these exact bytes. Path exclusions
+    /// must be applied here so excluded declarations cannot supply ordinary names.
+    fn header(&self, path: &str, bytes: &[u8]) -> SourceAdmission;
+    /// Whether the adapter selects this source with the resolved ordinary name.
+    /// A skipped/uncertain source withholds its directory from raw transport.
+    fn selected(&self, path: &str, bytes: &[u8], ordinary_package: Option<&str>) -> bool;
+}
+
 /// Explicit Go workspace policy within the selected worktree.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Workspace {
@@ -30,7 +43,7 @@ pub enum Workspace {
 
 /// Inclusive limits on enumerated directory entries, input bytes (including
 /// retained paths and parser generation), and selected package directories.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// Includes irrelevant entries and directories before pruning.
     pub entries: usize,
@@ -50,6 +63,15 @@ pub struct Selection {
     pub cwd: PathBuf,
     /// Explicit GOWORK file. None requires the literal environment value "off".
     pub gowork: Option<PathBuf>,
+    /// Explicit workspace members keyed by declared module path; each value is
+    /// its selected-root-relative manifest. Empty in standalone mode.
+    pub workspace_members: BTreeMap<String, String>,
+    /// Budgets used for this selection.
+    pub limits: Limits,
+    /// Number of retained project and source files in the snapshot.
+    pub input_files: usize,
+    /// Consumed path, content and parser-generation bytes.
+    pub input_bytes: usize,
     /// Declared portable module path.
     pub module: String,
     /// Selected-root-relative manifest path.
@@ -92,9 +114,8 @@ pub fn select_worktree(
     root: &Path,
     manifest_path: &str,
     workspace: Workspace,
-    parser_generation: &str,
     limits: Limits,
-    source_input: impl Fn(&str, &[u8]) -> SourceAdmission,
+    policy: &impl SourcePolicy,
 ) -> Result<Selection, SelectionError> {
     if !root.is_absolute() {
         return Err(SelectionError::Unavailable);
@@ -102,16 +123,8 @@ pub fn select_worktree(
     let root = root
         .canonicalize()
         .map_err(|_| SelectionError::Unavailable)?;
-    let files = inventory::read(&root, limits, parser_generation.len())?;
-    select_snapshot(
-        &root,
-        &files,
-        manifest_path,
-        workspace,
-        parser_generation,
-        limits,
-        source_input,
-    )
+    let files = inventory::read(&root, limits, policy.generation().len())?;
+    select_snapshot(&root, &files, manifest_path, workspace, limits, policy)
 }
 
 /// Select from a complete repository-provided inventory of Go source and
@@ -123,9 +136,8 @@ pub fn select_snapshot(
     files: &BTreeMap<String, Vec<u8>>,
     manifest_path: &str,
     workspace: Workspace,
-    parser_generation: &str,
     limits: Limits,
-    source_input: impl Fn(&str, &[u8]) -> SourceAdmission,
+    policy: &impl SourcePolicy,
 ) -> Result<Selection, SelectionError> {
     if !root.is_absolute()
         || root
@@ -137,6 +149,7 @@ pub fn select_snapshot(
     if files.len() > limits.entries {
         return Err(SelectionError::DiscoveryLimit);
     }
+    let parser_generation = policy.generation();
     let mut remaining = limits
         .bytes
         .checked_sub(parser_generation.len())
@@ -152,7 +165,7 @@ pub fn select_snapshot(
         hash_field(&mut digest, path.as_bytes());
         hash_field(&mut digest, bytes);
         let input = if path.ends_with(".go") {
-            match source_input(path, bytes) {
+            match policy.header(path, bytes) {
                 SourceAdmission::Parsed(span) => Input::Source(bytes, span),
                 SourceAdmission::Excluded => Input::File(Some(bytes)),
             }
@@ -164,16 +177,16 @@ pub fn select_snapshot(
     let facts = resolve(&inputs, parser_generation, limits.entries, limits.bytes)
         .map_err(SelectionError::Snapshot)?;
     let module = usable_module(&facts, manifest_path).ok_or(SelectionError::Module)?;
-    let gowork = match workspace {
-        Workspace::Off => None,
-        Workspace::RootFile => {
-            workspace::check(
+    let (gowork, workspace_members) = match workspace {
+        Workspace::Off => (None, BTreeMap::new()),
+        Workspace::RootFile => (
+            Some(root.join("go.work")),
+            workspace::members(
                 files.get("go.work").map(Vec::as_slice),
                 manifest_path,
                 &facts,
-            )?;
-            Some(root.join("go.work"))
-        }
+            )?,
+        ),
     };
     hash_field(&mut digest, facts.currentness.as_bytes());
     hash_field(&mut digest, manifest_path.as_bytes());
@@ -183,6 +196,9 @@ pub fn select_snapshot(
     for (path, fact) in &facts.sources {
         if fact.manifest == Some(manifest_path) {
             let dir = parent(path);
+            let bytes = files.get(*path).ok_or(SelectionError::Unavailable)?;
+            let selected = policy.selected(path, bytes, fact.ordinary_package);
+            digest.update([u8::from(selected)]);
             let literal = match &fact.ownership {
                 Ownership::Module(id) => id
                     .directory
@@ -191,8 +207,8 @@ pub fn select_snapshot(
             };
             directories
                 .entry(dir)
-                .and_modify(|valid| *valid &= literal)
-                .or_insert(literal);
+                .and_modify(|valid| *valid &= literal && selected)
+                .or_insert(literal && selected);
         }
     }
     let mut packages = Vec::new();
@@ -221,6 +237,10 @@ pub fn select_snapshot(
         cwd: root.join(module_dir),
         root: root.to_owned(),
         gowork,
+        workspace_members,
+        limits,
+        input_files: files.len(),
+        input_bytes: limits.bytes - remaining,
         module: module.to_owned(),
         manifest: manifest_path.to_owned(),
         packages,

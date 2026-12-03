@@ -1,6 +1,6 @@
 //! #6403. The input selector runs on local bytes with no Go binary or environment lookup.
 use ripr::analysis::go_package::selection::{
-    Limits, Selection, SelectionError, SourceAdmission, Workspace, select_snapshot,
+    Limits, Selection, SelectionError, SourceAdmission, SourcePolicy, Workspace, select_snapshot,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -32,16 +32,30 @@ fn layout() -> Files {
 }
 
 // Known byte spans on the fixed fixture inputs stand in for the adapter.
-fn source(path: &str, bytes: &[u8]) -> SourceAdmission {
-    if path.ends_with("/ignored.go") {
-        return SourceAdmission::Excluded;
+struct FixturePolicy;
+
+impl SourcePolicy for FixturePolicy {
+    fn generation(&self) -> &str {
+        "fixture-spans.v1"
     }
-    let span = match bytes {
-        b"package m\n" | b"package b\n" | b"package c\n" => Some(8..9),
-        b"package m_test\n" => Some(8..14),
-        _ => None,
-    };
-    SourceAdmission::Parsed(span)
+    fn selected(&self, path: &str, _: &[u8], ordinary: Option<&str>) -> bool {
+        // A conventional external-test clause needs its evidenced ordinary package.
+        if path == "m/a_test.go" {
+            assert_eq!(ordinary, Some("m"));
+        }
+        !path.ends_with("skipped.go")
+    }
+    fn header(&self, path: &str, bytes: &[u8]) -> SourceAdmission {
+        if path.ends_with("/ignored.go") {
+            return SourceAdmission::Excluded;
+        }
+        let span = match bytes {
+            b"package m\n" | b"package b\n" | b"package c\n" => Some(8..9),
+            b"package m_test\n" => Some(8..14),
+            _ => None,
+        };
+        SourceAdmission::Parsed(span)
+    }
 }
 fn select(
     root: &Path,
@@ -49,15 +63,7 @@ fn select(
     workspace: Workspace,
     limits: Limits,
 ) -> Result<Selection, SelectionError> {
-    select_snapshot(
-        root,
-        files,
-        "m/go.mod",
-        workspace,
-        "fixture-spans.v1",
-        limits,
-        source,
-    )
+    select_snapshot(root, files, "m/go.mod", workspace, limits, &FixturePolicy)
 }
 
 #[test]
@@ -73,6 +79,19 @@ fn workspace_selection_binds_current_inputs_and_keeps_concrete_roots_separate() 
     assert_eq!(before.limited_directories, ["m/bad"]);
     assert_eq!(before.module, "example.test/m");
     assert_eq!(before.manifest, "m/go.mod");
+    assert_eq!(
+        before.workspace_members,
+        BTreeMap::from([
+            ("example.test/m".to_owned(), "m/go.mod".to_owned()),
+            ("example.test/other".to_owned(), "other/go.mod".to_owned()),
+        ])
+    );
+    assert_eq!(before.input_files, files.len());
+    assert_eq!(
+        before.input_bytes,
+        "fixture-spans.v1".len() + files.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
+    );
+    assert_eq!(before.limits, LIMITS);
     assert_eq!(before.omitted_packages, 0);
     let other = select(
         &tmp.path().join("relocated"),
@@ -158,6 +177,7 @@ fn literal_operands_preserve_siblings_and_account_for_caps() -> Result<(), Strin
     for path in ["m/a...z/x.go", "m/named.go/x.go"] {
         files.insert(path.into(), b"package m\n".to_vec());
     }
+    files.insert("m/skipped/skipped.go".into(), b"package m\n".to_vec());
     let pick = |limits| select(tmp.path(), &files, Workspace::Off, limits);
     let capped = pick(Limits {
         packages: 1,
@@ -168,7 +188,7 @@ fn literal_operands_preserve_siblings_and_account_for_caps() -> Result<(), Strin
     assert_eq!(capped.omitted_packages, 1);
     assert_eq!(
         capped.limited_directories,
-        ["m/a...z", "m/bad", "m/named.go"]
+        ["m/a...z", "m/bad", "m/named.go", "m/skipped"]
     );
     assert_eq!(
         pick(Limits {
@@ -210,9 +230,8 @@ fn live_worktree_matches_snapshot_and_refuses_linked_inputs() -> Result<(), Stri
             &root,
             "m/go.mod",
             Workspace::RootFile,
-            "fixture-spans.v1",
             limits,
-            source,
+            &FixturePolicy,
         )
     };
     let got = pick(LIMITS).map_err(|e| format!("{e:?}"))?;
