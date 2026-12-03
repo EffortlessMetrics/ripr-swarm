@@ -161,7 +161,7 @@ fn publication_start_uncertain_absence_never_resends_from_the_same_runner() -> R
     let case = case(Kind::StableGithub)?;
     let marker = crate::tests::temp_dir("publication-start-intent").join("intent");
     let posts = Cell::new(0);
-    for _ in 0..2 {
+    for expected in ["no durable start", "already reserved"] {
         let mut before = snapshot(&case, false, 1)?;
         let result = record_with(
             &mut before,
@@ -174,7 +174,7 @@ fn publication_start_uncertain_absence_never_resends_from_the_same_runner() -> R
                 Err("lost POST response".into())
             },
         );
-        assert!(result.is_err());
+        assert!(result.is_err_and(|error| error.contains(expected)));
         assert_eq!(posts.get(), 1, "an indeterminate prior send was repeated");
     }
     let retained = std::fs::read_to_string(marker).map_err(|error| error.to_string())?;
