@@ -243,10 +243,11 @@ impl Collector<'_> {
                         .insert((name.start_byte(), name.end_byte()));
                 }
             }
-            "identifier" | "type_identifier" | "package_identifier" => {
-                if self.facts.source.get(node.byte_range()) != Some("_") && !nonlexical_name(node) {
-                    self.facts.uses.insert((node.start_byte(), node.end_byte()));
-                }
+            "identifier" | "type_identifier" | "package_identifier"
+                if self.facts.source.get(node.byte_range()) != Some("_")
+                    && !nonlexical_name(node) =>
+            {
+                self.facts.uses.insert((node.start_byte(), node.end_byte()));
             }
             _ => {}
         }
