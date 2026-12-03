@@ -197,6 +197,37 @@ fn stale_feature_contract_is_rejected() -> Result<(), String> {
             .iter()
             .any(|violation| violation.contains("product.features"))
     );
+
+    for (before, after) in [
+        (", \"ripr-contract/default\"", ""),
+        ("\"ripr-contract/default\"", "\"other-contract/default\""),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/test-fixtures\"",
+        ),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/default\", \"ripr-contract/default\"",
+        ),
+        ("\"lang-python\", ", ""),
+        (
+            "\"ripr-contract/default\"",
+            "\"ripr-contract/default\", \"lang-perl\"",
+        ),
+    ] {
+        let mutated_crate = CRATE_TEXT.replace(before, after);
+        assert_ne!(mutated_crate, CRATE_TEXT, "missing fixture anchor {before}");
+        let violations = evaluated(
+            CONTRACT_TEXT,
+            WORKSPACE_TEXT,
+            &mutated_crate,
+            NPM_MANIFEST_TEXT,
+        )?;
+        assert!(
+            has_violation(&violations, "features.default"),
+            "{before} -> {after}: {violations:#?}"
+        );
+    }
     Ok(())
 }
 
@@ -268,6 +299,35 @@ fn python_adapter_rejects_feature_backend_and_target_drift() -> Result<(), Strin
     assert!(has_violation(&violations, "build-system.requires"));
     assert!(has_violation(&violations, "tool.maturin.targets"));
     assert!(has_violation(&violations, "tool.maturin.features"));
+    Ok(())
+}
+
+#[test]
+fn python_adapter_requires_explicit_feature_selection() -> Result<(), String> {
+    let contract = parsed_contract(CONTRACT_TEXT)?;
+    for (replacement, field) in [
+        ("", "tool.maturin.no-default-features"),
+        (
+            "no-default-features = false",
+            "tool.maturin.no-default-features",
+        ),
+        (
+            "no-default-features = true\nall-features = true",
+            "tool.maturin.all-features",
+        ),
+    ] {
+        let mutated = PYTHON_MANIFEST_TEXT.replace("no-default-features = true", replacement);
+        let violations = python::validate_python_adapter(
+            &contract,
+            python_sources(
+                &mutated,
+                PYTHON_README_TEXT,
+                PYTHON_LICENSE_MIT_TEXT,
+                PYTHON_LICENSE_APACHE_TEXT,
+            ),
+        );
+        assert!(has_violation(&violations, field), "{field}: {violations:?}");
+    }
     Ok(())
 }
 
@@ -937,6 +997,11 @@ fn workflow_comment_trailing_backslash_does_not_hide_next_line() {
 const INIT_WORKFLOW_TEXT: &str =
     include_str!("../../../../crates/ripr/src/cli/commands/init_workflow.rs");
 
+/// #5409: the generated workflow installs through the `ripr-check` action, so
+/// the install step's target mapping and archive handling live in its
+/// `Install ripr` block.
+const INSTALL_STEP_TEXT: &str = include_str!("../../../../.github/actions/ripr-check/action.yml");
+
 /// Runner `$RUNNER_OS-$RUNNER_ARCH` label for a contract target, derived from
 /// the contract's own npm os/cpu identity rather than a second target list.
 fn runner_label(target: &contract::TargetContract) -> Result<String, String> {
@@ -957,7 +1022,7 @@ fn runner_label(target: &contract::TargetContract) -> Result<String, String> {
 /// Every `Label) target=value ;;` arm of the generated install step, in source
 /// order, including the `*)` fallback.
 fn install_step_arm_lines() -> Vec<(String, String)> {
-    INIT_WORKFLOW_TEXT
+    INSTALL_STEP_TEXT
         .lines()
         .filter_map(|line| {
             let (label, rest) = line.trim().split_once(") target=")?;
@@ -1011,7 +1076,7 @@ fn generated_install_step_mapping_matches_distribution_contract() -> Result<(), 
         "the `*)` fallback must keep target=\"\" (Cargo fallback route), never name a real target"
     );
     assert!(
-        INIT_WORKFLOW_TEXT.contains(r#"asset="ripr-server-v$version-$target.$ext""#),
+        INSTALL_STEP_TEXT.contains(r#"asset="ripr-server-v$version-$target.$ext""#),
         "the asset name must stay the contract's `ripr-server-v<version>-<target>.<archive>` shape"
     );
     Ok(())
@@ -1025,8 +1090,8 @@ fn generated_install_step_mapping_matches_distribution_contract() -> Result<(), 
 fn generated_install_step_archive_and_executable_follow_the_contract() -> Result<(), String> {
     let contract = parsed_contract(CONTRACT_TEXT)?;
     assert!(
-        INIT_WORKFLOW_TEXT.contains("*-windows-*) ext=zip exe=ripr.exe ;;")
-            && INIT_WORKFLOW_TEXT.contains("*) ext=tar.gz exe=ripr ;;"),
+        INSTALL_STEP_TEXT.contains("*-windows-*) ext=zip exe=ripr.exe ;;")
+            && INSTALL_STEP_TEXT.contains("*) ext=tar.gz exe=ripr ;;"),
         "the installer's archive/executable selection drifted from the documented rule"
     );
     for target in &contract.target {
@@ -1071,19 +1136,24 @@ fn windows_x64_identity_is_contract_owned_and_mapped() -> Result<(), String> {
         "Windows ARM64 is not a contract target and must stay an explicit unsupported error"
     );
     assert!(
-        INIT_WORKFLOW_TEXT
+        INSTALL_STEP_TEXT
             .contains("Windows-ARM64) echo \"::error::Unsupported runner Windows-ARM64:")
-            && INIT_WORKFLOW_TEXT.contains("Use a Windows x64 runner.\"; exit 1 ;;"),
+            && INSTALL_STEP_TEXT.contains("Use a Windows x64 runner.\"; exit 1 ;;"),
         "Windows-ARM64 must be an explicit unsupported error arm"
     );
     Ok(())
 }
 
-/// #6245 falsifier 7 (partial): the install step's shell contract is Bash.
+/// #6245 falsifier 7 (partial): the install step's shell contract is Bash: the
+/// generated workflow's default shell, and the action step's own `shell:`.
 #[test]
 fn generated_workflow_shell_contract_stays_bash() {
     assert!(
         INIT_WORKFLOW_TEXT.contains("defaults:\n  run:\n    shell: bash\n"),
-        "the generated workflow default shell changed; the Install ripr step is Bash-only"
+        "the generated workflow default shell changed; its run steps are Bash"
+    );
+    assert!(
+        INSTALL_STEP_TEXT.contains("    - name: Install ripr\n      shell: bash\n"),
+        "the ripr-check Install ripr step is Bash-only"
     );
 }
