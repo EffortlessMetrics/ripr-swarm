@@ -21,6 +21,9 @@ set `project` to the absolute path of the project where the exact
 `npm exec --offline --prefix "$project" --`, then add a space and copy only
 the complete `ripr explain` command printed by `ripr check`. Keep the quoted
 arguments, root, diff selection, mode and finding ID as printed.
+If the printed command includes `--diff -`, supply the same original diff on
+stdin. For example, append `< "$saved_diff"`, where `saved_diff` is the path
+to a saved copy of that diff.
 
 The launcher selects one exact-version, platform-specific package and starts its
 native executable. It does not run lifecycle installation scripts, download a
