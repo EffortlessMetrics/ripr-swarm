@@ -111,7 +111,8 @@ pub(super) fn classify(
 ) -> FileRoleFact {
     use GoFileRole as Role;
 
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+    let mut parts = path.iter();
+    let Some(name) = parts.next_back().and_then(|s| s.to_str()) else {
         return FileRoleFact::unknown(RoleLimit::InvalidPath);
     };
     // Validate the entire input before returning a path-only classification.
@@ -121,7 +122,7 @@ pub(super) fn classify(
     {
         return FileRoleFact::unknown(RoleLimit::InvalidPath);
     }
-    for ancestor in path.parent().into_iter().flat_map(Path::iter) {
+    for ancestor in parts {
         if ancestor == "vendor" {
             return FileRoleFact::known(Role::Vendor);
         }
