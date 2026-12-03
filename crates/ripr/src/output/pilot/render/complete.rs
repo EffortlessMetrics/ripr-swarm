@@ -1674,7 +1674,7 @@ fn render_pilot_terminal_unescaped(
         ));
         out.push_str("  3. run the `continue --attempt ...` command that step 1 prints\n");
         out.push_str(
-            "  (write these commands' output outside the repo, for example under target/ripr/: a file inside the repo counts as an edit and fails the repair, so do not use `> packet.json`)\n",
+            "  (if you redirect stdout or stderr, write it outside the repository for both commands. Only step 1 supports redirecting under target/ripr/)\n",
         );
         return out;
     }
