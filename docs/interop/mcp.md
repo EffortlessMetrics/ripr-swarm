@@ -379,7 +379,7 @@ Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
 and only on Windows is it a separator. A ready Rust item whose own file, or an
-existing test its fix site extends, has no captured digest (an absolute or
+existing test its fix site names, has no captured digest (an absolute or
 `..` path, or an unavailable capture) is refused with `stale_snapshot`,
 `data.custody: "not_verifiable"` and a recovery that does not promise
 `ripr_refresh` will clear it. Non-Rust items and a proposed new test file with
@@ -797,7 +797,8 @@ producer did not establish. The readiness block reports the committed
 producer repair-readiness facts (candidate actionability, an established
 discriminator, and a strong directly-related test fix site on a test
 surface; for a weakly exposed item that names its missing discriminator, the
-weak directly-related test the repair extends) with the typed first-failing-gate reason when not ready — this
+weak directly-related test the repair targets; the new test goes beside it
+and the edit cage keeps it byte-identical) with the typed first-failing-gate reason when not ready — this
 evidence never authorizes an edit by itself — and the repair boundary is
 `none_declared` until `ripr_prepare_repair` binds a session transaction;
 then the repair-attempt link names that transaction instead of staying an

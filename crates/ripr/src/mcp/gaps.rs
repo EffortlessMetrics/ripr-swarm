@@ -34,7 +34,8 @@ pub(crate) struct RepairFixSite {
     pub(crate) oracle_kind: &'static str,
     /// Wire strength of the fix-site test's oracle: `strong` for an
     /// already-pinning test, a weaker grade for the weak test a named-missing
-    /// discriminator repair extends.
+    /// discriminator repair targets (the new test goes beside it; the edit
+    /// cage keeps it byte-identical).
     pub(crate) oracle_strength: &'static str,
     /// The governed inline `#[cfg(test)]` module the repair is confined to,
     /// when the fix site is the seam's own production file (#5516). `None`
