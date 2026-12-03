@@ -7703,11 +7703,18 @@ fn context_target_not_found(command: &str, key: &str, id: &str) -> LspError {
     if echoed.len() < id.len() {
         echoed.push_str("...");
     }
-    let source = if key == "gap_id" {
-        "the gap ledger (`gap_ledger`, default target/ripr/reports/gap-decision-ledger.json)"
-    } else {
-        "the current analysis snapshot"
-    };
+    if key == "gap_id" {
+        // #16984: a refresh cannot add an id to a ledger the server never
+        // writes, so the recovery names the id route that does resolve.
+        return LspError::invalid_params(format!(
+            "`{command}`: `gap_id` `{echoed}` is not in the gap ledger (`gap_ledger`, default \
+target/ripr/reports/gap-decision-ledger.json) and is not the canonical gap id of exactly one \
+finding in the current analysis snapshot (searched only when no `gap_ledger` is named); retry with the diagnostic data's `finding_id` as \
+{{\"finding_id\": \"probe:...\"}}, or run `ripr.refresh` first if no analysis snapshot is \
+available yet"
+        ));
+    }
+    let source = "the current analysis snapshot";
     LspError::invalid_params(format!(
         "`{command}`: `{key}` `{echoed}` is not in {source}, or no analysis snapshot is \
 available yet; run `ripr.refresh` and retry with an id from a current ripr diagnostic's data"
@@ -8151,12 +8158,29 @@ impl Backend {
         if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
             let snapshot = snapshot.as_ref()?;
             let config = self.analysis_config()?;
-            return collect_gap_record_context_packet(
+            if let Some(packet) = collect_gap_record_context_packet(
                 &snapshot.root,
                 config.repo_config(),
                 args,
                 gap_id,
-            );
+            ) {
+                return Some(packet);
+            }
+            // #16984: a finding diagnostic publishes its canonical gap id as
+            // `data.diagnostic_id`, and the LSP never writes a gap ledger, so
+            // a client copying that id had no route but `finding_id`. Without
+            // an explicitly named ledger, resolve the id through the current
+            // snapshot's unique finding that carries it; an explicit
+            // `gap_ledger` keeps the ledger as the only source.
+            let explicit_ledger = args
+                .get("gap_ledger")
+                .and_then(|value| value.as_str())
+                .is_some_and(|value| !value.trim().is_empty());
+            if explicit_ledger {
+                return None;
+            }
+            let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
+            return self.finding_context_packet(snapshot, finding);
         }
         if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
             let Some(snapshot) = snapshot.as_ref() else {
@@ -8192,6 +8216,17 @@ impl Backend {
         let snapshot = snapshot?;
         let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
         let finding = snapshot.finding_by_id(finding_id)?;
+        self.finding_context_packet(&snapshot, finding)
+    }
+
+    /// The context packet for one snapshot finding, shared by the
+    /// `finding_id` route and the canonical-gap-id route of
+    /// `ripr.collectContext`.
+    fn finding_context_packet(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        finding: &crate::domain::Finding,
+    ) -> Option<LSPAny> {
         let max_related_tests = self
             .analysis_config()
             .map(|config| config.repo_config().reports().max_related_tests())
