@@ -62,6 +62,26 @@ pub(crate) fn build_index_from_loaded_files_with_cache(
     )
 }
 
+/// Run a loaded-source fixture through the analysis phases with a private cache,
+/// independent of both the caller's cache directory and any enabled process memo.
+#[cfg(test)]
+pub(super) fn build_fixture_index(
+    root: &Path,
+    files: &[(PathBuf, Vec<u8>)],
+) -> Result<RustIndex, String> {
+    let cache = RepoFileFactCache::at_dir(root.join("cache"));
+    let cached = build_index_with_file_fact_cache_batches(
+        root,
+        files.chunks(PARSE_BATCH_FILES).map(Ok),
+        &RaRustSyntaxAdapter,
+        &LexicalRustSyntaxAdapter,
+        &cache,
+        None,
+        KnownFilePaths::default,
+    )?;
+    Ok(super::post_process_cached_index(cached, root, &[])?.index)
+}
+
 fn build_index_from_loaded_files_with_cache_and_adapters(
     root: &Path,
     files: &[(PathBuf, Vec<u8>)],

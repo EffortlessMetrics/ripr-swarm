@@ -129,6 +129,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
         let arms = vec![GuardCondition {
             text: guard.to_string(),
             want: true,
+            entry_prefix: None,
         }];
         assert!(!call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -151,6 +152,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
         let arms = vec![GuardCondition {
             text: guard.to_string(),
             want: true,
+            entry_prefix: None,
         }];
         assert!(call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -337,7 +339,8 @@ fn spread_undefined_default_precedence_and_crlf_never_exclude() {
                 &call,
                 &[GuardCondition {
                     text: guard.to_string(),
-                    want: true
+                    want: true,
+                    entry_prefix: None,
                 }]
             ),
             "{guard}"
@@ -409,6 +412,7 @@ fn comparison_boundaries_precedence_nullish_and_octal() {
             &[GuardCondition {
                 text: guard.to_string(),
                 want: true,
+                entry_prefix: None,
             }],
         )
     };
@@ -522,7 +526,8 @@ fn deeply_nested_conditions_give_up() {
         &call,
         &[GuardCondition {
             text: nested,
-            want: true
+            want: true,
+            entry_prefix: None,
         }]
     ));
 }

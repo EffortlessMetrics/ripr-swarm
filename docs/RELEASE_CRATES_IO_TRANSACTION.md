@@ -135,7 +135,8 @@ read-only consumer; it grants no write or credential authority.
 
 | API | Index | Reported as |
 | --- | --- | --- |
-| The registry's own not-found answer | No file, or no line for the version | `absent` |
+| 404 naming this exact crate as nonexistent | 404 for this crate’s index file | `absent` |
+| 404 naming the exact missing version of this crate | Nonempty index for this crate with no line for the version | `absent` |
 | Version listed | Version listed, same checksum | `present`, with the archive downloaded |
 | Version listed | Not listed, or the reverse | `unavailable` |
 | Version listed | Listed with another checksum | `unavailable` |
