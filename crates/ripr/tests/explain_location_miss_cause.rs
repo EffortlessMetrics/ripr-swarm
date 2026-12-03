@@ -523,7 +523,7 @@ fn empty_default_range_miss_names_the_last_commit_retry() -> Result<(), String> 
     let repo = Repo::create()?;
     repo.git(&["branch", "-m", "master"])?;
     let root = repo.0.display().to_string();
-    let retry = format!("ripr check --root {root} --base HEAD~1 --format json");
+    let retry = format!("ripr check --root {root} --committed --base HEAD~1 --format json");
     for (label, args) in [
         (
             "explain",
@@ -541,9 +541,124 @@ fn empty_default_range_miss_names_the_last_commit_retry() -> Result<(), String> 
     }
     // The named retry is runnable and lists the changed finding ids.
     let listing = repo.ripr(&[
-        "check", "--root", &root, "--base", "HEAD~1", "--format", "json",
+        "check",
+        "--root",
+        &root,
+        "--committed",
+        "--base",
+        "HEAD~1",
+        "--format",
+        "json",
     ])?;
     require_contains("retry", &listing.1, "\"id\": \"probe:")?;
+    Ok(())
+}
+
+/// The `ripr check ...` retry an empty-range miss names, split into argv.
+fn emitted_retry(label: &str, text: &str) -> Result<Vec<String>, String> {
+    let marker = "list its finding ids with `";
+    let start = text
+        .find(marker)
+        .map(|at| at + marker.len())
+        .ok_or_else(|| format!("{label}: no last-commit retry in: {text}"))?;
+    let rest = &text[start..];
+    let end = rest
+        .find('`')
+        .ok_or_else(|| format!("{label}: unterminated retry in: {text}"))?;
+    let words: Vec<String> = rest[..end].split_whitespace().map(str::to_string).collect();
+    match words.split_first() {
+        Some((program, args)) if program == "ripr" => Ok(args.to_vec()),
+        _ => Err(format!("{label}: retry is not a ripr command: {text}")),
+    }
+}
+
+/// Each distinct `"id": "probe:..."` value in a JSON listing (a finding and
+/// its probe carry the same id).
+fn probe_ids(listing: &str) -> Vec<String> {
+    let marker = "\"id\": \"probe:";
+    listing
+        .match_indices(marker)
+        .filter_map(|(at, _)| {
+            let value = &listing[at + "\"id\": \"".len()..];
+            value.find('"').map(|end| value[..end].to_string())
+        })
+        .fold(Vec::new(), |mut ids, id| {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            ids
+        })
+}
+
+/// #16522 review: an explicit `--committed` miss on a dirty working tree.
+/// `--base HEAD~1` alone reads the working tree there, so the emitted retry
+/// must carry `--committed`; executing it lists the committed predicate.
+#[test]
+fn dirty_worktree_committed_miss_retry_lists_the_committed_finding() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["branch", "-m", "master"])?;
+    let root = repo.0.display().to_string();
+    let clean = repo.ripr(&[
+        "check",
+        "--root",
+        &root,
+        "--committed",
+        "--base",
+        "HEAD~1",
+        "--format",
+        "json",
+    ])?;
+    let committed: Vec<String> = probe_ids(&clean.1)
+        .into_iter()
+        .filter(|id| id.contains(":predicate:"))
+        .collect();
+    if committed.len() != 1 {
+        return Err(format!(
+            "fixture: expected one committed predicate id, got {committed:?} in: {}",
+            clean.1
+        ));
+    }
+    // An unstaged edit restores the old predicate.
+    repo.write("src/lib.rs", OLD_SRC)?;
+    let mode_dropped = repo.ripr(&[
+        "check", "--root", &root, "--base", "HEAD~1", "--format", "json",
+    ])?;
+    if probe_ids(&mode_dropped.1).contains(&committed[0]) {
+        return Err(format!(
+            "fixture: `--base HEAD~1` without `--committed` should read the dirty working tree: {}",
+            mode_dropped.1
+        ));
+    }
+    for (label, args) in [
+        (
+            "explain",
+            vec!["explain", "--root", &root, "--committed", "probe:anything"],
+        ),
+        (
+            "context",
+            vec![
+                "context",
+                "--root",
+                &root,
+                "--committed",
+                "--at",
+                "probe:anything",
+            ],
+        ),
+    ] {
+        let run = repo.ripr(&args)?;
+        require_miss(label, "probe:anything", &run, None)?;
+        require_contains(label, &run.1, EMPTY_RANGE)?;
+        let retry = emitted_retry(label, &run.1)?;
+        let retry: Vec<&str> = retry.iter().map(String::as_str).collect();
+        let listing = repo.ripr(&retry)?;
+        if !probe_ids(&listing.1).contains(&committed[0]) {
+            return Err(format!(
+                "{label}: emitted retry {retry:?} did not list {}: {}",
+                committed[0], listing.1
+            ));
+        }
+    }
     Ok(())
 }
 

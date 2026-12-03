@@ -90,7 +90,9 @@ A fresh committed-history miss (not a working-tree run) whose base names
 HEAD's own commit on the checked-out branch, with `HEAD~1` resolvable, adds
 one clause after the same-scope listing: that range is empty and the listing
 names no ids, and the last commit's ids are listed by the rooted
-`ripr check --root <root> --base HEAD~1 --format json`. The decision and the
+`ripr check --root <root> --committed --base HEAD~1 --format json` (`--committed`
+keeps the retry on committed history when the working tree is dirty; an
+explicit `--base` alone would read the working tree). The decision and the
 command come from the same owner as `ripr check`'s empty-range scope route
 (#14423), so a default or explicit base compared with itself gets the clause,
 while a nonempty range, a root commit, or a range emptied by untracked or
