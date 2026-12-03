@@ -804,23 +804,32 @@ fn review_comments_with_admission(
     // Admit before either owner attribution or canonical inventory builds
     // an index. Changed paths can include generated/excluded files the
     // canonical corpus skips, so count their union without dropping owners.
+    let parsed_diff = analysis::parse_unified_diff_with_metadata(&diff_text);
+    let artifact_roots = analysis::ripr_artifact_roots(
+        &input.root,
+        &analysis::seam_cache::cache_base_dir(&input.root),
+        config.perl().cache_dir(),
+    );
+    let excluded_languages = analysis::unsupported_diff_outcomes(
+        parsed_diff.changed_files.iter().filter(|file| {
+            !parsed_diff.pure_rename_paths.contains(&file.path)
+                && !analysis::is_ripr_artifact_path_under(&file.path, &artifact_roots)
+        }),
+        "diff_scoped_changed_files",
+    );
     let owner_files = changed_lines
         .iter()
         .map(|line| line.file.clone())
         // Test-edit disclosure also reads removed-only Rust paths. Admit
         // those inputs without adding them to current placement/selection.
-        .chain(
-            analysis::parse_unified_diff(&diff_text)
-                .into_iter()
-                .filter_map(|file| {
-                    (file
-                        .path
-                        .extension()
-                        .is_some_and(|extension| extension == "rs")
-                        && (!file.added_lines.is_empty() || !file.removed_lines.is_empty()))
-                    .then_some(file.path)
-                }),
-        )
+        .chain(parsed_diff.changed_files.into_iter().filter_map(|file| {
+            (file
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+                && (!file.added_lines.is_empty() || !file.removed_lines.is_empty()))
+            .then_some(file.path)
+        }))
         .collect::<Vec<_>>();
     receipt.step("corpus_admission");
     receipt.write_atomic(&receipt_path)?;
@@ -1057,10 +1066,19 @@ fn review_comments_with_admission(
     )?;
     receipt.phase("route_construction", "static_rendering");
     receipt.write_atomic(&receipt_path)?;
-    let analysis_scope = output::review_comments::ReviewCommentsAnalysisScope::limited_diff_scope(
-        &working_set,
-        &scoped_inventory,
-    );
+    let mut analysis_scope =
+        output::review_comments::ReviewCommentsAnalysisScope::limited_diff_scope(
+            &working_set,
+            &scoped_inventory,
+        );
+    analysis_scope.excluded_languages = excluded_languages
+        .iter()
+        .map(|child| {
+            ripr_contract::analysis::language_outcome::LanguageCompletenessRow::from_outcome(
+                child.mode, child,
+            )
+        })
+        .collect();
     let analysis_outcome = load_review_comments_analysis_outcome(
         options.check_output.as_deref(),
         &input.root,
