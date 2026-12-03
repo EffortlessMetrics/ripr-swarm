@@ -69,7 +69,7 @@ pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, Sele
 
 fn check_cancelled() -> Result<(), SelectionError> {
     cancellation::checkpoint_typed()
-        .map_err(|_| SelectionError::Io(std::io::ErrorKind::Interrupted))
+        .map_err(|_cancellation| SelectionError::Io(std::io::ErrorKind::Interrupted))
 }
 
 #[cfg(unix)]
