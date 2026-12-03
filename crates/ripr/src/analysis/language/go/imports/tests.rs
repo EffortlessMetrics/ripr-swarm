@@ -324,3 +324,21 @@ fn stale_project_cannot_relabel_changed_source_or_a_different_file_as_current() 
     }
     Ok(())
 }
+
+#[test]
+fn statements_in_a_file_header_do_not_authorize_package_registration() -> Result<(), Limit> {
+    for statement in ["return", "x := 3"] {
+        let source = format!("package p\nimport tt \"testing\"\n{statement}\n");
+        let facts = collect(&source)?;
+        assert_eq!(facts.rows.len(), 1);
+        assert_eq!(facts.rows[0].written, "\"testing\"");
+        assert!(facts.registered("tt").is_none(), "top-level {statement}");
+        assert!(
+            facts
+                .limitations
+                .iter()
+                .any(|l| matches!(l, Limitation::MalformedSyntax(_)))
+        );
+    }
+    Ok(())
+}
