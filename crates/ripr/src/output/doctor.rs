@@ -38,6 +38,25 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// The shared first-commit route (#16959) bound to the doctor's checked
+/// command root: the same physical-root rule as the recommendation lines, so
+/// a root that cannot be spelled exactly gets no runnable command, only the
+/// commit-first half.
+fn doctor_unborn_first_commit_route(root: &Path) -> String {
+    let bound = match root.canonicalize() {
+        Ok(resolved) => doctor_command_root_display(root, &resolved),
+        Err(_) => absolute_doctor_root_display(root),
+    };
+    match bound {
+        Ok(bound) => crate::domain::unborn_first_commit_route(
+            &crate::domain::unborn_first_commit_check_command(
+                &crate::agent::loop_commands::shell_arg(&bound),
+            ),
+        ),
+        Err(_) => "commit once first".to_string(),
+    }
+}
+
 /// The closing line of a failing `ripr doctor` run.
 ///
 /// It used to end `run `ripr doctor --help` for usage`. Help is not the
@@ -2146,15 +2165,7 @@ fn evaluate_doctor_core_with_probe_for_profile(
                         format!(
                             "this repository has no commits yet (unborn HEAD); `ripr check` has \
                              no base to diff — {}",
-                            crate::domain::unborn_first_commit_route(
-                                &crate::domain::unborn_first_commit_check_command(
-                                    &crate::agent::loop_commands::shell_arg(
-                                        &crate::agent::loop_commands::bound_root(
-                                            &root.to_string_lossy()
-                                        )
-                                    )
-                                )
-                            )
+                            doctor_unborn_first_commit_route(root)
                         ),
                     ),
                     crate::analysis::HeadRefState::Unreadable(message) => {
