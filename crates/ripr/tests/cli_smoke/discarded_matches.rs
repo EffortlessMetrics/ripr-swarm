@@ -1,5 +1,6 @@
 use super::{
-    Digest, Sha256, run_matcher_calibration_with_deadline, unique_temp_workspace, workspace_root,
+    Digest, Sha256, isolated_fixture_workspace, run_matcher_calibration_in, unique_temp_workspace,
+    workspace_root,
 };
 
 /// Classification reports pin findings, not the check-JSON canonical
@@ -24,7 +25,25 @@ fn strip_check_json_canonical_next_action(bytes: &[u8]) -> Vec<u8> {
         stripped.pop();
     }
     stripped.push_str(&rest[end..]);
-    strip_language_completeness_member(&stripped).into_bytes()
+    strip_evidence_stages_member(&strip_language_completeness_member(&stripped)).into_bytes()
+}
+
+/// The per-finding staged-evidence rows (RIPR-SPEC-0429) are additive to these
+/// historical captures: one `evidence_stages` array per finding, emitted beside
+/// the `ripr` object with a trailing comma. Dedicated unit, schema and golden
+/// tests own that field; here it projects out so the historical bytes stay exact.
+fn strip_evidence_stages_member(value: &str) -> String {
+    const OPEN: &str = "\n      \"evidence_stages\": [\n";
+    const CLOSE: &str = "\n      ],";
+    let mut out = value.to_string();
+    while let Some(start) = out.find(OPEN) {
+        let Some(close_at) = out[start + OPEN.len()..].find(CLOSE) else {
+            break;
+        };
+        let end = start + OPEN.len() + close_at + CLOSE.len();
+        out.replace_range(start..end, "");
+    }
+    out
 }
 
 /// The per-finding `finding_routes` projection (#11976) is additive and
@@ -70,7 +89,8 @@ const BOUNDED_EVIDENCE_LEGEND: &str = concat!(
     "    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;\n",
     "      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused\n",
     "    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;\n",
-    "      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;\n",
+    "      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;\n",
+    "      both can rest on a test link ripr could not confirm; the reach stage says which;\n",
     "      no test path = no test path found; unclear = analysis limited, not a verdict;\n",
     "      found = listed for review; suppressed by your settings = hidden by your suppression policy;\n",
     "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers\n",
@@ -158,6 +178,32 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
     Ok(())
 }
 
+/// #15313 added two plain-Summary spellings that carry no new count: an
+/// " on N candidate line(s)" clause after `checked`, and `No test gap: N
+/// listed` for `N found` on an all-clear run. Fold both back so the positional
+/// count parse below reads the same numbers.
+fn plain_summary_without_15313_wording(body: &str) -> String {
+    let mut out = body.to_string();
+    if let Some(start) = out.find(" checked on ")
+        && let Some(colon) = out[start..].find(':')
+    {
+        let clause = &out[start + " checked".len()..start + colon];
+        if clause.ends_with(" candidate line") || clause.ends_with(" candidate lines") {
+            out.replace_range(start + " checked".len()..start + colon, "");
+        }
+    }
+    if let Some(start) = out.find("No test gap: ")
+        && let Some(end) = out[start..].find(" listed")
+    {
+        let count = out[start + "No test gap: ".len()..start + end].to_string();
+        out.replace_range(
+            start..start + end + " listed".len(),
+            &format!("{count} found"),
+        );
+    }
+    out
+}
+
 /// Project a Summary line, in the historical or the plain-language spelling,
 /// onto one canonical form that still carries every count: changed behaviors,
 /// the five class buckets, and the reported / total findings. A count
@@ -174,7 +220,8 @@ fn canonical_summary(line: &str) -> String {
             "Summary: behaviors={behaviors} buckets={buckets:?} reported={reported} total={total}\n"
         )
     };
-    let body = line.trim_end_matches('\n');
+    let body = plain_summary_without_15313_wording(line.trim_end_matches('\n'));
+    let body = body.as_str();
     // Historical human-full / current human-full: tokens unchanged.
     if body.contains("reachable_unrevealed") {
         let head =
@@ -570,6 +617,13 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
             root.file_name()
                 .ok_or("missing control invocation identity")?,
         );
+    // The subjects run in a copy under their own configuration boundary at
+    // the same relative path: in place they would inherit the checkout's
+    // root `ripr.toml` (#16130), which the canonical reports predate.
+    let isolated = isolated_fixture_workspace(
+        "discarded-matcher-subjects",
+        "fixtures/evidence-promotion-honesty-corpus/discarded-matcher-subjects",
+    )?;
     let result = (|| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_mins(2);
         let run = |args: &[&str]| {
@@ -581,7 +635,8 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
                     "current CLI control batch exceeded its 120s instrument budget".to_string(),
                 );
             }
-            run_matcher_calibration_with_deadline(args, budget).map_err(|error| error.to_string())
+            run_matcher_calibration_in(isolated.path(), args, budget)
+                .map_err(|error| error.to_string())
         };
         let mut binary =
             std::fs::File::open(env!("CARGO_BIN_EXE_ripr")).map_err(|error| error.to_string())?;
@@ -725,7 +780,7 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
                 // historical capture bytes and all other human fields stay exact.
                 let bound_prefix = format!(
                     "{}/",
-                    workspace_root().display().to_string().replace('\\', "/")
+                    isolated.path().display().to_string().replace('\\', "/")
                 );
                 let project = |bytes: &[u8]| {
                     String::from_utf8_lossy(bytes)

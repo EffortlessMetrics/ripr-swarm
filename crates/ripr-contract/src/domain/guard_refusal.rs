@@ -50,7 +50,7 @@ pub fn guard_refusal_digest_classification_hint(
         ExposureClass::StaticUnknown => true,
         ExposureClass::ReachableUnrevealed => {
             finding.ripr.reveal.observe.summary == ASSERTION_CONTEXT_UNESTABLISHED
-                && finding.ripr.reach.state != StageState::Weak
+                && finding.ripr.reach.state == StageState::Yes
                 && !finding
                     .ripr
                     .reach
@@ -65,6 +65,7 @@ pub fn guard_refusal_digest_classification_hint(
     guard_refusal_classification_hint(reason)
 }
 
+/// Which conditional-return refusal a not-credited assertion note names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardRefusalKind {
     /// `AssertionRefusal::ValueGuard` (RIPR-SPEC-0240 trap-tally control).
@@ -73,6 +74,8 @@ pub enum GuardRefusalKind {
     GuardedReturn,
 }
 
+/// Reads the guard refusal kind from a not-credited note's wording, or
+/// `None` when it names neither kind.
 pub fn guard_refusal_kind(reason: &str) -> Option<GuardRefusalKind> {
     if reason.contains("spares the value the assertion expects") {
         Some(GuardRefusalKind::ValueGuard)
@@ -100,41 +103,4 @@ pub fn guard_refusal_limitation_edge(reason: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn value_guard_reason_is_recognized() {
-        let reason = "an earlier `if weight(4) > 1000 { return; }` spares the value the assertion expects, so whether the assertion runs depends on the value of `weight(4)`, which ripr does not evaluate";
-        assert_eq!(
-            guard_refusal_kind(reason),
-            Some(GuardRefusalKind::ValueGuard)
-        );
-        assert!(
-            guard_refusal_classification_hint(reason)
-                .is_some_and(|hint| !hint.contains("standard"))
-        );
-    }
-
-    #[test]
-    fn guarded_return_reason_is_recognized() {
-        let reason = "the assertion is inside a block that an earlier `if weight(4) < 1000 { return; }` can skip";
-        assert_eq!(
-            guard_refusal_kind(reason),
-            Some(GuardRefusalKind::GuardedReturn)
-        );
-        assert!(
-            guard_refusal_classification_hint(reason)
-                .is_some_and(|hint| !hint.contains("standard"))
-        );
-    }
-
-    #[test]
-    fn not_credited_entry_matches_test_name_in_location() {
-        let evidence = vec![format!(
-            "{ASSERTION_NOT_CREDITED_PREFIX}`assert_eq!` in weighs_two at src/lib.rs:12: guard reason"
-        )];
-        assert!(assertion_not_credited_entry_for_test(&evidence, "weighs_two").is_some());
-        assert!(assertion_not_credited_entry_for_test(&evidence, "other_test").is_none());
-    }
-}
+mod tests;

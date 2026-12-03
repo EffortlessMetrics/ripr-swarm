@@ -235,6 +235,10 @@ pub(crate) fn resolve_candidate_acknowledgement(
 ) -> CandidateAcknowledgement {
     if let Some(ledger) = ledger {
         if let Some(canonical) = canonical_gap_id {
+            // A renewal row is usually appended beside the row it replaces, so an
+            // expired or exhausted row must not hide a later row that applies (#13032).
+            // Keep the first limitation and return it only when no row applies.
+            let mut limitation: Option<CandidateAcknowledgement> = None;
             for record in &ledger.records {
                 if record.canonical_gap_id != canonical {
                     continue;
@@ -253,23 +257,25 @@ pub(crate) fn resolve_candidate_acknowledgement(
                 if let Some(expires) = record.expires_at.as_deref()
                     && expires < today
                 {
-                    return CandidateAcknowledgement::Limitation {
+                    limitation.get_or_insert_with(|| CandidateAcknowledgement::Limitation {
                         kind: LIMITATION_EXPIRED.to_string(),
                         detail: format!(
                             "acknowledgement `{}` expired on {expires}",
                             record.acknowledgement_id
                         ),
-                    };
+                    });
+                    continue;
                 }
                 let used = counters.count(&record.acknowledgement_id);
                 if used >= record.max_matches {
-                    return CandidateAcknowledgement::Limitation {
+                    limitation.get_or_insert_with(|| CandidateAcknowledgement::Limitation {
                         kind: LIMITATION_OVER_MATCH.to_string(),
                         detail: format!(
                             "acknowledgement `{}` exceeded max_matches={}",
                             record.acknowledgement_id, record.max_matches
                         ),
-                    };
+                    });
+                    continue;
                 }
                 counters.record_match(&record.acknowledgement_id);
                 return CandidateAcknowledgement::Applied(AppliedStructuredAcknowledgement {
@@ -281,6 +287,11 @@ pub(crate) fn resolve_candidate_acknowledgement(
                     review_after: record.review_after.clone(),
                     global_scope: false,
                 });
+            }
+            // Every matching row was limited: report the limitation, never the
+            // legacy label, so an expired row cannot become a global waiver.
+            if let Some(limitation) = limitation {
+                return limitation;
             }
         }
         if let Some(label) = legacy_label {
@@ -301,82 +312,4 @@ pub(crate) fn resolve_candidate_acknowledgement(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn equivalent_root_spellings_match_gate_root() -> Result<(), String> {
-        let ledger = StructuredAcknowledgementLedger {
-            root: Some("repo".to_string()),
-            records: Vec::new(),
-        };
-        validate_ledger_root(&ledger, "./repo", "ledger.toml")?;
-        Ok(())
-    }
-
-    #[test]
-    fn duplicate_ids_fail_closed() -> Result<(), String> {
-        let text = r#"
-schema_version = 1
-[[acknowledgements]]
-acknowledgement_id = "dup"
-canonical_gap_id = "gap:a"
-reason = "r"
-actor = "a"
-created_at = "2026-01-01"
-[[acknowledgements]]
-acknowledgement_id = "dup"
-canonical_gap_id = "gap:b"
-reason = "r"
-actor = "a"
-created_at = "2026-01-01"
-"#;
-        let err = load_structured_acknowledgements_from_text(text, "ledger.toml")
-            .err()
-            .ok_or_else(|| "expected duplicate failure".to_string())?;
-        assert!(err.contains("duplicate acknowledgement_id"));
-        Ok(())
-    }
-
-    #[test]
-    fn scoped_match_respects_max_matches() -> Result<(), String> {
-        let text = r#"
-schema_version = 1
-[[acknowledgements]]
-acknowledgement_id = "one"
-canonical_gap_id = "gap:a"
-reason = "r"
-actor = "a"
-created_at = "2026-01-01"
-max_matches = 1
-"#;
-        let ledger = load_structured_acknowledgements_from_text(text, "ledger.toml")?;
-        let mut counters = MatchCounters::default();
-        let first = resolve_candidate_acknowledgement(
-            Some(&ledger),
-            &mut counters,
-            "2026-06-01",
-            "/repo",
-            Some("gap:a"),
-            None,
-            None,
-            true,
-        );
-        assert!(matches!(first, CandidateAcknowledgement::Applied(_)));
-        let second = resolve_candidate_acknowledgement(
-            Some(&ledger),
-            &mut counters,
-            "2026-06-01",
-            "/repo",
-            Some("gap:a"),
-            None,
-            None,
-            true,
-        );
-        assert!(matches!(
-            second,
-            CandidateAcknowledgement::Limitation { .. }
-        ));
-        Ok(())
-    }
-}
+mod tests;

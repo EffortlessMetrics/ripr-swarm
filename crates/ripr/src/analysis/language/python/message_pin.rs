@@ -32,7 +32,14 @@
 //! literal between the opening `raise Exc(` and the closing `)`.
 
 use super::assertion_selection::PythonAssertionFocus;
-use super::related_tests::PythonRelatedCandidate;
+use super::exception_variant::{
+    builtin_exception_parent, builtin_new_outside_local_old, expected_classes, known_not_subclass,
+    old_class_outside, owner_scope_leaves_unbound, raised_type_name,
+};
+use super::related_tests::{
+    PythonRelatedCandidate, exception_body_observes_token, import_source_module_matches_owner,
+    module_name_identifies_owner_for,
+};
 use super::source_facts::parse_module_result;
 use super::{PythonAssertion, PythonOwner};
 use crate::domain::{OracleKind, OracleStrength};
@@ -46,6 +53,8 @@ pub(super) struct MessagePinGap {
     pub(super) discriminator: String,
     /// Which patterns accept both messages.
     pub(super) reason: String,
+    /// What a distinguishing assertion must do.
+    pub(super) action: &'static str,
 }
 
 /// Evidence that every strong error-variant assertion pins the changed
@@ -108,6 +117,7 @@ pub(super) fn python_message_pin_gap(
         .collect::<Vec<_>>()
         .join(", ");
     Some(MessagePinGap {
+        action: "Add a `match=` pattern that the old message does not satisfy.",
         discriminator: format!("message {new_message:?}"),
         reason: format!(
             "every strong related error assertion pins `{new_exception}` with a literal message pattern ({names}) that matches the old message {old_message:?} and the new message {new_message:?} alike, so it pins only the exception class"
@@ -115,7 +125,159 @@ pub(super) fn python_message_pin_gap(
     })
 }
 
-fn is_strong_error_variant(assertion: &PythonAssertion) -> bool {
+/// A raised-type replacement (`raise Old(..)` -> `raise New(..)`) whose strong
+/// related error assertions all fail to name `New` exactly (#15356). A
+/// `pytest.raises(Base, match=...)` / `assertRaisesRegex(Base, ...)` passes
+/// for the old and the new class alike when `New` derives from `Base` (or is
+/// `Base`), so it pins only the base class. Residual: an imported `New` is not
+/// read, so an alias of the old builtin in its own module (`New = ValueError`)
+/// would still be credited. Only an assertion expecting exactly
+/// `New` (and the old class lying outside `New`'s subtree, so the assertion
+/// fails before the edit), with the name resolving to the owner's own class (the same import, a
+/// plain import from the owner's module, or an untouched builtin), is read as
+/// discriminating; any other shape, a tuple, the old type, a base class or
+/// `Exception` keeps the finding weak. `None` when the raised type does not
+/// change, no strong error assertion exists, or one of them names `New` exactly.
+pub(super) fn python_raised_type_pin_gap(
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<MessagePinGap> {
+    let old_type = raised_type_name(old_line_text?)?;
+    let new_type = raised_type_name(line_text)?;
+    if old_type == new_type {
+        return None;
+    }
+    let owner_import = owner.imports.iter().find(|import| import.alias == new_type);
+    let builtin = builtin_exception_parent(&new_type).is_some();
+    // Both raised names must read as module-level classes in the owner's
+    // scope, or neither escape below can tell the two raises apart.
+    let scope_clear =
+        owner_scope_leaves_unbound(owner_source, owner, &[old_type.as_str(), new_type.as_str()]);
+    let mut seen = false;
+    for candidate in related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        let test = candidate.test;
+        for assertion in test
+            .assertions
+            .iter()
+            .filter(|assertion| is_strong_error_variant(assertion) && focus.admits(assertion))
+        {
+            seen = true;
+            // An escape credits only an assertion whose own `with` body (or
+            // callable call) runs the owner: another exception context in
+            // the same test pins some other raise (#15356 review).
+            let runs_owner = scope_clear
+                && exception_body_observes_token(
+                    &assertion.gate_text,
+                    &assertion.text,
+                    assertion.exception_body_end,
+                    &owner.name,
+                );
+            let exact = runs_owner
+                && expected_classes(&assertion.text)
+                    .is_some_and(|classes| classes == [new_type.clone()]);
+            let rebinding = &test.constant_rebinding;
+            let test_import = test.imports.iter().find(|import| import.alias == new_type);
+            let resolves = !rebinding.module_opaque
+                && !rebinding.rebinds(&new_type)
+                && match (owner_import, test_import) {
+                    (Some(own), Some(theirs)) => {
+                        // The same import in both modules (relative imports are
+                        // stored resolved against their own file, so packages
+                        // that differ never compare equal); a test-local package
+                        // of the import's root demotes it.
+                        own.imported == theirs.imported
+                            && !own.source_module.is_empty()
+                            && own.source_module == theirs.source_module
+                            && module_name_identifies_owner_for(
+                                owner,
+                                &theirs.source_module,
+                                &test.file,
+                            )
+                    }
+                    (Some(_), None) => false,
+                    (None, Some(theirs)) => {
+                        !builtin
+                            && theirs.imported == new_type
+                            && import_source_module_matches_owner(theirs, owner, &test.file)
+                    }
+                    (None, None) => {
+                        builtin
+                            && !rebinding.module_bound.contains(&new_type)
+                            && test.imports.iter().all(|import| import.imported != "*")
+                    }
+                };
+            if exact
+                && resolves
+                && old_class_outside(
+                    owner_source,
+                    &old_type,
+                    &new_type,
+                    owner_import.is_some(),
+                    &owner.imports,
+                )
+            {
+                return None;
+            }
+            // An exact old-class expectation the new class is statically known
+            // not to satisfy fails against the new raise, which the edit does
+            // notice (RIPR-SPEC-0238 example 14). The old name must resolve in
+            // the test module to the owner's class: an untouched builtin (not
+            // bound or imported there, no star import), or a class the owner
+            // module defines and the test imports plainly from it (a narrowing
+            // `raise Sub(..)` -> `raise Base(..)` under `pytest.raises(Sub)`).
+            let old_resolves = if builtin_exception_parent(&old_type).is_some() {
+                !rebinding.module_bound.contains(&old_type)
+                    && test
+                        .imports
+                        .iter()
+                        .all(|import| import.alias != old_type && import.imported != "*")
+            } else {
+                !rebinding.module_opaque
+                    && !rebinding.rebinds(&old_type)
+                    && owner.imports.iter().all(|import| import.alias != old_type)
+                    && test
+                        .imports
+                        .iter()
+                        .filter(|import| import.alias == old_type)
+                        .count()
+                        == 1
+                    && test.imports.iter().any(|import| {
+                        import.alias == old_type
+                            && import.imported == old_type
+                            && import_source_module_matches_owner(import, owner, &test.file)
+                    })
+            };
+            let stale = runs_owner
+                && expected_classes(&assertion.text)
+                    .is_some_and(|classes| classes.iter().all(|class| *class == old_type))
+                && old_resolves
+                && owner_source.is_some_and(|source| {
+                    known_not_subclass(source, &new_type, &old_type) == Some(true)
+                        || (builtin_exception_parent(&old_type).is_none()
+                            && builtin_new_outside_local_old(source, &new_type, &old_type))
+                });
+            if stale {
+                return None;
+            }
+        }
+    }
+    seen.then(|| MessagePinGap {
+        action: "Add an assertion that expects the new class exactly.",
+        discriminator: format!("pytest.raises({new_type})"),
+        reason: format!(
+            "the raised class changed from `{old_type}` to `{new_type}`, and no strong related error assertion expects `{new_type}` exactly, so each passes for the old class as well (a base class, the old class or `Exception` accepts the new raise)"
+        ),
+    })
+}
+
+pub(super) fn is_strong_error_variant(assertion: &PythonAssertion) -> bool {
     assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
         && matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
 }
@@ -375,7 +537,7 @@ fn single_raise_argument(line: &str) -> Option<(String, RaiseArgument)> {
 /// `assertRaisesRegex(E, pattern, ...)` assertion text. `None` for every
 /// other shape (the callable form of `pytest.raises` hands `match=` to the
 /// callable, RIPR-SPEC-0238 rule 13).
-fn literal_message_pattern(assertion_text: &str) -> Option<String> {
+pub(super) fn literal_message_pattern(assertion_text: &str) -> Option<String> {
     let Ok(Mod::Module(module)) =
         parse_module_result(Path::new("<message-pattern>"), assertion_text.trim())
     else {
@@ -435,343 +597,4 @@ fn pattern_matches(pattern: &str, message: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::assertion_selection::PythonAssertionFocus;
-    use super::super::owners_tests::{extract_owners, extract_tests};
-    use super::super::probe_shape::classify_probe_shape;
-    use super::super::related_tests::related_test_candidates;
-    use super::*;
-    use crate::domain::ProbeFamily;
-
-    fn owner_from(source: &str) -> PythonOwner {
-        let owners: Vec<_> = extract_owners(Path::new("subject.py"), source)
-            .into_iter()
-            .filter(|owner| owner.name == "check")
-            .collect();
-        assert_eq!(owners.len(), 1, "{source}");
-        owners[0].clone()
-    }
-
-    const MULTILINE_RAISE_SUBJECT: &str = "def check(x):
-    if x:
-        raise ValueError(
-            \"negative value: must be at most zero\"
-        )
-";
-
-    const MULTILINE_RAISE_SUBJECT_COMMA: &str = "def check(x):
-    if x:
-        raise ValueError(
-            \"negative value: must be at most zero\",
-        )
-";
-
-    const IMPLICIT_CONCAT_SUBJECT: &str = "def check(x):
-    if x:
-        raise ValueError(
-            \"negative value: must be at least zero\"
-            \" suffix\"
-        )
-";
-
-    const TRAILING_ARG_SUBJECT: &str = "def check(x):
-    if x:
-        raise ValueError(
-            \"negative value: must be at most zero\",
-            1
-        )
-";
-
-    const KEYWORD_MESSAGE_SUBJECT: &str = "def check(x):
-    if x:
-        raise ValueError(
-            msg=\"negative value: must be at most zero\"
-        )
-";
-
-    const RAISE_FROM_SUBJECT: &str = "def check(x):
-    if x:
-        raise ValueError(
-            \"negative value: must be at most zero\"
-        ) from err
-";
-
-    const NON_RAISE_OPEN_SUBJECT: &str = "def check(x):
-    if x:
-        x = ValueError(
-            \"negative value: must be at most zero\"
-        )
-";
-
-    const PYTEST_SHARED_MATCH: &str = "import pytest
-
-from subject import check
-
-def test_check():
-    with pytest.raises(ValueError, match=\"negative value\"):
-        check(True)
-";
-
-    const PYTEST_DISTINGUISHING_MATCH: &str = "import pytest
-
-from subject import check
-
-def test_check():
-    with pytest.raises(ValueError, match=\"must be at most\"):
-        check(True)
-";
-
-    fn multiline_owner() -> (&'static str, PythonOwner) {
-        (MULTILINE_RAISE_SUBJECT, owner_from(MULTILINE_RAISE_SUBJECT))
-    }
-
-    #[test]
-    fn multiline_raise_message_line_classifies_as_predicate() {
-        let (family, _) = classify_probe_shape("    \"negative value: must be at most zero\"");
-        assert_eq!(family, ProbeFamily::Predicate);
-    }
-
-    #[test]
-    fn changed_message_reads_multiline_raise_literal_with_and_without_trailing_comma() {
-        let (source, owner) = multiline_owner();
-        let old = "            \"negative value: must be at least zero\"";
-        let new = "            \"negative value: must be at most zero\"";
-        assert_eq!(
-            changed_message(new, old, &owner, Some(source), 4),
-            Some((
-                "ValueError".to_string(),
-                "negative value: must be at least zero".to_string(),
-                "negative value: must be at most zero".to_string(),
-            ))
-        );
-        let source_comma = MULTILINE_RAISE_SUBJECT_COMMA;
-        let owner_comma = owner_from(source_comma);
-        let old_comma = "            \"negative value: must be at least zero\",";
-        let new_comma = "            \"negative value: must be at most zero\",";
-        assert_eq!(
-            changed_message(new_comma, old_comma, &owner_comma, Some(source_comma), 4),
-            Some((
-                "ValueError".to_string(),
-                "negative value: must be at least zero".to_string(),
-                "negative value: must be at most zero".to_string(),
-            ))
-        );
-    }
-
-    #[test]
-    fn changed_message_rejects_non_multiline_raise_literal_lines() {
-        let (source, owner) = multiline_owner();
-        let resolve = |new: &str, old: &str, line: usize, src: &str, own: &PythonOwner| {
-            changed_message(new, old, own, Some(src), line)
-        };
-        let base_old = "            \"negative value: must be at least zero\"";
-        let base_new = "            \"negative value: must be at most zero\"";
-        for (new, old, line, src) in [
-            (
-                "            f\"negative value: must be at most zero\"",
-                base_old,
-                4,
-                source,
-            ),
-            (
-                "            b\"negative value: must be at most zero\"",
-                base_old,
-                4,
-                source,
-            ),
-            (
-                "            \"negative value: must be at least zero\"",
-                "            \"negative value: must be at least\"",
-                4,
-                IMPLICIT_CONCAT_SUBJECT,
-            ),
-            (base_new, base_old, 4, TRAILING_ARG_SUBJECT),
-            (base_new, base_old, 4, KEYWORD_MESSAGE_SUBJECT),
-            (base_new, base_old, 4, RAISE_FROM_SUBJECT),
-            (base_new, base_old, 4, NON_RAISE_OPEN_SUBJECT),
-            (base_new, base_old, 99, source),
-        ] {
-            let own = owner_from(src);
-            assert_eq!(resolve(new, old, line, src, &own), None, "{src}");
-        }
-        assert_eq!(
-            changed_message(base_new, base_old, &owner, None, 4),
-            None,
-            "owner_source None"
-        );
-        assert_eq!(
-            changed_message(base_new, base_old, &owner, Some(source), 3),
-            None,
-            "changed line is the opening raise"
-        );
-    }
-
-    #[test]
-    fn python_message_pin_gap_reads_multiline_raise_literal_edit() {
-        let subject = MULTILINE_RAISE_SUBJECT;
-        let owner = owner_from(subject);
-        let test_source = PYTEST_SHARED_MATCH;
-        let tests = extract_tests(Path::new("tests/test_check.py"), test_source);
-        let candidates = related_test_candidates(&owner, &tests);
-        assert!(!candidates.is_empty());
-        let old = "            \"negative value: must be at least zero\"";
-        let new = "            \"negative value: must be at most zero\"";
-        let focus = PythonAssertionFocus::for_change(classify_probe_shape(new).0, new, Some(old));
-        let gap = python_message_pin_gap(
-            new,
-            Some(old),
-            &owner,
-            Some(subject),
-            4,
-            &candidates,
-            &focus,
-        );
-        assert!(
-            gap.as_ref().is_some_and(|gap| {
-                gap.reason.contains("ValueError") && gap.reason.contains("negative value")
-            }),
-            "multiline message-only edit under shared match pattern"
-        );
-    }
-
-    #[test]
-    fn python_message_pin_gap_fails_open_when_match_pattern_distinguishes_messages() {
-        let subject = MULTILINE_RAISE_SUBJECT;
-        let owner = owner_from(subject);
-        let test_source = PYTEST_DISTINGUISHING_MATCH;
-        let tests = extract_tests(Path::new("tests/test_check.py"), test_source);
-        let candidates = related_test_candidates(&owner, &tests);
-        let old = "            \"negative value: must be at least zero\"";
-        let new = "            \"negative value: must be at most zero\"";
-        let focus = PythonAssertionFocus::for_change(classify_probe_shape(new).0, new, Some(old));
-        assert!(
-            python_message_pin_gap(
-                new,
-                Some(old),
-                &owner,
-                Some(subject),
-                4,
-                &candidates,
-                &focus,
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn pattern_matches_reads_literals_and_the_dot_wildcard() {
-        assert!(pattern_matches(
-            "negative value",
-            "negative value: must be positive"
-        ));
-        assert!(pattern_matches("", "anything"));
-        assert!(pattern_matches("a.c", "xxabcxx"));
-        assert!(!pattern_matches("a.c", "ac"));
-        assert!(!pattern_matches("must be at least", "must be at most zero"));
-        // Regex syntax is not evaluated.
-        for pattern in [
-            "a|b", "^a", "a$", "a*", "a+", "a?", "a{2}", "[a]", "(a)", "\\d",
-        ] {
-            assert!(!pattern_matches(pattern, "a"), "{pattern}");
-        }
-    }
-
-    #[test]
-    fn single_raise_message_reads_only_one_literal_argument() {
-        assert_eq!(
-            single_raise_message("    raise ValueError(\"bad\")"),
-            Some(("ValueError".to_string(), "bad".to_string()))
-        );
-        for line in [
-            "raise ValueError",
-            "raise ValueError(\"a\", \"b\")",
-            "raise ValueError(f\"bad {x}\")",
-            "raise ValueError(msg)",
-            "raise ValueError(\"a\") from err",
-            "raise ValueError(\"a\", code=1)",
-            "return ValueError(\"a\")",
-        ] {
-            assert_eq!(single_raise_message(line), None, "{line}");
-        }
-    }
-
-    #[test]
-    fn assigned_message_reads_only_one_name_and_literal() {
-        assert_eq!(
-            assigned_message("    msg = \"bad\""),
-            Some(("msg".to_string(), "bad".to_string()))
-        );
-        for line in [
-            "msg = bad",
-            "msg = f\"bad {x}\"",
-            "a = b = \"bad\"",
-            "self.msg = \"bad\"",
-            "msg += \"bad\"",
-            "msg: str = \"bad\"",
-            "raise ValueError(\"bad\")",
-        ] {
-            assert_eq!(assigned_message(line), None, "{line}");
-        }
-    }
-
-    #[test]
-    fn raised_through_local_resolves_only_a_single_raise_of_the_name() {
-        let owner = |source: &str| {
-            super::super::owners_tests::extract_owners(Path::new("src/subject.py"), source)
-                .into_iter()
-                .next()
-        };
-        let resolve = |source: &str| {
-            let owner = owner(source)?;
-            raised_through_local(&owner, source, 3, "msg")
-        };
-        assert_eq!(
-            resolve("def f(arg):\n    if arg:\n        msg = \"a\"\n        raise KeyError(msg)\n"),
-            Some("KeyError".to_string())
-        );
-        for source in [
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        raise KeyError(msg)\n        raise KeyError(msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        print(msg)\n        raise KeyError(msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        raise KeyError(msg + \"b\")\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        raise KeyError(msg=msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        vars()\n        raise KeyError(msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n    return msg\n",
-            // A walrus, for-target, with-target, except-target or augmented
-            // rebind adds a mention, so the name stays unresolved.
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        (msg := other())\n        raise KeyError(msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        for msg in items():\n            pass\n        raise KeyError(msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        with ctx() as msg:\n            pass\n        raise KeyError(msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        try:\n            go()\n        except Oops as msg:\n            pass\n        raise KeyError(msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        msg += \"b\"\n        raise KeyError(msg)\n",
-            // A comment or string mention is counted too (fail closed).
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        # msg is shown to the user\n        raise KeyError(msg)\n",
-            "def f(arg):\n    if arg:\n        msg = \"a\"\n        note = \"see msg\"\n        raise KeyError(msg)\n",
-        ] {
-            assert_eq!(resolve(source), None, "{source}");
-        }
-    }
-
-    #[test]
-    fn literal_message_pattern_reads_both_assertion_forms() {
-        assert_eq!(
-            literal_message_pattern("pytest.raises(ValueError, match=\"bad\")"),
-            Some("bad".to_string())
-        );
-        assert_eq!(
-            literal_message_pattern("self.assertRaisesRegex(ValueError, 'bad', f, 1)"),
-            Some("bad".to_string())
-        );
-        assert_eq!(
-            literal_message_pattern("self.assertRaisesRegex(ValueError, expected_regex='bad')"),
-            Some("bad".to_string())
-        );
-        for text in [
-            "pytest.raises(ValueError)",
-            "pytest.raises(ValueError, match=pattern)",
-            "pytest.raises(ValueError, f, match=\"bad\")",
-            "assert str(exc.value) == \"bad\"",
-        ] {
-            assert_eq!(literal_message_pattern(text), None, "{text}");
-        }
-    }
-}
+mod tests;
