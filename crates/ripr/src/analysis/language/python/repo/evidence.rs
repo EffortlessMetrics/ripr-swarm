@@ -54,8 +54,9 @@ use super::super::classify::{PythonNoBehaviorContext, classify_change_with_value
 use super::super::probe_shape::{canonical_python_gap_for, classify_probe_shape};
 use super::super::reexports::apply_package_reexports_from;
 use super::super::related_tests::{
-    PythonRelatedCandidate, apply_class_facts, find_related_tests, owner_module_paths,
-    related_test_candidates, related_tests_for_candidates,
+    ProjectNameIndex, PythonRelatedCandidate, RivalDefinitionIndex, SrcModuleIndex,
+    TestLocalShadowIndex, apply_class_facts, apply_project_module_names_with, find_related_tests,
+    owner_module_paths, related_test_candidates, related_tests_for_candidates,
 };
 use super::super::sink_alignment::classify_sink_alignment_with_old;
 use super::super::source_facts::{
@@ -291,6 +292,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     let mut failed = 0usize;
     let mut analyzed = 0usize;
     let mut all_tests: Vec<PythonTest> = Vec::new();
+    let mut bare_bool_sources = BTreeMap::new();
     // Conftests with implicit setup, and every conftest actually read
     // (#6657): a chain conftest that was not read cannot be ruled out.
     let mut implicit_conftests: BTreeSet<PathBuf> = BTreeSet::new();
@@ -315,8 +317,16 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         (PythonFileRole::InlineHelper, &input.helper_files),
     ] {
         for relative in selected {
-            match load_facts(root, relative) {
-                Ok(facts) => {
+            match load_facts_with_source(root, relative) {
+                Ok((facts, source)) => {
+                    if facts
+                        .tests
+                        .iter()
+                        .flat_map(|test| &test.assertions)
+                        .any(|assertion| assertion.bare_bool_call.is_some())
+                    {
+                        bare_bool_sources.insert(relative.as_path(), source);
+                    }
                     analyzed += 1;
                     if relative.file_name().and_then(|name| name.to_str()) == Some("conftest.py") {
                         read_conftests.insert(relative.clone());
@@ -435,8 +445,53 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         .flat_map(|(facts, _)| facts.owners)
         .collect();
 
-    for relative in &input.production_files {
-        match load_facts_with_source(root, relative).and_then(|(facts, source)| {
+    // Every selected non-test source file, for project-relative module names
+    // (#13737). A capped or incompletely discovered run cannot rule out a
+    // same-named module of another project, so it records none.
+    let discovery_complete = input.counts.capped == 0
+        && !matches!(
+            &input.status,
+            PythonRepoRunStatus::Capped
+                | PythonRepoRunStatus::Partial {
+                    reason: PartialRunReason::DiscoveryIncomplete { .. }
+                }
+        );
+    let mut project_names = discovery_complete.then(|| {
+        ProjectNameIndex::build(
+            input.production_files.iter().chain(&input.ambiguous_files),
+            |path| root.join(path).exists(),
+        )
+    });
+
+    // Every selected file, test and helper files included, for test-local
+    // module shadows (#13706): `svc/a/tests/core.py` ahead on `sys.path`
+    // shadows `from core import limit`. Unselected files cannot shadow what
+    // they cannot be seen to, which only matters for a capped run, and that
+    // run already records no project-relative names.
+    let all_selected_files: Vec<PathBuf> = input
+        .production_files
+        .iter()
+        .chain(&input.test_files)
+        .chain(&input.helper_files)
+        .chain(&input.ambiguous_files)
+        .cloned()
+        .collect();
+    let shadow_index = TestLocalShadowIndex::build(all_selected_files.iter());
+    // The two cross-file module-identity passes diff mode runs over the whole
+    // workspace, built once here so a per-file read records the same facts:
+    // src short names another source file also produces (#13745), and
+    // same-named free functions in the modules tests import from (#8759).
+    let src_module_index = SrcModuleIndex::build(
+        input
+            .production_files
+            .iter()
+            .chain(&input.ambiguous_files)
+            .chain(&input.capped_source_paths),
+    );
+    let rival_index = rival_definition_index(root, &input.production_files, &all_tests);
+
+    let mut production = input.production_files.iter().map(|relative| {
+        let prepared = load_facts_with_source(root, relative).and_then(|(mut facts, source)| {
             let context = super::super::PythonIdentityContext::new(&source)
                 .ok_or_else(|| {
                     "Python source identity context could not be lexed; fix its syntax and re-run `ripr check`"
@@ -450,33 +505,78 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                     "Python source identity context did not match a behavior fact".to_string(),
                 );
             }
-            Ok((facts, source))
-        }) {
-            Ok((mut facts, source)) => {
-                apply_package_reexports_from(
-                    &mut facts.owners,
-                    &init_owners,
-                    &star_source_owners,
-                    |file| {
-                        if file == relative.as_path() {
-                            return Some(source.as_str());
-                        }
-                        package_inits
-                            .iter()
-                            .find(|(owner, _)| owner.file == file)
-                            .map(|(_, init_source)| init_source.as_str())
-                    },
-                );
-                // Class facts are file-local, so the single shared owner of
-                // them runs here, before the owner inventory and finding
-                // projection read them, exactly as diff mode orders it
-                // (#13880).
-                apply_class_facts(&mut facts.owners);
+            apply_package_reexports_from(
+                &mut facts.owners,
+                &init_owners,
+                &star_source_owners,
+                |file| {
+                    if file == relative.as_path() {
+                        return Some(source.as_str());
+                    }
+                    package_inits
+                        .iter()
+                        .find(|(owner, _)| owner.file == file)
+                        .map(|(_, init_source)| init_source.as_str())
+                },
+            );
+            src_module_index.apply(&mut facts.owners);
+            // Project-relative names follow the re-export pass, as in diff
+            // mode, so a nested project's package gets its own name too.
+            if let Some(index) = project_names.as_mut() {
+                apply_project_module_names_with(&mut facts.owners, index, |path| {
+                    root.join(path).exists()
+                });
+            }
+            shadow_index.apply(&mut facts.owners);
+            rival_index.apply(&mut facts.owners);
+            // Class facts are file-local, so the single shared owner of
+            // them runs here, before the owner inventory and finding
+            // projection read them, exactly as diff mode orders it
+            // (#13880).
+            apply_class_facts(&mut facts.owners);
+            Ok(ProductionFile { owners: facts.owners, behavior: facts.facts, source })
+        });
+        (relative, prepared)
+    });
+
+    // A call can have competing owners in different files. Settle it once against
+    // the complete inventory and the same source bytes used to project the findings.
+    // Without a candidate or with a known discovery gap, keep streaming per file.
+    let mut staged = Vec::new();
+    if !bare_bool_sources.is_empty()
+        && discovery_complete
+        && failed == 0
+        && input.ambiguous_files.is_empty()
+    {
+        staged.extend(production.by_ref());
+        if staged.iter().all(|(_, file)| file.is_ok()) {
+            let files = staged
+                .iter()
+                .filter_map(|(path, file)| Some((path.as_path(), file.as_ref().ok()?)));
+            let sources: BTreeMap<_, _> = files
+                .clone()
+                .map(|(path, file)| (path, file.source.as_str()))
+                .collect();
+            super::super::bool_oracle::credit_bare_bool_asserts(
+                &mut all_tests,
+                files.flat_map(|(_, file)| &file.owners),
+                |path| {
+                    bare_bool_sources
+                        .get(path)
+                        .map(String::as_str)
+                        .or_else(|| sources.get(path).copied())
+                },
+            );
+        }
+    }
+
+    for (relative, prepared) in staged.into_iter().chain(production) {
+        match prepared {
+            Ok(file) => {
                 analyzed += 1;
                 let owner_evidence = build_production_file_evidence(
                     relative,
-                    &facts,
-                    &source,
+                    &file,
                     &all_tests,
                     &mut limitations,
                     &mut findings,
@@ -619,12 +719,60 @@ pub(in crate::analysis::language::python) fn partial_disclosure(
     }
 }
 
-/// Read a selected file once and parse it once via the shared facts
-/// producer. A read or parse failure becomes the typed limitation reason.
-fn load_facts(root: &Path, relative: &Path) -> Result<PythonSourceFacts, String> {
-    load_facts_with_source(root, relative).map(|(facts, _)| facts)
+/// The free-function definitions of every production file a test imports a
+/// name from (`from M import name`), for [`RivalDefinitionIndex::apply`].
+/// Only such an import can bind a name to a rival module, so other files are
+/// not needed. A file whose text never spells an imported name defines none
+/// of them and is not parsed. An unreadable or unparsable file contributes no
+/// rival, which can only withhold less credit, never add any.
+fn rival_definition_index(
+    root: &Path,
+    production_files: &[PathBuf],
+    tests: &[PythonTest],
+) -> RivalDefinitionIndex {
+    let mut names_by_module: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let imports = tests.iter().flat_map(|test| {
+        test.imports
+            .iter()
+            .chain(test.fixture_defs.iter().flat_map(|def| def.imports.iter()))
+    });
+    for import in imports {
+        if !import.source_module.is_empty() && import.imported != "*" {
+            names_by_module
+                .entry(import.source_module.as_str())
+                .or_default()
+                .insert(import.imported.as_str());
+        }
+    }
+    let mut index = RivalDefinitionIndex::default();
+    for relative in production_files {
+        let names: BTreeSet<&str> = owner_module_paths(relative)
+            .iter()
+            .filter_map(|path| names_by_module.get(path.as_str()))
+            .flatten()
+            .copied()
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(root.join(relative)) else {
+            continue;
+        };
+        // A file that never spells an imported name cannot define it; any
+        // spacing between `def` and the name is legal, so match the name alone.
+        if !names.iter().any(|name| source.contains(name)) {
+            continue;
+        }
+        let facts = extract_source_facts(relative, &source);
+        if source_facts_parse_error(&facts).is_none() {
+            index.extend(facts.owners.iter());
+        }
+    }
+    index
 }
 
+/// Read a selected file once and parse it once via the shared facts
+/// producer. A read or parse failure becomes the typed limitation reason.
 fn load_facts_with_source(
     root: &Path,
     relative: &Path,
@@ -639,6 +787,13 @@ fn load_facts_with_source(
     }
 }
 
+/// The source snapshot and extracted facts used by both the oracle and the finding projection.
+struct ProductionFile {
+    owners: Vec<PythonOwner>,
+    behavior: Vec<PythonSourceFact>,
+    source: String,
+}
+
 /// Build owner evidence for one successfully parsed production file:
 /// behavior items grouped per owner via the shared line-to-owner mapping,
 /// with relations matched once per owner against the evidence pool.
@@ -651,15 +806,15 @@ fn load_facts_with_source(
 /// `CandidateCurrent`, matching repo mode's live-tree seeding (#3280).
 fn build_production_file_evidence(
     relative: &Path,
-    facts: &PythonSourceFacts,
-    source: &str,
+    file: &ProductionFile,
     all_tests: &[PythonTest],
     limitations: &mut Vec<PythonRepoLimitation>,
     findings: &mut Vec<Finding>,
     value_origins: &mut crate::value_origins::ValueOrigins,
 ) -> Vec<PythonRepoOwnerEvidence> {
+    let file_owners = &file.owners;
+    let source = file.source.as_str();
     let identity_context = super::super::PythonIdentityContext::new(source);
-    let file_owners = &facts.owners;
     let mut items_per_owner: Vec<Vec<PythonRepoBehaviorItem>> = vec![Vec::new(); file_owners.len()];
     // Relations are matched once per owner (facts built once), then reused
     // by every behavior item of that owner.
@@ -681,7 +836,7 @@ fn build_production_file_evidence(
         .collect();
 
     let file_start = findings.len();
-    for (line, text) in representative_behavior_lines(&facts.facts) {
+    for (line, text) in representative_behavior_lines(&file.behavior) {
         let Some(owner) = owner_for_changed_line(relative, line, file_owners) else {
             continue;
         };
@@ -796,19 +951,26 @@ fn build_behavior_item(
     // The same credited test the finding classifier sees, so a live reader
     // beside a rebinding test is not limited here while its finding is
     // exposed (#10354).
-    let static_limit =
-        static_limit_for_focused_change(text, None, None, &focus, owner, "", candidates)
-            .or_else(|| {
-                module_object_rebind_limit(
-                    text,
-                    None,
-                    owner,
-                    candidates,
-                    alignment.credited.as_ref().filter(|_| alignment.observes()),
-                )
-            })
-            .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, candidates))
-            .map(|limit| limit.kind);
+    let static_limit = static_limit_for_focused_change(
+        text,
+        None,
+        None,
+        &focus,
+        owner,
+        super::super::approx_band::PythonBandSource::default(),
+        candidates,
+    )
+    .or_else(|| {
+        module_object_rebind_limit(
+            text,
+            None,
+            owner,
+            candidates,
+            alignment.credited.as_ref().filter(|_| alignment.observes()),
+        )
+    })
+    .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, candidates))
+    .map(|limit| limit.kind);
     let canonical_gap = static_limit
         .is_none()
         .then(|| canonical_python_gap_for(relative, owner, &family, text));
@@ -901,654 +1063,4 @@ fn representative_key(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::discovery::{CAP_RECOVERY_ROUTES, RepoWorkingSetCapSource};
-    use super::*;
-    use std::path::PathBuf;
-
-    fn write_file(path: &Path, contents: &str) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("create parent: {err}"))?;
-        }
-        std::fs::write(path, contents).map_err(|err| format!("write {}: {err}", path.display()))
-    }
-
-    fn unique_test_root(label: &str) -> std::path::PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        std::env::temp_dir().join(format!(
-            "ripr-py-repo-evidence-{label}-{}-{stamp}",
-            std::process::id()
-        ))
-    }
-
-    fn default_limit() -> RepoWorkingSetLimit {
-        RepoWorkingSetLimit {
-            limit: 800,
-            source: RepoWorkingSetCapSource::Default,
-        }
-    }
-
-    fn fnv1a64(bytes: &[u8]) -> u64 {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash
-    }
-
-    fn find_owner<'a>(
-        evidence: &'a PythonRepoEvidence,
-        owner: &str,
-    ) -> Result<&'a PythonRepoOwnerEvidence, String> {
-        evidence
-            .owners
-            .iter()
-            .find(|candidate| candidate.owner == owner)
-            .ok_or_else(|| format!("owner {owner} missing from evidence"))
-    }
-
-    fn find_file<'a>(
-        evidence: &'a PythonRepoEvidence,
-        path: &str,
-    ) -> Result<&'a PythonRepoFileRecord, String> {
-        evidence
-            .files
-            .iter()
-            .find(|candidate| candidate.path == path)
-            .ok_or_else(|| format!("file {path} missing from evidence"))
-    }
-
-    #[test]
-    fn flat_layout_yields_nonzero_evidence_with_relations_and_oracles() -> Result<(), String> {
-        let root = unique_test_root("flat");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(&root.join("app.py"), "def run():\n    return 1\n")?;
-        write_file(
-            &root.join("test_app.py"),
-            "from app import run\n\n\ndef test_run():\n    assert run() == 1\n",
-        )?;
-        let input = super::super::select_repo_input_with_limit(&root, default_limit());
-        let evidence = build_repo_evidence(&input, &root);
-
-        assert_eq!(evidence.status, PythonRepoRunStatus::Complete);
-        assert!(evidence.status.can_support_full_denominator());
-        let counts = &evidence.counts;
-        assert_eq!(counts.discovered, 2);
-        assert_eq!(counts.selected, 2);
-        assert_eq!(counts.analyzed_candidates, 1);
-        assert_eq!(counts.analyzed, 2);
-        assert_eq!(counts.failed, 0);
-        assert_eq!(counts.analyzed + counts.failed, counts.selected);
-        assert!(evidence.limitations.is_empty());
-
-        // Per-file input identity.
-        let app = find_file(&evidence, "app.py")?;
-        assert_eq!(app.role, "production");
-        assert!(app.analyzed);
-        assert_eq!(app.owner_count, 2, "module owner + run");
-        assert_eq!(app.behavior_item_count, 1);
-        let test = find_file(&evidence, "test_app.py")?;
-        assert_eq!(test.role, "physical_test");
-        assert!(test.analyzed);
-        assert_eq!(test.test_count, 1);
-        assert_eq!(test.owner_count, 0);
-        assert_eq!(evidence.files.len(), 2);
-
-        // Native behavior item identity for the `run` owner.
-        let run = find_owner(&evidence, "run")?;
-        assert_eq!(run.file, "app.py");
-        assert_eq!(run.owner_kind, "function");
-        assert_eq!(run.symbol, "python:app.py::run");
-        assert_eq!(run.behavior_items.len(), 1);
-        let item = &run.behavior_items[0];
-        assert_eq!(item.line, 2);
-        assert_eq!(item.family, ProbeFamily::ReturnValue);
-        assert_eq!(item.delta, DeltaKind::Value);
-        assert_eq!(item.discriminator, "return 1");
-        let gap = item
-            .canonical_gap
-            .as_ref()
-            .ok_or("canonical gap expected without static limits")?;
-        assert!(
-            gap.id.starts_with("gap:python:app.py:run:return_value:"),
-            "{}",
-            gap.id
-        );
-        assert_eq!(gap.language, "python");
-        assert_eq!(gap.owner, "run");
-
-        // Related-test evidence through the shared matcher.
-        assert_eq!(run.related_tests.len(), 1);
-        let related = &run.related_tests[0];
-        assert_eq!(related.test_name, "test_run");
-        assert_eq!(related.test_file, "test_app.py");
-        assert_eq!(related.relation, "syntactic_call");
-        assert!(related.relation_uses_oracle);
-        assert!(!related.relation_uncertain);
-        assert_eq!(related.oracle_kind, OracleKind::ExactValue);
-        assert_eq!(related.oracle_strength, OracleStrength::Strong);
-        assert_eq!(related.oracle_text.as_deref(), Some("assert run() == 1"));
-        assert!(item.has_oracle_eligible_relation);
-        assert_eq!(item.strongest_oracle_kind, OracleKind::ExactValue);
-        assert_eq!(item.strongest_oracle_strength, OracleStrength::Strong);
-        assert!(
-            [
-                "direct",
-                "alias",
-                "changed_sink_token",
-                "orthogonal",
-                "unknown"
-            ]
-            .contains(&item.oracle_alignment.as_str()),
-            "unexpected alignment {}",
-            item.oracle_alignment
-        );
-        assert!(!item.alignment_reason.is_empty());
-
-        // The module owner is inventoried without behavior items.
-        let module = find_owner(&evidence, "<module>")?;
-        assert_eq!(module.file, "app.py");
-        assert_eq!(module.owner_kind, "module_function");
-        assert!(module.behavior_items.is_empty());
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn src_layout_yields_nonzero_evidence() -> Result<(), String> {
-        let root = unique_test_root("src-layout");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(&root.join("src/pkg/core.py"), "def core():\n    return 1\n")?;
-        write_file(
-            &root.join("tests/test_core.py"),
-            "from pkg.core import core\n\n\ndef test_core():\n    assert core() == 1\n",
-        )?;
-        let input = super::super::select_repo_input_with_limit(&root, default_limit());
-        let evidence = build_repo_evidence(&input, &root);
-
-        assert_eq!(evidence.status, PythonRepoRunStatus::Complete);
-        let core_file = find_file(&evidence, "src/pkg/core.py")?;
-        assert_eq!(core_file.role, "production");
-        assert!(core_file.behavior_item_count > 0);
-        let core = find_owner(&evidence, "core")?;
-        assert_eq!(core.file, "src/pkg/core.py");
-        assert_eq!(core.symbol, "python:src/pkg/core.py::core");
-        assert_eq!(core.behavior_items.len(), 1);
-        assert_eq!(core.behavior_items[0].family, ProbeFamily::ReturnValue);
-        assert_eq!(core.related_tests[0].relation, "syntactic_call");
-        assert_eq!(
-            core.related_tests[0].oracle_strength,
-            OracleStrength::Strong
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_and_helper_files_contribute_evidence_but_never_seed_production_findings()
-    -> Result<(), String> {
-        let root = unique_test_root("no-seed");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(&root.join("app.py"), "def app_value():\n    return 1\n")?;
-        // A production-looking def inside a test file must not become an
-        // owner, and a conftest helper must stay an evidence source.
-        write_file(
-            &root.join("test_helper.py"),
-            "def seeded():\n    return 42\n\n\ndef test_real():\n    assert True\n",
-        )?;
-        write_file(
-            &root.join("conftest.py"),
-            "def test_in_conftest():\n    assert True\n",
-        )?;
-        let input = super::super::select_repo_input_with_limit(&root, default_limit());
-        let evidence = build_repo_evidence(&input, &root);
-
-        assert_eq!(evidence.status, PythonRepoRunStatus::Complete);
-        // Production findings come only from production files.
-        assert!(evidence.owners.iter().all(|owner| owner.file == "app.py"));
-        assert_eq!(find_owner(&evidence, "app_value")?.behavior_items.len(), 1);
-        assert!(evidence.owners.iter().all(|owner| owner.owner != "seeded"));
-        // The evidence files were analyzed into the test pool, not as owners.
-        let helper = find_file(&evidence, "conftest.py")?;
-        assert_eq!(helper.role, "inline_helper");
-        assert!(helper.analyzed);
-        assert_eq!(helper.owner_count, 0);
-        assert_eq!(helper.test_count, 1);
-        let physical = find_file(&evidence, "test_helper.py")?;
-        assert_eq!(physical.role, "physical_test");
-        assert_eq!(physical.test_count, 1);
-        assert_eq!(physical.owner_count, 0);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn generated_and_vendor_paths_are_excluded_with_counts() -> Result<(), String> {
-        let root = unique_test_root("excluded");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(&root.join("app.py"), "def run():\n    return 1\n")?;
-        write_file(&root.join("gen_pb2.py"), "# generated\n")?;
-        write_file(&root.join("vendor/dep.py"), "VALUE = 2\n")?;
-        let input = super::super::select_repo_input_with_limit(&root, default_limit());
-        let evidence = build_repo_evidence(&input, &root);
-
-        assert_eq!(evidence.counts.discovered, 3);
-        assert_eq!(evidence.counts.excluded_by_role, 2);
-        assert_eq!(evidence.counts.selected, 1);
-        assert_eq!(evidence.counts.analyzed, 1);
-        assert_eq!(evidence.files.len(), 1);
-        assert_eq!(evidence.files[0].path, "app.py");
-        assert!(evidence.owners.iter().all(|owner| owner.file == "app.py"));
-        assert_eq!(evidence.status, PythonRepoRunStatus::Complete);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn parse_failure_is_typed_and_adjusts_the_denominator() -> Result<(), String> {
-        let root = unique_test_root("parse-failure");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(&root.join("good.py"), "def good():\n    return 1\n")?;
-        write_file(&root.join("broken.py"), "def broken(:\n    pass\n")?;
-        let input = super::super::select_repo_input_with_limit(&root, default_limit());
-        let evidence = build_repo_evidence(&input, &root);
-
-        // Typed limitation with the file path and producer-owned reason.
-        assert_eq!(evidence.limitations.len(), 1);
-        let PythonRepoLimitation::ParseFailure { file, reason } = &evidence.limitations[0] else {
-            return Err(format!(
-                "expected a ParseFailure limitation, got {:?}",
-                evidence.limitations
-            ));
-        };
-        assert_eq!(file, "broken.py");
-        assert!(reason.starts_with("source_fact_parse_error"), "{reason}");
-        // The failed file leaves the analyzed denominator; the rest stays.
-        let counts = &evidence.counts;
-        assert_eq!(counts.selected, 2);
-        assert_eq!(counts.failed, 1);
-        assert_eq!(counts.analyzed, 1);
-        assert_eq!(counts.analyzed + counts.failed, counts.selected);
-        // The run is honestly partial, never clean-complete.
-        assert_eq!(
-            evidence.status,
-            PythonRepoRunStatus::Partial {
-                reason: PartialRunReason::ParseFailures { failed: 1 }
-            }
-        );
-        assert!(!evidence.status.can_support_full_denominator());
-        // The failed file produced no owners; the good one still did.
-        let broken = find_file(&evidence, "broken.py")?;
-        assert!(!broken.analyzed);
-        assert_eq!(broken.owner_count, 0);
-        assert!(evidence.owners.iter().all(|owner| owner.file == "good.py"));
-        assert_eq!(find_owner(&evidence, "good")?.behavior_items.len(), 1);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn unreadable_file_is_a_typed_read_failure() -> Result<(), String> {
-        let root = unique_test_root("read-failure");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        // Hand-built input naming a production file that does not exist, so
-        // the read itself fails (discovery cannot select a vanished file).
-        let input = PythonRepoInput {
-            status: PythonRepoRunStatus::Selected,
-            production_files: vec![PathBuf::from("missing.py")],
-            test_files: Vec::new(),
-            helper_files: Vec::new(),
-            ambiguous_files: Vec::new(),
-            counts: DiscoveryCounts {
-                discovered: 1,
-                selected: 1,
-                analyzed_candidates: 1,
-                skipped: 0,
-                excluded_by_role: 0,
-                capped: 0,
-                failed: 0,
-                analyzed: 0,
-                unreadable_subtrees: 0,
-            },
-            working_set_limit: default_limit(),
-            recovery_routes: CAP_RECOVERY_ROUTES,
-            test_framework: None,
-        };
-        let evidence = build_repo_evidence(&input, &root);
-        let PythonRepoLimitation::ParseFailure { file, reason } = &evidence.limitations[0] else {
-            return Err(format!(
-                "expected a ParseFailure limitation, got {:?}",
-                evidence.limitations
-            ));
-        };
-        assert!(file.ends_with("missing.py"), "{file}");
-        assert!(reason.starts_with("read_error:"), "{reason}");
-        assert_eq!(evidence.counts.failed, 1);
-        assert_eq!(evidence.counts.analyzed, 0);
-        assert_eq!(
-            evidence.status,
-            PythonRepoRunStatus::Partial {
-                reason: PartialRunReason::ParseFailures { failed: 1 }
-            }
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn no_python_source_workspace_is_an_honest_zero() -> Result<(), String> {
-        let root = unique_test_root("no-python");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(
-            &root.join("test_only.py"),
-            "def test_only():\n    assert True\n",
-        )?;
-        let input = super::super::select_repo_input_with_limit(&root, default_limit());
-        assert_eq!(input.status, PythonRepoRunStatus::NoPythonSource);
-        let evidence = build_repo_evidence(&input, &root);
-
-        assert_eq!(evidence.status, PythonRepoRunStatus::NoPythonSource);
-        assert!(!evidence.status.can_support_full_denominator());
-        assert!(evidence.owners.is_empty());
-        assert!(evidence.files.is_empty());
-        assert!(evidence.limitations.is_empty());
-        assert_eq!(evidence.counts.analyzed, 0);
-        assert_eq!(evidence.counts.failed, 0);
-        // The discovery identities survive untouched.
-        assert_eq!(evidence.counts.discovered, 1);
-        assert_eq!(evidence.counts.selected, 1);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn capped_workspace_preserves_the_capped_status_and_denominator() -> Result<(), String> {
-        let root = unique_test_root("capped");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        for name in ["alpha.py", "beta.py", "gamma.py"] {
-            write_file(&root.join(name), "def value():\n    return 1\n")?;
-        }
-        let limit = RepoWorkingSetLimit {
-            limit: 2,
-            source: RepoWorkingSetCapSource::EnvOverride,
-        };
-        let input = super::super::select_repo_input_with_limit(&root, limit);
-        assert_eq!(input.status, PythonRepoRunStatus::Capped);
-        let evidence = build_repo_evidence(&input, &root);
-
-        assert_eq!(evidence.status, PythonRepoRunStatus::Capped);
-        assert!(!evidence.status.can_support_full_denominator());
-        assert_eq!(evidence.working_set_limit, limit);
-        assert_eq!(evidence.recovery_routes.len(), 2);
-        let counts = &evidence.counts;
-        assert_eq!(counts.selected, 2);
-        assert_eq!(counts.capped, 1);
-        assert_eq!(counts.analyzed, 2);
-        assert_eq!(counts.failed, 0);
-        assert_eq!(counts.analyzed + counts.failed, counts.selected);
-        // Only the selected files produced evidence.
-        assert_eq!(evidence.files.len(), 2);
-        assert!(
-            evidence
-                .owners
-                .iter()
-                .all(|owner| { owner.file == "alpha.py" || owner.file == "beta.py" })
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn ambiguous_selected_files_block_a_complete_status() -> Result<(), String> {
-        let root = unique_test_root("ambiguous");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(&root.join("app.py"), "def run():\n    return 1\n")?;
-        // Hand-built input with an ambiguous-role selected file: counted,
-        // never read, and it must keep the run partial (fail-closed).
-        let input = PythonRepoInput {
-            status: PythonRepoRunStatus::Selected,
-            production_files: vec![PathBuf::from("app.py")],
-            test_files: Vec::new(),
-            helper_files: Vec::new(),
-            ambiguous_files: vec![PathBuf::from("mystery.py")],
-            counts: DiscoveryCounts {
-                discovered: 2,
-                selected: 2,
-                analyzed_candidates: 1,
-                skipped: 0,
-                excluded_by_role: 0,
-                capped: 0,
-                failed: 0,
-                analyzed: 0,
-                unreadable_subtrees: 0,
-            },
-            working_set_limit: default_limit(),
-            recovery_routes: CAP_RECOVERY_ROUTES,
-            test_framework: None,
-        };
-        let evidence = build_repo_evidence(&input, &root);
-        assert_eq!(
-            evidence.status,
-            PythonRepoRunStatus::Partial {
-                reason: PartialRunReason::UnanalyzedAmbiguous { count: 1 }
-            }
-        );
-        assert!(!evidence.status.can_support_full_denominator());
-        let mystery = find_file(&evidence, "mystery.py")?;
-        assert_eq!(mystery.role, "unknown");
-        assert!(!mystery.analyzed);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn weak_oracle_relation_is_distinguishable_from_no_relation() -> Result<(), String> {
-        let root = unique_test_root("weak-vs-none");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        // `observed` reaches a smoke oracle; `lonely` has no related test.
-        write_file(
-            &root.join("app.py"),
-            "def observed():\n    return 1\n\n\ndef lonely():\n    return 2\n",
-        )?;
-        write_file(
-            &root.join("test_app.py"),
-            "from app import observed\n\n\ndef test_observed():\n    assert observed()\n",
-        )?;
-        let input = super::super::select_repo_input_with_limit(&root, default_limit());
-        let evidence = build_repo_evidence(&input, &root);
-
-        let observed = find_owner(&evidence, "observed")?;
-        assert_eq!(observed.related_tests.len(), 1);
-        assert!(observed.related_tests[0].relation_uses_oracle);
-        assert_eq!(
-            observed.related_tests[0].oracle_strength,
-            OracleStrength::Smoke
-        );
-        let item = &observed.behavior_items[0];
-        assert!(item.has_oracle_eligible_relation);
-        assert_eq!(item.strongest_oracle_strength, OracleStrength::Smoke);
-
-        // No relation at all — a different fact from a weak oracle. The
-        // same-stem file (`test_app` stem == owner file stem) only exercises
-        // the sibling `observed`, and a test is related to an owner only when
-        // it references the owner (RIPR-SPEC-0028), so `lonely` has no link
-        // that could be read as reach (the wrong-owner guard surface).
-        let lonely = find_owner(&evidence, "lonely")?;
-        assert!(
-            lonely.related_tests.is_empty(),
-            "a sibling-only same-stem test must not relate `lonely`: {:?}",
-            lonely.related_tests
-        );
-        assert!(!lonely.behavior_items[0].has_oracle_eligible_relation);
-        assert_eq!(
-            lonely.behavior_items[0].strongest_oracle_strength,
-            OracleStrength::Unknown
-        );
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn module_object_write_is_limited_by_a_rebinding_test_unless_a_live_reader_credits_it()
-    -> Result<(), String> {
-        let route = "from types import SimpleNamespace\n\nresponse = SimpleNamespace(status_code=200)\n\n\ndef checkout(expired):\n    response.status_code = 400\n";
-        let live = "from route import checkout, response\n\n\ndef test_live():\n    checkout(True)\n    assert response.status_code == 400\n";
-        let reload = "import importlib\nimport route\nfrom route import checkout, response\n\n\ndef test_reload():\n    importlib.reload(route)\n    checkout(True)\n    assert response.status_code == 400\n";
-        let limits =
-            |label: &str, tests: &[(&str, &str)]| -> Result<Vec<Option<StaticLimitKind>>, String> {
-                let root = unique_test_root(label);
-                std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-                write_file(&root.join("route.py"), route)?;
-                for (name, body) in tests {
-                    write_file(&root.join(name), body)?;
-                }
-                let input = super::super::select_repo_input_with_limit(&root, default_limit());
-                let evidence = build_repo_evidence(&input, &root);
-                let checkout = find_owner(&evidence, "checkout")?;
-                let kinds = checkout
-                    .behavior_items
-                    .iter()
-                    .map(|item| item.static_limit)
-                    .collect();
-                std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-                Ok(kinds)
-            };
-        // The rebinding test alone limits the write.
-        assert_eq!(
-            limits("rebind-only", &[("test_reload.py", reload)])?,
-            vec![Some(StaticLimitKind::MockedModule)]
-        );
-        // A live reader beside it credits the write, so the item is not
-        // limited, matching the finding classifier.
-        assert_eq!(
-            limits(
-                "rebind-live",
-                &[("test_reload.py", reload), ("test_live.py", live)]
-            )?,
-            vec![None]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn dynamic_import_site_yields_a_typed_static_limit_row() -> Result<(), String> {
-        let root = unique_test_root("static-limit");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(
-            &root.join("loader.py"),
-            "import importlib\n\n\ndef load(name):\n    return importlib.import_module(name)\n",
-        )?;
-        let input = super::super::select_repo_input_with_limit(&root, default_limit());
-        let evidence = build_repo_evidence(&input, &root);
-
-        assert_eq!(evidence.status, PythonRepoRunStatus::Complete);
-        let load = find_owner(&evidence, "load")?;
-        let item = load
-            .behavior_items
-            .iter()
-            .find(|item| item.static_limit.is_some())
-            .ok_or("expected a statically limited behavior item")?;
-        assert_eq!(item.static_limit, Some(StaticLimitKind::MissingImportGraph));
-        // A limited item carries no canonical gap, mirroring diff mode.
-        assert!(item.canonical_gap.is_none());
-        let [
-            PythonRepoLimitation::StaticLimit {
-                file,
-                owner,
-                line,
-                kind,
-            },
-        ] = &evidence.limitations[..]
-        else {
-            return Err(format!(
-                "expected one StaticLimit limitation, got {:?}",
-                evidence.limitations
-            ));
-        };
-        assert_eq!(file, "loader.py");
-        assert_eq!(owner, "load");
-        assert_eq!(*line, item.line);
-        assert_eq!(*kind, StaticLimitKind::MissingImportGraph);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn repeated_runs_are_byte_and_digest_deterministic() -> Result<(), String> {
-        let root = unique_test_root("determinism");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        write_file(
-            &root.join("app.py"),
-            "def run(flag):\n    if flag:\n        return 1\n    return 2\n",
-        )?;
-        write_file(
-            &root.join("test_app.py"),
-            "from app import run\n\n\ndef test_run():\n    assert run(True) == 1\n",
-        )?;
-        write_file(&root.join("gen_pb2.py"), "# generated\n")?;
-        write_file(&root.join("vendor/dep.py"), "VALUE = 2\n")?;
-        let first = build_repo_evidence(
-            &super::super::select_repo_input_with_limit(&root, default_limit()),
-            &root,
-        );
-        let second = build_repo_evidence(
-            &super::super::select_repo_input_with_limit(&root, default_limit()),
-            &root,
-        );
-
-        // Identical evidence, identical serialization, identical digest.
-        assert_eq!(first, second);
-        let first_bytes = format!("{first:?}");
-        let second_bytes = format!("{second:?}");
-        assert_eq!(first_bytes, second_bytes);
-        assert_eq!(
-            fnv1a64(first_bytes.as_bytes()),
-            fnv1a64(second_bytes.as_bytes())
-        );
-        // Non-vacuous: the run carries owners, items, and excluded counts.
-        assert!(!first.owners.is_empty());
-        assert!(
-            first
-                .owners
-                .iter()
-                .any(|owner| !owner.behavior_items.is_empty())
-        );
-        assert_eq!(first.counts.excluded_by_role, 2);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn repeated_identical_statements_in_owner_get_sequential_finding_and_probe_ids()
-    -> Result<(), String> {
-        let root = unique_test_root("repeated_stmt_ids");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        // Three identical statements under the same function
-        write_file(
-            &root.join("app.py"),
-            "def run():\n    x = 1\n    x = 1\n    x = 1\n",
-        )?;
-        let evidence = build_repo_evidence(
-            &super::super::select_repo_input_with_limit(&root, default_limit()),
-            &root,
-        );
-        assert_eq!(evidence.findings.len(), 3);
-        let id0 = &evidence.findings[0].id;
-        let id1 = &evidence.findings[1].id;
-        let id2 = &evidence.findings[2].id;
-        assert_ne!(id0, id1);
-        assert_ne!(id1, id2);
-        assert_ne!(id0, id2);
-        assert_eq!(id1, &format!("{id0}.2"));
-        assert_eq!(id2, &format!("{id0}.3"));
-        assert_eq!(&evidence.findings[0].probe.id.0, id0);
-        assert_eq!(&evidence.findings[1].probe.id.0, id1);
-        assert_eq!(&evidence.findings[2].probe.id.0, id2);
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-}
+mod tests;
