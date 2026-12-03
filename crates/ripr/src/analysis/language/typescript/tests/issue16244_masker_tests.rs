@@ -80,3 +80,20 @@ fn division_after_a_non_control_paren_stays_division() {
         assert!(masked.contains("const q = n / 3;"), "{label}: {masked:?}");
     }
 }
+
+#[test]
+fn comments_and_whitespace_between_a_control_head_and_its_regex_keep_the_regex() {
+    for (label, head) in [
+        ("block comment", "if (a) /* c */ /\"/.test(s);"),
+        ("line comment", "if (a) // c\n /\"/.test(s);"),
+        ("spaced", "if (a)\n\n   /\"/.test(s);"),
+    ] {
+        let source = format!("{head} const reached = real(); // \"\n");
+        let masked = ts_mask_literals_and_comments(&source);
+        assert!(
+            masked.contains("const reached = real();"),
+            "{label}: {masked:?}"
+        );
+        assert!(!masked.contains('"'), "{label}: {masked:?}");
+    }
+}
