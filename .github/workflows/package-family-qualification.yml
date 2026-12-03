@@ -226,7 +226,7 @@ jobs:
 
   npm-journey-gate:
     # Every target's receipt must exist and pass package-qualification-gate
-    # against this commit, tree and that target's qualified payload digest. A
+    # against the selected source, packed launcher and qualified target payload. A
     # missing, failed, zero-subject or substituted row fails the aggregate.
     name: gate the npm journey receipts
     needs: [build, npm-journey]
@@ -253,11 +253,30 @@ jobs:
           name: ripr-platform-packages
           path: ${{ runner.temp }}/packages
 
+      - name: Verify the packed launcher against the selected release
+        id: launcher
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          archive="$RUNNER_TEMP/packages/npm/effortlessmetrics-ripr-$version.tgz"
+          launcher="sha256:$(sha256sum "$archive" | awk '{print $1}')"
+          package_name=$(tar -xOzf "$archive" package/package.json |
+            jq -er --arg version "$version" --slurpfile candidate packaging/npm/launcher/package.json '
+              if .version == $version and .version == $candidate[0].version and .name == $candidate[0].name
+              then .name else error("packed launcher name or version differs from the selected candidate") end')
+          echo "name=$package_name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "hash=$launcher" >> "$GITHUB_OUTPUT"
+
       - name: Gate each target's receipt against its qualified payload
         env:
           CANDIDATE_SHA: ${{ github.sha }}
-          VERSION: ${{ inputs.version }}
+          LAUNCHER_VERSION: ${{ steps.launcher.outputs.version }}
           JOURNEY_RESULT: ${{ needs.npm-journey.result }}
+          LAUNCHER_NAME: ${{ steps.launcher.outputs.name }}
+          LAUNCHER_HASH: ${{ steps.launcher.outputs.hash }}
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/evidence"; tree=$(git rev-parse 'HEAD^{tree}'); failed=0
@@ -266,16 +285,22 @@ jobs:
           if [ "$JOURNEY_RESULT" != "success" ]; then
             echo "::error::the npm journey matrix finished as $JOURNEY_RESULT, not success"; failed=1
           fi
-          launcher="sha256:$(sha256sum "$RUNNER_TEMP/packages/npm/effortlessmetrics-ripr-${VERSION#v}.tgz" | awk '{print $1}')"
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc; do
             receipt="$evidence/ripr-npm-journey-$target/receipt.json"
             mapfile -t identities < <(find "$evidence/ripr-final-native-payload-$target" -type f -name payload-identity.json -print 2>/dev/null)
             if [ ! -f "$receipt" ] || [ "${#identities[@]}" -ne 1 ]; then
               echo "::error::$target has no journey receipt or no single qualified payload identity"; failed=1; continue
             fi
-            payload="sha256:$(jq -er '[.files[] | select(.role == "executable")] | if length == 1 then .[0].sha256 else error("expected one executable") end' "${identities[0]}")"
+            payload=$(jq -er --arg version "$LAUNCHER_VERSION" --arg target "$target" --arg commit "$CANDIDATE_SHA" --arg tree "$tree" '
+              select(.kind == "ripr_final_native_payload" and .schema_version == 1 and .product == "ripr"
+                and .version == $version and .target == $target and .source.commit_sha == $commit and .source.tree_sha == $tree)
+              | [.files[] | select(.role == "executable")]
+              | if length == 1 then "sha256:" + .[0].sha256 else error("expected one executable") end' "${identities[0]}") || {
+              echo "::error::$target qualified payload identity does not match the selected candidate"; failed=1; continue
+            }
             if ! cargo xtask package-qualification-gate --receipt "$receipt" --out "$RUNNER_TEMP/gate/$target" \
-                --expected-commit "$CANDIDATE_SHA" --expected-tree "$tree" --expected-package-hash "$launcher" --expected-payload-hash "$payload"; then
+                --expected-version "$LAUNCHER_VERSION" --expected-target "$target" --expected-package-name "$LAUNCHER_NAME" \
+                --expected-commit "$CANDIDATE_SHA" --expected-tree "$tree" --expected-package-hash "$LAUNCHER_HASH" --expected-payload-hash "$payload"; then
               echo "::error::$target npm journey receipt failed the package-qualification gate"; failed=1
             fi
           done
