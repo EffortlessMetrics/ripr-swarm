@@ -2719,6 +2719,7 @@ id = "RIPR-SPEC-0014"
 name = "calibrated gate policy"
 spec = "docs/specs/RIPR-SPEC-0014-calibrated-gate-policy.md"
 tests = [
+  "crates/ripr/tests/task_first_facade/gate_receipt.rs::post_repair_receipt_recovers_guidance_for_the_remaining_gap",
   "crates/ripr/src/cli/commands/tests.rs::gate_parses_full_option_surface",
   "crates/ripr/src/cli/commands/tests.rs::gate_rejects_bad_surface_and_unknown_args",
   "crates/ripr/src/cli/commands/tests.rs::gate_command_writes_visible_only_reports",
