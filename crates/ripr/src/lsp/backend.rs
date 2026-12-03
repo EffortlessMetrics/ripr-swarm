@@ -360,6 +360,10 @@ struct DiagnosticsInputWatch {
     synced_root: Option<PathBuf>,
     /// Only acknowledged registrations have an ID to release on a root change.
     ordinary_registered: bool,
+    /// The ordinary registration is attempted once per root, as before the
+    /// stack watch: a rejecting or silent client must not cost every analysis
+    /// attempt another bounded registration round trip.
+    ordinary_attempted: bool,
     stack_registered: bool,
     /// An inconclusive probe is retried on the next ordinary analysis attempt.
     primary_reftable: Option<bool>,
@@ -1966,6 +1970,7 @@ impl Backend {
                 return;
             }
             watch.ordinary_registered = false;
+            watch.ordinary_attempted = false;
             watch.stack_registered = false;
             watch.primary_reftable = None;
             watch.checkout = None;
@@ -1975,7 +1980,8 @@ impl Backend {
         let relative = self
             .watched_files_relative_pattern_support
             .load(Ordering::SeqCst);
-        if !watch.ordinary_registered {
+        if !watch.ordinary_attempted {
+            watch.ordinary_attempted = true;
             let watchers = match Self::root_input_watchers(&root, relative) {
                 Ok(watchers) => watchers,
                 Err(reason) => {
