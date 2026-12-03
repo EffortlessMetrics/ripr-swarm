@@ -648,9 +648,9 @@ fn non_utf8_selection_cannot_name_its_lossy_neighbor() -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     let temp = TempRoot::new("non-utf8")?;
     let selected = temp.root.join(std::ffi::OsStr::from_bytes(b"ripr-\xff"));
-    std::fs::write(&selected, b"selected").map_err(|error| error.to_string())?;
     temp.touch("ripr-�")?;
-    let result = resolve_explicit_override(&selected);
-    assert!(result.is_err_and(|error| error.contains("not UTF-8")));
+    // The conversion must reject these bytes even on filesystems which cannot store them.
+    assert!(selected_path(&selected).is_err_and(|error| error.contains("not UTF-8")));
+    assert!(resolve_explicit_override(&selected).is_err());
     Ok(())
 }
