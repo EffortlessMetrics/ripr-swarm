@@ -2212,6 +2212,9 @@ fn evaluate_doctor_core_with_probe_for_profile(
         record_output_location_refusal(&mut report, refusal);
     }
     match &config {
+        Ok(config) if !config.deprecation_warnings.is_empty() => {
+            report.add_advisory_check("config", config.deprecation_warnings.join("; "))
+        }
         Ok(config) => report.add_check(
             "config",
             DoctorStatus::Pass,
