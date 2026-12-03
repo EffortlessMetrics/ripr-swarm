@@ -4320,10 +4320,44 @@ mod tests {
         Ok(Some(selected.to_owned()))
     }
 
+    /// Point Cargo's final and intermediate outputs at `private`. A literal
+    /// brace in the path cannot ride `CARGO_BUILD_BUILD_DIR`, which Cargo 1.95
+    /// expands as a template, so it goes through a `--config` file instead:
+    /// that file's relative `build-dir` resolves from its grandparent after
+    /// expansion, which keeps the literal parent out of the template.
+    fn private_build_dir_config(
+        private: &Path,
+        args: &mut Vec<String>,
+        envs: &mut Vec<(&'static str, String)>,
+    ) -> Result<Option<tempfile::TempPath>, String> {
+        let dir = crate::path_to_utf8(private, "private default target")?.to_owned();
+        envs.push(("CARGO_TARGET_DIR", dir.clone()));
+        if !dir.contains(['{', '}']) {
+            envs.push(("CARGO_BUILD_BUILD_DIR", dir));
+            return Ok(None);
+        }
+        fs::create_dir_all(private).map_err(|err| err.to_string())?;
+        let config = tempfile::NamedTempFile::new_in(private)
+            .map_err(|err| err.to_string())?
+            .into_temp_path();
+        let leaf = private
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("missing private pilot target name")?;
+        let value = toml::Value::String(leaf.to_owned());
+        fs::write(&config, format!("[build]\nbuild-dir = {value}\n"))
+            .map_err(|err| err.to_string())?;
+        args.extend([
+            "--config".to_owned(),
+            crate::path_to_utf8(&config, "pilot Cargo config")?.to_owned(),
+        ]);
+        Ok(Some(config))
+    }
+
     fn build_pilot_ripr(profile_dir: &Path) -> Result<String, String> {
         let root = crate::repo_root()?;
         let manifest = root.join("crates/ripr/Cargo.toml");
-        let mut args = vec![
+        let mut args = [
             "build",
             "-q",
             "--manifest-path",
@@ -4331,17 +4365,20 @@ mod tests {
             "--bin",
             "ripr",
             "--message-format=json-render-diagnostics",
-        ];
+        ]
+        .map(str::to_owned)
+        .to_vec();
         if profile_dir
             .file_name()
             .is_some_and(|name| name == "release")
         {
-            args.push("--release");
+            args.push("--release".to_owned());
         }
 
         // Test Analytics already prepares the default-feature fixture product here.
         // Keep both Cargo outputs away from its running all-features suite.
         let private;
+        let _config;
         let mut envs = Vec::new();
         if std::env::var_os(crate::reports::FIXTURE_BINARY_ISOLATE_ENV)
             .is_some_and(|value| value == "1")
@@ -4352,10 +4389,12 @@ mod tests {
             private = crate::reports::fixtures::isolated_default_target_dir(
                 &crate::ripr_debug_binary_in(Some(shared)),
             )?;
-            let dir = crate::path_to_utf8(&private, "private default target")?;
-            envs.extend([("CARGO_TARGET_DIR", dir), ("CARGO_BUILD_BUILD_DIR", dir)]);
+            _config = private_build_dir_config(&private, &mut args, &mut envs)?;
         }
-        let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let envs = envs
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect::<Vec<_>>();
         let output =
             crate::run::run_output_owned_with_envs("cargo", &args, &envs).map_err(|err| {
                 format!("build ripr for the pilot gate test (instrument failure): {err}")
@@ -4392,6 +4431,41 @@ mod tests {
                 "expected one built workspace ripr executable, got {executables:?}"
             )),
         }
+    }
+
+    #[test]
+    fn pilot_private_target_builds_with_and_without_literal_braces() -> Result<(), String> {
+        let base = tempfile::tempdir().map_err(|err| err.to_string())?;
+        let crate_dir = base.path().join("probe");
+        fs::create_dir_all(crate_dir.join("src")).map_err(|err| err.to_string())?;
+        fs::write(
+            crate_dir.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+        )
+        .map_err(|err| err.to_string())?;
+        fs::write(crate_dir.join("src/main.rs"), "fn main() {}\n")
+            .map_err(|err| err.to_string())?;
+        for parent in ["ripr-plain", "ripr-{control}"] {
+            let private = base.path().join(parent).join("target");
+            let mut args = ["build", "-q"].map(str::to_owned).to_vec();
+            let mut envs = Vec::new();
+            let _config = private_build_dir_config(&private, &mut args, &mut envs)?;
+            let envs = envs
+                .iter()
+                .map(|(n, v)| (*n, v.as_str()))
+                .collect::<Vec<_>>();
+            crate::run::capture_process_output_in(
+                "cargo",
+                &args,
+                Some(&crate_dir),
+                &[],
+                &[],
+                &envs,
+            )
+            .map_err(|err| format!("{parent}: {}", err.message))?;
+            assert!(private.join("debug/probe").is_file(), "{parent}");
+        }
+        Ok(())
     }
 
     #[test]
