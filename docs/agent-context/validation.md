@@ -73,6 +73,51 @@ must `create_dir_all` that root before an exclusive `create_dir` of the child;
 a bare `create_dir` fails with ENOENT and names no path (`agent_stub_compiles`,
 #6712).
 
+## Parallel local Cargo proofs
+
+Start each lane in a dedicated shell at the root of its Git worktree. Allocate
+a fresh directory for that revision before the first Cargo invocation. Cargo
+can put dependency artifacts in a different directory from the final binary.
+Give both directories the same private owner. Lanes may share the registry
+and downloaded sources in `CARGO_HOME`.
+
+In Bash on Linux or macOS:
+
+```bash
+mkdir -p target && proof=$(mktemp -d "$(pwd -P)/target/proof-XXXXXXXX") || exit 1
+export CARGO_TARGET_DIR="$proof" CARGO_BUILD_BUILD_DIR="$proof"
+```
+
+In a dedicated PowerShell process on Windows:
+
+```powershell
+$parent = [IO.Directory]::CreateDirectory((Join-Path $PWD.Path 'target'))
+$path = Join-Path $parent.FullName ([guid]::NewGuid().ToString('N'))
+$proof = (New-Item -ItemType Directory -Path $path -ErrorAction Stop).FullName
+$env:CARGO_TARGET_DIR = $proof
+$env:CARGO_BUILD_BUILD_DIR = $proof
+```
+
+Check Cargo's effective paths against the directory **just allocated**. Run
+the preflight with Python 3 in the same shell, from the same worktree root.
+It expects a direct child of the worktree's physical `target/` directory,
+prints the effective paths for the proof log, and checks their filesystem
+identities. If `target/` redirects to another worktree, use a fresh worktree.
+
+```text
+python tools/check-local-cargo-proof.py "$proof"
+```
+
+Continue only after exit 0. Record `git rev-parse HEAD`, then run the intended
+`cargo test` or `cargo xtask` command with that environment and the same output
+configuration. Check its exit and the selected test count. If a command changes
+the workspace or overrides either output directory, verify its effective paths
+separately. Allocate again when the revision changes. For a surprising compile
+error or zero-test result from a shared directory, repeat the exact command at
+the same head in a fresh lane and retain both results. Leave shared artifacts
+in place for their owners. See [bounded local storage and proof retention](../PR_AUTOMATION.md#bounded-local-storage-and-proof-retention)
+for space admission and cleanup after the lane finishes.
+
 ## Owned background work
 
 Bind a background command to its task/session handle, candidate identity and
