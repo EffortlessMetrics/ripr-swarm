@@ -273,6 +273,35 @@ fn code_that_may_reenter_the_owner_keeps_todays_credit() -> Result<(), String> {
         classes(&recursive, "", &["assert_eq!(origin_shift(-1).y, 1);"])?,
         EXPOSED
     );
+    // A function-pointer constant can call the owner on the changed arm.
+    let inline = format!(
+        "{POINT}pub fn origin_shift(dx: i32) -> Point {{\n    if dx > 0 {{ Point {{ x: dx, y: 1 }} }} else {{ Point {{ x: 0, y: 9 }} }}\n}}"
+    );
+    let indirect = format!(
+        "    const POSITIVE_SHIFT: fn(i32) -> Point = origin_shift;\n{}",
+        tests(&["assert_eq!(origin_shift(-1).y, 9);\n        assert_eq!(POSITIVE_SHIFT(2).y, 1);"])
+    );
+    let repo = TempRepo::create(&inline, &indirect)?;
+    assert_eq!(
+        repo.class(ProbeFamily::FieldConstruction)?,
+        ExposureClass::Exposed
+    );
+    // An ordinary prelude constructor still wraps only the opposite-arm read.
+    let wrapped = "assert_eq!(Some(origin_shift(-1).y), Some(9));";
+    for source in [&inline, &format!("{POINT}{OWNER}")] {
+        let repo = TempRepo::create(source, &tests(&[wrapped]))?;
+        assert_eq!(
+            repo.class(ProbeFamily::FieldConstruction)?,
+            ExposureClass::WeaklyExposed
+        );
+    }
+    // An unrelated module's constant cannot rebind this test's constructor.
+    let disjoint = format!("{inline}\nmod unrelated {{ pub const Some: i32 = 3; }}");
+    let repo = TempRepo::create(&disjoint, &tests(&[wrapped]))?;
+    assert_eq!(
+        repo.class(ProbeFamily::FieldConstruction)?,
+        ExposureClass::WeaklyExposed
+    );
     // A hand-written trait impl in the file may run the owner.
     let impl_block = "pub struct Wrap(pub i32);\nimpl PartialEq<i32> for Wrap {\n    fn eq(&self, _: &i32) -> bool {\n        origin_shift(1).y == 1\n    }\n}\n";
     assert_eq!(

@@ -93,6 +93,20 @@ fn changed_line_reached(
     if !file_runs_only_derived_code(owner, index) {
         return None;
     }
+    let scopes = index
+        .source_syntax
+        .get(index, &test.file)?
+        .name_scopes(test)?;
+    // A bare call of a const or static in the test's own module can invoke
+    // the owner with different arguments, even when the name is capitalized.
+    let test_module = scopes.scopes.iter().find(|scope| !scope.fn_body)?;
+    if test.body_calls().any(|call| {
+        test_module
+            .const_or_static_items
+            .contains(call.name.trim_start_matches("r#"))
+    }) {
+        return None;
+    }
     let calls = test_owner_calls(test, &owner.name)?;
     if calls.is_empty() {
         return None;
