@@ -1377,10 +1377,12 @@ remaining policy checks; it does not add another nine-scan pass.
 command's five acceptance cases to its actual-driver tests and production owner.
 
 The policy inventory (the maintained execution authority is `PRECOMMIT_GATE_COMMANDS`
-and `precommit_policy` in `xtask/src/main.rs`) is:
+and `precommit_policy` in `xtask/src/main.rs`) starts with the bounded
+formatting check. Run `cargo xtask precommit` from the repository root on
+native Windows to check formatting and continue through the policy gates below.
+On Unix, `cargo fmt --check` runs the formatting check alone.
 
 ```bash
-cargo fmt --check
 cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-allow-attributes
