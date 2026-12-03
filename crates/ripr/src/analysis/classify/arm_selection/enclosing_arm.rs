@@ -220,13 +220,16 @@ fn evaluated_span(line: &str) -> Option<(usize, usize)> {
 /// Whether `operands` (masked) invoke no macro: no identifier followed by
 /// `!` and an opening delimiter. A nested macro may consume its input
 /// without evaluating it (`stringify!(..)`), so a call inside one is not
-/// read as run. `!=` and a unary `!` are not invocations.
+/// read as run. Rust lets trivia separate the tokens (`stringify !(..)`,
+/// `stringify/* c */!(..)`); comments arrive masked to spaces, so
+/// whitespace is skipped on both sides of the bang. `!=` and a unary `!`
+/// (after `(`, an operator, or the start) are not invocations.
 fn no_nested_macro(operands: &str) -> bool {
-    let bytes = operands.as_bytes();
-    !bytes.iter().enumerate().any(|(at, byte)| {
-        *byte == b'!'
-            && at > 0
-            && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_')
+    !operands.char_indices().any(|(at, ch)| {
+        ch == '!'
+            && operands[..at]
+                .trim_end()
+                .ends_with(|before: char| before.is_alphanumeric() || before == '_')
             && operands[at + 1..].trim_start().starts_with(['(', '[', '{'])
     })
 }
