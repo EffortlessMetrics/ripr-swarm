@@ -9,6 +9,7 @@ use super::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FirstPrOptions {
+    pub(crate) command: &'static str,
     pub(crate) root: String,
     pub(crate) base: String,
     /// `false` when `--base` was omitted: `base` then holds a placeholder
@@ -67,6 +68,7 @@ impl FirstPrOptions {
 impl Default for FirstPrOptions {
     fn default() -> Self {
         Self {
+            command: "first-pr",
             root: DEFAULT_ROOT.to_string(),
             base: DEFAULT_BASE.to_string(),
             base_explicit: false,
@@ -117,7 +119,7 @@ Options:
   --agent-packet <path>      Agent handoff JSON. Defaults to target/ripr/workflow/agent-packet.json.
   --gate-decision <path>     Gate-decision JSON. Defaults to target/ripr/reports/gate-decision.json.
   --receipts-dir <path>      Directory of repair receipts (before/after records). Defaults to target/ripr/receipts.
-  --output-dir <path>           Output directory. Defaults to target/ripr/reports.
+  --output-dir <path>        Output directory. Defaults to target/ripr/reports.
   --check                    Verify the existing start-here page is up to date; write nothing.
   --run-chain                Run the commands for missing reports first, each only when its
                              report is missing and each exactly the command first-pr prints,

@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0122"
 tests = [
-  "crates/ripr/src/output/human.rs::tests::bounded_evidence_legend_collapses_to_one_pointer_line",
+  "crates/ripr/src/output/human/tests.rs::bounded_evidence_legend_collapses_to_one_pointer_line",
   "crates/ripr/tests/cli_smoke/legend_first_run.rs::legend_prints_on_the_first_run_then_collapses_to_a_pointer",
   "crates/ripr/tests/cli_smoke/legend_first_run.rs::machine_formats_and_a_run_without_a_legend_do_not_consume_the_first_run",
   "crates/ripr/tests/cli_smoke/legend_first_run.rs::a_forced_legend_is_not_a_first_run_and_a_run_without_a_digest_does_not_count",

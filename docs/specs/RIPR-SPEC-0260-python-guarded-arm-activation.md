@@ -10,7 +10,8 @@ Linked issues: [#7392](https://github.com/EffortlessMetrics/ripr-swarm/issues/73
 [#9002](https://github.com/EffortlessMetrics/ripr-swarm/issues/9002),
 [#9184](https://github.com/EffortlessMetrics/ripr-swarm/issues/9184),
 [#9429](https://github.com/EffortlessMetrics/ripr-swarm/issues/9429),
-[#13621](https://github.com/EffortlessMetrics/ripr-swarm/issues/13621).
+[#13621](https://github.com/EffortlessMetrics/ripr-swarm/issues/13621),
+[#15970](https://github.com/EffortlessMetrics/ripr-swarm/issues/15970).
 
 Support-tier impact: Python preview adapter output only; no support-tier
 change. See: [docs/status/SUPPORT_TIERS.md](../status/SUPPORT_TIERS.md).
@@ -76,6 +77,27 @@ bind:
   existing verdict, as do a chain condition containing `or`/`not` or a conditional expression
   (`a if b else c`), an
   unreadable row, and an `else` that closes a `for`/`while`/`try`.
+- Other statements in the arm (#15970): whether a line runs does not depend
+  on its shape. A local assignment (`m = 2 * months`), a call statement
+  (`LOG.append(m)`) and a continuation line of a wrapped statement
+  (`label, m` inside `text = describe(`) in a function or method body are
+  read by the same enclosing-guard walk as a `return`, with the same
+  fail-open shapes, and fail closed to `weakly_exposed` naming the same
+  guard. A continuation line is nested where its statement opens, so the walk
+  starts from the opening line. A changed `if`/`elif` condition keeps the
+  predicate boundary rule and a conditional expression keeps its own
+  unreached-arm reading (#9184); the guard walk applies when neither names a
+  gap. A `raise` in the arm is read the same way: a message assertion on
+  another arm that happens to tell the edited messages apart never sees the
+  edit. Class-body and module-body statements are not read: the call rows bind
+  the parameters of the owner, and those bodies have none. That refusal is a
+  conservative scope limit; no observed case depends on it.
+- Fail-open readings these shapes lean on (#15970): a guard parameter rebound
+  as the last target of a bracketed list (`(unit, n) = (flag, 5)`) is a
+  rebinding, so the guard is not evaluated against the call-time argument;
+  and the body of a preceding `if` is read without its string text, so a
+  multi-line string whose closing line reads `return ..."""` is not an early
+  exit.
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
@@ -150,6 +172,36 @@ unpack, a non-literal input or any unreadable structure keeps the existing
 verdict. A derived observation (`Owner.make().method()` where the edited
 constructor argument only reaches the assertion through `method`) is not
 covered and still reads `exposed` (#9429, third shape).
+
+## Literal match alternative edits (#15691)
+
+For an edit to the alternatives of a literal or-pattern on a bare parameter,
+each added or removed alternative needs a strong row that changes the selected
+arm. A row must get past earlier arms and match the changed alternative under
+Python's pattern rules. Numeric patterns use equality and singleton patterns
+use identity: dropping `True` from `case 1 | True` changes no selected arm and
+gets no card, while dropping it from `case 2 | True` does. A row may pass its
+input as a literal expression, `1+2j` included, leave it to the parameter's
+default, or bind it once in the test to such a literal. An unrelated
+assertion or an unbound input cannot supply a row. A test supplies a row only
+when each of its calls to the owner can run: the shared test reader binds
+every other argument, the subject is a literal, a default, a bound local or a
+value that reader bound, and a parametrized expected value is a literal that
+reader reads in every case. A name the test does not bind raises before or
+after the asserted call, and the test then fails on both versions. The rule
+reads what the shared test reader binds: an argument bound to a list, tuple or
+dictionary display, a `*args` or `**kwargs` parameter, a complex number
+through a module constant, a parametrize cell or a sibling default, and a
+parametrized expected value that is a tuple are not read, and the rule
+withholds there. A test that fails to collect for a reason that reader does
+not see, such as an undefined `id=` value in a parametrize decorator, keeps
+the verdict the generic reader gives.
+When a witness is missing, the finding withholds strong credit and names the
+first missing case. An altered alternative that an earlier arm or a guard
+keeps every input from reaching withholds strong credit without naming a
+case, because no row can select this arm through it. For example, removing
+`"y"` from `case "yes" | "y"` with
+rows only for `"yes"` and `"on"` gives `weakly_exposed` and `val == "y"`.
 
 ## Guarded self-field credit (#9833, #9868)
 
@@ -279,6 +331,15 @@ text is display only and never feeds a decision:
   (`weakly_exposed`, missing `total < 0`) and its entering-input control
   (`exposed`); fixture `python_guarded_field_value_untaken` and its honesty
   corpus row pin the same verdict end to end.
+- `analysis::language::python::guarded_statement_tests` (#15970) covers an
+  assignment, a call statement, a string assignment and a continuation line
+  in an arm no input enters (`weakly_exposed`, missing
+  `months >= 1 and diff < 1000`), the entering-input control (`exposed`) and
+  the class-body behavior pin, a bracketed rebinding, string text that reads
+  like a `return`, and a `raise` in an entered and an unentered arm, through
+  `PythonAdapter::analyze_diff`. The honesty corpus case
+  `python_guarded_statement_unreached_arm_no_exposed_credit` forbids promoting
+  the assignment shape.
 - `analysis::language::python::classify::tests::else_arm_*` (including
   `else_text_inside_a_docstring_is_not_an_else_arm` and
   `nested_else_reason_does_not_claim_the_inner_chain_excluded_an_outer_guard_row`)
@@ -309,7 +370,8 @@ text is display only and never feeds a decision:
   supplies the strong rows and the unbound-call flag the gate refuses on.
 - `crates/ripr/src/analysis/language/python/classify.rs` engages the gate
   for `return_value` and `field_construction` (#13621) probes with new-side
-  source.
+  source, and for the other statement shapes of a function or method body
+  (#15970), walking from the opening line of a wrapped statement.
 
 ## Metrics
 
