@@ -264,6 +264,8 @@ fn a_selecting_call_the_test_may_never_run_credits_no_arm() -> Result<(), String
         "    assert!(true, \"unreachable: {:?}\", cmp_pre(\"\", \"\"));",
         "    assert_eq!(1, 1, \"unreachable: {:?}\", cmp_pre(\"\", \"\"));",
         "    debug_assert!(cmp_pre(\"\", \"\") == Ordering::Equal);",
+        "    assert!(!stringify!(cmp_pre(\"\", \"\")).is_empty());",
+        "    assert_eq!(stringify!(cmp_pre(\"\", \"\")).len(), 15);",
         "    #[cfg(any())]\n    assert_eq!(cmp_pre(\"\", \"\"), Ordering::Equal);",
         "    let _skipped = std::env::args().count() > 99 &&\n        cmp_pre(\"\", \"\") == Ordering::Equal;",
     ] {
@@ -293,6 +295,7 @@ fn a_selecting_call_in_an_evaluated_position_credits_its_arm() -> Result<(), Str
     // statement runs on every pass.
     for live in [
         "    assert!(cmp_pre(\"\", \"\") == Ordering::Equal, \"tags: {}\", 1);",
+        "    assert!(!(cmp_pre(\"\", \"\") != Ordering::Equal));",
         "    assert_eq!(Ordering::Equal, cmp_pre(\"\", \"\"));",
         "    let order = cmp_pre(\"\", \"\");\n    assert_eq!(order, Ordering::Equal);",
         "    cmp_pre(\"\", \"\");",

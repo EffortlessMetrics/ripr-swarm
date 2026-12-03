@@ -190,12 +190,14 @@ fn evaluated_span(line: &str) -> Option<(usize, usize)> {
             for (at, ch) in rest.char_indices() {
                 match ch {
                     '(' | '[' => depth += 1,
-                    ')' | ']' if depth == 0 => return Some((start, start + at)),
+                    ')' | ']' if depth == 0 => {
+                        return no_nested_macro(&rest[..at]).then_some((start, start + at));
+                    }
                     ')' | ']' => depth -= 1,
                     ',' if depth == 0 => {
                         commas += 1;
                         if commas == operands {
-                            return Some((start, start + at));
+                            return no_nested_macro(&rest[..at]).then_some((start, start + at));
                         }
                     }
                     _ => {}
@@ -213,6 +215,20 @@ fn evaluated_span(line: &str) -> Option<(usize, usize)> {
         None => (indent, text),
     };
     (!expression.contains('!')).then_some((start, line.len()))
+}
+
+/// Whether `operands` (masked) invoke no macro: no identifier followed by
+/// `!` and an opening delimiter. A nested macro may consume its input
+/// without evaluating it (`stringify!(..)`), so a call inside one is not
+/// read as run. `!=` and a unary `!` are not invocations.
+fn no_nested_macro(operands: &str) -> bool {
+    let bytes = operands.as_bytes();
+    !bytes.iter().enumerate().any(|(at, byte)| {
+        *byte == b'!'
+            && at > 0
+            && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_')
+            && operands[at + 1..].trim_start().starts_with(['(', '[', '{'])
+    })
 }
 
 /// Whether `argument` is one plain string literal, and if so whether it is
