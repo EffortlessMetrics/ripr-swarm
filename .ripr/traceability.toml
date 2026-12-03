@@ -1834,6 +1834,8 @@ tests = [
   "crates/ripr/tests/cli_smoke.rs::pilot_says_it_withholds_the_seam_on_the_current_change",
   "crates/ripr/tests/cli_smoke.rs::pilot_ranks_the_current_change_past_the_inventory_seam_limit",
   "crates/ripr/tests/cli_smoke.rs::pilot_names_a_changed_build_script_its_ranking_leaves_out",
+  "crates/ripr/tests/cli_smoke/outcome_heads.rs::outcome_discloses_heads_from_real_check_reports",
+  "crates/ripr/tests/cli_smoke/outcome_heads.rs::outcome_discloses_conflicting_and_malformed_fields_on_either_side",
   "crates/ripr/src/output/outcome/tests.rs::targeted_test_outcome_report_buckets_seam_movement",
   "crates/ripr/src/output/outcome/tests.rs::targeted_test_outcome_json_and_markdown_are_structured",
   "crates/ripr/src/output/outcome/tests.rs::targeted_test_outcome_from_repo_exposure_json_parses_static_evidence",

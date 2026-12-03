@@ -135,6 +135,8 @@ mod next_action;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/offline_network.rs"]
 mod offline_network;
+#[path = "cli_smoke/outcome_heads.rs"]
+mod outcome_heads;
 #[path = "cli_smoke/output_leaf_identity.rs"]
 mod output_leaf_identity;
 #[cfg(all(
@@ -25136,7 +25138,7 @@ fn outcome_disclosure_follows_the_artifacts_it_was_given() -> Result<(), String>
     let without_identity = run_ripr(&["outcome", "--before", &before, "--after", &after]);
     assert_success(&without_identity);
     let stderr = String::from_utf8_lossy(&without_identity.stderr).to_string();
-    let missing_head_is_disclosed = stderr.contains("does not carry a head SHA");
+    let missing_head_is_disclosed = stderr.contains("does not carry a repository head");
 
     let head = "2bd22c0b0718157870e2e78c9a70b9da1c9c1b21";
     stamp_outcome_snapshot_head(&workspace.join("before.json"), head)?;
