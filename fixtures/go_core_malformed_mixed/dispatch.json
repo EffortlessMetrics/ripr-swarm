@@ -1,14 +1,36 @@
-[
-  {
-    "case": "malformed",
-    "compiled": true,
-    "selected": true,
-    "run": "partial",
-    "changed_files": 1,
-    "partial_files": 1,
-    "damaged_file": "value.go",
-    "rust_changed_files": 1,
-    "rust_findings_min": 1,
-    "go_findings": 0
+{
+  "enabled": {
+    "dispatch": "invoked",
+    "diff": {
+      "changed": 1,
+      "skipped": 1,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": "value.go",
+          "files": 1,
+          "detail": "Go source has incomplete or invalid syntax."
+        }
+      ]
+    },
+    "repo": {
+      "discovered": 1,
+      "selected": 0,
+      "production": 0,
+      "skipped": 1,
+      "omitted": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": "value.go",
+          "files": 1,
+          "detail": "Go source has incomplete or invalid syntax."
+        }
+      ]
+    }
   }
-]
+}

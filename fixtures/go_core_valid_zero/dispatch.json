@@ -1,13 +1,36 @@
-[
-  {
-    "case": "valid_zero",
-    "compiled": true,
-    "selected": true,
-    "run": "analyzed",
-    "changed_files": 1,
-    "production_files": 1,
-    "parsed_files": 1,
-    "partial_files": 0,
-    "go_findings": 0
+{
+  "enabled": {
+    "dispatch": "invoked",
+    "diff": {
+      "changed": 1,
+      "skipped": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": null,
+          "files": 1,
+          "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
+        }
+      ]
+    },
+    "repo": {
+      "discovered": 1,
+      "selected": 1,
+      "production": 1,
+      "skipped": 0,
+      "omitted": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": null,
+          "files": 1,
+          "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
+        }
+      ]
+    }
   }
-]
+}

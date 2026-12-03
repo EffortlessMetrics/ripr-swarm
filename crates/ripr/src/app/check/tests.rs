@@ -885,3 +885,6 @@ fn default_executable_derives_from_producer_name() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(unix)]
+mod go_core;
