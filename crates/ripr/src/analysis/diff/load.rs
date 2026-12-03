@@ -2421,12 +2421,17 @@ fn missing_ref_repair(
         // conditional repair for a branch that lives upstream; a
         // remote-qualified name with no close match (`origin/main`) keeps
         // the widening advice as before.
-        let plain_typo_candidate = needs_a_branch
-            && base_advice::is_plain_ref_name(missing_ref)
-            && !missing_ref.contains('/');
-        if needs_a_branch
-            && base_advice::is_plain_ref_name(missing_ref)
-            && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
+        let plain_name = needs_a_branch && base_advice::is_plain_ref_name(missing_ref);
+        // A present ref that peels to no commit (a tag on a tree) is not a
+        // typo: say what it is instead of claiming no ref has the name.
+        if plain_name
+            && git_ref_output(root, missing_ref, git_timeout)
+                .is_some_and(|output| output.status.success())
+        {
+            return format!("`{missing_ref}` exists here but does not name a commit");
+        }
+        let plain_typo_candidate = plain_name && !missing_ref.contains('/');
+        if plain_name && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
         {
             // A close local match does not prove the name is a typo: in a
             // single-branch clone a real upstream branch (`main2` beside

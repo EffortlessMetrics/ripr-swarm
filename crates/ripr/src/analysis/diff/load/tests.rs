@@ -1974,7 +1974,9 @@ fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Re
     run_git_checked(&dir, &["tag", "treetag", "HEAD^{tree}"])?;
     let err = load_diff(&dir, Some("treetag"), None, None).expect_err("a tree is no commit");
     assert!(
-        !err.contains("did you mean `treetag`"),
+        err.contains("`treetag` exists here but does not name a commit")
+            && !err.contains("No ref named")
+            && !err.contains("did you mean `treetag`"),
         "a present ref is not suggested as its own spelling, got: {err}"
     );
     let err = load_diff(&dir, Some("nope"), None, None).expect_err("`nope` matches nothing");
