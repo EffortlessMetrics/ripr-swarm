@@ -11094,7 +11094,8 @@ Success payload (200-level result object, no `protocol_version`,
 - `scope_disclosure` — #12416: for an empty-scope snapshot only
   (`kind` ∈ `no_scope` | `no_changed_lines` | `no_behavioral_candidates` AND
   zero canonical items), one human sentence carrying the same
-  not-all-clear fact and cause wording as MCP's `empty_scope_hint` plus the
+  not-all-clear fact and cause wording as MCP's generic `empty_scope_hint`
+  (MCP's deletion-only cause, #16977, has no LSP counterpart yet) plus the
   editor set-a-base recovery route (the `baseRef` initialization option;
   in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`; `ripr.toml`
   has no base key); `null` for a

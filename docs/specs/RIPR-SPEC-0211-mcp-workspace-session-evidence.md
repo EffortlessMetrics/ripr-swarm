@@ -303,7 +303,8 @@ official SDK transport:
     kind is `no_scope` or `no_changed_lines`, where the default base most
     often resolved to the analyzed commit. It is omitted for
     `no_behavioral_candidates` (the diff was non-empty, so a different base is
-    not the likely cause), for a snapshot analyzed against an explicit base
+    not the likely cause), for a deletion-only `no_scope` diff (#16977, below),
+    for a snapshot analyzed against an explicit base
     (including a retained one after a later failed request), and for a
     worktree-source snapshot, which carries no `empty_scope_hint` at all. The
     field is a named suggestion, not an inference: the server does not detect

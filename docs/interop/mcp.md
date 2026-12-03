@@ -166,7 +166,8 @@ it and never infers or widens the base.
 
 When a committed refresh analyzed nothing (`no_scope`, `no_changed_lines` or
 `no_behavioral_candidates` with zero items), `ripr_refresh` adds an
-`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213): the default base
+`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213; a deletion-only
+diff omits `pass_base`, see below): the default base
 may have resolved to the analyzed commit (detached HEAD, `origin/HEAD` at HEAD),
 and `base` or `source: "worktree"` widen the diff. The hint never changes the
 outcome kind and an empty result is not an all-clear. For a base-less
