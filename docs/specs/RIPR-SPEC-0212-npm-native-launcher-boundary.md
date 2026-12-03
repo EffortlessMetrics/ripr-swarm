@@ -50,6 +50,8 @@ The package `@effortlessmetrics/ripr`:
 - retains the typed missing-native-executable reason, package, version and path,
   and advises matching-tarball restoration or exact-version launcher reinstall
   in the owning npm environment with optional dependencies enabled;
+- rejects a zero-byte native executable before launch and identifies the matching
+  package, version and restoration route on stderr;
 - retains the POSIX non-executable-file refusal with the native package, exact
   version and executable path, advising matching-tarball restoration with
   executable permissions preserved or the same exact-version reinstall;

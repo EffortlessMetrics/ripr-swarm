@@ -21,7 +21,7 @@ pub(crate) enum Fault {
     UploadCorrupts,
     /// Creating the draft succeeds remotely but reports failure.
     WriteErrorAfterApply,
-    /// Creating the tag reports success but nothing is written.
+    /// Creating the draft reports success but nothing is written.
     WriteLost,
     /// No subject has verifiable provenance.
     NoProvenance,
@@ -58,17 +58,17 @@ pub(crate) struct SimulatedRemote {
 }
 
 impl SimulatedRemote {
-    pub(crate) fn new(fault: Fault) -> Self {
+    pub(crate) fn new(authorization: &VerifiedAuthorization, fault: Fault) -> Self {
         Self {
             fault,
-            tag_object: None,
+            tag_object: Some(authorization.expected_tag_object.clone()),
             release: None,
             writes: 0,
         }
     }
 
-    /// Start from a transaction interrupted after the tag, the draft and the
-    /// first `uploaded` subjects.
+    /// Start with the reserved tag and a transaction interrupted after the
+    /// draft and the first `uploaded` subjects.
     pub(crate) fn interrupted(
         request: &GitHubReleaseTransactionRequest,
         authorization: &VerifiedAuthorization,
@@ -80,8 +80,7 @@ impl SimulatedRemote {
                 request.subjects.len()
             ));
         }
-        let mut remote = Self::new(Fault::None);
-        remote.tag_object = Some(authorization.expected_tag_object.clone());
+        let mut remote = Self::new(authorization, Fault::None);
         remote.release = Some(SimulatedRelease {
             id: 1,
             draft: true,
@@ -179,30 +178,23 @@ impl Transport for SimulatedRemote {
     fn perform(
         &mut self,
         request: &GitHubReleaseTransactionRequest,
-        authorization: &VerifiedAuthorization,
+        _authorization: &VerifiedAuthorization,
         step: &Step,
     ) -> Result<(), String> {
         self.writes += 1;
         match step {
             Step::Complete => Err("completion is not a write".to_string()),
-            Step::CreateTag => {
-                if self.tag_object.is_some() {
-                    return Err("refused: the tag already exists".to_string());
-                }
-                if self.fault != Fault::WriteLost {
-                    self.tag_object = Some(authorization.expected_tag_object.clone());
-                }
-                Ok(())
-            }
             Step::CreateDraftRelease => {
                 if self.release.is_some() {
                     return Err("refused: a release already exists for the tag".to_string());
                 }
-                self.release = Some(SimulatedRelease {
-                    id: 1,
-                    draft: true,
-                    assets: Vec::new(),
-                });
+                if self.fault != Fault::WriteLost {
+                    self.release = Some(SimulatedRelease {
+                        id: 1,
+                        draft: true,
+                        assets: Vec::new(),
+                    });
+                }
                 match self.fault {
                     Fault::WriteErrorAfterApply => Err("simulated: connection reset".to_string()),
                     _ => Ok(()),
