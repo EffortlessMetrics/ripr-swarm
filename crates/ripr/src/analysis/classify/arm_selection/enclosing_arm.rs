@@ -108,7 +108,8 @@ impl EmptinessTupleArm {
 /// again except the body's own, the statement starts on this line (the text
 /// before it ends with `;`, `{` or `}`, and the line before is not an
 /// attribute such as `#[cfg(..)]`), nothing before it returns, breaks or
-/// continues, and the line itself holds no block, closure, branch or loop.
+/// continues, and the line itself holds no block, closure, branch, loop or
+/// short-circuit operand (`&&`, `||`).
 /// An earlier failing assertion ends the test as a failure, so it does not
 /// hide the call. `masked` is the body with comments and strings masked.
 fn call_line_always_runs(masked: &str, line_start: usize) -> bool {
@@ -147,6 +148,7 @@ fn call_line_always_runs(masked: &str, line_start: usize) -> bool {
         && statement_starts
         && !after_attribute
         && !line.contains(['|', '{', '}'])
+        && !line.contains("&&")
         && !line.trim_start().starts_with('#')
         && [
             "return", "break", "continue", "loop", "while", "for", "if", "match",
