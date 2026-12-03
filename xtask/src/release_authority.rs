@@ -8,8 +8,9 @@
 //!
 //! Event verification and exact annotated-tag preparation belong to the same
 //! owner. The live workflow adapter reads actual runner observations and an
-//! independent Actions attempt. It remains read-only: durable execution start,
-//! channel dispatch and terminal recording are separate implementation work.
+//! independent Actions attempt. The explicit start command records an admitted
+//! execution in the authorization issue. Channel dispatch and terminal
+//! recording belong to their respective execution owners.
 
 use std::path::{Path, PathBuf};
 
@@ -39,7 +40,8 @@ cargo xtask release-authority verify-event --repository <owner/name> --issue <nu
 cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
 cargo xtask release-authority verify-ship-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 cargo xtask release-authority verify-retained-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
-cargo xtask release-authority verify-publication-route --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]";
+cargo xtask release-authority verify-publication-route --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
+cargo xtask release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]";
 
 const DEFAULT_OUT: &str = "target/ripr/reports/release-authority";
 
@@ -66,6 +68,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         }
         Some((sub, rest)) if sub == "verify-publication-route" => {
             event_commands::verify_publication_route(rest)
+        }
+        Some((sub, rest)) if sub == "record-publication-start" => {
+            event_commands::record_publication_start(rest)
         }
         Some((flag, [])) if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");

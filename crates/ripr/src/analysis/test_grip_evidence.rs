@@ -1109,23 +1109,43 @@ fn credited_related_tests<'a>(
     // A local the assertion reads is the function that bound it, so its
     // initializer joins the text, the same attribution `ripr check` makes
     // (#12056, #12264).
-    let pins_other_function =
-        |owner: &FunctionSummary, test: &TestSummary, oracle: &OracleFact, direct: bool| {
-            owner_reach.as_ref().is_some_and(|(_, reach)| {
-                context.other_function_pin_decision(owner, test, oracle, direct, || {
-                    if direct {
-                        return reach.direct_test_asserts_unrelated_constant(owner, test, oracle);
-                    }
-                    let text = super::classifier::assertion_text_with_local_initializers(
-                        context.index,
-                        test,
-                        &oracle.text,
+    let pins_other_function = |owner: &FunctionSummary,
+                               test: &TestSummary,
+                               oracle: &OracleFact,
+                               direct_kind: Option<SeamKind>| {
+        owner_reach.as_ref().is_some_and(|(_, reach)| {
+            context.other_function_pin_decision(owner, test, oracle, direct_kind, || {
+                if let Some(kind) = direct_kind {
+                    let family = match kind {
+                        SeamKind::PredicateBoundary => crate::domain::ProbeFamily::Predicate,
+                        SeamKind::ReturnValue => crate::domain::ProbeFamily::ReturnValue,
+                        _ => return false,
+                    };
+                    return reach.direct_test_asserts_unrelated_constant(
                         owner,
+                        test,
+                        oracle,
+                        || {
+                            context.pin_syntax().admits_assertion_family(
+                                family,
+                                Some(owner),
+                                test,
+                                oracle,
+                                context.index,
+                            )
+                        },
                     );
-                    reach.assertion_pins_other_function(owner, test, oracle, &text)
-                })
+                }
+                let text = super::classifier::assertion_text_with_local_initializers(
+                    context.index,
+                    test,
+                    &oracle.text,
+                    owner,
+                );
+                reach.assertion_pins_other_function(owner, test, oracle, &text)
             })
-        };
+        })
+    };
     related
         .iter()
         .map(|(test, reason)| {
@@ -1146,7 +1166,9 @@ fn credited_related_tests<'a>(
                 let pins: Vec<bool> = test
                     .assertions
                     .iter()
-                    .map(|oracle| pins_other_function(owner, test, oracle, direct))
+                    .map(|oracle| {
+                        pins_other_function(owner, test, oracle, direct.then_some(seam_kind))
+                    })
                     .collect();
                 if pins.contains(&true) {
                     let mut position = 0;
