@@ -347,6 +347,19 @@ fn ambiguous_absence_holds_before_the_first_upload() -> Result<(), String> {
             json!({"errors": [{"detail": MISSING_SUPPORT}, {"detail": "service unavailable"}]})
                 .to_string(),
         ),
+        (
+            "ambiguous index version",
+            FACADE_INDEX,
+            200,
+            index_line("ripr", "0.10.0", b"older", false)
+                .replace(r#""vers":"0.10.0""#, r#""vers":"0.11.0","vers":"0.10.0""#),
+        ),
+        (
+            "index row without a checksum",
+            FACADE_INDEX,
+            200,
+            json!({"name": "ripr", "vers": "0.10.0", "yanked": false}).to_string(),
+        ),
         ("empty index file", FACADE_INDEX, 200, " \n".into()),
         (
             "API knows the crate but the index does not",

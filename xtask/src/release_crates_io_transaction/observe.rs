@@ -237,6 +237,14 @@ fn api_says(api: &mut dyn RegistryRead, package: &PackageNode) -> Result<Listed,
     }
 }
 
+#[derive(Deserialize)]
+struct IndexEntry {
+    name: String,
+    vers: String,
+    cksum: String,
+    yanked: Option<bool>,
+}
+
 fn index_says(api: &mut dyn RegistryRead, package: &PackageNode) -> Result<Listed, String> {
     let url = format!("{INDEX}/{}", index_path(&package.name));
     let response = api.get(&url)?;
@@ -253,23 +261,22 @@ fn index_says(api: &mut dyn RegistryRead, package: &PackageNode) -> Result<Liste
     }
     let mut found = None;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let entry: Value = serde_json::from_str(line)
-            .map_err(|error| format!("GET {url} answered an unparseable line: {error}"))?;
-        let (Some(name), Some(version)) = (entry["name"].as_str(), entry["vers"].as_str()) else {
-            return Err(format!("GET {url} answered a line with no name or version"));
-        };
-        if name != package.name {
-            return Err(format!("GET {url} answered another crate, `{name}`"));
+        let entry: IndexEntry = serde_json::from_str(line)
+            .map_err(|_error| format!("GET {url} answered a malformed index entry"))?;
+        if entry.name != package.name {
+            return Err(format!("GET {url} answered another crate"));
         }
-        if version != package.version {
+        if !crate::release_github_transaction::model::is_hex(&entry.cksum, 64) {
+            return Err(format!("GET {url} answered an invalid package checksum"));
+        }
+        if entry.vers != package.version {
             continue;
         }
-        let (Some(yanked), Some(checksum)) = (entry["yanked"].as_bool(), entry["cksum"].as_str())
-        else {
-            return Err(format!("GET {url} answered no yanked flag or checksum"));
-        };
-        if found.replace((yanked, checksum.to_string())).is_some() {
-            return Err(format!("GET {url} lists {version} twice"));
+        let yanked = entry
+            .yanked
+            .ok_or_else(|| format!("GET {url} answered no yanked flag"))?;
+        if found.replace((yanked, entry.cksum)).is_some() {
+            return Err(format!("GET {url} lists {} twice", package.version));
         }
     }
     Ok(match found {
